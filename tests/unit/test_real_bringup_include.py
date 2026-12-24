@@ -16,7 +16,7 @@ convention.
 These tests cover the resolution rule. That the OpenArm bringup's own arguments
 agree with `OpenArmRealHAL`'s constants is
 `tests/unit/test_openarm_real_bringup_launch.py`; that the controllers and
-joints agree on real hardware is `tests/hil/test_openarm_bringup_agreement.py`.
+joints agree on real hardware is `tests/integration/test_openarm_bringup_agreement.py`.
 """
 
 from __future__ import annotations

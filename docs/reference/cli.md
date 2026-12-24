@@ -17,7 +17,8 @@ uv run openral deploy sim --help
 | `openral install sim` | Install the `sim` group (gym-aloha, gym-pusht, MuJoCo). |
 | `openral install libero` / `robocasa` | Install LIBERO or RoboCasa. The two are mutually exclusive. |
 | `openral install maniskill3` / `metaworld` / `simpler-env` | Install the ManiSkill3, MetaWorld or SimplerEnv backends. |
-| `openral install rldx` | Install the RLDX-1 sidecar client. |
+| `openral install vla` | Install the policy runtime (LeRobot) a real robot needs to load VLA rSkills, without a simulator. |
+| `openral install rldx` / `behavior-groot` | Install the RLDX-1 or the BEHAVIOR-1K GR00T sidecar client. |
 | `openral install ros` | Re-run the ROS 2 and system-package bootstrap (sudo, Linux only). |
 
 ## Robots and sensors
@@ -68,7 +69,7 @@ Guides: [First sim rollout](../tutorials/sim/first-rollout.md), [Run a benchmark
 | `openral deploy sim` | Boot the full ROS graph against a digital-twin HAL from a DeployScene YAML. |
 | `openral deploy run` | Run an rSkill on real hardware through the production ROS graph. |
 | `openral prompt` | Send a one-shot operator prompt to the prompt router (needs a sourced ROS 2). |
-| `openral estop reset` | Reset the safety kernel, then broadcast `/openral/estop_cleared`. |
+| `openral estop reset` | Reset the safety kernel; the kernel then releases the HAL and runner on `/openral/estop_cleared`. |
 | `openral security init` | Generate the robot's SROS2 keystore ([ROS graph security](ros-graph-security.md)). |
 | `openral robot link` | Link this robot to openral.com and install its tunnel ([Dashboard](../quickstart/dashboard.md)). |
 
@@ -84,11 +85,11 @@ Guide: [Deploy on a robot](../tutorials/deploy/deploy-run-and-dashboard.md).
 | `openral profile session` | Start, stop or view an LTTng session for the realtime hot path (needs `OPENRAL_ROS2_TRACING=1` on the traced process). |
 | `openral dataset from-bag` | Convert a recorded MCAP bag into a LeRobotDataset v3. |
 | `openral dataset push` | Upload a LeRobotDataset v3 to the Hub (private, consent-gated). |
-| `openral compliance verify` | Walk every hash chain of the compliance log; exit 1 on tampering. |
+| `openral compliance verify` | Walk every hash chain of the compliance log; exit 1 on a damaged or missing record or an unreadable `ship.state`. Finds accidents, not deliberate rewriting. |
 | `openral compliance inventory` | List the software installed on this unit, safety software marked. |
 | `openral compliance hold` | Freeze the whole log during an incident investigation. |
 | `openral compliance export` | Bundle whole segments for an authority's request. |
-| `openral compliance ship` | Send records not yet shipped; resumes where the last run stopped. |
-| `openral compliance prune` | Delete segments past their retention floor; each deletion is recorded. |
+| `openral compliance ship` | Send records not yet shipped; resumes where the last run stopped, and goes past a record the collector refuses if it takes others. Exit 1 when it refused one, a line is unreadable or shipped lines are missing; an unreachable collector is exit 0. |
+| `openral compliance prune` | Delete segments past their retention floor; each deletion is recorded. On a robot that ships its log, segments with undelivered records, and the later ones of the same chain, stay (`--include-unshipped` deletes them too). |
 
 Details: [Telemetry](telemetry.md), [Compliance log](compliance-log.md).

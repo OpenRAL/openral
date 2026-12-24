@@ -250,6 +250,22 @@ def expand(upperbody: Path, platform: Path, openarm_description: Path) -> str:
         ).stdout
 
 
+def _replace(texts: dict[Path, str]) -> None:
+    """Write every file beside its target, then rename them all into place.
+
+    A full disk or an interrupt while writing leaves the vendored files as they were.
+    """
+    staged = {p: p.with_name(f".{p.name}.tmp") for p in texts}
+    try:
+        for path, text in texts.items():
+            staged[path].write_text(text)
+        for path, tmp in staged.items():
+            tmp.replace(path)
+    finally:
+        for tmp in staged.values():
+            tmp.unlink(missing_ok=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry: rewrite both URDFs (default), ``--check`` or ``--expand``."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -265,6 +281,8 @@ def main(argv: list[str] | None = None) -> int:
         help="which robot --expand re-vendors (each has its own upstream pin)",
     )
     args = parser.parse_args(argv)
+    if args.robot != "openamrobot_v2" and not args.expand:
+        parser.error("--robot picks the URDF --expand re-vendors; without --expand both are built")
     builds = {
         "openamrobot_v2": (UPSTREAM_URDF, OVERLAID_URDF, overlay),
         "openamrobot_v2_upstream": (UPSTREAM_ONLY_URDF, STRIPPED_URDF, upstream_robot),
@@ -275,8 +293,7 @@ def main(argv: list[str] | None = None) -> int:
         # Build in memory first: an expansion the overlay cannot take (a renamed camera
         # joint) raises before either file is replaced.
         want = build(upstream)
-        source.write_text(upstream)
-        target.write_text(want)
+        _replace({source: upstream, target: want})
         return 0
     stale = 0
     for source, target, build in builds.values():

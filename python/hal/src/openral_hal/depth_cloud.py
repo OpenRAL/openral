@@ -140,6 +140,39 @@ def depth_synth_kwargs(
     }
 
 
+#: Rays per pass a sim depth camera's *declared* resolution is strided to when no
+#: explicit stride is set: a 256x256 camera at stride 4, the size the per-pixel
+#: ``mj_ray`` cast was budgeted for (#883). A camera cast at a larger render size
+#: keeps the stride, so it casts more.
+DEPTH_RAY_BUDGET = 4096
+
+
+def depth_cast_stride(
+    width: int, height: int, *, override: int = 0, ray_budget: int = DEPTH_RAY_BUDGET
+) -> int:
+    """The pixel stride a sim depth camera of ``width`` x ``height`` casts at.
+
+    ``override`` > 0 (``--hal depth_pixel_stride=``) wins. Otherwise the smallest
+    stride whose strided raster (``ceil(width/s) * ceil(height/s)`` rays) fits
+    ``ray_budget``, so the cast cost follows the sensor's declared resolution:
+    a 1920x1080 camera casts about as many rays as a 256x256 one at stride 4.
+
+    Example:
+        >>> depth_cast_stride(256, 256)
+        4
+        >>> depth_cast_stride(1920, 1080)
+        23
+        >>> depth_cast_stride(1920, 1080, override=4)
+        4
+    """
+    if override > 0:
+        return int(override)
+    stride = 1
+    while -(-width // stride) * -(-height // stride) > ray_budget:
+        stride += 1
+    return stride
+
+
 def robot_self_body_ids(model: Any, sim_joint_names: Any) -> frozenset[int]:
     """Resolve the robot's own MJCF body ids, for depth self-filtering.
 

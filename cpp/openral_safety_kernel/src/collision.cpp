@@ -1213,7 +1213,8 @@ bool workspace_self_exempt(const WorkspaceContactRegion* ws, const CollisionScra
 // Fold one self pair, exempting a slow hand-hand pair inside the workspace (#349).
 void fold_self_pair(CollisionHit& result, double& sweep_min, double d, double margin, int a, int b,
                     const WorkspaceContactRegion* ws, const CollisionScratch& scratch,
-                    const ProviderGate* gate, bool depth_is_box_bound = false) noexcept;
+                    const ProviderGate* gate, bool depth_is_box_bound = false, int prim_a = -1,
+                    int prim_b = -1) noexcept;
 }  // namespace
 
 CollisionHit check_self_collision(const CollisionModel& model, const CollisionScratch& scratch,
@@ -1239,7 +1240,8 @@ CollisionHit check_self_collision(const CollisionModel& model, const CollisionSc
       const double d =
           capsule_distance(cap_i, model.capsules[i].radius, model.capsules[i].half_length, cap_j,
                            model.capsules[j].radius, model.capsules[j].half_length);
-      fold_self_pair(result, sweep_min, d, margin, li, lj, workspace, scratch, gate);
+      fold_self_pair(result, sweep_min, d, margin, li, lj, workspace, scratch, gate, false,
+                     static_cast<int>(i), static_cast<int>(j));
     }
   }
   // Blocky links carry an OBB instead of a capsule (issue #84):
@@ -1262,7 +1264,8 @@ CollisionHit check_self_collision(const CollisionModel& model, const CollisionSc
       const double d =
           box_capsule_distance(box_i, model.boxes[bi].half_extents, cap_j,
                                model.capsules[cj].radius, model.capsules[cj].half_length);
-      fold_self_pair(result, sweep_min, d, margin, lb, lc, workspace, scratch, gate);
+      fold_self_pair(result, sweep_min, d, margin, lb, lc, workspace, scratch, gate, false,
+                     static_cast<int>(n_caps + bi), static_cast<int>(cj));
     }
     for (std::size_t bj = bi + 1; bj < n_boxes; ++bj) {
       const int lb2 = model.box_link[bj];
@@ -1281,7 +1284,8 @@ CollisionHit check_self_collision(const CollisionModel& model, const CollisionSc
         d = refine_self_pair(model, bi, box_i, bj, box_j, margin, d, &depth_is_box_bound);
       }
       fold_self_pair(result, sweep_min, d, margin, lb, lb2, workspace, scratch, gate,
-                     depth_is_box_bound);
+                     depth_is_box_bound, static_cast<int>(n_caps + bi),
+                     static_cast<int>(n_caps + bj));
     }
   }
   return finish_sweep(result, sweep_min);
@@ -1440,6 +1444,288 @@ bool provider_tolerates(CollisionHit& hit, const VoxelGrid& grid, const Collisio
   return true;
 }
 
+// #847 / API v7: while a jog session is open, ask the provider about a self or peer-cell pair
+// that would trip, whatever the kernel's mask. Never a world cell: only the peer grid's gate has
+// `jog_peer`, and the world grid's gate has neither.
+bool jog_asks(const ProviderGate& gate, JogPairKind kind, int link_a, int other, double d,
+              int prim_a, int prim_b, const Vec3& other_center) noexcept {
+  if (gate.provider == nullptr || gate.jog_phase == 0 || std::isnan(d)) {
+    return false;  // an unmeasured depth (the search ran out of budget) is never asked
+  }
+  JogPairQuery q;
+  q.kind = kind;
+  q.link_a = link_a;
+  q.other = other;
+  q.prim_a = prim_a;
+  q.prim_b = prim_b;
+  q.other_center[0] = other_center.x;
+  q.other_center[1] = other_center.y;
+  q.other_center[2] = other_center.z;
+  q.distance = d;
+  q.row = gate.row;
+  q.latching = gate.jog_phase == 1;
+  q.measured = gate.jog_phase == 3;
+  q.step_id = gate.jog_step;
+  return gate.provider->jog_pair(q) == ProviderVerdict::kTolerate;
+}
+
+bool jog_tolerates(CollisionHit& hit, const ProviderGate& gate, JogPairKind kind, int link_a,
+                   int other, double d, int prim_a, int prim_b, const Vec3& other_center) noexcept {
+  if (!jog_asks(gate, kind, link_a, other, d, prim_a, prim_b, other_center)) {
+    return false;
+  }
+  note_provider_pair(hit, d, link_a, other);
+  return true;
+}
+
+// API v7 jog, peer grid: how deep the point `p` (grid axes) sits in the occupied cells. Inside an
+// occupied cell, + the distance to the nearest free cell; outside, - the distance to the nearest
+// occupied one, capped at the reach (that far out is simply clear). Cells off the grid are free.
+// Inside with no free cell within the reach: +infinity, too deep to measure, which a primitive's
+// distance carries as -infinity and the provider refuses (fail closed): past the reach, a step
+// deeper would read the same as the latch.
+// ponytail: a fixed reach in metres, the deepest contact a jog can recover from; make it a
+// declared kernel parameter if a robot ever needs another.
+constexpr double kJogDepthReachM = 0.10;
+// Cell probes one primitive's depth read may spend; past it the read is NaN and the pair refused.
+// Measured (seven robots' largest hull links, 10 to 100 mm deep in a slab, 50/20/10 mm grids): at
+// most 4.6e8, R1 Pro's base at a 10 mm grid and 50 mm deep (224 ms on a desktop x86). A finer grid
+// costs ~res^-3 more, and would stall a jog step for seconds before refusing.
+// ponytail: per primitive, not per step; a step's total is bounded by its primitives times this.
+constexpr std::int64_t kJogDepthProbeBudget = 1'000'000'000;
+// `floor`: the deepest point measured so far. A point that cannot read deeper stops searching and
+// returns a value no deeper than the floor, so a primitive's other points cost a few cells each.
+// `budget` is spent one cell probe at a time; once it is below zero the result is meaningless and
+// the caller reads NaN.
+double grid_point_depth(const VoxelGrid& grid, const Vec3& p, std::int64_t& budget,
+                        double floor = -std::numeric_limits<double>::infinity()) noexcept {
+  const double res = grid.resolution;
+  const auto cell = [res](double v) { return static_cast<int>(std::floor(v / res)); };
+  const auto occupied = [&grid](int x, int y, int z) {
+    return x >= 0 && y >= 0 && z >= 0 && x < grid.sx && y < grid.sy && z < grid.sz &&
+           grid.occupancy[static_cast<std::size_t>(x + grid.sx * (y + grid.sy * z))] != 0;
+  };
+  const auto gap = [res](double v, int i) {
+    return std::max({i * res - v, 0.0, v - (i + 1) * res});
+  };
+  const int cx = cell(p.x);
+  const int cy = cell(p.y);
+  const int cz = cell(p.z);
+  const bool inside = occupied(cx, cy, cz);
+  const int reach = std::max(1, static_cast<int>(std::ceil(kJogDepthReachM / res)));
+  double best = std::numeric_limits<double>::infinity();
+  // Shell by shell outward: every cell of shell r is at least (r - 1) cells away, so once the
+  // best is that close no further shell can beat it. Inside, the depth is at most `best`; outside,
+  // at most -(r - 1) cells: past the floor, the point cannot read deeper.
+  for (int r = 1; r <= reach && best > (r - 1) * res; ++r) {
+    if (budget < 0) {
+      return 0.0;
+    }
+    if (inside ? best <= floor : -(r - 1) * res <= floor) {
+      return inside ? best : -(r - 1) * res;
+    }
+    for (int z = cz - r; z <= cz + r; ++z) {
+      for (int y = cy - r; y <= cy + r; ++y) {
+        const bool face = std::abs(z - cz) == r || std::abs(y - cy) == r;
+        for (int x = cx - r; x <= cx + r; x += face ? 1 : 2 * r) {  // the shell's surface only
+          --budget;
+          if (occupied(x, y, z) == inside) {
+            continue;  // not the other kind of cell
+          }
+          const double gx = gap(p.x, x);
+          const double gy = gap(p.y, y);
+          const double gz = gap(p.z, z);
+          best = std::min(best, std::sqrt(gx * gx + gy * gy + gz * gz));
+        }
+      }
+    }
+  }
+  return inside ? best : -std::min(best, reach * res);
+}
+
+// One distance per robot primitive into the peer grid (API v7 jog): the depth of its deepest point
+// (plus a capsule's radius), as a surface distance (negative = inside), to within kJogDepthTolM. A
+// per-cell distance cannot serve: inside a solid body every cell reads about the same, and a
+// primitive leaving it must cross cells it never touched.
+//
+// Branch and bound: a point's depth moves by at most the distance the point moves, so a sample
+// bounds its whole neighbourhood. The primitive is covered by cells about half a grid cell wide;
+// a cell whose centre plus its radius could still beat the deepest reading so far is split, down
+// so a reading is never deeper than the truth and at most kJogDepthTolM shallower. Fixed sampling
+// alone read up to 17 mm shallow on an OpenArm hull at a 20 mm
+// grid (pro#129): the deepest point fell between samples.
+constexpr double kJogDepthTolM = 0.001;
+constexpr int kJogDepthLevels = 8;  // 2^-8 of half a cell: under the tolerance up to a 0.2 m grid
+
+double capsule_peer_distance(const VoxelGrid& grid, const Vec3& p0, const Vec3& p1,
+                             double r) noexcept {
+  const Vec3 span = sub(p1, p0);
+  const double len = std::sqrt(dot(span, span));
+  const int n = std::max(1, static_cast<int>(std::ceil(len / (0.5 * grid.resolution))));
+  std::int64_t budget = kJogDepthProbeBudget;
+  double deepest = std::max(grid_point_depth(grid, p0, budget),
+                            grid_point_depth(grid, p1, budget));  // exact ends
+  struct Arc {
+    double t;  ///< centre, as a fraction of the segment
+    int level;
+  };
+  for (int i = 0; i < n && budget >= 0; ++i) {
+    Arc stack[kJogDepthLevels + 2];
+    int top = 0;
+    stack[top++] = {(i + 0.5) / n, 0};
+    while (top > 0) {
+      const Arc a = stack[--top];
+      const double half = 0.5 * len / n / static_cast<double>(1 << a.level);  // metres
+      const double d =
+          grid_point_depth(grid, add(p0, scale(span, a.t)), budget, deepest + kJogDepthTolM - half);
+      if (!(d + half > deepest + kJogDepthTolM)) {
+        continue;  // nothing within reach of this centre can read deeper
+      }
+      deepest = std::max(deepest, d);
+      if (2.0 * half > kJogDepthTolM && a.level < kJogDepthLevels) {
+        const double q = 0.25 / n / static_cast<double>(1 << a.level);
+        stack[top++] = {a.t - q, a.level + 1};
+        stack[top++] = {a.t + q, a.level + 1};
+      }
+    }
+  }
+  return budget < 0 ? std::numeric_limits<double>::quiet_NaN() : -(deepest + r);
+}
+
+double box_peer_distance(const VoxelGrid& grid, const Transform& box, const Vec3& he,
+                         const LinkHull* hull, const Vec3* hull_vertices) noexcept {
+  // A link with tight geometry trips on its hull, so it is measured on its hull: a box corner
+  // reaches up to 226 mm past a hull (an R1 Pro link). A vertex hull is tested exactly (GJK); a
+  // hull shipped as a 26-DOP alone trips on the DOP and is measured on it; a link with no hull,
+  // on its box.
+  const bool exact = hull != nullptr && hull_vertices != nullptr && hull->vertex_count > 0;
+  TightPose point_pose;  // the hull against a point: a cell of no size
+  if (exact) {
+    tight_pose_init(*hull, hull_vertices, box, 0.0, point_pose);
+  }
+  // A lower bound on a box-local point's distance outside the link's geometry (<= 0 inside), exact
+  // up to `reach`: past it, only that it is farther.
+  const auto outside = [&](const Vec3& local, double reach) {
+    if (exact) {
+      const Vec3 p = apply(box, local);
+      Vec3 seed;
+      const double stage1 = dop_cell_lower_bound(point_pose, p, 0.0, &seed);
+      GjkWitness witness;
+      return hull_cell_distance(point_pose, p, 0.0, seed, reach, stage1, witness);
+    }
+    double gap = -std::numeric_limits<double>::infinity();  // the slabs': each contains the shape
+    if (hull != nullptr) {
+      for (int i = 0; i < kDopAxes; ++i) {
+        const double u =
+            kDopAxis[i][0] * local.x + kDopAxis[i][1] * local.y + kDopAxis[i][2] * local.z;
+        gap = std::max({gap, hull->dop_lo[i] - u, u - hull->dop_hi[i]});
+      }
+      return gap;
+    }
+    const Vec3 q{std::clamp(local.x, -he.x, he.x), std::clamp(local.y, -he.y, he.y),
+                 std::clamp(local.z, -he.z, he.z)};  // the box: exact
+    const Vec3 dq = sub(local, q);
+    const double out = std::sqrt(dot(dq, dq));
+    return out > 0.0 ? out
+                     : -std::min({he.x - std::abs(local.x), he.y - std::abs(local.y),
+                                  he.z - std::abs(local.z)});
+  };
+  std::int64_t budget = kJogDepthProbeBudget;
+  double deepest = -std::numeric_limits<double>::infinity();
+  if (hull == nullptr) {
+    for (int c = 0; c < 8; ++c) {  // a box's corners, exactly
+      const Vec3 corner{c & 1 ? he.x : -he.x, c & 2 ? he.y : -he.y, c & 4 ? he.z : -he.z};
+      deepest = std::max(deepest, grid_point_depth(grid, apply(box, corner), budget, deepest));
+    }
+  }
+  if (exact) {
+    for (int v = 0; v < hull->vertex_count; ++v) {
+      deepest = std::max(deepest,
+                         grid_point_depth(grid, apply(box, hull_vertices[hull->vertex_first + v]),
+                                          budget, deepest));
+    }
+  }
+  const double step = 0.5 * grid.resolution;
+  const int n[3] = {std::max(1, static_cast<int>(std::ceil(2.0 * he.x / step))),
+                    std::max(1, static_cast<int>(std::ceil(2.0 * he.y / step))),
+                    std::max(1, static_cast<int>(std::ceil(2.0 * he.z / step)))};
+  const Vec3 h0{he.x / n[0], he.y / n[1], he.z / n[2]};  // the cells' half-sides
+  struct Cell {
+    Vec3 c;  ///< box-local centre
+    int level;
+  };
+  for (int k = 0; k < n[2] && budget >= 0; ++k) {
+    for (int j = 0; j < n[1] && budget >= 0; ++j) {
+      for (int i = 0; i < n[0] && budget >= 0; ++i) {
+        Cell stack[7 * kJogDepthLevels + 1];
+        int top = 0;
+        stack[top++] = {
+            {-he.x + (2 * i + 1) * h0.x, -he.y + (2 * j + 1) * h0.y, -he.z + (2 * k + 1) * h0.z},
+            0};
+        while (top > 0) {
+          const Cell cell = stack[--top];
+          const double f = 1.0 / static_cast<double>(1 << cell.level);
+          const Vec3 h{h0.x * f, h0.y * f, h0.z * f};
+          const double rho = std::sqrt(dot(h, h));  // every point of the cell is this close
+          const double d =
+              grid_point_depth(grid, apply(box, cell.c), budget, deepest + kJogDepthTolM - rho);
+          if (!(d + rho > deepest + kJogDepthTolM)) {
+            continue;  // nothing in the cell can read deeper
+          }
+          const double out = outside(cell.c, rho);  // GJK only where it could matter
+          if (out > rho) {
+            continue;  // the cell misses the link
+          }
+          const bool leaf = 2.0 * rho <= kJogDepthTolM || cell.level >= kJogDepthLevels;
+          if (out <= 0.0) {
+            deepest = std::max(deepest, d);
+          } else if (leaf) {
+            deepest = std::max(deepest, d - out);  // its nearest point inside reads at least this
+          }
+          if (!leaf) {
+            for (int o = 0; o < 8; ++o) {
+              stack[top++] = {{cell.c.x + (o & 1 ? 0.5 : -0.5) * h.x,
+                               cell.c.y + (o & 2 ? 0.5 : -0.5) * h.y,
+                               cell.c.z + (o & 4 ? 0.5 : -0.5) * h.z},
+                              cell.level + 1};
+            }
+          }
+        }
+      }
+    }
+  }
+  if (!(deepest > -std::numeric_limits<double>::infinity())) {
+    deepest = grid_point_depth(grid, box.t, budget);  // no cell met the link: its centre
+  }
+  return budget < 0 ? std::numeric_limits<double>::quiet_NaN() : -deepest;
+}
+
+// The peer grid's jog verdict for one primitive, asked once (at its first cell that would trip)
+// with the primitive's own distance and reused for its other cells. Each tolerated cell is
+// disclosed at the primitive's distance: the depth the provider judged, not the cell's.
+struct JogPeerAsk {
+  int verdict{-1};  ///< -1 not asked yet, else 0/1
+  double distance{0.0};
+};
+template <typename Distance>
+bool jog_peer_tolerates(CollisionHit& hit, const VoxelGrid& grid, JogPeerAsk& ask, int link,
+                        std::size_t cell, int prim, const Vec3& cell_local,
+                        Distance primitive_distance) noexcept {
+  if (ask.verdict < 0) {
+    ask.distance = primitive_distance();
+    ask.verdict = jog_asks(grid.provider_gate, JogPairKind::kPeer, link, static_cast<int>(cell),
+                           ask.distance, prim, -1, apply(grid.pose, cell_local))
+                      ? 1
+                      : 0;
+  }
+  if (ask.verdict == 1) {
+    note_provider_pair(hit, ask.distance, link, static_cast<int>(cell));
+  } else {
+    hit.jog_refused_distance = std::min(hit.jog_refused_distance, ask.distance);
+  }
+  return ask.verdict == 1;
+}
+
 // Disclose one tolerated workspace pair (within the margin, exempted).
 void note_workspace_pair(CollisionHit& hit, double d, int link, int cell) noexcept {
   ++hit.workspace_pairs;
@@ -1465,7 +1751,8 @@ bool workspace_self_exempt(const WorkspaceContactRegion* ws, const CollisionScra
 
 void fold_self_pair(CollisionHit& result, double& sweep_min, double d, double margin, int a, int b,
                     const WorkspaceContactRegion* ws, const CollisionScratch& scratch,
-                    const ProviderGate* gate, bool depth_is_box_bound) noexcept {
+                    const ProviderGate* gate, bool depth_is_box_bound, int prim_a,
+                    int prim_b) noexcept {
   const bool exempt = d <= margin && workspace_self_exempt(ws, scratch, a, b);
   if (exempt) {
     note_workspace_pair(result, d, a, b);
@@ -1495,6 +1782,12 @@ void fold_self_pair(CollisionHit& result, double& sweep_min, double d, double ma
     if (provider_exempt) {
       note_provider_pair(result, d, a, b);
     }
+  }
+  // #847: an open jog session also offers a self pair outside the mask (the pair the arm is
+  // parked in), after every other exemption.
+  if (!exempt && !provider_exempt && d <= margin && gate != nullptr) {
+    provider_exempt =
+        jog_tolerates(result, *gate, JogPairKind::kSelf, a, b, d, prim_a, prim_b, Vec3{});
   }
   fold_pair(result, sweep_min, d, d <= margin && !exempt && !provider_exempt, a, b,
             /*allowance_active=*/false, /*advisory=*/false, /*place_target_adjudicated=*/false,
@@ -1641,6 +1934,7 @@ CollisionHit check_voxel_collision(const CollisionModel& model, const CollisionS
     const double r = model.capsules[c].radius;
     const bool grasp_link = grasp_mask_has(grid.grasp_region, li);
     const bool workspace_link = workspace_link_slow(grid.workspace_region, li);
+    JogPeerAsk jog_ask;  // API v7: this primitive's peer jog verdict, asked once
     // `band_m` widens the WINDOW only; `d <= margin` below is still the trip.
     const double reach = r + margin + band_m + half_side;
     const auto [ix0, ix1] =
@@ -1674,8 +1968,12 @@ CollisionHit check_voxel_collision(const CollisionModel& model, const CollisionS
           }
           // ADR-0121: last, and only for a pair still about to trip on a relaxable link.
           const bool provider_exempt =
-              !exempt && !ws_exempt && d <= margin && provider_relaxable(grid.provider_gate, li) &&
-              provider_tolerates(result, grid, scratch, li, idx, voxel.t, d);
+              !exempt && !ws_exempt && d <= margin &&
+              ((provider_relaxable(grid.provider_gate, li) &&
+                provider_tolerates(result, grid, scratch, li, idx, voxel.t, d)) ||
+               (grid.provider_gate.jog_peer &&
+                jog_peer_tolerates(result, grid, jog_ask, li, idx, static_cast<int>(c), voxel.t,
+                                   [&] { return capsule_peer_distance(grid, p0, p1, r); })));
           const bool tripped = !exempt && !ws_exempt && !provider_exempt && d <= margin;
           fold_pair(result, sweep_min, d, tripped, li, static_cast<int>(idx), false, false, false,
                     false, tripped ? workspace_denial(grid, li, apply(grid.pose, voxel.t)) : 0);
@@ -1708,6 +2006,7 @@ CollisionHit check_voxel_collision(const CollisionModel& model, const CollisionS
     const int hull_index = has_tight ? model.box_hull[b] : -1;
     const bool grasp_link = grasp_mask_has(grid.grasp_region, lb);
     const bool workspace_link = workspace_link_slow(grid.workspace_region, lb);
+    JogPeerAsk jog_ask;  // API v7: this primitive's peer jog verdict, asked once
     TightPose tight;
     GjkWitness witness;
     if (hull_index >= 0) {
@@ -1783,8 +2082,18 @@ CollisionHit check_voxel_collision(const CollisionModel& model, const CollisionS
           }
           // ADR-0121: after the narrow phase, so the provider sees the distance that would trip.
           const bool provider_exempt =
-              !exempt && d <= margin && provider_relaxable(grid.provider_gate, lb) &&
-              provider_tolerates(result, grid, scratch, lb, idx, center, d);
+              !exempt && d <= margin &&
+              ((provider_relaxable(grid.provider_gate, lb) &&
+                provider_tolerates(result, grid, scratch, lb, idx, center, d)) ||
+               (grid.provider_gate.jog_peer &&
+                jog_peer_tolerates(
+                    result, grid, jog_ask, lb, idx, static_cast<int>(n_caps + b), center, [&] {
+                      return box_peer_distance(
+                          grid, box_w, he,
+                          hull_index < 0 ? nullptr
+                                         : &model.hulls[static_cast<std::size_t>(hull_index)],
+                          model.hull_vertices.empty() ? nullptr : model.hull_vertices.data());
+                    })));
           const bool tripped = !exempt && !provider_exempt && d <= margin;
           fold_pair(result, sweep_min, d, tripped, lb, static_cast<int>(idx), false, false, false,
                     false, tripped ? workspace_denial(grid, lb, apply(grid.pose, center)) : 0);
@@ -1808,11 +2117,33 @@ Transform attached_object_transform(const AttachedObject& obj,
   return compose(scratch.link_world[static_cast<std::size_t>(obj.attach_link)], obj.pose_in_link);
 }
 
-// True when robot link `link` is the object's attach link or one of its
-// explicit touch links (grasped payloads legitimately contact those).
-bool attached_allows_link(const AttachedModel& attached, const AttachedObject& obj,
-                          int link) noexcept {
-  if (link >= 0 && (link == obj.attach_link || link == obj.release_hand_link)) {
+// True when `link` is `onto` or welded onto it: reached from `link` by climbing fixed joints
+// only. A URDF splits one rigid body into several links (Franka: link7, link8, the palm
+// `panda_hand`); a payload carried by that body cannot move against any of them, so a check
+// between them can only refuse every command, never one motion (openral#867).
+bool welded_onto(const CollisionModel& model, int link, int onto) noexcept {
+  for (int l = link; l >= 0 && static_cast<std::size_t>(l) < model.parent.size();
+       l = model.parent[static_cast<std::size_t>(l)]) {
+    if (l == onto) {
+      return true;
+    }
+    if (static_cast<std::size_t>(l) >= model.joint_kind.size() ||
+        model.joint_kind[static_cast<std::size_t>(l)] != JointKind::kFixed) {
+      return false;
+    }
+  }
+  return false;
+}
+
+// True when robot link `link` is the object's attach link (or welded onto it) or one of its
+// explicit touch links (grasped payloads legitimately contact those). A payload frozen in its
+// release window keeps them on the hand that let it go (`release_hand_link`, #418 K5): what was
+// exempt against the carried payload, the palm welded onto that hand included, is exempt against
+// the same box frozen a moment later, until every such link is clear by FK and the window closes.
+bool attached_allows_link(const CollisionModel& model, const AttachedModel& attached,
+                          const AttachedObject& obj, int link) noexcept {
+  if (link >= 0 && (welded_onto(model, link, obj.attach_link) ||
+                    welded_onto(model, link, obj.release_hand_link))) {
     return true;
   }
   for (int k = 0; k < obj.touch_count; ++k) {
@@ -3083,7 +3414,7 @@ CollisionHit check_attached_self_collision(
       const Transform prim_xf = compose(obj_xf, prim.pose_in_object);
       for (std::size_t c = 0; c < n_caps; ++c) {
         const int lc = model.capsule_link[c];
-        if (attached_allows_link(attached, obj, lc) ||
+        if (attached_allows_link(model, attached, obj, lc) ||
             (carrier_links != nullptr && carrier_links[static_cast<std::size_t>(lc)] != 0)) {
           continue;
         }
@@ -3095,7 +3426,7 @@ CollisionHit check_attached_self_collision(
       }
       for (std::size_t b = 0; b < n_boxes; ++b) {
         const int lb = model.box_link[b];
-        if (attached_allows_link(attached, obj, lb) ||
+        if (attached_allows_link(model, attached, obj, lb) ||
             (carrier_links != nullptr && carrier_links[static_cast<std::size_t>(lb)] != 0)) {
           continue;
         }
@@ -3160,8 +3491,9 @@ bool box_meets_links(const CollisionModel& model, const CollisionScratch& scratc
 bool tracked_box_meets_hand(const CollisionModel& model, const CollisionScratch& scratch,
                             const AttachedModel& attached, const AttachedObject& object,
                             const Transform& box, const Vec3& half_extents, double slack) noexcept {
-  return box_meets_links(model, scratch, box, half_extents, slack,
-                         [&](int link) { return attached_allows_link(attached, object, link); });
+  return box_meets_links(model, scratch, box, half_extents, slack, [&](int link) {
+    return attached_allows_link(model, attached, object, link);
+  });
 }
 
 double released_payload_clearance(const CollisionModel& model, const CollisionScratch& scratch,
@@ -3175,7 +3507,7 @@ double released_payload_clearance(const CollisionModel& model, const CollisionSc
     const Transform prim_xf = compose(obj_xf, prim.pose_in_object);
     for (std::size_t c = 0; c < model.capsules.size(); ++c) {
       const int link = model.capsule_link[c];
-      if (!attached_allows_link(attached, object, link)) {
+      if (!attached_allows_link(model, attached, object, link)) {
         continue;
       }
       const Capsule& cap = model.capsules[c];
@@ -3187,7 +3519,7 @@ double released_payload_clearance(const CollisionModel& model, const CollisionSc
     }
     for (std::size_t b = 0; b < model.boxes.size(); ++b) {
       const int link = model.box_link[b];
-      if (!attached_allows_link(attached, object, link)) {
+      if (!attached_allows_link(model, attached, object, link)) {
         continue;
       }
       const Transform box_j =

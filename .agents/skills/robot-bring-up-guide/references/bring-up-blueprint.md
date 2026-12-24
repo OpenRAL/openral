@@ -82,7 +82,7 @@ Only run real-hardware commands when the user explicitly asks, the robot is powe
 - Manifest load test uses the real YAML fixture.
 - HAL lifecycle test uses real interfaces or HIL gating, not mocks.
 - Sim registration test covers new `sim:` or robot registry behavior.
-- HIL tests are under `tests/hil/`, gated on an env var plus a live hardware probe, and skip off-rig.
+- HIL tests are under `tests/hil/`, run only with `pytest --hil` (`just hil <robot>`), and skip off-rig on a live hardware probe; one that moves the robot also needs its own env var.
 - Robot README explains setup, sensors, safety, and compatible rSkills.
 - `docs/reference/robots.md` updated for newly supported robots.
 - the matching `docs/methods/` file updated for public symbols.

@@ -206,6 +206,7 @@ async def test_the_3d_views_websocket_flows_both_ways() -> None:
             host="127.0.0.1",
             port=port,
             subprotocols=[websockets.Subprotocol("foxglove.websocket.v1")],
+            proxy=None,  # a developer's HTTPS_PROXY must not capture the loopback hop
         ) as ws:
             for frame in ("tf", "urdf"):
                 await ws.send(frame)

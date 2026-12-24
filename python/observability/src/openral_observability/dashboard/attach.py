@@ -21,9 +21,10 @@ import subprocess
 import sys
 import time
 import urllib.error
-import urllib.request
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
+
+from openral_observability.otlp import open_url
 
 __all__ = ["attached_dashboard", "spawn_dashboard"]
 
@@ -205,7 +206,7 @@ def _wait_healthy(healthz_url: str, child: subprocess.Popen[bytes], *, timeout_s
         if child.poll() is not None:
             return False
         try:
-            with urllib.request.urlopen(healthz_url, timeout=0.5) as resp:
+            with open_url(healthz_url, timeout=0.5) as resp:
                 if resp.status == _HTTP_OK:
                     return True
         except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):

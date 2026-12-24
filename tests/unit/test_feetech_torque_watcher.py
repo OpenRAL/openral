@@ -63,6 +63,23 @@ def _is_running(pid: int) -> bool:
         return False
 
 
+def _exits_within(pid: int, timeout_s: float = 2.0) -> bool:
+    """Whether ``pid`` exits in time: a process closes its stderr a moment before it is gone."""
+    deadline = time.monotonic() + timeout_s
+    while _is_running(pid):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def _bypasses_tiocexcl() -> bool:
+    """CAP_SYS_ADMIN (bit 21) opens a TIOCEXCL tty anyway, so no EBUSY to escalate on."""
+    with open("/proc/self/status") as f:
+        effective = next(line for line in f if line.startswith("CapEff:"))
+    return bool(int(effective.split()[1], 16) & (1 << 21))
+
+
 def _read_until_eof(stream: object, timeout_s: float) -> bytes:
     fd = stream.fileno()  # type: ignore[attr-defined]  # reason: any pipe file
     out = b""
@@ -106,7 +123,7 @@ def test_sigkill_of_the_hal_process_cuts_torque_on_every_servo(bus: FakeFeetechS
     assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS), log
     assert b"hal.torque_watcher.torque_off" in log and b"parent_died" in log, log
     assert elapsed < _CUT_BOUND_S
-    assert not _is_running(watcher_pid)
+    assert _exits_within(watcher_pid)
     # Only Torque_Enable=0 ever reached the bus.
     assert {(addr, value) for _, addr, value in bus.writes} == {(TORQUE_ENABLE_ADDR, 0)}
 
@@ -144,6 +161,10 @@ time.sleep(60)
 """
 
 
+@pytest.mark.skipif(
+    sys.platform == "linux" and _bypasses_tiocexcl(),
+    reason="CAP_SYS_ADMIN opens a TIOCEXCL port anyway; run as a normal user",
+)
 def test_a_dropped_pipe_from_a_live_hal_holding_the_port_still_cuts_torque(
     bus: FakeFeetechSerial,
 ) -> None:
@@ -174,7 +195,7 @@ def test_a_dropped_pipe_from_a_live_hal_holding_the_port_still_cuts_torque(
     assert returncode == -signal.SIGKILL, log
     assert b"killing_hal_holding_port" in log and b"pipe_closed" in log, log
     assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS), log
-    assert not _is_running(watcher_pid)
+    assert _exits_within(watcher_pid)
     assert {(addr, value) for _, addr, value in bus.writes} == {(TORQUE_ENABLE_ADDR, 0)}
 
 

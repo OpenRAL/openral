@@ -7,8 +7,9 @@ repos:
       # tests/unit/fixtures/validation_matrix/SOURCE.txt) and `ros2 launch`
       # really does end its `Caught exception in launch` line with a trailing
       # space. Trimming it would make the fixture a paraphrase of the run.
+      # In a patch, a trailing space is part of a context line.
       - id: trailing-whitespace
-        exclude: ^tests/unit/fixtures/validation_matrix/
+        exclude: ^tests/unit/fixtures/validation_matrix/|\.patch$
       - id: end-of-file-fixer
         exclude: ^tests/unit/fixtures/validation_matrix/
       - id: check-yaml

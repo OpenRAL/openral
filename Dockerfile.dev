@@ -138,6 +138,6 @@ COPY python/ python/
 # 13.7 GB, 7.9 GB of which is a uv cache nothing in the running container
 # reads. Same pattern as docker/inference/Dockerfile.x86.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --all-packages || uv sync --all-packages
+    uv sync --frozen --all-packages
 
 CMD ["bash"]

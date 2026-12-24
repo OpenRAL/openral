@@ -484,10 +484,31 @@ class TestCheckLicense:
             if env_backup is not None:
                 os.environ["OPENRAL_ALLOW_NONCOMMERCIAL"] = env_backup
 
-    def test_proprietary_does_not_raise(self) -> None:
-        """PROPRIETARY must warn but not raise."""
-        m = self._manifest_with_license(RSkillLicensePosture.PROPRIETARY)
-        rSkill._check_license(m, commercial_use=True)  # must not raise
+    @pytest.mark.parametrize(
+        "posture", [RSkillLicensePosture.PROPRIETARY, RSkillLicensePosture.UNKNOWN]
+    )
+    def test_vendor_terms_and_unknown_are_refused_only_commercially(
+        self, posture: RSkillLicensePosture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("OPENRAL_ALLOW_NONCOMMERCIAL", raising=False)
+        m = self._manifest_with_license(posture)
+        rSkill._check_license(m, commercial_use=False)
+        with pytest.raises(ROSConfigError, match="OPENRAL_ALLOW_NONCOMMERCIAL=1"):
+            rSkill._check_license(m, commercial_use=True)
+        monkeypatch.setenv("OPENRAL_ALLOW_NONCOMMERCIAL", "1")
+        rSkill._check_license(m, commercial_use=True)
+
+    def test_opening_a_vendor_terms_manifest_asks_only_a_commercial_host(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A research host opens SAM 3 with a warning, as before; no acknowledgement needed."""
+        monkeypatch.delenv("OPENRAL_ALLOW_NONCOMMERCIAL", raising=False)
+        monkeypatch.delenv("OPENRAL_COMMERCIAL_DEPLOYMENT", raising=False)
+        sam3 = Path(__file__).resolve().parents[2] / "rskills" / "sam3-locator" / "rskill.yaml"
+        rSkill.from_yaml(str(sam3))
+        monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
+        with pytest.raises(ROSConfigError, match="proprietary"):
+            rSkill.from_yaml(str(sam3))
 
     def test_rlwrld_blocks_commercial_use(self) -> None:
         """RLWRLD_NON_COMMERCIAL must raise when commercial_use=True and env not set."""
@@ -552,11 +573,6 @@ class TestCheckLicense:
         finally:
             if env_backup is not None:
                 os.environ["OPENRAL_ALLOW_NONCOMMERCIAL"] = env_backup
-
-    def test_unknown_does_not_raise(self) -> None:
-        """UNKNOWN license must log warning but not raise (still installable)."""
-        m = self._manifest_with_license(RSkillLicensePosture.UNKNOWN)
-        rSkill._check_license(m, commercial_use=True)
 
 
 # ── Registry (list / uninstall) ────────────────────────────────────────────────

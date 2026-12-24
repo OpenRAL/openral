@@ -20,6 +20,7 @@ Diagnostics only: nothing on that path gates, delays, or alters actuation.
 from __future__ import annotations
 
 import contextlib
+import copy
 import functools
 import json
 import math
@@ -29,6 +30,8 @@ import subprocess
 import sys
 import time
 from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -47,6 +50,11 @@ _IMAGE_DIM = 3  # HWC ndarray
 # be the image MuJoCo renders from that camera (``_render_registered_colour``).
 _REGISTERED_PRINCIPAL_TOL_PX = 0.5
 _RGB_CHANNELS = 3
+#: The finest stride the MuJoCo depth camera's colour image is rendered at, unless
+#: ``depth_pixel_stride`` names one: the pre-#883 default, so a 1920x1080 head_zed keeps
+#: its 480x270 colour for the segmenter and the depth estimator while its depth is cast
+#: at the ray budget. Consumers resample masks to the depth raster.
+_DEPTH_COLOUR_STRIDE = 4
 # Cap on the pre-attach occupancy snapshot (#272). A partial set would answer
 # "not pre-existing" for cells it never looked at, so an over-large grid is
 # refused and reported truncated instead of sampled.
@@ -2941,6 +2949,33 @@ def initial_configuration_stop_record(
     return record
 
 
+@dataclass(frozen=True)
+class _DepthCastCamera:
+    """One camera of a ``_DepthCast``: what the executor fixed at the snapshot, and its cast."""
+
+    name: str
+    spec: SensorSpec
+    kwargs: dict[str, Any]
+    k: list[float]  # the depth raster's intrinsics
+    pose: Any  # (4, 4) optical_in_base at the snapshot
+    rgb: Any  # colour rendered at the snapshot on its own raster, or None
+    colour_k: list[float]  # the colour raster's intrinsics
+    strides: tuple[int, int]  # (depth stride, colour stride) in full-resolution pixels
+    future: Future[tuple[Any, Any]]  # (depth raster, clearing mask) from the worker
+
+
+@dataclass(frozen=True)
+class _DepthCast:
+    """One depth frame in flight: every camera's ray-cast from the same instant."""
+
+    model: Any  # the live MjModel it was snapshotted from (a reset replaces it)
+    epoch: int  # the bridge's episode when it started (an in-place reset bumps it)
+    stamp: Any  # builtin_interfaces/Time of the snapshot
+    barrier_revision: int  # the attachment barrier armed when it started
+    excluded_bodies: frozenset[int]  # bodies masked from the cast (robot + attached)
+    cameras: list[_DepthCastCamera]
+
+
 class SimSensorBridge:
     """Wire + tear down sim-sensor publishers and the viewer on a lifecycle node.
 
@@ -2956,6 +2991,8 @@ class SimSensorBridge:
         scan_n_beams: Number of ray-cast beams per scan cycle.
         scan_max_range_m: Sensor max range; "no hit" beams clamp to this.
         scan_min_range_m: Sensor min range (near-field filter).
+        depth_pixel_stride: Sim depth-cast pixel stride; ``0`` (default) sizes it from
+            each sensor's declared resolution (``depth_cloud.depth_cast_stride``).
     """
 
     def __init__(  # noqa: PLR0915 — flat attribute-init list; extracting helpers would only obscure it
@@ -2973,7 +3010,7 @@ class SimSensorBridge:
         scan_min_range_m: float = 0.05,
         depth_rate_hz: float = 10.0,
         depth_max_range_m: float = 5.0,
-        depth_pixel_stride: int = 4,
+        depth_pixel_stride: int = 0,
         idle_hold_ms: float = 2000.0,
         attachment_heartbeat: bool = True,
         attachment_kernel_checked: bool = True,
@@ -3030,7 +3067,24 @@ class SimSensorBridge:
         self._scan_min_range_m = scan_min_range_m
         self._depth_rate_hz = depth_rate_hz
         self._depth_max_range_m = depth_max_range_m
+        if depth_pixel_stride < 0:
+            from openral_core.exceptions import ROSConfigError
+
+            raise ROSConfigError(
+                f"depth_pixel_stride must be >= 0 (0 = sized from the sensor), got "
+                f"{depth_pixel_stride}"
+            )
         self._depth_pixel_stride = depth_pixel_stride
+        # The depth ray-cast's worker (``_start_depth_cast``): one thread, one cast in
+        # flight, on the caster's own (source model, MjModel copy, MjData) triple.
+        self._depth_cast_pool: ThreadPoolExecutor | None = None
+        self._depth_cast_copy: tuple[Any, Any, Any] | None = None
+        self._depth_cast_pending: _DepthCast | None = None
+        # Node-clock ns the last cast started (casts start at most once a depth period),
+        # and the episode a cast belongs to (``reset_attachments`` bumps it: an in-place
+        # reset keeps the MjModel, so ``_DepthCast.model`` alone cannot tell).
+        self._depth_cast_started_ns: int | None = None
+        self._depth_cast_epoch = 0
         # Advertised lazily, keyed by camera name — a manifest camera earns its
         # topic on its first real frame (see _advertise_camera).
         self._image_pubs: dict[str, Any] = {}
@@ -3244,6 +3298,13 @@ class SimSensorBridge:
         self._viewer_timer = self._scan_timer = self._depth_timer = None
         self._attachment_timer = None
         self._cinecam_timer = None
+        if self._depth_cast_pool is not None:
+            # No wait: the cast reads only the caster's own model/data copies.
+            self._depth_cast_pool.shutdown(wait=False, cancel_futures=True)
+            self._depth_cast_pool = None
+        self._depth_cast_pending = None
+        self._depth_cast_copy = None
+        self._depth_cast_started_ns = None
         if self._attachment_sub is not None:
             self._node.destroy_subscription(self._attachment_sub)
             self._attachment_sub = None
@@ -4659,8 +4720,10 @@ class SimSensorBridge:
         MuJoCo evidence tracker restarts from no contact, and when this bridge owns
         ``/openral/attachment_state`` it publishes an empty revision, staged as any
         detach is (it masks nothing new, so no barrier is held). Under another
-        authority (the vision leg) that authority is reset by the caller.
+        authority (the vision leg) that authority is reset by the caller. A depth cast
+        still in flight shows the previous episode, so it is dropped unpublished.
         """
+        self._depth_cast_epoch += 1
         handles = getattr(self._hal, "mujoco_handles", lambda: None)()
         if self._attachment_tracker is not None and handles is not None:
             from openral_hal._sim_attachment_evidence import SimAttachmentEvidenceTracker
@@ -4847,8 +4910,18 @@ class SimSensorBridge:
             # Its own mount: the depth leg stamps a sensor's raster in its own
             # optical frame (``depth_optical_frame_id``), whatever mount it shares.
             self._publish_optical_mount(spec, ())
+        from rclpy.clock import Clock, ClockType
+
+        period_s = 1.0 / max(self._depth_rate_hz, 1.0)
+        # A MuJoCo cast runs off-thread (``_start_depth_cast``): poll four times a period
+        # so a finished frame goes out within a quarter period; casts still start at most
+        # once a period.
         self._depth_timer = self._node.create_timer(
-            1.0 / max(self._depth_rate_hz, 1.0), self._publish_depth_clouds
+            period_s / 4 if has_mujoco else period_s,
+            self._publish_depth_clouds,
+            # Steady: under use_sim_time the attachment barrier can pause stepping and so
+            # /clock, and a finished cast must still be collected and the next started.
+            clock=Clock(clock_type=ClockType.STEADY_TIME),
         )
         self._node.get_logger().info(
             f"SimSensorBridge: publishing {len(depth_specs)} depth camera(s) "
@@ -4910,51 +4983,143 @@ class SimSensorBridge:
         self._static_tf_broadcaster.sendTransform(tf)
         self._static_optical_frames.add(optical)
 
-    def _mujoco_depth_frame(
-        self, name: str, kwargs: dict[str, Any], model: Any, data: Any, stride: int
-    ) -> tuple[dict[str, Any], Any]:
-        """One MuJoCo depth camera as an ``openral_sim.depth_frames`` frame, plus its clearing mask.
+    def _start_depth_cast(self, model: Any, data: Any) -> _DepthCast | None:
+        """Snapshot this instant and hand every MuJoCo depth camera's ray-cast to the worker.
 
-        The ONE ray-cast of this frame (``synthesize_depth_frame``): a dense raster at
-        the strided resolution (every pixel, ``0.0`` = no return), its intrinsics the
-        manifest's scaled by ``1/stride``, and the self-filter's clearing mask (which
-        the ``0.0`` sentinel cannot express, and which OctoMap needs to clear the cells
-        the robot's own body occludes). The colour is the same MJCF camera rendered at
-        that raster (``_render_registered_colour``); ``optical_in_base`` the camera's
-        live optical pose in ``base_frame`` (identity when no base body resolves; the
-        TF then comes from the manifest mount).
+        Runs on the executor thread, which also steps the env: everything that reads the
+        live ``MjData`` or needs the GL context happens here, at one instant. The post-step
+        state is copied (``mj_copyData``) into the caster's own ``MjData`` on the caster's
+        own ``MjModel`` copy (``_transparent_geoms`` rewrites ``geom_group`` while it casts;
+        the live model's renderers must not see that), the camera's optical pose in
+        ``base_frame`` is read (identity when no base body resolves; the manifest mount then
+        carries the TF), and its colour is rendered at the raster the cast will produce
+        (``_render_registered_colour``). Only the per-pixel ``mj_ray`` loop, which releases
+        the GIL in every call, runs on the worker (#883): it used to hold this thread for
+        about a second a frame on an Orin, and the sim, and so ``/joint_states``, stood still.
         """
+        import mujoco  # reason: defer optional sim dep
         import numpy as np
+        from openral_core.exceptions import ROSConfigError
         from openral_sim.backends.depth_camera import synthesize_depth_frame
-        from openral_sim.depth_frames import depth_frame
 
-        from openral_hal.depth_cloud import camera_optical_tf_to_base
-
-        # The raster's own intrinsics: the manifest's, scaled by 1/stride.
-        k = [float(kwargs[key]) / stride for key in ("fx", "fy", "cx", "cy")]
-        pose = np.eye(4)
-        if self._base_frame_body is not None:
-            from openral_core.geometry import homogeneous_from_quat_xyz
-
-            xyz, quat = camera_optical_tf_to_base(
-                model=model,
-                data=data,
-                camera_name=kwargs["camera_name"],
-                base_body_name=self._base_frame_body,
-            )
-            pose = homogeneous_from_quat_xyz(xyz, quat)
-        excluded_bodies = self._depth_excluded_body_ids()
-        depth_grid, clearing = synthesize_depth_frame(
-            model=model,
-            data=data,
-            stride=stride,
-            exclude_body_id=self._depth_base_body_id if self._depth_base_body_id >= 0 else None,
-            exclude_body_ids=excluded_bodies or None,
-            **kwargs,
+        from openral_hal.depth_cloud import (
+            camera_optical_tf_to_base,
+            depth_cast_stride,
+            depth_synth_kwargs,
+            is_depth_sensor,
         )
-        h, w = int(depth_grid.shape[0]), int(depth_grid.shape[1])
-        rgb = self._render_registered_colour(name, model, data, kwargs["camera_name"], w, h, k)
-        return depth_frame(depth_grid, rgb, k, pose), clearing
+
+        if self._depth_cast_pool is None:
+            # Made here, not at setup: the HAL's MuJoCo handles may appear after it.
+            self._depth_cast_pool = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="openral-depth-cast"
+            )
+        pool = self._depth_cast_pool
+        self._resolve_depth_base_body(model)
+        if self._depth_cast_copy is None or self._depth_cast_copy[0] is not model:
+            # Keyed by model: RoboCasa builds a fresh MjModel on every reset.
+            cast_model = copy.copy(model)
+            self._depth_cast_copy = (model, cast_model, mujoco.MjData(cast_model))
+        _, cast_model, cast_data = self._depth_cast_copy
+        mujoco.mj_copyData(cast_data, model, data)
+        # The snapshot's instant, read beside the copy: rendering advances a host_wall clock.
+        stamp = self._node.get_clock().now().to_msg()
+        excluded_bodies = self._depth_excluded_body_ids()
+        base_body = self._depth_base_body_id if self._depth_base_body_id >= 0 else None
+        max_range_default = float(self._depth_max_range_m)
+        specs = {s.name: s for s in self._description.sensors if is_depth_sensor(s)}
+        cameras: list[_DepthCastCamera] = []
+        for name in self._depth_pubs:
+            spec = specs.get(name)
+            if name in self._depth_disabled or spec is None or spec.intrinsics is None:
+                continue
+            # A sensor that owns its sim camera casts at its own intrinsics; the
+            # scene's RGB render size describes some other camera.
+            kwargs = depth_synth_kwargs(
+                spec,
+                max_range_default=max_range_default,
+                render_size=None if spec.sim_placement is not None else self._render_size(),
+            )
+            # Sized from the manifest's declared resolution, not the render-rescaled one:
+            # a scene that renders a 256x256 sensor at 512x512 keeps its stride.
+            stride = depth_cast_stride(
+                int(spec.intrinsics.width),
+                int(spec.intrinsics.height),
+                override=self._depth_pixel_stride,
+            )
+            # The colour stays at master's resolution: only the ray-cast is budgeted.
+            colour_stride = (
+                stride if self._depth_pixel_stride > 0 else min(stride, _DEPTH_COLOUR_STRIDE)
+            )
+            # Rounded up to a multiple of the colour stride: the depth raster is then the
+            # colour raster's every k-th pixel, same aspect, so a mask segmented on the
+            # colour aligns (``VisionAttachmentBridge._align_to_depth``). 1920x1080 casts
+            # at stride 24 (80x45, inside the ray budget) instead of 23.
+            stride = -(-stride // colour_stride) * colour_stride
+            # Each raster's own intrinsics: the manifest's, scaled by 1/stride.
+            k = [float(kwargs[key]) / stride for key in ("fx", "fy", "cx", "cy")]
+            colour_k = [float(kwargs[key]) / colour_stride for key in ("fx", "fy", "cx", "cy")]
+            if mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, kwargs["camera_name"]) < 0:
+                # Before the colour render, which would blame the camera's intrinsics.
+                self._disable_depth_camera(
+                    name,
+                    ROSConfigError(
+                        f"camera {kwargs['camera_name']!r} not found in the MuJoCo model"
+                    ),
+                )
+                continue
+            try:
+                pose = np.eye(4)
+                if self._base_frame_body is not None:
+                    from openral_core.geometry import homogeneous_from_quat_xyz
+
+                    xyz, quat = camera_optical_tf_to_base(
+                        model=model,
+                        data=data,
+                        camera_name=kwargs["camera_name"],
+                        base_body_name=self._base_frame_body,
+                    )
+                    pose = homogeneous_from_quat_xyz(xyz, quat)
+            except ROSConfigError as exc:
+                self._disable_depth_camera(name, exc)
+                continue
+            # ``np.arange(0, width, colour_stride)``'s length, as the cast's own raster.
+            cw = -(-int(kwargs["width"]) // colour_stride)
+            ch = -(-int(kwargs["height"]) // colour_stride)
+            rgb = self._render_registered_colour(
+                name, model, data, kwargs["camera_name"], cw, ch, colour_k
+            )
+            future = pool.submit(
+                synthesize_depth_frame,
+                model=cast_model,
+                data=cast_data,
+                stride=stride,
+                exclude_body_id=base_body,
+                exclude_body_ids=excluded_bodies or None,
+                **kwargs,
+            )
+            cameras.append(
+                _DepthCastCamera(
+                    name, spec, kwargs, k, pose, rgb, colour_k, (stride, colour_stride), future
+                )
+            )
+        if not cameras:
+            return None
+        return _DepthCast(
+            model=model,
+            epoch=self._depth_cast_epoch,
+            stamp=stamp,
+            barrier_revision=self._attachment_barrier_revision,
+            excluded_bodies=excluded_bodies,
+            cameras=cameras,
+        )
+
+    def _disable_depth_camera(self, name: str, exc: Exception) -> None:
+        """Stop casting a depth camera whose MJCF camera does not resolve (warned once)."""
+        self._depth_disabled.add(name)
+        self._node.get_logger().warning(
+            f"depth camera {name!r} disabled: {exc}; check the SensorSpec's mjcf_camera metadata."
+        )
 
     def _render_registered_colour(
         self,
@@ -4966,7 +5131,10 @@ class SimSensorBridge:
         h: int,
         k: list[float],
     ) -> Any:
-        """The depth camera's colour rendered at its raster, registered to it pixel for pixel.
+        """The depth camera's colour rendered on a ``w`` x ``h`` raster of its optical frame.
+
+        The raster is its own (``_DEPTH_COLOUR_STRIDE``), sampled at the depth pixels for
+        the coloured cloud; consumers resample masks to the depth raster.
 
         The real head camera's driver publishes RGB registered to its depth (same
         optical frame, same raster): the segmenter masks the colour and the
@@ -5116,31 +5284,34 @@ class SimSensorBridge:
         return None
 
     def _publish_depth_clouds(self) -> None:
-        """Ray-cast + publish a PointCloud2 (+ depth image) per camera, and its TF.
+        """Publish the finished depth cast, then start the next one (one in flight).
 
         The deploy-sim source for octomap_server. Each depth ``SensorSpec`` is
-        ray-cast **once** per frame with
-        ``openral_sim.backends.depth_camera.synthesize_depth_image`` into a
-        dense metric-depth raster, which is published three ways: as the
-        ``32FC1`` ``sensor_msgs/Image`` (+ ``CameraInfo``) nvblox's projective
-        integrator consumes, and — back-projected by
+        ray-cast **once** per frame (``_start_depth_cast``) into a dense
+        metric-depth raster, which is published three ways: as the ``32FC1``
+        ``sensor_msgs/Image`` (+ ``CameraInfo``) nvblox's projective integrator
+        consumes, and — back-projected by
         ``openral_hal.depth_cloud.points_from_depth_grid`` — as the
-        camera-optical-frame ``sensor_msgs/PointCloud2`` octomap_server lifts
-        into the world map, alongside a live
-        ``base_link -> <camera>_optical_frame`` TF. A camera whose MJCF name
-        doesn't resolve is disabled after one warning (sim sensor, not a safety
-        path).
+        camera-optical-frame ``sensor_msgs/PointCloud2`` octomap_server lifts into
+        the world map, alongside a live ``base_link -> <camera>_optical_frame`` TF.
+        A camera whose MJCF name doesn't resolve is disabled after one warning (sim
+        sensor, not a safety path).
 
-        The cast is the whole cost of this timer (~60 ms for a 256x256 camera at
-        the default ``stride=4`` on a ~1200-geom kitchen), it runs on the single
-        ``rclpy.spin`` thread, and ``depth_publish_rate_hz`` defaults to 10 Hz —
-        a 100 ms period. So the raster is the primitive and every output is
-        derived from it; synthesising the cloud separately cast every ray twice
-        for numbers that are equal by construction.
-
-        Lifted from the retired panda_mobile node's ``_publish_depth_clouds``.
-        The self-body exclusion, the range filtering, and the TF broadcast are
-        unchanged.
+        The cast is the whole cost of a frame: one per-pixel ``mj_ray`` per strided
+        pixel (never ``mj_multiRay``, #195), twice when a self-body pass runs. The
+        default stride (``depth_cloud.depth_cast_stride``) fits each camera's
+        *declared* resolution (256x256 and 1920x1080 alike) to 4096 pixels, so about
+        8k ``mj_ray`` calls a frame: tens of ms on a desktop, more on an Orin. A sensor
+        cast at the scene's render size keeps that stride, so its rays scale with the
+        render: ``front_depth`` in the 512x512 RoboCasa task scenes casts 16384. It
+        runs on a worker thread, so this timer never blocks ``env.step`` (#883). The
+        timer polls four times a depth period: a frame is published within a quarter
+        period of its cast finishing, stamped with the instant it was cast from, and
+        the next cast starts at most once a period, so the rate is
+        ``depth_publish_rate_hz`` or about the cast's own throughput, whichever is
+        lower. A frame cast before a reset (a replaced model, or an in-place
+        ``reset_attachments``) is dropped, and so is one whose masked bodies an attach or
+        detach has since changed.
         """
         if not self._depth_pubs:
             return
@@ -5150,81 +5321,117 @@ class SimSensorBridge:
             self._publish_depth_clouds_from_obs()
             return
         model, data = handle
+        pending = self._depth_cast_pending
+        if pending is not None:
+            if not all(cam.future.done() for cam in pending.cameras):
+                return
+            self._depth_cast_pending = None
+            if (
+                pending.model is model
+                and pending.epoch == self._depth_cast_epoch
+                # An attach or detach mid-cast: the frame masks the superseded payload.
+                and pending.excluded_bodies == self._depth_excluded_body_ids()
+            ):
+                self._publish_depth_cast(pending)
+        now_ns = time.monotonic_ns()  # steady, like the timer: a paused /clock never stalls it
+        last_ns = self._depth_cast_started_ns
+        # An eighth of a period of slack: the poll a period on may read the clock a hair early.
+        min_gap_ns = 0.875e9 / max(self._depth_rate_hz, 1.0)
+        if last_ns is not None and 0 <= now_ns - last_ns < min_gap_ns:
+            return
+        self._depth_cast_started_ns = now_ns
+        self._depth_cast_pending = self._start_depth_cast(model, data)
 
+    def _publish_depth_cast(self, cast: _DepthCast) -> None:
+        """Publish one finished ``_DepthCast``: cloud, depth + colour images, live TF."""
+        import numpy as np
         from openral_core.exceptions import ROSConfigError
+        from openral_sim.depth_frames import depth_frame
 
         from openral_hal.depth_cloud import (
             depth_optical_frame_id,
-            depth_synth_kwargs,
-            is_depth_sensor,
             pointcloud2_from_points_xyz,
             points_from_depth_grid,
         )
 
-        self._resolve_depth_base_body(model)
-        max_range_default = float(self._depth_max_range_m)
-        stride = max(int(self._depth_pixel_stride), 1)
-        stamp = self._node.get_clock().now().to_msg()
-
-        specs = {s.name: s for s in self._description.sensors if is_depth_sensor(s)}
-        for name, pub in self._depth_pubs.items():
-            if name in self._depth_disabled:
-                continue
-            spec = specs.get(name)
-            if spec is None:
+        stamp = cast.stamp
+        for cam in cast.cameras:
+            pub = self._depth_pubs.get(cam.name)
+            if pub is None or cam.name in self._depth_disabled:
                 continue
             try:
-                # A sensor that owns its sim camera casts at its own intrinsics; the
-                # scene's RGB render size describes some other camera.
-                kwargs = depth_synth_kwargs(
-                    spec,
-                    max_range_default=max_range_default,
-                    render_size=None if spec.sim_placement is not None else self._render_size(),
-                )
-                frame, clearing = self._mujoco_depth_frame(name, kwargs, model, data, stride)
-                depth_grid = frame["depth"]
+                # Re-raises the worker's error; any other error propagates.
+                depth_grid, clearing = cam.future.result()
+                rgb = np.zeros((0, 0, _RGB_CHANNELS), np.uint8)
+                if cam.rgb is not None:
+                    # The colour pixel covering each depth pixel's full-resolution
+                    # sample (both rasters start at pixel 0).
+                    dh, dw = np.asarray(depth_grid).shape
+                    ch, cw = cam.rgb.shape[:2]
+                    step, colour_step = cam.strides
+                    rows = np.minimum(np.arange(dh) * step // colour_step, ch - 1)
+                    cols = np.minimum(np.arange(dw) * step // colour_step, cw - 1)
+                    rgb = cam.rgb[np.ix_(rows, cols)]
+                frame = depth_frame(depth_grid, rgb, cam.k, cam.pose)
                 fx, fy, cx, cy = (float(v) for v in frame["k"])
                 # octomap's cloud is that same raster back-projected through the
                 # same intrinsics — not a second cast of the same rays.
                 points = points_from_depth_grid(
-                    depth_grid,
+                    frame["depth"],
                     clearing=clearing,
-                    max_range_m=float(kwargs["max_range_m"]),
+                    max_range_m=float(cam.kwargs["max_range_m"]),
                     fx=fx,
                     fy=fy,
                     cx=cx,
                     cy=cy,
                 )
-                optical_frame = depth_optical_frame_id(spec)
                 # Coloured from the frame's own registered RGB, for viewers (octomap
                 # and the kernel read x/y/z only).
                 rgb = frame["rgb"]
-                colours = _raster_point_colours(depth_grid, rgb, clearing) if rgb.size else None
+                colours = _raster_point_colours(frame["depth"], rgb, clearing) if rgb.size else None
                 cloud = pointcloud2_from_points_xyz(
-                    points, frame_id=optical_frame, stamp=stamp, rgb=colours
+                    points, frame_id=depth_optical_frame_id(cam.spec), stamp=stamp, rgb=colours
                 )
                 pub.publish(cloud)
-                if self._attachment_depth_frames_remaining > 0:
-                    # One transparent cloud has now gone out: the attachment
-                    # perception barrier can count this frame.
+                if (
+                    self._attachment_depth_frames_remaining > 0
+                    and cast.barrier_revision == self._attachment_barrier_revision
+                ):
+                    # One transparent cloud has now gone out: the attachment perception
+                    # barrier can count this frame. Only a cast started after the barrier
+                    # armed: one already in flight was cast with the payload still opaque.
                     self._record_attachment_depth_frame(
                         stamp_ns=int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
                     )
-                # Depth + colour Image/CameraInfo (and the live optical TF) through the
-                # one RGB-D frame path every backend shares (``_publish_depth_frame``).
+                # Depth Image/CameraInfo (and the live optical TF) through the one RGB-D
+                # frame path every backend shares (``_publish_depth_frame``); the colour
+                # goes out on its own raster with its own CameraInfo.
                 self._publish_depth_frame(
-                    name,
-                    spec,
-                    frame,
+                    cam.name,
+                    cam.spec,
+                    {**frame, "rgb": np.zeros((0, 0, _RGB_CHANNELS), np.uint8)},
                     stamp,
                     tf_stamp=stamp if self._base_frame_body is not None else None,
                 )
+                if cam.rgb is not None:
+                    self._publish_depth_colour(cam, stamp)
             except ROSConfigError as exc:
-                self._depth_disabled.add(name)
-                self._node.get_logger().warning(
-                    f"depth camera {name!r} disabled: {exc}; "
-                    "check the SensorSpec's mjcf_camera metadata."
-                )
+                self._disable_depth_camera(cam.name, exc)
+
+    def _publish_depth_colour(self, cam: _DepthCastCamera, stamp: Any) -> None:
+        """A MuJoCo depth camera's colour ``Image`` + its own ``CameraInfo``."""
+        from openral_hal.depth_cloud import camera_info_from_intrinsics, depth_optical_frame_id
+
+        optical = depth_optical_frame_id(cam.spec)
+        fx, fy, cx, cy = cam.colour_k
+        h, w = cam.rgb.shape[:2]
+        image_pub, info_pub = self._colour_publishers(cam.name)
+        image_pub.publish(_rgb8_image(cam.rgb, frame_id=optical, stamp=stamp))
+        info_pub.publish(
+            camera_info_from_intrinsics(
+                width=w, height=h, fx=fx, fy=fy, cx=cx, cy=cy, frame_id=optical, stamp=stamp
+            )
+        )
 
     def attachment_action_ack_ready(self) -> bool:
         """Return whether attachment geometry and transparent depth are settled."""

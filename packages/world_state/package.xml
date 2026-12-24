@@ -24,6 +24,8 @@
   <depend>lifecycle_msgs</depend>
   <depend>tf2_ros</depend>
   <depend>openral_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
 
   <exec_depend>python3-openral-world-state</exec_depend>
   <exec_depend>python3-openral-core</exec_depend>

@@ -68,7 +68,7 @@ class GroceryStoreOptions(BaseModel):
         settle_s: Physics run at reset before the first observation, s.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     product_pose: tuple[float, float, float, float, float, float, float] | None = None
     nominal_position: tuple[float, float, float] = (0.75, 0.16, 0.895)
@@ -151,7 +151,7 @@ class _GroceryStoreRollout:
         row = np.array(action, dtype=np.float64).reshape(-1)  # a copy: base slots get replaced
         if row.shape != (self.action_dim,) or not np.all(np.isfinite(row)):
             raise ROSConfigError(
-                f"store expects {self.action_dim} finite joint targets "
+                f"grocery_store expects {self.action_dim} finite joint targets "
                 f"(robots/openamrobot_v2_upstream/robot.yaml joint order); got shape {row.shape}"
             )
         # The base joints are unactuated and the twin refuses a base target off its
@@ -175,6 +175,14 @@ class _GroceryStoreRollout:
             info=info,
         )
 
+    def idle_step(self, wall_dt_s: float | None = None) -> bool:
+        """A tick with no command: the twin holds its last targets (``SimAttachedHAL``).
+
+        Without it the idle tick steps a zero row, and zero arm targets drive the hands
+        down into the robot's tote floors.
+        """
+        return self._twin.idle_step(wall_dt_s)
+
     def task_success(self) -> bool:
         """Live verdict: the product has been held ``hold_s`` up to this step."""
         return self._held >= self._hold_steps
@@ -192,7 +200,7 @@ class _GroceryStoreRollout:
         """The twin's live model and data (``openral sim run --view``)."""
         model, data = self._twin.model, self._twin.data
         if model is None or data is None:
-            raise ROSConfigError("store: the twin is closed")
+            raise ROSConfigError("grocery_store: the twin is closed")
         return model, data
 
     def sim_time_ns(self) -> int | None:
@@ -275,14 +283,17 @@ def build_grocery_store_scene(env_cfg: SimEnvironment) -> _GroceryStoreRollout:
 
     options = GroceryStoreOptions.model_validate(env_cfg.scene.backend_options or {})
     description = make_robot(env_cfg)
-    if description is None:
-        raise ROSConfigError("store needs the openamrobot_v2_upstream manifest")
+    if description is None or description.name != "openamrobot_v2_upstream":
+        raise ROSConfigError(
+            "grocery_store needs the openamrobot_v2_upstream manifest, got "
+            f"{None if description is None else description.name!r}"
+        )
     xml, meshdir = compose_openamrobot_v2_grocery_store_mjcf(
         product_pose=list(options.product_pose) if options.product_pose else None
     )
     # A file of this build's own, next to meshdir so the twin's relative mesh paths
     # resolve; the loaded model keeps no reference to it.
-    fd, path = tempfile.mkstemp(prefix="store_", suffix=".xml", dir=Path(meshdir).parent)
+    fd, path = tempfile.mkstemp(prefix="grocery_store_", suffix=".xml", dir=Path(meshdir).parent)
     try:
         with os.fdopen(fd, "w") as fh:
             fh.write(xml)
@@ -299,7 +310,7 @@ def build_grocery_store_scene(env_cfg: SimEnvironment) -> _GroceryStoreRollout:
     missing = [c for c in cameras if c not in have]
     if missing:
         twin.close()
-        raise ROSConfigError(f"store: no camera {missing}; the model has {sorted(have)}")
+        raise ROSConfigError(f"grocery_store: no camera {missing}; the model has {sorted(have)}")
     return _GroceryStoreRollout(
         scene=env_cfg.scene,
         task=env_cfg.task,

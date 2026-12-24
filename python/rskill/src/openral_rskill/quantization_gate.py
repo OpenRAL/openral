@@ -31,7 +31,7 @@ import structlog
 from openral_core import QuantizationDtype
 from openral_core.exceptions import ROSConfigError
 
-from openral_rskill.backend_registry import resolve_pro_module
+from openral_rskill.backend_registry import load_pro_module
 
 if TYPE_CHECKING:
     from openral_core import RSkillManifest
@@ -61,13 +61,24 @@ def is_sub_16_bit(dtype: object) -> bool:
 
 
 def pro_quantization_installed() -> bool:
-    """Whether the OpenRAL Pro quantization module is installed.
+    """Whether the OpenRAL Pro quantization module is installed and loads.
+
+    A module that is installed but fails to import counts as absent (logged at error
+    level by ``load_pro_module``), so 16/32-bit models keep running and every
+    sub-16-bit load below stays refused, with the import error in the message.
 
     Example:
         >>> isinstance(pro_quantization_installed(), bool)
         True
     """
-    return resolve_pro_module(PRO_QUANTIZATION_MODULE) is not None
+    return load_pro_module(PRO_QUANTIZATION_MODULE)[0] is not None
+
+
+def _pro_status() -> str:
+    """``""``, or a sentence saying the Pro module is there but does not load."""
+    module, reason = load_pro_module(PRO_QUANTIZATION_MODULE)
+    broken = module is None and reason != "not installed"
+    return f" The OpenRAL Pro quantization package is {reason}." if broken else ""
 
 
 def _pro_refusal(token: str, *, what: str) -> ROSConfigError:
@@ -75,7 +86,7 @@ def _pro_refusal(token: str, *, what: str) -> ROSConfigError:
         f"{what} requests {token!r} weights. Formats of 8 bits or fewer (int8, fp8, "
         "int4/NF4, nvfp4) need the OpenRAL Pro quantization package (ADR-0123); open "
         "OpenRAL runs fp32, fp16 and bf16. Install OpenRAL Pro, or run a 16/32-bit "
-        "variant of this model."
+        "variant of this model." + _pro_status()
     )
 
 
@@ -88,7 +99,8 @@ def require_pro_for_dtype(dtype: object, *, what: str) -> None:
         what: Names the load for the error (the rSkill or the policy family).
 
     Raises:
-        ROSConfigError: ``dtype`` is 8 bits or fewer and the Pro module is absent.
+        ROSConfigError: ``dtype`` is 8 bits or fewer and the Pro module is absent
+            or does not load.
 
     Example:
         >>> require_pro_for_dtype("bf16", what="smolvla")  # open dtype: passes
@@ -111,9 +123,9 @@ def pro_quantization(*, what: str) -> ModuleType:
         what: Names the load for the error (the rSkill or the policy family).
 
     Raises:
-        ROSConfigError: the Pro module is absent.
+        ROSConfigError: the Pro module is absent or does not load.
     """
-    mod = resolve_pro_module(PRO_QUANTIZATION_MODULE)
+    mod, _ = load_pro_module(PRO_QUANTIZATION_MODULE)
     if mod is None:
         raise _pro_refusal("sub-16-bit", what=what)
     return mod
@@ -282,5 +294,5 @@ def require_pro_for_checkpoint(source: str, *, what: str) -> None:
     raise ROSConfigError(
         f"{what}: checkpoint {source} is quantized ({method}). Quantized checkpoints need "
         "the OpenRAL Pro quantization package (ADR-0123); open OpenRAL runs fp32, fp16 and "
-        "bf16. Install OpenRAL Pro, or point at a 16/32-bit checkpoint."
+        "bf16. Install OpenRAL Pro, or point at a 16/32-bit checkpoint." + _pro_status()
     )

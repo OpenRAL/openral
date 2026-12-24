@@ -6,7 +6,9 @@ that isn't installed, isn't capability-matched, or isn't licensed for
 the deployment. Built at reasoner lifecycle ``configure`` time from the
 local rSkill registry filtered by the active robot's
 ``RobotCapabilities``, and refreshed when
-``/openral/skill_registry_changed`` fires (``ral skill install|remove``).
+``/openral/skill_registry_changed`` fires. The deploy launch fires it when a late action
+server appears; ``openral rskill install`` does not, so a running reasoner sees a skill
+installed later only after someone publishes the topic or restarts the deploy.
 This module enforces the "installed + capability-matched" half; license
 posture is checked downstream by the action server (defense in depth).
 
@@ -33,6 +35,7 @@ from openral_core import (
     RSkillManifest,
     TaskSpace,
     casefold_rskills,
+    license_blocks_loading,
     rskill_listed,
     rskill_matches_robot,
     task_space_compatible,
@@ -468,7 +471,7 @@ def build_tool_palette(
     robot_capabilities: RobotCapabilities,
     sensor_ids: Iterable[str] = (),
     node_ids: Iterable[str] = (),
-    commercial_deployment: bool = False,
+    commercial_deployment: bool | None = None,
     spatial_memory_available: bool = False,
     places_only: bool = False,
     detector_available: bool = False,
@@ -493,12 +496,8 @@ def build_tool_palette(
        GStreamer tee consumer; ``vlm`` / ``reward`` / ``playbook`` are S2
        components the reasoner queries or reads. Detectors are still surfaced,
        as coverage or ``locate_in_view`` options, never as tools.
-    4. If ``commercial_deployment`` is ``True``, the skill's license
-       posture allows commercial use
-       (``RSkillManifest.is_commercial_use_allowed``). Defense in
-       depth: ``ral skill install`` gates at install time too
-       (CLAUDE.md §1.9), but the palette filter prevents a smuggled
-       weights cache from reaching production.
+    4. The runner would load it under its license
+       (``openral_core.license_blocks_loading``, the rule the runner applies).
 
     Each included skill becomes an ``RSkillToolEntry`` carrying the
     manifest's ``description`` + ``actions`` + ``objects`` + ``scenes``,
@@ -513,8 +512,8 @@ def build_tool_palette(
         node_ids: Lifecycle-peer node ids known to the deployment;
             forwarded verbatim.
         commercial_deployment: When ``True`` filters out non-commercial
-            skills (e.g. NVIDIA GR00T weights). Defaults to ``False``
-            (research / lab deployment).
+            skills (e.g. GR00T N1.5 weights). ``None`` (default) reads
+            ``OPENRAL_COMMERCIAL_DEPLOYMENT``, as the runner does.
         spatial_memory_available: When ``True`` the palette advertises the
             read-only ``recall_object`` / ``resolve_place`` query tools;
             set by the reasoner when a ``SpatialMemory`` backend is wired.
@@ -582,6 +581,9 @@ def build_tool_palette(
         # tool, but as coverage the LLM reads from world state — so it can reserve
         # the on-demand ``locate_in_view`` locator for objects outside that bank.
         if skill.kind == "detector":
+            # Its node refuses these weights here, so the planner must not count on it.
+            if license_blocks_loading(skill.license, commercial_deployment=commercial_deployment):
+                continue
             if skill.detector is not None and skill.detector.mode is DetectorMode.CONTINUOUS:
                 continuous_detectors.append(
                     ContinuousDetectorEntry(

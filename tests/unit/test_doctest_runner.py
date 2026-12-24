@@ -57,6 +57,7 @@ DOCTEST_TARGETS: list[str] = [
     "packages/openral_rskill_ros/openral_rskill_ros/sensor_leg.py",
     "python/observability/src/openral_observability/compliance.py",
     "python/observability/src/openral_observability/compliance_log.py",
+    "python/observability/src/openral_observability/otlp.py",
 ]
 
 

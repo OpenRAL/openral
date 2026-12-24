@@ -283,7 +283,7 @@ def compose_runtime(
     # default is SLAM's ``map``, which a fixed-base arm never has (no odometry, no SLAM),
     # so every lifted box would be dropped and a reasoner-named grasp target could never
     # be grounded (real pick-and-place design §2.2). Same rule as the launch's
-    # ``_octomap_frames``: a robot with no locomotion maps in its own base frame.
+    # ``_octomap_frames`` on real: a robot with no locomotion maps in its own base frame.
     locomotion = getattr(description.capabilities, "locomotion", None) or ["none"]
     if all(kind == "none" for kind in locomotion):
         overrides.append(

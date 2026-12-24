@@ -44,7 +44,12 @@ uv run openral rskill new pi05-pick-cube
 - `--license` is any `RSkillLicensePosture` value: `apache-2.0 | mit | bsd |
   permissive_research | nvidia_non_commercial | nvidia_open_model |
   rlwrld_non_commercial | cc-by-nc-sa-4.0 | flux_non_commercial | apple-amlr |
-  lfm1.0 | openmdw-1.1 | proprietary | unknown`.
+  lfm1.0 | openmdw-1.1 | proprietary | unknown`. Scaffolding with a
+  non-commercial one needs nothing else; loading the skill afterwards needs
+  `OPENRAL_ALLOW_NONCOMMERCIAL=1`.
+- The id is `<model>-<task>` (`<model>-<robot>-<task>` works too) and must name a
+  task: `pi05` alone is refused, because the Hub name is built from it. The command
+  prints that name, `<owner>/rskill-<model>-<robot>-<task>`.
 - `--embodiment-tag` must be a tag some `robots/*/robot.yaml` declares, or `any`
   / `custom` / `multi` (for example `so100_follower`, `franka_panda`, `aloha`).
 
@@ -209,7 +214,8 @@ stamped into the model card.
 - **Repos are private unless you pass `--public`.** A private repo is invisible
   to `rskill search` and to everyone else, so step 7 fails for them. Visibility
   has no license gate; the manifest's license still binds: a commercial
-  deployment (`OPENRAL_COMMERCIAL_DEPLOYMENT=1`) refuses a non-commercial skill
+  deployment (`OPENRAL_COMMERCIAL_DEPLOYMENT=1`) refuses a skill
+  whose license is non-commercial, proprietary or unknown
   unless `OPENRAL_ALLOW_NONCOMMERCIAL=1`. `--gated` (exclusive with `--public`)
   publishes a premium rSkill: a public repo whose files sit behind Hugging Face
   manual access approval, set and verified before any upload. Other flags:
@@ -230,15 +236,14 @@ Anyone, on any host, can now install it like a model:
 
 ```bash
 uv run openral rskill search pick_cube     # discover it on the OpenRAL Hub org
-uv run openral rskill install <owner>/rskill-pi05-franka_panda-pick_cube-bf16
+uv run openral rskill install <owner>/rskill-pi05-franka_panda-pick_cube
 uv run openral rskill list                 # see it in the local registry
 ```
 
 Two identifiers: `pi05-pick-cube` is only the **local directory** under
 `rskills/` you chose in step 1. You install the **Hub repo id**, the manifest's
-canonical `name`. For this example that is
-`rskill-pi05-franka_panda-pick_cube-bf16`, not `rskill-pi05-pick-cube` (which
-parses as a ROS-wrapper name and drops the embodiment).
+canonical `name`, which the scaffolder builds from the id, the model family and the
+embodiment tag. For this example that is `rskill-pi05-franka_panda-pick_cube`.
 
 `rskill install` needs the full `owner/name`; a bare name fails with an
 `OpenRAL/...` suggestion. `rskill search [QUERY]` takes

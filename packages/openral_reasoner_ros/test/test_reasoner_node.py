@@ -125,3 +125,39 @@ def test_repeated_goal_names_are_a_wiring_fault() -> None:
         build_spatial_memory("", False, json.dumps(goals))
     with pytest.raises(ROSConfigError, match="not a list of NavGoal"):
         build_spatial_memory("", False, '[{"name": "s1"}]')
+
+
+def test_a_release_granted_before_a_newer_latched_stop_keeps_the_estop_context() -> None:
+    """ADR-0140 (#881 review): a release the HAL and runner refuse (older than the kernel's
+    latched stop) must not clear the reasoner's e-stop failure either. Real node, real IDL."""
+    rclpy = pytest.importorskip("rclpy")
+    from openral_msgs.msg import EstopCleared, FailureTrigger, SafetyStatus
+    from openral_reasoner import ToolPalette
+    from openral_reasoner.context import FailureEventRecord
+    from openral_reasoner_ros import ReasonerNode
+
+    base = 1_765_000_000_000_000
+    rclpy.init()
+    try:
+        node = ReasonerNode(palette=ToolPalette(execute_rskill_ids=frozenset()))
+        try:
+            node._renderer.append_failure(
+                FailureEventRecord(
+                    source="safety",
+                    kind=FailureTrigger.KIND_COLLISION,
+                    severity=FailureTrigger.SEVERITY_ABORT,
+                    evidence_json="{}",
+                    rskill_id="",
+                    trace_id="",
+                    stamp_ns=1,
+                )
+            )
+            node._on_safety_status(SafetyStatus(latched=True, stop_epoch=base + 2))
+            node._on_estop_cleared(EstopCleared(stop_epoch=base + 1, reason="estop_reset"))
+            assert node._renderer.failures, "a stale release cleared the e-stop context"
+            node._on_estop_cleared(EstopCleared(stop_epoch=base + 2, reason="estop_reset"))
+            assert not node._renderer.failures
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.shutdown()

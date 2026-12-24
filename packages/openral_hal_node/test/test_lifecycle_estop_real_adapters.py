@@ -12,6 +12,7 @@ policy and the downstream re-arm allow. The live counterpart against a real
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -25,6 +26,11 @@ from openral_hal.ur_real import UR5eRealHAL
 from openral_observability import Level
 
 _UR_CONTROLLER = "scaled_joint_trajectory_controller"
+
+
+def _release(node: ManifestHALLifecycleNode) -> SimpleNamespace:
+    """The kernel's ``EstopCleared`` covering every stop the node holds (ADR-0140)."""
+    return SimpleNamespace(stop_epoch=node._stop_gate.floor)
 
 
 def _ur5e(transport: SimTransport) -> UR5eRealHAL:
@@ -55,7 +61,7 @@ def test_ur5e_estop_is_acknowledged_on_the_heartbeat_and_clear_is_rejected() -> 
             assert fields["downstream_controllers"] == _UR_CONTROLLER
             assert fields["downstream_vendor_stop"] == "/dashboard_client/stop"
 
-            node._on_estop_cleared(object())
+            node._on_estop_cleared(_release(node))
             assert node._estopped, "RESTART_REQUIRED must reject an in-process clear"
             assert transport.controller_state(_UR_CONTROLLER) == "inactive"
         finally:
@@ -109,7 +115,7 @@ def test_openarm_clears_only_after_all_four_controllers_are_reactivated() -> Non
             assert node._estopped
             assert all(transport.controller_state(n) == "inactive" for n in names)
 
-            node._on_estop_cleared(object())
+            node._on_estop_cleared(_release(node))
             assert not node._estopped, "RESETTABLE clears once the re-arm is acknowledged"
             assert all(transport.controller_state(n) == "active" for n in names)
             assert node._heartbeat_status("openarm")[2]["estopped"] == "false"
@@ -137,7 +143,7 @@ def test_openarm_stays_latched_when_reactivation_is_refused() -> None:
             node._on_estop(object())
             # The manager unloads one gripper controller between stop and clear.
             transport._controller_states.pop(names[1])
-            node._on_estop_cleared(object())
+            node._on_estop_cleared(_release(node))
             assert node._estopped, "a refused re-activation must keep the latch"
         finally:
             node.destroy_node()

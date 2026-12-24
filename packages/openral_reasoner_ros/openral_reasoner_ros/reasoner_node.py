@@ -85,6 +85,7 @@ from openral_core import (
     WaitTool,
     allowed_rskills_from_env,
     assert_vla_reward_fits,
+    commercial_deployment_from_env,
     control_modes_for_representation,
     detect_gpu_vram_gb,
     is_collective_target,
@@ -224,6 +225,7 @@ try:  # pragma: no cover — gated by colcon-built artifact
     # the current name so on_configure does not abort with a misleading
     # "openral_msgs not on PYTHONPATH" when only this symbol moved.
     from openral_msgs.action import ExecuteRskill as IDLExecuteRskill
+    from openral_msgs.msg import EstopCleared as IDLEstopCleared
     from openral_msgs.msg import FailureTrigger as IDLFailureTrigger
     from openral_msgs.msg import ObjectQuery as IDLObjectQuery
     from openral_msgs.msg import PromptStamped as IDLPromptStamped
@@ -231,6 +233,7 @@ try:  # pragma: no cover — gated by colcon-built artifact
     from openral_msgs.msg import WorldStateStamped as IDLWorldStateStamped
 except ImportError:  # pragma: no cover — only firing when openral_msgs absent
     IDLExecuteRskill = None
+    IDLEstopCleared = None
     IDLSafetyStatus = None
     IDLFailureTrigger = None
     IDLObjectQuery = None
@@ -247,10 +250,9 @@ except ImportError:  # pragma: no cover
     IDLTransition = None
 
 # std_msgs ships with ROS 2 Jazzy; this is the empty payload the
-# ``ral skill install`` / ``ral skill remove`` CLI fires on
-# ``/openral/skill_registry_changed`` to invalidate the reasoner's
-# palette ("palette ... refreshed on
-# /openral/skill_registry_changed").
+# deploy launch (tools/wait_for_action_and_signal_palette.py) fires on
+# ``/openral/skill_registry_changed`` to make the reasoner rebuild its
+# palette.
 try:  # pragma: no cover — gated by sourced ROS install
     from std_msgs.msg import Empty as IDLEmpty
 except ImportError:  # pragma: no cover
@@ -300,8 +302,9 @@ _QOS_PROMPT = QoSProfile(
     reliability=QoSReliabilityPolicy.RELIABLE,
     durability=QoSDurabilityPolicy.VOLATILE,
 )
-# /openral/skill_registry_changed is a rare event (a ral skill install /
-# remove fires it once) — RELIABLE+TRANSIENT_LOCAL so a late-subscribing
+# /openral/skill_registry_changed is a rare event (the deploy launch fires it
+# once a late action server is up; no CLI command publishes it):
+# RELIABLE+TRANSIENT_LOCAL so a late-subscribing
 # reasoner doesn't miss the most recent invalidation.
 _QOS_REGISTRY_CHANGED = QoSProfile(
     history=QoSHistoryPolicy.KEEP_LAST,
@@ -923,9 +926,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             palette; ``None`` leaves the palette fixed and logs a warning on
             each refresh event.
         commercial_deployment: Forwarded to ``build_tool_palette`` on every
-            refresh — when ``True``, skills with
-            ``RSkillManifest.is_commercial_use_allowed`` ``False`` are
-            filtered out (defense-in-depth, CLAUDE.md §1.9).
+            refresh: ``True`` drops the skills the runner would refuse for
+            their license. ``None`` reads ``OPENRAL_COMMERCIAL_DEPLOYMENT``.
     """
 
     def __init__(  # noqa: PLR0915  # reason: lifecycle node wires many subsystems in one ctor; one attr over the 50-statement threshold
@@ -936,7 +938,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         client: ToolUseClient | None = None,
         palette: ToolPalette | None = None,
         robot_capabilities: RobotCapabilities | None = None,
-        commercial_deployment: bool = False,
+        commercial_deployment: bool | None = None,
         spatial_memory: SpatialMemoryQuerier | None = None,
     ) -> None:
         """Initialise without rclpy I/O; resources opened in on_configure.
@@ -1371,6 +1373,11 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # Monotonic time of the last Tier-A tick a safety FailureTrigger forced
         # (pairs a kernel stop with its SafetyStatus latch, ``_on_safety_status``).
         self._last_safety_failure_tick_s: float = -float("inf")
+        # ADR-0140: the kernel's stop count, so a release the HAL and runner refuse (granted
+        # before a newer latched stop) does not clear the reasoner's e-stop context either.
+        from openral_core.stop_epoch import StopEpochGate
+
+        self._stop_gate = StopEpochGate()
         # Consecutive queued-tick replays (backstop counter for the
         # trampoline; reset whenever a tick finishes with nothing queued).
         self._tick_replays: int = 0
@@ -1525,6 +1532,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
     ) -> TransitionCallbackReturn:
         """Build the tool-use client + subscribers; no ticking yet."""
         del state
+        commercial_deployment_from_env()  # neither yes nor no: refused, not an empty palette
         if (
             IDLPromptStamped is None
             or IDLFailureTrigger is None
@@ -1614,8 +1622,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             self._on_prompt,
             _QOS_PROMPT,
         )
-        # Recovery signal: the operator cleared the safety e-stop (broadcast by
-        # the kernel-reset path, same topic the HAL + runner un-latch on). The
+        # Recovery signal: the operator cleared the safety e-stop (published by
+        # the kernel on a reset it accepts, ADR-0140; the topic the HAL + runner un-latch on). The
         # reasoner is otherwise BLIND to the clear — the e-stop abort stays in its
         # failure context, so after a reset it keeps refusing to retry ("please
         # clear the e-stop") instead of re-dispatching. On clear, drop that stale
@@ -1627,7 +1635,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             depth=10,
         )
         self.create_subscription(
-            IDLEmpty,
+            IDLEstopCleared,
             "/openral/estop_cleared",
             self._on_estop_cleared,
             _estop_qos,
@@ -1708,8 +1716,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 )
 
         # Palette is rebuilt on every
-        # /openral/skill_registry_changed event (fired by
-        # `ral skill install|remove`). Empty payload — the topic is
+        # /openral/skill_registry_changed event (fired by the
+        # deploy launch, not by the CLI). Empty payload — the topic is
         # the signal. std_msgs/Empty may be absent on hosts without
         # a sourced ROS install; that's the same gate as the IDL
         # imports above, so we re-check here.
@@ -2751,6 +2759,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             reason = drop_reason_label(code, IDLSafetyStatus)
             if msg.detail:
                 reason += f" ({str(msg.detail)[:160]})"
+        self._stop_gate.note_status(
+            latched=bool(msg.latched), stop_epoch=int(getattr(msg, "stop_epoch", 0))
+        )
         was_latched = self._renderer.safety_latched
         self._renderer.set_safety_status(
             SafetyStateRecord(
@@ -2773,7 +2784,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         if msg.latched and not was_latched and not recent_safety_tick:
             self._on_tick(force=True, tier="A", trigger="safety_latched")
 
-    def _on_estop_cleared(self, _msg: Any) -> None:
+    def _on_estop_cleared(self, msg: Any) -> None:
         """Operator cleared the safety e-stop — drop stale failure context.
 
         The e-stop aborts the in-flight skill and records a ``safety_estop``
@@ -2785,6 +2796,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         do NOT auto-dispatch: the operator re-prompts when ready (they may want
         to reposition the arm or the object first).
         """
+        stop_epoch = int(getattr(msg, "stop_epoch", 0))
+        if not self._stop_gate.accept_release(stop_epoch):
+            self.get_logger().warning(
+                f"reasoner.estop_clear_refused stop_epoch={stop_epoch}: granted before a "
+                "newer latched stop; keeping the e-stop failure context."
+            )
+            return
         self._renderer.clear_failures()
         if self._core is not None:
             self._core.reset_kind_streak()
@@ -2796,7 +2814,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
     def _on_skill_registry_changed(self, msg: Any) -> None:
         """Rebuild the tool palette from the local rSkill registry.
 
-        Fired by ``ral skill install|remove``. Walks the on-disk registry,
+        Fired by the deploy launch once a late action server is up; the CLI's
+        ``rskill install`` does not publish it. Walks the on-disk registry,
         loads each ``RSkillManifest``, and runs
         ``build_tool_palette`` against the active
         ``robot_capabilities``, then calls ``set_palette``.
@@ -2819,12 +2838,14 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                     "error: " + ", ".join(lifted),
                 )
         del msg  # Empty payload; the topic is the signal.
-        # Two refresh sources: (a) ``rskill_search_paths`` set on the constructor (deploy_sim
-        # path) → re-run the full seed pipeline so in-tree manifests + the wrapped-ROS
-        # graph-availability filter re-evaluate; (b) only the installed-skills registry exists
-        # (``ral skill install`` path) → fall back to ``_rebuild_palette_from_registry``.
-        # Without (a), wrapped-ROS rSkills never re-enter the palette when Nav2/MoveIt finish
-        # bringing up, since ``rSkill.list_installed()`` only sees globally-installed skills.
+        # Published by tools/wait_for_action_and_signal_palette.py once a wrapped action server
+        # is up, or by hand; ``openral rskill install`` publishes nothing. Two refresh sources:
+        # (a) ``rskill_search_paths`` set on the constructor (deploy_sim path) → re-run the full
+        # seed pipeline so in-tree manifests + the wrapped-ROS graph-availability filter
+        # re-evaluate; (b) no search paths: only the installed-skills registry exists → fall back
+        # to ``_rebuild_palette_from_registry``. Without (a), wrapped-ROS rSkills never re-enter
+        # the palette when Nav2/MoveIt finish bringing up, since ``rSkill.list_installed()`` only
+        # sees globally-installed skills.
         search_paths: list[str] = list(
             self.get_parameter("rskill_search_paths").get_parameter_value().string_array_value,
         )

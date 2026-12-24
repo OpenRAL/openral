@@ -72,7 +72,9 @@ def test_estop_freezes_sim_physics_and_estop_cleared_resumes_it() -> None:
         depth=10,
     )
     estop_pub = helper.create_publisher(Empty, "/openral/estop", qos)
-    cleared_pub = helper.create_publisher(Empty, "/openral/estop_cleared", qos)
+    from openral_msgs.msg import EstopCleared
+
+    cleared_pub = helper.create_publisher(EstopCleared, "/openral/estop_cleared", qos)
     executor = MultiThreadedExecutor(num_threads=2)
     executor.add_node(node)
     executor.add_node(helper)
@@ -102,7 +104,8 @@ def test_estop_freezes_sim_physics_and_estop_cleared_resumes_it() -> None:
         assert len(hal.read_state().position) == len(hal.description.joints)
 
         assert _wait_until(lambda: helper.count_subscribers("/openral/estop_cleared") > 0)
-        cleared_pub.publish(Empty())
+        # The kernel's release covers every stop the node holds (ADR-0140).
+        cleared_pub.publish(EstopCleared(stop_epoch=node._stop_gate.floor))
         assert _wait_until(lambda: not node._estopped), "estop_cleared never cleared the latch"
         assert _wait_until(lambda: sim_ns() > frozen + 50_000_000), "physics did not resume"
     finally:

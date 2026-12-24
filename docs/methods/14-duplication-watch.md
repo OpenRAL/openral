@@ -120,7 +120,7 @@ Repeated bodies that consolidation would make worse: different contracts, illega
 - **Rotation/quaternion math scattered across packages** — the yaw family is now consolidated into `openral_core.geometry` (`yaw_to_quat_xyzw`, `yaw_to_quat_wxyz`, `quat_xyzw_to_yaw`); five former copies route through them. Use these before adding another yaw↔quat helper. The remaining full-3-DOF conversions stay separate deliberately:
   - `rldx.py::_quat_wxyz_to_mat` — SAPIEN wxyz with its own norm-epsilon, pinned bit-identical to upstream; a calibration surface, not a duplicate.
   - `{mjcf,urdf}_lowering.py` rpy→matrix/euler — safety-kernel lowering; any change needs safety-WG review (CLAUDE.md §3).
-  - `world_cloud_bridge.py::_quat_to_matrix` and `{bucket2_markers,depth_height_filter_node}.py::_rpy_to_*` — single-caller, package-specific types; worth a typed `openral_core.geometry` helper once a second caller appears.
+  - `{bucket2_markers,depth_height_filter_node}.py::_rpy_to_*` — single-caller, package-specific types; worth a typed `openral_core.geometry` helper once a second caller appears.
 
 - **`_TokenBucket` twice** — `openral_runner.backends.gstreamer.perception_tee.PerceptionEventPublisher._TokenBucket` and `openral_observability.failure_bus._TokenBucket` are the same rate limiter, implemented independently on purpose (the runner must not import the observability bus's ROS-facing module for a 20-line primitive). A third copy is the trigger to hoist it into `openral_core`.
 

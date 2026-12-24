@@ -8,6 +8,7 @@
 #define OPENRAL_SAFETY_KERNEL_TEST__RECORDER_LOG_HPP_
 
 #include <cstddef>
+#include <cstdint>
 
 namespace openral_safety_kernel_test {
 
@@ -44,12 +45,21 @@ struct RecorderLog {
   bool static_points_declared{false};
   double att0_bind_low_z{0.0};
   bool attached_model_set{false};
-  bool confirmed_fresh0{false};  ///< API v5: the first tracked view's confirmed_fresh
-  bool workspace_exempt{false};  ///< API v5: the last voxel query's quoted #349 verdict
-  int release_asks{0};           ///< MemoryReleaser: release_payload calls
-  int release_fresh{0};          ///< ... that found the binding's memory fresh
-  int release_foreign{0};        ///< ... that found another binding's mark (never)
-  int release_no_memory{0};      ///< ... with no memory (never)
+  bool confirmed_fresh0{false};     ///< API v5: the first tracked view's confirmed_fresh
+  bool workspace_exempt{false};     ///< API v5: the last voxel query's quoted #349 verdict
+  int release_asks{0};              ///< MemoryReleaser: release_payload calls
+  int release_fresh{0};             ///< ... that found the binding's memory fresh
+  int release_foreign{0};           ///< ... that found another binding's mark (never)
+  int release_no_memory{0};         ///< ... with no memory (never)
+  int jog_opens{0};                 ///< API v7: jog_session(true) calls
+  int jog_closes{0};                ///< ... jog_session(false) calls
+  int jog_latching{0};              ///< jog_pair queries of the latching pass
+  int jog_measured{0};              ///< ... of a step's measured-pose pass
+  int jog_rows{0};                  ///< ... of a step's rows
+  int jog_self{0};                  ///< ... that named a self pair
+  int jog_peer{0};                  ///< ... that named a peer cell
+  std::uint32_t jog_last_step{0};   ///< the highest step_id seen on a row query
+  bool jog_refuse_latching{false};  ///< JogRecorder refuses the latching pass (a world trip)
 };
 
 }  // namespace openral_safety_kernel_test

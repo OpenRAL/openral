@@ -24,6 +24,7 @@
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
   <depend>diagnostic_msgs</depend>
+  <depend>rcl_interfaces</depend>
 
   <exec_depend>python3-openral-observability</exec_depend>
 

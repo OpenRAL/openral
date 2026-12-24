@@ -48,10 +48,13 @@ The base is not checked here (see [Base motion](#what-the-kernel-does-not-check-
 | pub | `/openral/estop` | `std_msgs/Empty` | RELIABLE, VOLATILE, KL=10 |
 | pub | `/openral/failure/safety` | `openral_msgs/FailureTrigger` | RELIABLE, VOLATILE, KL=50 |
 | pub | `/openral/safety_status` | `openral_msgs/SafetyStatus` | RELIABLE, **TRANSIENT_LOCAL**, KL=1 |
+| pub | `/openral/estop_cleared` | `openral_msgs/EstopCleared` (the release, ADR-0140) | RELIABLE, VOLATILE, KL=10 |
 | pub | `/openral/attachment_state_applied` | `std_msgs/UInt64` | RELIABLE, TRANSIENT_LOCAL, KL=1 (`attached_collision_enabled`) |
 | pub | `/openral/safety/external_torque` | `sensor_msgs/JointState` (`effort` = estimate, N·m) | BEST_EFFORT, VOLATILE, KL=5 (`force_observer_enabled`) |
 | pub | `/diagnostics` | `diagnostic_msgs/DiagnosticArray`, 1 Hz | KL=1 |
 | srv | `/openral/estop_reset` | `std_srvs/Trigger` | — |
+| srv | `/openral/jog_start`, `/openral/jog_stop` | `openral_msgs/JogSession` (start returns the session id; stop names it) | — (`jog_enabled`) |
+| sub | `/openral/jog_step` | `openral_msgs/JogStep` (session id, joint, signed step in rad) | RELIABLE, VOLATILE, KL=1 (`jog_enabled`) |
 
 `/openral/candidate_action` and `/openral/safe_action` deliberately use `KEEP_LAST=50`, not
 CLAUDE.md §2's control profile (`KEEP_LAST=1`): several slots (arm, gripper, base) are published
@@ -78,6 +81,10 @@ transition-gated on `(latched, drop_reason)` and observability only; it changes 
 | workspace brake: refused command held for half the cap | `false` | `HOLD_WORKSPACE` |
 | workspace brake: refused command past the hold cap | `false` | `DROP_WORKSPACE_HOLD_EXHAUSTED` |
 | chunk accepted after a drop, or `/openral/estop_reset` succeeded | `false` | `DROP_NONE` |
+| jog session open (policy chunks dropped) | `false` | `DROP_JOG_ACTIVE` |
+| jog step refused (every refusal; `detail` is `jog step <n>[ id=<step_id>] refused: <reason>`) | `false` | `DROP_JOG_REFUSED` |
+| jog step admitted (every admission; `detail` is `jog step <n>[ id=<step_id>] admitted: <joint> <delta> rad`; `step_id` is the step's `JogStep.step_id` when it is a token of up to 64 `[A-Za-z0-9_-]`) | `false` | `DROP_JOG_ACTIVE` |
+| jog session left idle | `true` | `DROP_JOG_IDLE` |
 
 Values `101` and `104` are reserved and never reused (retired by ADR-0109; they still appear in
 old bags). Rules that make the durable value trustworthy:
@@ -118,6 +125,11 @@ lowered from the manifest by the launch and not listed):
 | `max_ee_speed_m_s`, `max_ee_angular_speed_rad_s`, `max_ee_accel_m_s2`, `max_force_n`, `max_torque_nm`, `contact_force_threshold_n`, `max_base_linear_speed_m_s`, `max_base_angular_speed_rad_s`, `max_cartesian_step_m`, `max_cartesian_step_rad` | `+inf` (no-op) | Scalar bounds; `+inf` = undeclared |
 | `gripper_ee_names`, `gripper_command_min/max` | empty | Per-end-effector gripper command range |
 | `estop_reset_cooldown_s` | `0.5` | Minimum time since the last estop before reset is accepted |
+| `jog_enabled` | `false` | Operator jog out of a stop (#847); see [Operator jog](#operator-jog-847--default-off) |
+| `jog_max_step_rad`, `jog_max_speed_rad_s` | `0.02`, `0.1` | One step's largest joint travel and its ramp speed; configure refuses above `0.05` / `0.25`, or a full step whose last row is due after 0.95 s (headroom inside the 1 s cap) (`ceil(step / (speed * period)) * period`) |
+| `jog_control_period_s` | `0.0` | Row period of a jog ramp (the launch passes 1 / `control_freq_hz`); required in (0, 1] when enabled |
+| `jog_idle_timeout_s` | `60.0` | An idle session re-latches; (0, 300] |
+| `jog_hold_command_joints` | empty | Joints a jog row holds at their last published command, not at measured (the launch passes every `role: gripper` joint: a jaw closed on an object measures open of its command); after a chunk whose jaw rows differ, the target the HAL executes is unknown and only a step of that jaw itself is admitted |
 | `chunk_validation_deadline_us` | `1000` | Declared; no check reads it today (unverified use) |
 | `self_collision_enabled`, `self_collision_margin_m` | `false`, `0.0` | Self-collision check |
 | `world_voxel_enabled`, `world_voxel_margin_m` | `false`, `0.0` | Arm links vs `/openral/world_voxels` |
@@ -139,7 +151,7 @@ lowered from the manifest by the launch and not listed):
 | `grasp_allowance_enabled`, `grasp_contact_links`, `grasp_region_max_age_s` | `false`, empty, `0` | Grasp-target exemption (ADR-0115) |
 | `place_region_max_age_s` | `0` | `0` = 2 × `world_voxel_deadline_ms`; resolved bound must be in (0, 4 s] while the matching allowance is on |
 | `workspace_contact_enabled` and `workspace_contact_*` | `false` | Hand-only workspace contact (sim-only) |
-| `station_motion_translation_m`, `station_motion_rotation_rad` | `0.02`, `0.02` | Base-motion retirement thresholds; refused outside (0, 0.05] |
+| `station_motion_translation_m`, `station_motion_rotation_rad` | `0.01`, `0.01` | Base-motion retirement thresholds; refused outside (0, 0.05]. The default is the one station bound in `tracking_thresholds.yaml` `station` (the tracker and the HAL read it too; a test pins them equal; no launch overrides it, issue #790) |
 | `force_observer_enabled`, `joint_external_torque_max` | `false`, empty | External-torque tier |
 | `hal_mode` | `real` | `sim` or `real`; a provider loads only on `sim` |
 | `exemption_provider`, `exemption_provider_links` | empty | Pluginlib class and relaxable-link mask |
@@ -190,12 +202,91 @@ On an envelope or collision violation:
 
 An external `/openral/estop` runs only steps 4–5 (`DROP_EXTERNAL_ESTOP`). Recovery is manual:
 `ros2 service call /openral/estop_reset std_srvs/srv/Trigger`. The service refuses until
-`estop_reset_cooldown_s` has passed since the last estop publish. `ROSEStopRequested` is never
+`estop_reset_cooldown_s` has passed since the last estop received (a repeated stop while latched restarts it; the kernel's own latch publication does not).
+
+**Release (ADR-0140).** The kernel counts every `/openral/estop` message on the wire: the one it
+publishes when it latches, and every one another node publishes (its own copy, heard back, is not
+counted twice). The count is seeded from the wall clock (microseconds) at configure, so a restarted
+kernel never counts below its predecessor, and goes out as `SafetyStatus.stop_epoch`. On every
+accepted `/openral/estop_reset` (and an accepted `jog_start`) the kernel itself publishes
+`openral_msgs/EstopCleared` on `/openral/estop_cleared` with that count; a reset that finds nothing
+latched publishes one too (`reason: not_latched`). Only the kernel publishes it (the operator enclave
+may not, under SROS2). A HAL or runner counts the stops it receives and refuses a release that does
+not cover them (`openral_core.StopEpochGate`), so a release granted before a newer stop never clears
+it, however late it arrives; a latched status newer than its last release latches it too.
+An unlatched status moves a node's base forward only while it holds no stop it has not seen
+released (a newer stop may overtake the status). A stop the kernel never counted (it was down,
+or lost that message) leaves a node one count ahead of every later release: it stays latched
+(`estop_clear_refused`) until it is restarted. `ROSEStopRequested` is never
 auto-cleared (CLAUDE.md §3 "Safety"). The kernel has no flag that disables a check and no debug
 path that bypasses E-stop.
 
 Non-latching drops (unavailable inputs, advisory refusal) publish a `FailureTrigger` but no
 E-stop; motion resumes when a fresh input lands.
+
+### Operator jog (#847) — default off
+
+A predictive stop can leave a pose from which every policy chunk is refused, so the only exit
+was a restart. With `jog_enabled` (`DeployRuntime.operator_jog_enabled`) an operator moves the
+arm out by hand, one joint step at a time, through every open check:
+
+1. `/openral/jog_start` opens a session only from a latch on an active kernel, after
+   `estop_reset_cooldown_s`, and never on a robot with base dofs (configure refuses
+   `jog_enabled` there: a jog row commands every dof; mobile jog is a follow-up); it
+   clears the latch like a reset (and, like a reset, the kernel publishes
+   `/openral/estop_cleared`). It returns a fresh session id (128 random bits): the session
+   is its opener's. A second `jog_start` is refused while it is open, a step naming another
+   id is ignored (no verdict, and it does not keep the session from idling out), and
+   `jog_stop` with another id is refused; an E-STOP ends it whoever holds it. While it is
+   open every policy chunk drops (`DROP_JOG_ACTIVE`, no latch).
+2. Each `/openral/jog_step` (one joint, a signed step ≤ `jog_max_step_rad`, never a base dof,
+   with every joint's own measurement fresh) becomes a ramp from the measured pose (a joint
+   resting at most `kJogLimitNoiseRad`, 1 mrad, past its position limit, e.g. encoder noise
+   at a stop, is held at the limit; further past, it is held where it measures, and the
+   step's rows are checked against the envelope widened to that pose, so such a joint is
+   held or stepped back in, never commanded further out; the jogged joint's
+   correction counts toward its step cap, and no correction may exceed one row at
+   `jog_max_speed_rad_s`, since row 0 carries it unramped) at
+   `jog_max_speed_rad_s`, every other joint held at its measured value (from the session's
+   second step on, every joint starts at the session's last played row, the HAL's command:
+   no row-0 jump, and tracking error under load never adds up step by step; such a step
+   starts only while the jogged joint measures within `jog_max_step_rad` of its command, so
+   a command never winds up ahead of an arm that is blocked or not following; a
+   `jog_hold_command_joints` joint, a gripper, at its last published joint-position command: a
+   jaw closed on an object keeps its squeeze. When that command was a chunk whose jaw rows
+   differ, which row the HAL executes is the HAL's (ALOHA row 0, the MuJoCo twin the last),
+   so every step but one of that jaw itself (from measured) is refused until the jaw has a
+   one-row command; a chunk the inactive kernel never published is never a command;
+   after a gripper-mode command, whose units are the HAL's, every step is refused until a
+   joint-position command names the jaw again: measured could release a grasp), and runs
+   through `on_candidate_action` unchanged, which also collision-checks the measured pose
+   itself, so a limit correction never hides a contact. An admitted ramp is played by the kernel, one single-row
+   chunk per `jog_control_period_s` (every HAL holds one command for one control period:
+   ALOHA sends a chunk's row 0, the MuJoCo twin applies its last row, ros2_control reaches it
+   in `horizon / control_freq_hz`). A step while a ramp plays is refused, and any stop
+   (E-stop, latch, done, deactivate) drops the rows not yet played; the gripper and
+   workspace holds then follow the last row played, not the ramp's end. Rows are checked
+   once, at admission, so a ramp is capped at 1 s: configure refuses a full step whose last
+   row is due after 0.95 s (`ceil(jog_max_step_rad / (jog_max_speed_rad_s * jog_control_period_s))`
+   periods), each row is due one period after the last one actually published, and a row a
+   late executor would publish after 1 s is dropped with the rest. Any violation refuses the step without a latch
+   (`DROP_JOG_REFUSED`, no `FailureTrigger`, no `/openral/estop`): a step deeper into contact
+   is refused, a step out is admitted. Every verdict is published on `/openral/safety_status`
+   (each refusal, not only the first of a run), and an admitted step never reads `DROP_NONE`
+   while the session is open.
+3. The session ends on the operator's "done" (`/openral/jog_stop`), which leaves the kernel
+   unlatched so the policy runs again; on any E-stop (latched); when the kernel is
+   deactivated (latched, `/openral/estop` published first); or it re-latches (`DROP_JOG_IDLE`)
+   after `jog_idle_timeout_s` without a step (a step, a Done or a queued row arriving after that re-latches instead; a foreign id's step never renews it). Clearance alone never ends it:
+   the operator, who can see the arm, decides when it is clear.
+
+The open jog relaxes nothing: a pose that is in measured contact refuses every step. Moving a
+latched pair apart while it still touches is a relaxing rule, Pro behind the exemption provider
+(ADR-0121, API v7): while a session is open the kernel offers the provider every self pair, and
+every primitive touching the peer grid at its own depth into it, at or inside the margin
+(`jog_pair`, in three passes: the pose the session
+opened at, each step's measured pose, then its rows); world cells and payload pairs are never
+offered, and the default verdict is refuse. Base dofs are not jogged (the kernel's FK zeroes them).
 
 ## Checks
 
@@ -471,7 +562,9 @@ region, workspace, tracked grasp key, open release window) is declared in the ba
 only at the pose it was declared at. `update_station` (from `/joint_states`) anchors the base dofs;
 once the base leaves the anchor by more than `station_motion_translation_m` (planar) or
 `station_motion_rotation_rad` (per revolute dof, wrapped), every allowance is retired
-(`reason=base_moving`), release windows close, and any declaration stamped at or before the motion
+(`reason=base_moving`; an exit that retired a live allowance bumps `SafetyStatus.station_epoch`,
+and the runner ends an arm-only goal on it, issue #790; a grasp declaration already retired is
+history, never counted again), release windows close, and any declaration stamped at or before the motion
 is refused (`base_moved`). Only a fresh declaration re-arms. The anchor re-anchors when the first
 allowance goes live; a clock that runs backwards retires everything (`clock_reset`). Fixed-base
 robots never run the rule. Thresholds must be in (0, 0.05]; tunable, never off. Sim-only pending
@@ -523,7 +616,7 @@ open.
   `exemption_provider` empty (default) = no provider. A provider is refused (ERROR
   `safety.exemption_provider refused`, `/diagnostics exemption_provider=refused: <why>`, kernel
   unchanged) on: `hal_mode` other than `sim`; an empty or unknown `exemption_provider_links`
-  mask; a pluginlib load failure; `api_version()` other than `kExemptionProviderApiVersion` (6); a
+  mask; a pluginlib load failure; `api_version()` other than `kExemptionProviderApiVersion` (7); a
   throwing or false `initialize`; or an unsound `workspace_contact_config()`.
 - **Fail closed.** Providers are consulted only after every open check and open exemption, only for
   a pair that would otherwise trip, only with **every robot link of the pair** in the mask (API v6:

@@ -27,6 +27,10 @@
   <depend>openral_msgs</depend>
   <depend>diagnostic_msgs</depend>
   <depend>unique_identifier_msgs</depend>
+  <depend>rcl_interfaces</depend>
+  <depend>sensor_msgs</depend>
+  <!-- openral_world_state_ros: the world-state message conversion. -->
+  <exec_depend>openral_world_state</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>

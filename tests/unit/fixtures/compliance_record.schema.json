@@ -1,0 +1,2438 @@
+{
+ "$defs": {
+  "Actor": {
+   "additionalProperties": false,
+   "properties": {
+    "actor_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{64}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "channel_label": {
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "channel_label"
+   ],
+   "type": "object"
+  },
+  "AttachedCollisionPrimitive": {
+   "additionalProperties": false,
+   "properties": {
+    "geometry_source": {
+     "default": "fallback",
+     "enum": [
+      "fallback",
+      "measured",
+      "grown"
+     ],
+     "type": "string"
+    },
+    "pose_in_object": {
+     "$ref": "#/$defs/Pose6D"
+    },
+    "shape": {
+     "discriminator": {
+      "mapping": {
+       "box": "#/$defs/BoxShape",
+       "capsule": "#/$defs/CapsuleShape",
+       "sphere": "#/$defs/SphereShape"
+      },
+      "propertyName": "shape"
+     },
+     "oneOf": [
+      {
+       "$ref": "#/$defs/CapsuleShape"
+      },
+      {
+       "$ref": "#/$defs/SphereShape"
+      },
+      {
+       "$ref": "#/$defs/BoxShape"
+      }
+     ]
+    },
+    "tight_geometry": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/TightCollisionGeometry"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "shape",
+    "pose_in_object"
+   ],
+   "type": "object"
+  },
+  "BoxShape": {
+   "additionalProperties": false,
+   "properties": {
+    "half_extents_m": {
+     "maxItems": 3,
+     "minItems": 3,
+     "prefixItems": [
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      }
+     ],
+     "type": "array"
+    },
+    "shape": {
+     "const": "box",
+     "default": "box",
+     "type": "string"
+    }
+   },
+   "required": [
+    "half_extents_m"
+   ],
+   "type": "object"
+  },
+  "CapsuleShape": {
+   "additionalProperties": false,
+   "properties": {
+    "length_m": {
+     "minimum": 0.0,
+     "type": "number"
+    },
+    "radius_m": {
+     "exclusiveMinimum": 0.0,
+     "type": "number"
+    },
+    "shape": {
+     "const": "capsule",
+     "default": "capsule",
+     "type": "string"
+    }
+   },
+   "required": [
+    "radius_m",
+    "length_m"
+   ],
+   "type": "object"
+  },
+  "CollisionEvidence": {
+   "additionalProperties": false,
+   "properties": {
+    "collision_kind": {
+     "enum": [
+      "self",
+      "world",
+      "peer"
+     ],
+     "type": "string"
+    },
+    "depth_is_box_bound": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "grasp_exemption_active": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "grasp_exemption_provider": {
+     "anyOf": [
+      {
+       "maxLength": 256,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "grasp_exemption_source": {
+     "anyOf": [
+      {
+       "enum": [
+        "region",
+        "tracked",
+        "provider",
+        "none"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "horizon_step": {
+     "minimum": -1,
+     "type": "integer"
+    },
+    "joint_names": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "joint_positions_rad": {
+     "items": {
+      "type": "number"
+     },
+     "type": "array"
+    },
+    "kind": {
+     "const": "collision",
+     "default": "collision",
+     "type": "string"
+    },
+    "link_a": {
+     "type": "string"
+    },
+    "link_b_or_object": {
+     "type": "string"
+    },
+    "min_distance_m": {
+     "type": "number"
+    },
+    "payload_evidence_kind": {
+     "anyOf": [
+      {
+       "maxLength": 256,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "payload_evidence_ref": {
+     "anyOf": [
+      {
+       "maxLength": 256,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "place_allowance_active": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "place_target": {
+     "anyOf": [
+      {
+       "maxLength": 256,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "sweep_min_distance_m": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "workspace_contact_active": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "workspace_declaration_live": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "workspace_denial_reason": {
+     "anyOf": [
+      {
+       "enum": [
+        "not_applicable_or_exempt",
+        "not_hand_link",
+        "hand_speed_over_limit_or_unknown",
+        "hand_lead_over_limit_or_unknown",
+        "cell_center_outside_workspace",
+        "cell_unexplained"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "world_cell_center_m": {
+     "anyOf": [
+      {
+       "maxItems": 3,
+       "minItems": 3,
+       "prefixItems": [
+        {
+         "type": "number"
+        },
+        {
+         "type": "number"
+        },
+        {
+         "type": "number"
+        }
+       ],
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "world_grid_origin_m": {
+     "anyOf": [
+      {
+       "maxItems": 3,
+       "minItems": 3,
+       "prefixItems": [
+        {
+         "type": "number"
+        },
+        {
+         "type": "number"
+        },
+        {
+         "type": "number"
+        }
+       ],
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "collision_kind",
+    "link_a",
+    "link_b_or_object",
+    "horizon_step",
+    "min_distance_m"
+   ],
+   "type": "object"
+  },
+  "ControllerEvidence": {
+   "additionalProperties": false,
+   "properties": {
+    "controller_name": {
+     "type": "string"
+    },
+    "detail": {
+     "default": "",
+     "type": "string"
+    },
+    "kind": {
+     "const": "controller",
+     "default": "controller",
+     "type": "string"
+    },
+    "state": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "controller_name",
+    "state"
+   ],
+   "type": "object"
+  },
+  "CriticEvidence": {
+   "additionalProperties": false,
+   "properties": {
+    "critic_id": {
+     "type": "string"
+    },
+    "kind": {
+     "const": "critic",
+     "default": "critic",
+     "type": "string"
+    },
+    "score": {
+     "type": "number"
+    },
+    "threshold": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "critic_id",
+    "score",
+    "threshold"
+   ],
+   "type": "object"
+  },
+  "FailureRecord": {
+   "additionalProperties": false,
+   "properties": {
+    "clock_source": {
+     "enum": [
+      "ptp",
+      "ntp",
+      "monotonic_unsynced"
+     ],
+     "type": "string"
+    },
+    "evidence": {
+     "anyOf": [
+      {
+       "discriminator": {
+        "mapping": {
+         "collision": "#/$defs/CollisionEvidence",
+         "controller": "#/$defs/ControllerEvidence",
+         "critic": "#/$defs/CriticEvidence",
+         "force": "#/$defs/ForceEvidence",
+         "grasp_outcome": "#/$defs/GraspOutcomeEvidence",
+         "human": "#/$defs/HumanEvidence",
+         "object_query": "#/$defs/ObjectQueryEvidence",
+         "perception": "#/$defs/PerceptionStaleEvidence",
+         "reasoner_timeout": "#/$defs/ReasonerTimeoutEvidence",
+         "selfverify": "#/$defs/SelfVerifyEvidence",
+         "suppressed_summary": "#/$defs/SuppressedSummaryEvidence",
+         "timeout": "#/$defs/TimeoutEvidence",
+         "wam": "#/$defs/WamEvidence",
+         "workspace": "#/$defs/WorkspaceEvidence"
+        },
+        "propertyName": "kind"
+       },
+       "oneOf": [
+        {
+         "$ref": "#/$defs/TimeoutEvidence"
+        },
+        {
+         "$ref": "#/$defs/ForceEvidence"
+        },
+        {
+         "$ref": "#/$defs/WorkspaceEvidence"
+        },
+        {
+         "$ref": "#/$defs/PerceptionStaleEvidence"
+        },
+        {
+         "$ref": "#/$defs/CriticEvidence"
+        },
+        {
+         "$ref": "#/$defs/ControllerEvidence"
+        },
+        {
+         "$ref": "#/$defs/SelfVerifyEvidence"
+        },
+        {
+         "$ref": "#/$defs/HumanEvidence"
+        },
+        {
+         "$ref": "#/$defs/WamEvidence"
+        },
+        {
+         "$ref": "#/$defs/ReasonerTimeoutEvidence"
+        },
+        {
+         "$ref": "#/$defs/CollisionEvidence"
+        },
+        {
+         "$ref": "#/$defs/ObjectQueryEvidence"
+        },
+        {
+         "$ref": "#/$defs/GraspOutcomeEvidence"
+        },
+        {
+         "$ref": "#/$defs/SuppressedSummaryEvidence"
+        }
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "failure_kind": {
+     "maximum": 255,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "kind": {
+     "const": "failure",
+     "default": "failure",
+     "type": "string"
+    },
+    "parent_record_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "record_id": {
+     "pattern": "^[0-9a-f]{32}$",
+     "type": "string"
+    },
+    "rskill_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "schema_version": {
+     "const": "0.1",
+     "default": "0.1",
+     "type": "string"
+    },
+    "seq": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "severity": {
+     "maximum": 3,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "source": {
+     "enum": [
+      "hal",
+      "sensor",
+      "rskill",
+      "safety",
+      "wam",
+      "critic",
+      "world_state"
+     ],
+     "type": "string"
+    },
+    "span_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{16}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "stream_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "trace_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "ts_ns": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "record_id",
+    "seq",
+    "ts_ns",
+    "clock_source",
+    "source",
+    "failure_kind",
+    "severity"
+   ],
+   "type": "object"
+  },
+  "ForceEvidence": {
+   "additionalProperties": false,
+   "properties": {
+    "joint_or_ee": {
+     "type": "string"
+    },
+    "kind": {
+     "const": "force",
+     "default": "force",
+     "type": "string"
+    },
+    "limit_n": {
+     "exclusiveMinimum": 0,
+     "type": "number"
+    },
+    "measured_n": {
+     "type": "number"
+    },
+    "unit": {
+     "default": "N",
+     "enum": [
+      "N",
+      "Nm"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "joint_or_ee",
+    "measured_n",
+    "limit_n"
+   ],
+   "type": "object"
+  },
+  "GraspOutcomeEvidence": {
+   "additionalProperties": false,
+   "properties": {
+    "consecutive_misses": {
+     "minimum": 1,
+     "type": "integer"
+    },
+    "gripper_joint": {
+     "type": "string"
+    },
+    "hand_link": {
+     "type": "string"
+    },
+    "jaw_link": {
+     "type": "string"
+    },
+    "kind": {
+     "const": "grasp_outcome",
+     "default": "grasp_outcome",
+     "type": "string"
+    },
+    "outcome": {
+     "enum": [
+      "miss",
+      "attach"
+     ],
+     "type": "string"
+    },
+    "region_armed": {
+     "default": false,
+     "type": "boolean"
+    },
+    "settle_spread": {
+     "anyOf": [
+      {
+       "minimum": 0.0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "short_of_command": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "target_id": {
+     "default": "",
+     "type": "string"
+    }
+   },
+   "required": [
+    "outcome",
+    "gripper_joint",
+    "jaw_link",
+    "hand_link",
+    "consecutive_misses"
+   ],
+   "type": "object"
+  },
+  "HumanEvidence": {
+   "additionalProperties": false,
+   "properties": {
+    "actor": {
+     "type": "string"
+    },
+    "kind": {
+     "const": "human",
+     "default": "human",
+     "type": "string"
+    },
+    "reason": {
+     "default": "",
+     "type": "string"
+    }
+   },
+   "required": [
+    "actor"
+   ],
+   "type": "object"
+  },
+  "InterventionRecord": {
+   "additionalProperties": false,
+   "properties": {
+    "actor": {
+     "$ref": "#/$defs/Actor"
+    },
+    "after_digest": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{64}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "before_digest": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{64}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "channel": {
+     "enum": [
+      "local",
+      "remote",
+      "ota",
+      "dashboard",
+      "pendant",
+      "chatops",
+      "system",
+      "cli",
+      "unknown"
+     ],
+     "type": "string"
+    },
+    "clock_source": {
+     "enum": [
+      "ptp",
+      "ntp",
+      "monotonic_unsynced"
+     ],
+     "type": "string"
+    },
+    "diff_ref": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "intervention_kind": {
+     "enum": [
+      "estop_reset",
+      "override",
+      "reject_plan",
+      "config_change",
+      "software_update",
+      "weights_update",
+      "param_set",
+      "retention_delete"
+     ],
+     "type": "string"
+    },
+    "kind": {
+     "const": "intervention",
+     "default": "intervention",
+     "type": "string"
+    },
+    "legitimate": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "parent_record_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "record_id": {
+     "pattern": "^[0-9a-f]{32}$",
+     "type": "string"
+    },
+    "schema_version": {
+     "const": "0.1",
+     "default": "0.1",
+     "type": "string"
+    },
+    "seq": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "span_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{16}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "stream_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "trace_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "ts_ns": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "record_id",
+    "seq",
+    "ts_ns",
+    "clock_source",
+    "intervention_kind",
+    "actor",
+    "channel",
+    "legitimate"
+   ],
+   "type": "object"
+  },
+  "ObjectQueryEvidence": {
+   "additionalProperties": false,
+   "properties": {
+    "attempts": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "escalation": {
+     "enum": [
+      "unresolved",
+      "exhausted"
+     ],
+     "type": "string"
+    },
+    "goal_id": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "invocation_id": {
+     "default": "",
+     "pattern": "^(?:[0-9a-f]{32})?$",
+     "type": "string"
+    },
+    "kind": {
+     "const": "object_query",
+     "default": "object_query",
+     "type": "string"
+    },
+    "label": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "last_seen": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/PlaceRegion"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "observations": {
+     "items": {
+      "$ref": "#/$defs/ObjectQueryObservation"
+     },
+     "maxItems": 8,
+     "type": "array"
+    },
+    "query_id": {
+     "type": "string"
+    },
+    "reason": {
+     "default": "object_not_found",
+     "maxLength": 128,
+     "minLength": 1,
+     "type": "string"
+    },
+    "role": {
+     "$ref": "#/$defs/ObjectRole"
+    },
+    "waited_s": {
+     "minimum": 0.0,
+     "type": "number"
+    },
+    "workspace": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/PlaceRegion"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "escalation",
+    "goal_id",
+    "query_id",
+    "label",
+    "role",
+    "waited_s",
+    "attempts"
+   ],
+   "type": "object"
+  },
+  "ObjectQueryObservation": {
+   "additionalProperties": false,
+   "properties": {
+    "camera": {
+     "maxLength": 128,
+     "minLength": 1,
+     "type": "string"
+    },
+    "reason": {
+     "maxLength": 128,
+     "minLength": 1,
+     "type": "string"
+    },
+    "stamp_ns": {
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "camera",
+    "stamp_ns",
+    "reason"
+   ],
+   "type": "object"
+  },
+  "ObjectRole": {
+   "enum": [
+    "target",
+    "destination",
+    "context"
+   ],
+   "type": "string"
+  },
+  "PerceptionStaleEvidence": {
+   "additionalProperties": false,
+   "properties": {
+    "kind": {
+     "const": "perception",
+     "default": "perception",
+     "type": "string"
+    },
+    "sensor_id": {
+     "type": "string"
+    },
+    "staleness_ms": {
+     "minimum": 0,
+     "type": "number"
+    },
+    "threshold_ms": {
+     "exclusiveMinimum": 0,
+     "type": "number"
+    }
+   },
+   "required": [
+    "sensor_id",
+    "staleness_ms",
+    "threshold_ms"
+   ],
+   "type": "object"
+  },
+  "PlaceRegion": {
+   "additionalProperties": false,
+   "properties": {
+    "evidence_ref": {
+     "default": "",
+     "type": "string"
+    },
+    "frame_id": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "geometry": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/AttachedCollisionPrimitive"
+     },
+     "type": "array"
+    },
+    "half_extents": {
+     "maxItems": 3,
+     "minItems": 3,
+     "prefixItems": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      }
+     ],
+     "type": "array"
+    },
+    "pose": {
+     "$ref": "#/$defs/Pose6D"
+    },
+    "stamp_ns": {
+     "default": 0,
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "frame_id",
+    "pose",
+    "half_extents"
+   ],
+   "type": "object"
+  },
+  "PlanDecisionRecord": {
+   "additionalProperties": false,
+   "properties": {
+    "clock_source": {
+     "enum": [
+      "ptp",
+      "ntp",
+      "monotonic_unsynced"
+     ],
+     "type": "string"
+    },
+    "kind": {
+     "const": "plan_decision",
+     "default": "plan_decision",
+     "type": "string"
+    },
+    "ladder_rung": {
+     "enum": [
+      "initial",
+      "retry",
+      "param_tweak",
+      "substitute_skill",
+      "goal_replan",
+      "human_handoff"
+     ],
+     "type": "string"
+    },
+    "mission_task_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "model": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "parent_record_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "prompt_digest": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{64}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "record_id": {
+     "pattern": "^[0-9a-f]{32}$",
+     "type": "string"
+    },
+    "rskill_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "schema_version": {
+     "const": "0.1",
+     "default": "0.1",
+     "type": "string"
+    },
+    "seq": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "span_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{16}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "stream_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "tool": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "trace_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "ts_ns": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "record_id",
+    "seq",
+    "ts_ns",
+    "clock_source",
+    "model",
+    "tool",
+    "ladder_rung"
+   ],
+   "type": "object"
+  },
+  "Pose6D": {
+   "properties": {
+    "frame_id": {
+     "type": "string"
+    },
+    "quat_xyzw": {
+     "maxItems": 4,
+     "minItems": 4,
+     "prefixItems": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      }
+     ],
+     "type": "array"
+    },
+    "xyz": {
+     "maxItems": 3,
+     "minItems": 3,
+     "prefixItems": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      }
+     ],
+     "type": "array"
+    }
+   },
+   "required": [
+    "xyz",
+    "quat_xyzw",
+    "frame_id"
+   ],
+   "type": "object"
+  },
+  "ReasonerTimeoutEvidence": {
+   "additionalProperties": false,
+   "properties": {
+    "deadline_s": {
+     "exclusiveMinimum": 0,
+     "type": "number"
+    },
+    "elapsed_s": {
+     "minimum": 0,
+     "type": "number"
+    },
+    "kind": {
+     "const": "reasoner_timeout",
+     "default": "reasoner_timeout",
+     "type": "string"
+    },
+    "model": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "model",
+    "deadline_s",
+    "elapsed_s"
+   ],
+   "type": "object"
+  },
+  "SafetyDecisionRecord": {
+   "additionalProperties": false,
+   "properties": {
+    "check_name": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "chunk_index": {
+     "anyOf": [
+      {
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "clock_source": {
+     "enum": [
+      "ptp",
+      "ntp",
+      "monotonic_unsynced"
+     ],
+     "type": "string"
+    },
+    "decision": {
+     "enum": [
+      "pass",
+      "scale",
+      "drop"
+     ],
+     "type": "string"
+    },
+    "inputs_digest": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{64}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "kind": {
+     "const": "safety_decision",
+     "default": "safety_decision",
+     "type": "string"
+    },
+    "parent_record_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "record_id": {
+     "pattern": "^[0-9a-f]{32}$",
+     "type": "string"
+    },
+    "rskill_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "schema_version": {
+     "const": "0.1",
+     "default": "0.1",
+     "type": "string"
+    },
+    "seq": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "span_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{16}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "stream_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "trace_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "ts_ns": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "record_id",
+    "seq",
+    "ts_ns",
+    "clock_source",
+    "decision",
+    "check_name"
+   ],
+   "type": "object"
+  },
+  "SafetyStopRecord": {
+   "additionalProperties": false,
+   "properties": {
+    "clock_source": {
+     "enum": [
+      "ptp",
+      "ntp",
+      "monotonic_unsynced"
+     ],
+     "type": "string"
+    },
+    "detail": {
+     "default": "",
+     "type": "string"
+    },
+    "drop_reason": {
+     "anyOf": [
+      {
+       "maximum": 255,
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "evidence": {
+     "anyOf": [
+      {
+       "discriminator": {
+        "mapping": {
+         "collision": "#/$defs/CollisionEvidence",
+         "controller": "#/$defs/ControllerEvidence",
+         "critic": "#/$defs/CriticEvidence",
+         "force": "#/$defs/ForceEvidence",
+         "grasp_outcome": "#/$defs/GraspOutcomeEvidence",
+         "human": "#/$defs/HumanEvidence",
+         "object_query": "#/$defs/ObjectQueryEvidence",
+         "perception": "#/$defs/PerceptionStaleEvidence",
+         "reasoner_timeout": "#/$defs/ReasonerTimeoutEvidence",
+         "selfverify": "#/$defs/SelfVerifyEvidence",
+         "suppressed_summary": "#/$defs/SuppressedSummaryEvidence",
+         "timeout": "#/$defs/TimeoutEvidence",
+         "wam": "#/$defs/WamEvidence",
+         "workspace": "#/$defs/WorkspaceEvidence"
+        },
+        "propertyName": "kind"
+       },
+       "oneOf": [
+        {
+         "$ref": "#/$defs/TimeoutEvidence"
+        },
+        {
+         "$ref": "#/$defs/ForceEvidence"
+        },
+        {
+         "$ref": "#/$defs/WorkspaceEvidence"
+        },
+        {
+         "$ref": "#/$defs/PerceptionStaleEvidence"
+        },
+        {
+         "$ref": "#/$defs/CriticEvidence"
+        },
+        {
+         "$ref": "#/$defs/ControllerEvidence"
+        },
+        {
+         "$ref": "#/$defs/SelfVerifyEvidence"
+        },
+        {
+         "$ref": "#/$defs/HumanEvidence"
+        },
+        {
+         "$ref": "#/$defs/WamEvidence"
+        },
+        {
+         "$ref": "#/$defs/ReasonerTimeoutEvidence"
+        },
+        {
+         "$ref": "#/$defs/CollisionEvidence"
+        },
+        {
+         "$ref": "#/$defs/ObjectQueryEvidence"
+        },
+        {
+         "$ref": "#/$defs/GraspOutcomeEvidence"
+        },
+        {
+         "$ref": "#/$defs/SuppressedSummaryEvidence"
+        }
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "halt_ts_ns": {
+     "anyOf": [
+      {
+       "maximum": 9223372036854775807,
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "kind": {
+     "const": "safety_stop",
+     "default": "safety_stop",
+     "type": "string"
+    },
+    "latched": {
+     "type": "boolean"
+    },
+    "parent_record_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "record_id": {
+     "pattern": "^[0-9a-f]{32}$",
+     "type": "string"
+    },
+    "risk_ref": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "rskill_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "schema_version": {
+     "const": "0.1",
+     "default": "0.1",
+     "type": "string"
+    },
+    "seq": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "span_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{16}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "stop_cmd_ts_ns": {
+     "anyOf": [
+      {
+       "maximum": 9223372036854775807,
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "stream_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "trace_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "trigger_source": {
+     "enum": [
+      "kernel",
+      "human",
+      "hardware",
+      "deadman",
+      "watchdog",
+      "supervisor"
+     ],
+     "type": "string"
+    },
+    "ts_ns": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "record_id",
+    "seq",
+    "ts_ns",
+    "clock_source",
+    "trigger_source",
+    "latched"
+   ],
+   "type": "object"
+  },
+  "SecurityIncidentRecord": {
+   "additionalProperties": false,
+   "properties": {
+    "actively_exploited": {
+     "type": "boolean"
+    },
+    "clock_source": {
+     "enum": [
+      "ptp",
+      "ntp",
+      "monotonic_unsynced"
+     ],
+     "type": "string"
+    },
+    "kind": {
+     "const": "security_incident",
+     "default": "security_incident",
+     "type": "string"
+    },
+    "malicious_suspected": {
+     "type": "boolean"
+    },
+    "parent_record_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "record_id": {
+     "pattern": "^[0-9a-f]{32}$",
+     "type": "string"
+    },
+    "schema_version": {
+     "const": "0.1",
+     "default": "0.1",
+     "type": "string"
+    },
+    "seq": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "span_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{16}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "stream_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "summary": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "trace_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "ts_ns": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "record_id",
+    "seq",
+    "ts_ns",
+    "clock_source",
+    "actively_exploited",
+    "malicious_suspected",
+    "summary"
+   ],
+   "type": "object"
+  },
+  "SelfVerifyEvidence": {
+   "additionalProperties": false,
+   "properties": {
+    "check": {
+     "type": "string"
+    },
+    "expected": {
+     "type": "string"
+    },
+    "kind": {
+     "const": "selfverify",
+     "default": "selfverify",
+     "type": "string"
+    },
+    "observed": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "check",
+    "expected",
+    "observed"
+   ],
+   "type": "object"
+  },
+  "SessionRecord": {
+   "additionalProperties": false,
+   "properties": {
+    "clock_source": {
+     "enum": [
+      "ptp",
+      "ntp",
+      "monotonic_unsynced"
+     ],
+     "type": "string"
+    },
+    "end_ts_ns": {
+     "anyOf": [
+      {
+       "maximum": 9223372036854775807,
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "kind": {
+     "const": "session",
+     "default": "session",
+     "type": "string"
+    },
+    "parent_record_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "record_id": {
+     "pattern": "^[0-9a-f]{32}$",
+     "type": "string"
+    },
+    "run_mode": {
+     "enum": [
+      "sim",
+      "hardware"
+     ],
+     "type": "string"
+    },
+    "schema_version": {
+     "const": "0.1",
+     "default": "0.1",
+     "type": "string"
+    },
+    "seq": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "shift": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "site_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "span_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{16}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "start_ts_ns": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "stream_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "trace_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "ts_ns": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "record_id",
+    "seq",
+    "ts_ns",
+    "clock_source",
+    "start_ts_ns",
+    "run_mode"
+   ],
+   "type": "object"
+  },
+  "SoftwareComponent": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "safety_relevant": {
+     "default": false,
+     "type": "boolean"
+    },
+    "sha256": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{64}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "signature_ok": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "version": {
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "name",
+    "version"
+   ],
+   "type": "object"
+  },
+  "SoftwareInventoryRecord": {
+   "additionalProperties": false,
+   "properties": {
+    "clock_source": {
+     "enum": [
+      "ptp",
+      "ntp",
+      "monotonic_unsynced"
+     ],
+     "type": "string"
+    },
+    "components": {
+     "items": {
+      "$ref": "#/$defs/SoftwareComponent"
+     },
+     "minItems": 1,
+     "type": "array"
+    },
+    "kind": {
+     "const": "software_inventory",
+     "default": "software_inventory",
+     "type": "string"
+    },
+    "parent_record_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "record_id": {
+     "pattern": "^[0-9a-f]{32}$",
+     "type": "string"
+    },
+    "schema_version": {
+     "const": "0.1",
+     "default": "0.1",
+     "type": "string"
+    },
+    "seq": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "span_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{16}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "stream_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "trace_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "ts_ns": {
+     "maximum": 9223372036854775807,
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "record_id",
+    "seq",
+    "ts_ns",
+    "clock_source",
+    "components"
+   ],
+   "type": "object"
+  },
+  "SphereShape": {
+   "additionalProperties": false,
+   "properties": {
+    "radius_m": {
+     "exclusiveMinimum": 0.0,
+     "type": "number"
+    },
+    "shape": {
+     "const": "sphere",
+     "default": "sphere",
+     "type": "string"
+    }
+   },
+   "required": [
+    "radius_m"
+   ],
+   "type": "object"
+  },
+  "SuppressedSummaryEvidence": {
+   "additionalProperties": false,
+   "properties": {
+    "counts": {
+     "items": {
+      "type": "integer"
+     },
+     "type": "array"
+    },
+    "kind": {
+     "const": "suppressed_summary",
+     "default": "suppressed_summary",
+     "type": "string"
+    },
+    "kinds": {
+     "items": {
+      "type": "integer"
+     },
+     "type": "array"
+    },
+    "severities": {
+     "items": {
+      "type": "integer"
+     },
+     "type": "array"
+    },
+    "window_s": {
+     "exclusiveMinimum": 0,
+     "type": "number"
+    }
+   },
+   "required": [
+    "window_s"
+   ],
+   "type": "object"
+  },
+  "TightCollisionGeometry": {
+   "additionalProperties": false,
+   "properties": {
+    "dop_hi_m": {
+     "items": {
+      "type": "number"
+     },
+     "type": "array"
+    },
+    "dop_lo_m": {
+     "items": {
+      "type": "number"
+     },
+     "type": "array"
+    },
+    "hull_overhang_m": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "hull_vertices_m": {
+     "default": [],
+     "items": {
+      "maxItems": 3,
+      "minItems": 3,
+      "prefixItems": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "number"
+       },
+       {
+        "type": "number"
+       }
+      ],
+      "type": "array"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "dop_lo_m",
+    "dop_hi_m"
+   ],
+   "type": "object"
+  },
+  "TimeoutEvidence": {
+   "additionalProperties": false,
+   "properties": {
+    "deadline_s": {
+     "exclusiveMinimum": 0,
+     "type": "number"
+    },
+    "elapsed_s": {
+     "minimum": 0,
+     "type": "number"
+    },
+    "kind": {
+     "const": "timeout",
+     "default": "timeout",
+     "type": "string"
+    },
+    "operation": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "operation",
+    "deadline_s",
+    "elapsed_s"
+   ],
+   "type": "object"
+  },
+  "WamEvidence": {
+   "additionalProperties": false,
+   "properties": {
+    "discrepancy": {
+     "type": "number"
+    },
+    "horizon": {
+     "exclusiveMinimum": 0,
+     "type": "integer"
+    },
+    "kind": {
+     "const": "wam",
+     "default": "wam",
+     "type": "string"
+    },
+    "wam_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "horizon",
+    "discrepancy",
+    "wam_id"
+   ],
+   "type": "object"
+  },
+  "WorkspaceEvidence": {
+   "additionalProperties": false,
+   "properties": {
+    "box_max": {
+     "maxItems": 3,
+     "minItems": 3,
+     "prefixItems": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      }
+     ],
+     "type": "array"
+    },
+    "box_min": {
+     "maxItems": 3,
+     "minItems": 3,
+     "prefixItems": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      }
+     ],
+     "type": "array"
+    },
+    "ee_name": {
+     "type": "string"
+    },
+    "kind": {
+     "const": "workspace",
+     "default": "workspace",
+     "type": "string"
+    },
+    "measured_xyz": {
+     "maxItems": 3,
+     "minItems": 3,
+     "prefixItems": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      }
+     ],
+     "type": "array"
+    }
+   },
+   "required": [
+    "ee_name",
+    "measured_xyz",
+    "box_min",
+    "box_max"
+   ],
+   "type": "object"
+  }
+ },
+ "discriminator": {
+  "mapping": {
+   "failure": "#/$defs/FailureRecord",
+   "intervention": "#/$defs/InterventionRecord",
+   "plan_decision": "#/$defs/PlanDecisionRecord",
+   "safety_decision": "#/$defs/SafetyDecisionRecord",
+   "safety_stop": "#/$defs/SafetyStopRecord",
+   "security_incident": "#/$defs/SecurityIncidentRecord",
+   "session": "#/$defs/SessionRecord",
+   "software_inventory": "#/$defs/SoftwareInventoryRecord"
+  },
+  "propertyName": "kind"
+ },
+ "oneOf": [
+  {
+   "$ref": "#/$defs/FailureRecord"
+  },
+  {
+   "$ref": "#/$defs/SafetyStopRecord"
+  },
+  {
+   "$ref": "#/$defs/SafetyDecisionRecord"
+  },
+  {
+   "$ref": "#/$defs/PlanDecisionRecord"
+  },
+  {
+   "$ref": "#/$defs/InterventionRecord"
+  },
+  {
+   "$ref": "#/$defs/SoftwareInventoryRecord"
+  },
+  {
+   "$ref": "#/$defs/SessionRecord"
+  },
+  {
+   "$ref": "#/$defs/SecurityIncidentRecord"
+  }
+ ]
+}

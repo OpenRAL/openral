@@ -12,7 +12,7 @@ outputs:
     description: "true when at least one target was selected"
     value: ${{ steps.select.outputs.any }}
   full_run:
-    description: "true on a blast-radius diff (run the whole tests/unit/ suite)"
+    description: "true on a blast-radius diff (`targets` is then every test root)"
     value: ${{ steps.select.outputs.full_run }}
   targets:
     description: "space-separated pytest targets"
@@ -94,8 +94,8 @@ runs:
         # while a *job* skipped by `if:` still reports success, keeping the
         # select job itself green end-to-end is simpler than reasoning about
         # which downstream `if:` combination produces the same result.
-        # `full_run` and `lanes` must be set too: `core_full` is gated on
-        # `full_run` alone, `lane` on `lanes`, everything else on `any`.
+        # `full_run` and `lanes` must be set too: the heavy-lanes gate reads
+        # `full_run`, `lane` is gated on `lanes`, everything else on `any`.
         #
         # Prefix per release-please's RELEASE_PLEASE_BRANCH_PREFIX
         # ("release-please--branches"); the glob also covers the

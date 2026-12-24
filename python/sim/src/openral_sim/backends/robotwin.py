@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import structlog
 from numpy.typing import NDArray
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
 
@@ -77,6 +78,8 @@ if TYPE_CHECKING:
 
     from openral_sim.rollout import Observation
 
+
+log = structlog.get_logger(__name__)
 
 _ROBOTWIN_SCENE_ID = "robotwin"
 _ROBOTWIN_ROBOT_ID = "aloha_agilex"
@@ -112,6 +115,8 @@ _ROBOTWIN_LOCK = "robotwin.lock"
 # RoboTwin 2.0 asset archives (HF dataset, as upstream's assets/_download.py names them).
 _ROBOTWIN_ASSETS_REPO = "TianxingChen/RoboTwin2.0"
 _ROBOTWIN_ASSET_ZIPS = ("background_texture.zip", "embodiments.zip", "objects.zip")
+# Written into ``assets/`` once they are complete: the dataset commit they came from.
+_ASSETS_REVISION_FILE = ".openral-revision"
 
 _DEFAULT_HOST = "127.0.0.1"
 # Per-scene default ports in 20000–39999 (clear of well-known + ephemeral ranges),
@@ -349,6 +354,31 @@ def _provision_robotwin_venv() -> Path:
     return py
 
 
+def _assets_revision() -> str:
+    """The dataset commit to fetch: the one the HAL takes the robot's URDF and meshes from."""
+    from openral_hal._robotwin_aloha_agilex_assets import ROBOTWIN_ASSETS_REVISION
+
+    return ROBOTWIN_ASSETS_REVISION
+
+
+def _warn_other_assets(root: Path) -> None:
+    """Warn when the assets under ``root`` are not from ``_assets_revision``.
+
+    They are several GB, so they are kept: the robot model and the simulator may then differ.
+    """
+    marker = root / "assets" / _ASSETS_REVISION_FILE
+    found = marker.read_text(encoding="utf-8").strip() if marker.is_file() else "unknown"
+    pinned = _assets_revision()
+    if found != pinned:
+        log.warning(
+            "robotwin.assets_not_pinned",
+            path=str(marker.parent),
+            revision=found,
+            pinned=pinned,
+            fix=f"delete {root} and run once with {_AUTO_PROVISION_ENV}=1 to fetch them again",
+        )
+
+
 def _fetch_robotwin_assets(root: Path, py: Path) -> None:
     """Download + unpack RoboTwin's assets the way its ``_download_assets.sh`` does.
 
@@ -366,6 +396,7 @@ def _fetch_robotwin_assets(root: Path, py: Path) -> None:
             "-c",
             "from huggingface_hub import snapshot_download; snapshot_download("
             f"repo_id={_ROBOTWIN_ASSETS_REPO!r}, repo_type='dataset', local_dir='.', "
+            f"revision={_assets_revision()!r}, "
             f"allow_patterns={list(_ROBOTWIN_ASSET_ZIPS)!r})",
         ],
         cwd=assets,
@@ -376,6 +407,7 @@ def _fetch_robotwin_assets(root: Path, py: Path) -> None:
             zf.extractall(assets)
         archive.unlink()
     run_cmd("robotwin-assets", [str(py), _embodiment_config_script(root)], cwd=root)
+    (assets / _ASSETS_REVISION_FILE).write_text(_assets_revision() + "\n", encoding="utf-8")
 
 
 def _ensure_robotwin_checkout(
@@ -491,6 +523,7 @@ def _sidecar_python() -> Path:
         "  cd RoboTwin/assets\n"
         '  $VENV/bin/python -c "from huggingface_hub import snapshot_download; '
         f"snapshot_download(repo_id='{_ROBOTWIN_ASSETS_REPO}', repo_type='dataset', "
+        f"revision='{_assets_revision()}', "
         f"local_dir='.', allow_patterns={list(_ROBOTWIN_ASSET_ZIPS)!r})\"\n"
         "  for z in *.zip; do unzip -q $z && rm $z; done; cd ..\n"
         "  $VENV/bin/python scripts/update_embodiment_config_path.py\n"
@@ -564,6 +597,7 @@ def _robotwin_root() -> Path:
         # The sidecar imports this checkout's code: the provisioned one must be the pin
         # on every launch, not only when it was (re)provisioned.
         _ensure_robotwin_checkout(_ROBOTWIN_SIDECAR_HOME, _ROBOTWIN_REPO, _ROBOTWIN_SHA)
+        _warn_other_assets(root)
     return root.resolve()
 
 

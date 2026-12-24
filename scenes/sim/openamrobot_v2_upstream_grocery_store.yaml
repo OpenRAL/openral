@@ -1,4 +1,4 @@
-# OpenAMRobot 2.0 — store: grasp the product in the tote and lift it.
+# OpenAMRobot 2.0 — grocery_store: grasp the product in the tote and lift it.
 #
 # Upstream's task (OpenAMRobot embodied-ai, gym/config/tasks/grocery-pick-lift/task.yaml at
 # 415817f) in upstream's grocery store (openamr-upperbody-sw #169; layout

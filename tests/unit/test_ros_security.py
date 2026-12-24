@@ -20,6 +20,7 @@ from openral_core import RobotDescription
 from openral_core.exceptions import ROSConfigError
 from openral_core.ros_security import (
     DEFAULT_ENCLAVE,
+    HAL_ENCLAVE,
     KERNEL_ENCLAVE,
     OPENRAL_ENCLAVES,
     OPERATOR_ENCLAVE,
@@ -71,6 +72,22 @@ def test_only_the_kernel_may_serve_the_estop_reset() -> None:
     for enclave in OPENRAL_ENCLAVES:
         served = "/openral/estop_reset" not in _denied(policy, enclave, "services", "reply")
         assert served == (enclave == KERNEL_ENCLAVE), enclave
+
+
+def test_only_the_operator_jogs_and_only_the_kernel_serves_the_jog() -> None:
+    """#847: jog_start clears the latch like a reset; a jog step moves the arm."""
+    policy = render_sros2_policy({})
+    for enclave in OPENRAL_ENCLAVES:
+        replies = _denied(policy, enclave, "services", "reply")
+        for service in ("/openral/jog_start", "/openral/jog_stop"):
+            assert (service not in replies) == (enclave == KERNEL_ENCLAVE), (enclave, service)
+        may_step = "/openral/jog_step" not in _denied(policy, enclave, "topics", "publish")
+        assert may_step == (enclave in (KERNEL_ENCLAVE, OPERATOR_ENCLAVE)), enclave
+    for enclave in (HAL_ENCLAVE, DEFAULT_ENCLAVE):
+        requests = _denied(policy, enclave, "services", "request")
+        assert {"/openral/jog_start", "/openral/jog_stop"} <= requests, enclave
+    operator_requests = _denied(policy, OPERATOR_ENCLAVE, "services", "request")
+    assert "/openral/jog_start" not in operator_requests
 
 
 def test_the_operator_keeps_the_g1_blend_in_and_nothing_else_on_the_safety_nodes() -> None:

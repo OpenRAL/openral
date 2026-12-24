@@ -37,6 +37,16 @@ def moveit_panda_demo_available() -> bool:
 
 
 @pytest.fixture
+def ros_domain(monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
+    """A private DDS domain on localhost for this test's ``move_group`` and node."""
+    domain = 100 + (os.getpid() + int(time.time())) % 100
+    monkeypatch.setenv("ROS_DOMAIN_ID", str(domain))
+    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+    monkeypatch.delenv("ROS_LOCALHOST_ONLY", raising=False)
+    yield domain
+
+
+@pytest.fixture
 def require_policy_runtime() -> Callable[[RSkillManifest], None]:
     """Skip unless an rSkill's policy runtime imports in this venv.
 

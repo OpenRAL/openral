@@ -47,6 +47,7 @@ from pydantic import (
 )
 
 from openral_core.exceptions import ROSConfigError
+from openral_core.licensing import license_blocks_loading
 from openral_core.schemas import (
     EXECUTE_RSKILL_KINDS,
     DeployRuntime,
@@ -61,6 +62,8 @@ from openral_core.schemas import (
 __all__ = [
     "CORRELATION_ID_PATTERN",
     "ENROLMENT_PATH_ENV",
+    "JOG_MAX_STEP_RAD",
+    "JOG_PRESENCE_CONFIRM",
     "REMOTE_CONTROL_ENV",
     "TRUSTED_ISSUERS",
     "TRUSTED_ISSUERS_ENV",
@@ -73,6 +76,7 @@ __all__ = [
     "build_robot_manifest",
     "camera_position",
     "enrolment_path",
+    "jog_args_schema",
     "parse_robot_link_code",
     "robot_instance_id",
     "robot_secret_path",
@@ -130,6 +134,37 @@ _IMAGE_MODALITIES = frozenset(
 # it is short, has no spaces, quotes or control characters, and can't be read as an option.
 # Match it with ``re.fullmatch``: under ``re.search`` a ``$`` lets a trailing newline through.
 CORRELATION_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"
+
+#: #847: what the operator attests before a jog session opens.
+JOG_PRESENCE_CONFIRM = "Is a person at the cell, or can you see the arm on a live camera?"
+#: #847: one jog step's largest joint travel the dashboard offers (rad); the safety kernel's
+#: ``jog_max_step_rad`` (default 0.02) is the bound that decides.
+JOG_MAX_STEP_RAD = 0.02
+
+
+def jog_args_schema(joint_names: Sequence[str]) -> dict[str, Any]:
+    """JSON Schema of a ``jog`` action's args: one of ``joint_names`` and a bounded step.
+
+    Example:
+        >>> s = jog_args_schema(["j0", "j1"])
+        >>> s["properties"]["joint"]["enum"], s["properties"]["delta"]["maximum"]
+        (['j0', 'j1'], 0.02)
+    """
+    return {
+        "type": "object",
+        "properties": {
+            "joint": {"type": "string", "enum": list(joint_names)},
+            "delta": {
+                "type": "number",
+                "minimum": -JOG_MAX_STEP_RAD,
+                "maximum": JOG_MAX_STEP_RAD,
+                "not": {"const": 0},
+            },
+        },
+        "required": ["joint", "delta"],
+        "additionalProperties": False,
+    }
+
 
 _PROMPT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -206,7 +241,12 @@ class ManifestAction(BaseModel):
     """One action the robot accepts on ``POST /api/actions/{id}``.
 
     Attributes:
-        id: ``estop``, ``estop_reset``, ``prompt`` or ``skill:<rskill id>``.
+        id: ``estop``, ``estop_reset``, ``prompt``, ``skill:<rskill id>``, or (#847, with
+            ``DeployRuntime.operator_jog_enabled``) ``jog_start``, ``jog``, ``jog_stop``.
+            The console offers ``jog_start`` beside ``estop_reset`` while
+            ``/openral/safety_status`` is latched; while its ``drop_reason`` is
+            ``DROP_JOG_ACTIVE`` it shows ``jog`` and, in ``jog_start``'s place, ``jog_stop``
+            ("Done"), which ends the session with the kernel already unlatched.
         kind: What the dashboard does with it.
         label: Button text.
         min_role: Lowest openral.com role allowed to run it.
@@ -218,7 +258,7 @@ class ManifestAction(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     id: str = Field(min_length=1)
-    kind: Literal["estop", "estop_reset", "prompt", "skill"]
+    kind: Literal["estop", "estop_reset", "prompt", "skill", "jog_start", "jog", "jog_stop"]
     label: str
     min_role: Literal["viewer", "operator"]
     remote: bool
@@ -260,14 +300,15 @@ def rskill_matches_robot(
     skill: RSkillManifest,
     capabilities: RobotCapabilities,
     *,
-    commercial_deployment: bool = False,
+    commercial_deployment: bool | None = None,
 ) -> bool:
     """Whether a robot offers ``skill`` as a dispatchable tool.
 
     The one predicate the reasoner palette (``build_tool_palette``) and the robot
     manifest share: not the scaffold template; ``kind`` in ``EXECUTE_RSKILL_KINDS``;
     an ``embodiment_tags`` overlap; every ``capabilities_required`` key a ``True``
-    capability flag; and, on a commercial deployment, a commercial-use licence.
+    capability flag; and a licence this deployment may load (``license_blocks_loading``,
+    the rule the runner applies; ``commercial_deployment=None`` reads the environment).
 
     Example:
         >>> from openral_core import RobotDescription, RSkillManifest
@@ -283,7 +324,7 @@ def rskill_matches_robot(
     flags = {field for field, value in capabilities.model_dump().items() if value is True}
     if not set(skill.capabilities_required or []) <= flags:
         return False
-    return not (commercial_deployment and not skill.is_commercial_use_allowed)
+    return not license_blocks_loading(skill.license, commercial_deployment=commercial_deployment)
 
 
 def _skill_label(rskill_id: str) -> str:
@@ -343,7 +384,7 @@ def build_robot_manifest(
     bridge_on: bool,
     write_controls: bool,
     remote_control: bool,
-    commercial_deployment: bool = False,
+    commercial_deployment: bool | None = None,
     unit_serial: str | None = None,
     instance_id: str | None = None,
     allowed_rskill_ids: frozenset[str] | None = None,
@@ -361,7 +402,8 @@ def build_robot_manifest(
         write_controls: ``$OPENRAL_DASHBOARD_WRITE_CONTROLS=1``; skills are left out otherwise.
         remote_control: ``$OPENRAL_DASHBOARD_REMOTE_CONTROL=1``; sets ``remote`` on every
             action but ``estop`` (which is always remote).
-        commercial_deployment: Drop skills whose licence forbids commercial use.
+        commercial_deployment: Drop skills the runner would refuse for their licence;
+            ``None`` reads ``OPENRAL_COMMERCIAL_DEPLOYMENT``.
         unit_serial: This unit's serial (``resolve_unit_identity``).
         instance_id: Which robot this is (``robot_instance_id``).
         allowed_rskill_ids: The robot's rSkill list (``allowed_rskills_from_env``): only these
@@ -411,6 +453,38 @@ def build_robot_manifest(
             confirm="Is the work cell clear?",
         ),
     ]
+    if runtime.operator_jog_enabled:
+        # #847: recover a latched stop by hand, one joint step at a time, through every open
+        # check of the safety kernel. Opening the session asks the operator to attest they can
+        # see the arm (at the cell or on a live camera); every step is announced.
+        actions += [
+            ManifestAction(
+                id="jog_start",
+                kind="jog_start",
+                label="Start jog",
+                min_role="operator",
+                remote=remote_control,
+                confirm=JOG_PRESENCE_CONFIRM,
+            ),
+            ManifestAction(
+                id="jog",
+                kind="jog",
+                label="Jog",
+                min_role="operator",
+                remote=remote_control,
+                # Base joints are never jogged (the kernel refuses a base dof).
+                args_schema=jog_args_schema(
+                    [j.name for j in robot.joints if j.name not in set(robot.base_joints or [])]
+                ),
+            ),
+            ManifestAction(
+                id="jog_stop",
+                kind="jog_stop",
+                label="Done",
+                min_role="operator",
+                remote=remote_control,
+            ),
+        ]
     if runtime.enable_reasoner:
         actions.append(
             ManifestAction(

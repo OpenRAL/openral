@@ -15,6 +15,11 @@ from openral_hal.protocol import HAL, EStopRecovery, HALHealthReport
 from openral_observability import Level
 
 
+def _release(node: ManifestHALLifecycleNode) -> SimpleNamespace:
+    """The kernel's ``EstopCleared`` covering every stop the node holds (ADR-0140)."""
+    return SimpleNamespace(stop_epoch=node._stop_gate.floor)
+
+
 class _FakeRealHAL:
     description = SimpleNamespace(name="galaxea_a1")
     estop_recovery = EStopRecovery.RESTART_REQUIRED
@@ -72,7 +77,7 @@ def test_estop_reaches_real_hal_and_reset_requires_restart() -> None:
             assert node._estopped
             assert hal.estop_calls == 1
 
-            node._on_estop_cleared(object())
+            node._on_estop_cleared(_release(node))
             assert node._estopped
         finally:
             node.destroy_node()
@@ -193,7 +198,7 @@ def test_hal_without_lifecycle_estop_extension_keeps_latch_only_behavior() -> No
             assert node._estopped
             assert hal.estop_calls == 0
 
-            node._on_estop_cleared(object())
+            node._on_estop_cleared(_release(node))
             assert not node._estopped
         finally:
             node.destroy_node()
@@ -209,7 +214,7 @@ def test_resettable_lifecycle_estop_clears_only_after_hal_reset() -> None:
         node._hal = cast(HAL, hal)
         try:
             node._on_estop(object())
-            node._on_estop_cleared(object())
+            node._on_estop_cleared(_release(node))
 
             assert hal.estop_calls == 1
             assert hal.reset_calls == 1
@@ -337,12 +342,80 @@ def test_estopped_observable_real_hal_keeps_publishing_and_a_release_resumes_it(
             assert received, "an observable real HAL went dark during the e-stop"
             assert len(bus.writes) == writes  # observing never wrote to the bus
 
-            node._on_estop_cleared(object())
+            node._on_estop_cleared(_release(node))
             assert not node._estopped
             assert bus.goal_at_enable == bus.present  # re-armed holding the pose
             assert bus.torque == dict.fromkeys(SO_FOLLOWER_MOTORS, 1)
         finally:
             listener.destroy_node()
+            node.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_a_release_granted_before_a_newer_stop_keeps_the_node_latched() -> None:
+    """ADR-0140 (#847 review): a late copy of an older release never clears a newer stop."""
+    rclpy.init()
+    try:
+        node = ManifestHALLifecycleNode("openral_hal_stale_release")
+        try:
+            node._on_safety_status(SimpleNamespace(latched=False, stop_epoch=500))
+            node._on_estop(object())  # stop 501
+            node._on_safety_status(SimpleNamespace(latched=True, stop_epoch=501))
+            node._on_estop_cleared(SimpleNamespace(stop_epoch=501))  # granted after it
+            assert not node._estopped
+            node._on_estop(object())  # stop 502 reaches the node first...
+            node._on_estop_cleared(SimpleNamespace(stop_epoch=501))  # ...then a late copy
+            assert node._estopped, "a release older than the stop it would clear was honoured"
+            node._on_estop_cleared(SimpleNamespace(stop_epoch=502))
+            assert not node._estopped
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_a_newer_latched_status_latches_a_node_that_missed_the_stop() -> None:
+    """ADR-0140: the kernel's latched status holds a node its /openral/estop never reached."""
+    rclpy.init()
+    try:
+        node = ManifestHALLifecycleNode("openral_hal_missed_stop")
+        try:
+            node._on_safety_status(SimpleNamespace(latched=False, stop_epoch=700))
+            node._on_safety_status(SimpleNamespace(latched=True, stop_epoch=701))
+            assert node._estopped
+            node._on_estop_cleared(SimpleNamespace(stop_epoch=700))  # older than stop 701
+            assert node._estopped
+            node._on_estop_cleared(SimpleNamespace(stop_epoch=701))
+            assert not node._estopped
+            # The standing latched status the kernel republished before the release must
+            # not latch the node again once that stop was released.
+            node._on_safety_status(SimpleNamespace(latched=True, stop_epoch=701))
+            assert not node._estopped
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_a_stop_that_overtakes_the_kernels_unlatched_status_keeps_the_node_latched() -> None:
+    """#881 review: stop 2 reaches the node before the kernel's unlatched status for stop 1
+    and the release that went out with it: that release does not cover stop 2."""
+    rclpy.init()
+    try:
+        node = ManifestHALLifecycleNode("openral_hal_overtaking_stop")
+        try:
+            node._on_safety_status(SimpleNamespace(latched=False, stop_epoch=900))
+            node._on_estop(object())  # stop 901
+            node._on_safety_status(SimpleNamespace(latched=True, stop_epoch=901))
+            node._on_estop(object())  # stop 902 overtakes the reset's status and release
+            node._on_safety_status(SimpleNamespace(latched=False, stop_epoch=901))
+            node._on_estop_cleared(SimpleNamespace(stop_epoch=901))
+            assert node._estopped, "a release for stop 901 cleared stop 902"
+            node._on_safety_status(SimpleNamespace(latched=True, stop_epoch=902))
+            node._on_estop_cleared(SimpleNamespace(stop_epoch=902))
+            assert not node._estopped
+        finally:
             node.destroy_node()
     finally:
         rclpy.try_shutdown()

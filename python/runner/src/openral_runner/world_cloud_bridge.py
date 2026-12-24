@@ -33,6 +33,7 @@ from typing import Any
 import numpy as np
 import structlog
 from numpy.typing import NDArray
+from openral_core.geometry import homogeneous_from_quat_xyz
 
 log = structlog.get_logger(__name__)
 
@@ -233,24 +234,12 @@ def world_cloud_span_attributes(
     }
 
 
-def _quat_to_matrix(x: float, y: float, z: float, w: float) -> NDArray[np.float32]:
-    """Rotation matrix from a quaternion ``(x, y, z, w)``."""
-    return np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-        ],
-        dtype=np.float32,
-    )
-
-
 def _apply_transform(points: NDArray[np.float32], tf: Any) -> NDArray[np.float32]:  # noqa: ANN401  # reason: geometry_msgs/TransformStamped IDL
     """Apply a ``geometry_msgs/TransformStamped`` to ``(N, 3)`` points."""
     t = tf.transform.translation
     q = tf.transform.rotation
-    rot = _quat_to_matrix(q.x, q.y, q.z, q.w)
-    return (points @ rot.T) + np.array([t.x, t.y, t.z], dtype=np.float32)
+    m = homogeneous_from_quat_xyz((t.x, t.y, t.z), (q.x, q.y, q.z, q.w)).astype(np.float32)
+    return (points @ m[:3, :3].T) + m[:3, 3]
 
 
 class WorldCloudBridge:

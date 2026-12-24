@@ -23,9 +23,11 @@ does the protobuf decode; the store never parses protobuf itself.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import math
+import re
 import statistics
 import sys
 import threading
@@ -138,7 +140,7 @@ _ANY_VALUE_DECODERS: dict[str, Any] = {
     # JSON has no token for inf/NaN: one such attribute held in the snapshot 500s
     # /api/state (Starlette serializes with allow_nan=False) until it is evicted.
     "double_value": lambda av: av.double_value if math.isfinite(av.double_value) else None,
-    "bytes_value": lambda av: av.bytes_value,
+    "bytes_value": lambda av: base64.b64encode(av.bytes_value).decode(),  # OTLP/JSON's encoding
 }
 
 
@@ -199,6 +201,8 @@ def _pop_threshold(labels: dict[str, Any]) -> tuple[float | None, str | None]:
         value = float(raw)
     except (TypeError, ValueError):
         return None, None
+    if not math.isfinite(value):  # for the reason in ``_ANY_VALUE_DECODERS``
+        return None, None
     return value, ("lower" if direction == "lower" else "upper")
 
 
@@ -220,6 +224,18 @@ def _reshape_xy_pairs(flat: object) -> list[list[float]] | None:
     return [[float(flat[i]), float(flat[i + 1])] for i in range(0, len(flat), 2)]
 
 
+def _finite_json(raw: str) -> Any:  # reason: whatever JSON the producer sent
+    """``json.loads`` with non-finite numbers as ``None``, as ``_ANY_VALUE_DECODERS`` does.
+
+    Producers write a NaN pose as the bare word ``NaN``, and ``1e999`` reads as infinity.
+    """
+
+    def finite(text: str) -> float | None:
+        return value if math.isfinite(value := float(text)) else None
+
+    return json.loads(raw, parse_float=finite, parse_constant=lambda _: None)
+
+
 def _parse_object_list(raw: object) -> list[dict[str, object]]:
     """Decode the ``world.scene_objects.list`` JSON attr into a list of dicts.
 
@@ -229,7 +245,7 @@ def _parse_object_list(raw: object) -> list[dict[str, object]]:
     if not isinstance(raw, str) or not raw:
         return []
     try:
-        parsed = json.loads(raw)
+        parsed = _finite_json(raw)
     except (ValueError, TypeError):
         return []
     if not isinstance(parsed, list):
@@ -243,6 +259,15 @@ def _ns_to_ms(ns: int) -> float:
 
 _UNIT_IDENTITY_KEYS = (semconv.UNIT_SERIAL, semconv.ORG_ID, semconv.SITE_ID)
 """Resource attributes carried onto each dashboard log event (issue #467)."""
+
+
+#: #847: a jog-step verdict carrying its sender's step id in ``SafetyStatus.detail``
+#: (``TelemetryStore.jog_verdict``).
+_JOG_VERDICT = re.compile(
+    r"jog step \d+ id=(?P<id>[A-Za-z0-9_-]+) (?P<outcome>admitted|refused): (?P<text>.*)", re.S
+)
+#: How many jog verdicts the store keeps (a step waits seconds for its own).
+_JOG_VERDICTS_KEPT = 64
 
 
 @dataclass(frozen=True)
@@ -410,6 +435,13 @@ class TelemetryStore:
     def __init__(self) -> None:
         """Initialise an empty store with no subscribers."""
         self._lock = threading.Lock()
+        # Bumped by every ``set_estopped(True)`` and every kernel latch edge
+        # (``set_safety_status``): a release awaited across a newer stop must not clear it
+        # (``clear_estopped_if``, and the HAL release in ``app``).
+        self._estop_generation = 0
+        # #847: the safety kernel's recent jog verdicts by the sender's step id (``jog_verdict``),
+        # the oldest dropped past ``_JOG_VERDICTS_KEPT``.
+        self._jog_verdicts: dict[str, tuple[bool, str]] = {}
         # All distinct service.name values seen this run. A deploy graph has
         # many nodes (openral.runtime, openral.hal.<robot>, openral.reasoner,
         # …), each its own OTLP resource; the Identity card's "service" must
@@ -671,8 +703,62 @@ class TelemetryStore:
         """
         with self._lock:
             self._topics["safety"]["estopped"] = bool(value)
+            if value:
+                self._estop_generation += 1
             payload = self._snapshot_locked()
         self._publish(payload)
+
+    def jog_verdict(self, step_id: str) -> tuple[bool, str] | None:
+        """The safety kernel's verdict on the jog step sent as ``step_id``: ``(admitted, text)``.
+
+        #847. The kernel publishes every verdict on ``/openral/safety_status`` as
+        ``jog step <n> id=<step_id> admitted|refused: ...``, echoing the step's
+        ``JogStep.step_id``; ``None`` until that step's verdict arrives.
+        """
+        with self._lock:
+            return self._jog_verdicts.get(step_id)
+
+    def note_stop(self) -> None:
+        """Record a stop seen on ``/openral/estop``: a release awaited across it is refused.
+
+        #877 review. The kernel's latched status is depth-1 TRANSIENT_LOCAL, so a quick
+        released -> latched pair can reach the store as one long latch and no latch edge
+        is seen. Every stop (an E-STOP from any node, the kernel's own latch) is
+        published on ``/openral/estop``, and the kernel's 1 Hz status republish is not, so
+        a pending release is never refused by a repeat.
+        """
+        with self._lock:
+            self._estop_generation += 1
+
+    @property
+    def estop_generation(self) -> int:
+        """How many stops were recorded: presses, ``/openral/estop`` and kernel latch edges.
+
+        Read before awaiting a release, which must not clear a newer one.
+        """
+        with self._lock:
+            return self._estop_generation
+
+    def clear_estopped_if(self, generation: int) -> bool:
+        """Clear the latch flag unless a stop was set after ``generation`` was read.
+
+        A reset or jog start awaits the kernel; an E-STOP pressed meanwhile must stay
+        shown. Returns whether the flag was cleared.
+
+        Example:
+            >>> store = TelemetryStore()
+            >>> g = store.estop_generation
+            >>> store.set_estopped(True)
+            >>> store.clear_estopped_if(g)
+            False
+        """
+        with self._lock:
+            if self._estop_generation != generation:
+                return False
+            self._topics["safety"]["estopped"] = False
+            payload = self._snapshot_locked()
+        self._publish(payload)
+        return True
 
     def set_hal_estop(self, name: str, estopped: bool) -> None:
         """Record one HAL's own e-stop latch from its ``/diagnostics`` heartbeat.
@@ -778,8 +864,18 @@ class TelemetryStore:
             # /openral/estop_reset`) clears it, but only as a latched -> released
             # transition. A publisher that never latches (one that does not follow
             # /openral/estop) cannot clear an operator E-STOP the dashboard recorded.
+            verdict = _JOG_VERDICT.match(str(detail))
+            if verdict is not None:
+                self._jog_verdicts[verdict["id"]] = (
+                    verdict["outcome"] == "admitted",
+                    verdict["text"],
+                )
+                while len(self._jog_verdicts) > _JOG_VERDICTS_KEPT:
+                    del self._jog_verdicts[next(iter(self._jog_verdicts))]
             if latched:
                 self._topics["safety"]["estopped"] = True
+                if not was_latched:  # a new stop: a release awaited across it must not clear it
+                    self._estop_generation += 1
             elif was_latched:
                 self._topics["safety"]["estopped"] = False
             payload = self._snapshot_locked()
@@ -1565,7 +1661,7 @@ class TelemetryStore:
         mission: Any = None
         if isinstance(mission_raw, str):
             try:
-                mission = json.loads(mission_raw)
+                mission = _finite_json(mission_raw)
             except json.JSONDecodeError:
                 mission = None
         self._topics["reasoner"].update(
@@ -1598,40 +1694,29 @@ class TelemetryStore:
         unit = metric.unit or ""
         name = metric.name
         ts_unix = time.time()
+        points: list[tuple[Any, float]] = []
         if which == "histogram":
-            for hp in metric.histogram.data_points:
-                labels = _attrs_to_dict(list(hp.attributes))
-                threshold, tdir = _pop_threshold(labels)
-                series = self._series(name, "histogram", unit, labels)
-                if threshold is not None:
-                    series.threshold = threshold
-                    series.threshold_dir = tdir
-                avg = (hp.sum / hp.count) if hp.count else 0.0
-                series.samples.append((ts_unix, avg))
-                self._mirror_system_metric(name, labels, avg, ts_unix)
-        elif which == "sum":
-            for sp in metric.sum.data_points:
-                labels = _attrs_to_dict(list(sp.attributes))
-                threshold, tdir = _pop_threshold(labels)
-                series = self._series(name, "sum", unit, labels)
-                if threshold is not None:
-                    series.threshold = threshold
-                    series.threshold_dir = tdir
-                value = sp.as_double if sp.HasField("as_double") else float(sp.as_int)
+            points = [
+                (p, p.sum / p.count if p.count else 0.0) for p in metric.histogram.data_points
+            ]
+        elif which in ("sum", "gauge"):
+            points = [
+                (p, p.as_double if p.HasField("as_double") else float(p.as_int))
+                for p in getattr(metric, which).data_points
+            ]
+        for point, value in points:
+            if not math.isfinite(value):  # for the reason in ``_ANY_VALUE_DECODERS``
+                continue
+            labels = _attrs_to_dict(list(point.attributes))
+            threshold, tdir = _pop_threshold(labels)
+            series = self._series(name, which, unit, labels)
+            if threshold is not None:
+                series.threshold = threshold
+                series.threshold_dir = tdir
+            if which == "sum":
                 series.cumulative = value
-                series.samples.append((ts_unix, value))
-                self._mirror_system_metric(name, labels, value, ts_unix)
-        elif which == "gauge":
-            for gp in metric.gauge.data_points:
-                labels = _attrs_to_dict(list(gp.attributes))
-                threshold, tdir = _pop_threshold(labels)
-                series = self._series(name, "gauge", unit, labels)
-                if threshold is not None:
-                    series.threshold = threshold
-                    series.threshold_dir = tdir
-                value = gp.as_double if gp.HasField("as_double") else float(gp.as_int)
-                series.samples.append((ts_unix, value))
-                self._mirror_system_metric(name, labels, value, ts_unix)
+            series.samples.append((ts_unix, value))
+            self._mirror_system_metric(name, labels, value, ts_unix)
         # exponential_histogram + summary are not emitted by OpenRAL today.
 
     def _mirror_system_metric(

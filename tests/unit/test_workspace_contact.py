@@ -173,6 +173,44 @@ def test_the_openarm_hand_links_are_both_jaws_the_carrier_and_the_wrist() -> Non
     assert set(robot.hand_links()) <= set(names)
 
 
+@pytest.mark.parametrize(
+    ("robot_name", "carrier", "part"),
+    [
+        # openral#867 q39: the Franka palm, 18.6 mm clear of the can in PhysX, refused on a
+        # can-top cell at -1.4 mm because it was no hand link.
+        ("panda_mobile", "panda_link7", "panda_hand"),
+        ("panda_mobile_vslam", "panda_link7", "panda_hand"),
+        ("aloha_bimanual", "left_link6", "vx300s_left/gripper_prop_link"),
+        ("aloha_agilex", "fl_link6", "left_camera"),
+    ],
+)
+def test_a_part_welded_onto_the_carrier_is_a_hand_link(
+    robot_name: str, carrier: str, part: str
+) -> None:
+    robot = RobotDescription.from_yaml(str(_REPO / "robots" / robot_name / "robot.yaml"))
+    links = robot.hand_links()
+    assert links.index(carrier) < links.index(part), "the carrier, then its welded parts"
+    assert links[: len(robot.grasp_contact_links())] == robot.grasp_contact_links()
+
+
+def test_every_hand_link_is_a_collision_link_the_kernel_resolves() -> None:
+    # The kernel refuses a relaxable link it does not know, so a welded part must be one of
+    # the lowered model's links on every manifest that has hand links.
+    pytest.importorskip("openral_safety", reason="the collision lowering lives in openral_safety")
+    from openral_safety.envelope_loader import collision_params_from_description
+
+    checked = 0
+    for path in sorted((_REPO / "robots").glob("*/robot.yaml")):
+        robot = RobotDescription.from_yaml(str(path))
+        if not robot.hand_links() or not robot.collision_geometry:
+            continue
+        names = collision_params_from_description(robot)["collision_link_names"]
+        assert isinstance(names, list)
+        assert set(robot.hand_links()) <= set(names), path.parent.name
+        checked += 1
+    assert checked >= 5
+
+
 def test_a_second_wrist_link_is_the_next_actuated_link_up_and_capped_at_two() -> None:
     """2026-10-21 decision (Isaac R50-R82: DROID's wrist housing ``panda_link6`` commanded
     into the table or bowl rim with no physical contact): ``wrist_links=2`` adds exactly the

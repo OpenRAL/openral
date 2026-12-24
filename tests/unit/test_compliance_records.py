@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import typing
 import uuid
 from pathlib import Path
@@ -254,3 +255,36 @@ def test_seq_beyond_int64_is_refused() -> None:
             start_ts_ns=0,
             run_mode="sim",
         )
+
+
+_SCHEMA_SNAPSHOT = Path(__file__).parent / "fixtures" / "compliance_record.schema.json"
+
+
+def _wire_contract(node: object) -> object:
+    """The JSON Schema without its prose, so a docstring edit is not a contract change."""
+    if isinstance(node, dict):
+        return {
+            k: _wire_contract(v)
+            for k, v in node.items()
+            if not (k in {"title", "description"} and isinstance(v, str))
+        }
+    return [_wire_contract(v) for v in node] if isinstance(node, list) else node
+
+
+def test_the_wire_contract_matches_its_snapshot() -> None:
+    """Records outlive the code that wrote them, and collectors run other versions.
+
+    Records are kept for years and shipped to services pinned to another
+    openral-core, which refuse a field or an enum value they do not know. So
+    every contract change must be seen in review, not found in a refused batch.
+    """
+    current = json.dumps(_wire_contract(_UNION_SCHEMA), indent=1, sort_keys=True) + "\n"
+    if os.environ.get("OPENRAL_UPDATE_SCHEMA_SNAPSHOT") == "1":
+        _SCHEMA_SNAPSHOT.write_text(current, encoding="utf-8")
+    assert current == _SCHEMA_SNAPSHOT.read_text(encoding="utf-8"), (
+        "The ComplianceRecord contract changed. A removed or renamed field, a narrower type "
+        "or a new required field needs a new `schema_version` and a migrator. An added "
+        "optional field or enum value may stay in place, but a collector on an older "
+        "openral-core refuses it: say so in the PR and update the collectors first. Then run "
+        "this test with OPENRAL_UPDATE_SCHEMA_SNAPSHOT=1 and commit the snapshot."
+    )

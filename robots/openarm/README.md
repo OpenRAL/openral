@@ -317,12 +317,13 @@ identity sweep with alternating signs to catch wiring slips.
 
 HIL for the real arm lives in `tests/hil/`: `test_openarm_can_live.py`
 (CAN transport gates plus a read-only motor round-trip — it never
-energises) and `test_openarm_bringup_agreement.py` (the HAL's
+energises) passes on the wired cell, and so does
+`tests/integration/test_openarm_bringup_agreement.py` (the HAL's
 controller/joint table against `openarm_bringup`'s own YAML, no hardware
-needed) both pass on the wired cell. `test_openarm_slot_group_motion.py`
+needed). `test_openarm_slot_group_motion.py`
 is the command→motion gate and is double-gated on
 `OPENRAL_OPENARM_ALLOW_MOTION=1` + `OPENRAL_OPENARM_ATTENDED=1`; it has no
-recorded run. Nothing in CI runs `tests/hil/`.
+recorded run. Nothing in CI runs `tests/hil/`; use `just hil <name>`, which passes `--hil`.
 
 `test_openarm_deploy.py` is the full-graph gate and **passed green on the
 wired cell for the first time on 2026-09-22** (lab Orin, attended, hand on the

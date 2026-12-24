@@ -28,7 +28,7 @@ from openral_hal._openamrobot_v2_assets import WHEEL_JOINTS, diff_drive_accel_li
 from openral_hal.mujoco_twin import MujocoTwinRollout, TwinKwargs
 
 if TYPE_CHECKING:
-    from openral_core import Action, RobotDescription
+    from openral_core import Action, JointState, RobotDescription
 
 __all__ = ["OpenAMRobotV2MujocoHAL"]
 
@@ -64,7 +64,10 @@ class _OpenAMRobotV2Twin(MujocoTwinRollout):
 
     ``read_base_pose`` is wheel odometry (the wheel angles integrated with the same
     model, so wheel slip shows up as drift, as on the real base) and ``read_base_twist``
-    the speed the wheels measure. The base joints' qpos stays the simulated ground truth.
+    the speed the wheels measure. The joint state reports the base joints at that odometry,
+    as the real robot's ``PlatformBaseHAL`` reports its EKF ``/odom`` (issue #790): a slip
+    or push the wheels do not turn with is unseen, as on hardware. Their qpos stays the
+    simulated ground truth, read only by tests and the sim itself.
     Arms-only commands leave the wheels and hold the lift (``role: torso``) at its
     current ctrl target.
     """
@@ -211,6 +214,22 @@ class _OpenAMRobotV2Twin(MujocoTwinRollout):
         x, y, yaw = self._odom
         return (x, y, yaw)
 
+    def read_joint_state(self) -> JointState:
+        """``MujocoTwinRollout.read_joint_state`` with the base joints at the wheel odometry.
+
+        Positions are ``read_base_pose``; rates the wheels' body twist in the odom frame,
+        as ``PlatformBaseHAL`` turns the real base's ``/odom`` into its base joints.
+        """
+        state = super().read_joint_state()
+        x, y, yaw = self.read_base_pose()
+        vx, _vy, _vz, _wx, _wy, wz = self.read_base_twist()
+        position, velocity = list(state.position), list(state.velocity)
+        rates = (math.cos(yaw) * vx, math.sin(yaw) * vx, wz)
+        for name, value, rate in zip(self._base_names, (x, y, yaw), rates, strict=True):
+            i = state.name.index(name)
+            position[i], velocity[i] = value, rate
+        return state.model_copy(update={"position": position, "velocity": velocity})
+
     def read_urdf_extra_joint_positions(self) -> dict[str, float]:
         """The drive wheels' angles by URDF joint name (``robot_state_publisher``'s TF).
 
@@ -228,11 +247,15 @@ class _OpenAMRobotV2Twin(MujocoTwinRollout):
         return ((v_l + v_r) / 2.0, 0.0, 0.0, 0.0, 0.0, (v_r - v_l) / (2.0 * self._half_track))
 
     def _held_ctrl_targets(self) -> dict[str, float]:
-        """The lift's ctrl target, and each unactuated base joint at its current qpos."""
+        """The lift's ctrl target, and each unactuated base joint at its odometry pose.
+
+        The odometry, not the qpos: the base joints are reported (and a row's base entries
+        checked, ``_compose``) as odometry, so a slip the wheels missed never refuses a
+        command that leaves the base out (issue #790).
+        """
         held = super()._held_ctrl_targets()
-        assert self.data is not None
-        for name in self._base_names:
-            held.setdefault(name, float(self.data.qpos[self.joint_qpos_addr[name]]))
+        for name, value in zip(self._base_names, self._odom, strict=True):
+            held.setdefault(name, value)
         return held
 
     def _compose(
@@ -241,17 +264,16 @@ class _OpenAMRobotV2Twin(MujocoTwinRollout):
         """``MujocoTwinRollout._compose``, refusing a joint row that would move the base.
 
         The base joints have no actuator, so a row's base entries cannot be applied; one
-        within ``_BASE_ROW_TOLERANCE`` of the measured base (a row read back from the state)
-        is the base staying put, anything further is refused rather than dropped.
+        within ``_BASE_ROW_TOLERANCE`` of the reported base (the odometry a row read back
+        from the state carries) is the base staying put, anything further is refused rather
+        than dropped.
 
         Raises:
             ROSConfigError: A base entry beyond the tolerance, or see the base class.
         """
         targets, twist, applied = super()._compose(actions)
         if targets is not None:
-            assert self.data is not None
-            for name in self._base_names:
-                now = float(self.data.qpos[self.joint_qpos_addr[name]])
+            for name, now in zip(self._base_names, self._odom, strict=True):
                 off = targets[self.joint_names.index(name)] - now
                 if name == self._base_names[-1]:  # yaw: the short way round
                     off = (off + math.pi) % (2.0 * math.pi) - math.pi
@@ -259,7 +281,7 @@ class _OpenAMRobotV2Twin(MujocoTwinRollout):
                     raise ROSConfigError(
                         f"openamrobot_v2: a joint row puts {name} at "
                         f"{targets[self.joint_names.index(name)]:.3f}, {off:+.3f} from the "
-                        "base's measured pose; the base moves only on its wheels (BODY_TWIST)."
+                        "base's odometry pose; the base moves only on its wheels (BODY_TWIST)."
                     )
         return targets, twist, applied
 

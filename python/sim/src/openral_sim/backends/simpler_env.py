@@ -391,7 +391,7 @@ def _build_simpler_env_scene(env_cfg: SimEnvironment) -> _SimplerEnvSim:
     pinned via ``uv pip install`` -- not ``uv run pip install``, which
     silently no-ops on this venv layout.
     """
-    from openral_sim._deps import ensure_backend_deps
+    from openral_sim._deps import _SIMPLER_ENV_GIT_URL, ensure_backend_deps
 
     ensure_backend_deps("simpler_env")
 
@@ -407,8 +407,7 @@ def _build_simpler_env_scene(env_cfg: SimEnvironment) -> _SimplerEnvSim:
             "SimplerEnv backend installed but `import simpler_env` still fails. "
             "Inspect the auto-install output above and re-run: "
             "uv sync --all-packages --group simpler-env --inexact && "
-            "uv pip install "
-            '"simpler-env @ git+https://github.com/simpler-env/SimplerEnv.git@maniskill3"'
+            f'uv pip install "{_SIMPLER_ENV_GIT_URL}"'
         ) from exc
 
     task_name = _task_name_for_env(env_cfg)

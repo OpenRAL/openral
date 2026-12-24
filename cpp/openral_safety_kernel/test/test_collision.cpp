@@ -1075,6 +1075,45 @@ TEST(AttachedSelfCollision, AttachLinkIsAlwaysAllowed) {
   EXPECT_FALSE(hit.hit) << "the attach link is implicitly allowed even without a touch entry";
 }
 
+// openral#867: a URDF splits one rigid body into links joined by fixed joints (Franka: link7,
+// link8, the palm). A payload attached to link7 cannot move against the palm, so the palm is
+// the attach link; a link welded onto another body, or behind a moving joint, is not.
+TEST(AttachedSelfCollision, ALinkWeldedOntoTheAttachLinkIsTheAttachLink) {
+  osk::CollisionModel m;
+  m.n_links = 5;  // 0 base, 1 link7 (attach), 2 palm welded on 1, 3 finger on 1, 4 mast on 0
+  m.parent = {-1, 0, 1, 1, 0};
+  m.joint_kind = {osk::JointKind::kFixed, osk::JointKind::kRevolute, osk::JointKind::kFixed,
+                  osk::JointKind::kPrismatic, osk::JointKind::kFixed};
+  m.dof_index = {-1, 0, -1, 1, -1};
+  m.origin.assign(5, identity());
+  m.axis.assign(5, {0, 0, 1});
+  osk::CollisionScratch s;
+  s.link_world.assign(5, identity());
+  osk::AttachedModel att;
+  append_object(att, 1, identity(), {sphere_prim(0.1)});  // no touch links
+
+  add_capsule(m, 2, 0.05, 0.0, identity());  // the palm overlaps the payload
+  EXPECT_FALSE(osk::check_attached_self_collision(m, att, s, 0.0).hit);
+
+  // #418 K5: frozen in its release window, the hand that let it go keeps the palm's exemption
+  // (it held the same box a moment ago), and the window waits for the palm to clear too.
+  osk::AttachedModel frozen = att;
+  frozen.objects[0].attach_link = -1;
+  frozen.objects[0].release_hand_link = 1;
+  EXPECT_FALSE(osk::check_attached_self_collision(m, frozen, s, 0.0).hit);
+  EXPECT_LT(osk::released_payload_clearance(m, s, frozen, frozen.objects[0]), 0.0);
+  frozen.objects[0].release_hand_link = -1;  // the window closed: a plain obstacle
+  EXPECT_TRUE(osk::check_attached_self_collision(m, frozen, s, 0.0).hit);
+
+  for (const int other : {3, 4}) {  // behind a moving joint; welded onto another body
+    osk::CollisionModel mo = m;
+    mo.capsule_link = {other};
+    const auto hit = osk::check_attached_self_collision(mo, att, s, 0.0);
+    EXPECT_TRUE(hit.hit) << "link " << other;
+    EXPECT_EQ(hit.link_b, other);
+  }
+}
+
 TEST(AttachedSelfCollision, PayloadHittingNonTouchLinkIsRejected) {
   osk::CollisionModel m = hand_model();
   add_capsule(m, 2, 0.05, 0.0, identity());                // finger (touch) at origin
@@ -7537,7 +7576,7 @@ TEST(StaticCells, ADeclaredStaticCellIsPaddedByOneCellAndNoMore) {
 
 namespace {
 
-class TolerateEveryPair final : public osk::ExemptionProvider {
+class TolerateEveryPair : public osk::ExemptionProvider {
 public:
   std::uint32_t api_version() const noexcept override { return osk::kExemptionProviderApiVersion; }
   const char* name() const noexcept override { return "tolerate-every-pair"; }
@@ -7620,6 +7659,442 @@ TEST(ExemptionProvider, NoProviderIsTodayBitForBit) {
     expect_same_hit(masked, today);
     EXPECT_EQ(masked.provider_pairs, 0);
   }
+}
+
+// API v7 (#847): a jog session's gate also offers self pairs and peer-grid cells, mask or no
+// mask, and never a world cell.
+TEST(ExemptionProvider, AJogGateOffersSelfAndPeerPairsButNeverAWorldCell) {
+  const osk::CollisionModel m = grasp_cell_model();
+  struct Jog : TolerateEveryPair {
+    osk::ProviderVerdict jog_pair(const osk::JogPairQuery& q) noexcept override {
+      ++asked_jog;
+      last_jog = q;
+      return osk::ProviderVerdict::kTolerate;
+    }
+    int asked_jog{0};
+    osk::JogPairQuery last_jog{};
+  } provider;
+  // A self pair: no mask at all, so only the jog gate can offer it.
+  osk::CollisionScratch s = grasp_scratch_all_away();
+  s.link_world[static_cast<std::size_t>(kGraspLeftFinger)] = identity();
+  s.link_world[static_cast<std::size_t>(kGraspRightFinger)] = identity();
+  s.link_world[static_cast<std::size_t>(kGraspArm)] = translate(5.0, 0.0, 0.0);
+  s.link_world[static_cast<std::size_t>(kGraspCapFinger)] = translate(-5.0, 0.0, 0.0);
+  const auto today = osk::check_self_collision(m, s, 0.0);
+  ASSERT_TRUE(today.hit);
+  osk::ProviderGate gate{&provider, nullptr, 0, 3};
+  expect_same_hit(osk::check_self_collision(m, s, 0.0, nullptr, &gate), today);
+  EXPECT_EQ(provider.asked_jog, 0) << "no jog session, no jog offer";
+  gate.jog_phase = 1;
+  const auto jogged = osk::check_self_collision(m, s, 0.0, nullptr, &gate);
+  EXPECT_FALSE(jogged.hit);
+  EXPECT_GE(jogged.provider_pairs, 1);
+  EXPECT_EQ(provider.last_jog.kind, osk::JogPairKind::kSelf);
+  EXPECT_TRUE(provider.last_jog.latching);
+  EXPECT_EQ(provider.last_jog.row, 3);
+  // A cell: the world grid's gate never carries `jog_peer`, so its cells are never offered.
+  osk::CollisionScratch sv = grasp_scratch_all_away();
+  sv.link_world[static_cast<std::size_t>(kGraspLeftFinger)] = identity();
+  const auto occ = grasp_occ({{0, 0, 0}, {1, 0, 0}});
+  auto grid = grasp_grid(occ);
+  const auto world_today = osk::check_voxel_collision(m, sv, grid, kGraspMargin);
+  ASSERT_TRUE(world_today.hit);
+  provider.asked_jog = 0;
+  grid.provider_gate.provider = &provider;
+  grid.provider_gate.jog_phase = 2;
+  expect_same_hit(osk::check_voxel_collision(m, sv, grid, kGraspMargin), world_today);
+  EXPECT_EQ(provider.asked_jog, 0) << "a world cell is never offered to a jog";
+  // The same cells as a peer grid are.
+  grid.provider_gate.jog_peer = true;
+  const auto peer = osk::check_voxel_collision(m, sv, grid, kGraspMargin);
+  EXPECT_FALSE(peer.hit);
+  EXPECT_GE(provider.asked_jog, 1);
+  EXPECT_EQ(provider.last_jog.kind, osk::JogPairKind::kPeer);
+  EXPECT_FALSE(provider.last_jog.latching);
+  EXPECT_FALSE(provider.last_jog.measured);
+  EXPECT_GE(provider.last_jog.prim_a, 0) << "a peer pair names the robot primitive";
+  EXPECT_EQ(provider.last_jog.prim_b, -1);
+  grid.provider_gate.jog_phase = 3;
+  grid.provider_gate.jog_step = 9;
+  (void)osk::check_voxel_collision(m, sv, grid, kGraspMargin);
+  EXPECT_TRUE(provider.last_jog.measured);
+  EXPECT_EQ(provider.last_jog.step_id, 9U);
+}
+
+// API v7 (#847): inside a solid peer body every cell reads about the same, so the peer grid asks
+// once per primitive, at the primitive's own depth into the occupied cells: deeper reads deeper,
+// and backing out reads shallower even while it crosses cells it never touched.
+TEST(ExemptionProvider, APeerJogIsAskedOncePerPrimitiveAtItsDepthIntoTheGrid) {
+  const osk::CollisionModel m = grasp_cell_model();
+  struct Jog : TolerateEveryPair {
+    osk::ProviderVerdict jog_pair(const osk::JogPairQuery& q) noexcept override {
+      ++asked;
+      last = q;
+      return osk::ProviderVerdict::kTolerate;
+    }
+    int asked{0};
+    osk::JogPairQuery last{};
+  } provider;
+  // A slab: every cell at or below the grid's middle layer (top face 10 mm above its centre).
+  std::vector<std::array<int, 3>> slab;
+  for (int z = -8; z <= 0; ++z) {
+    for (int y = -8; y <= 7; ++y) {
+      for (int x = -8; x <= 7; ++x) {
+        slab.push_back({x, y, z});
+      }
+    }
+  }
+  const auto occ = grasp_occ(slab);
+  auto grid = grasp_grid(occ);
+  grid.provider_gate.provider = &provider;
+  grid.provider_gate.jog_phase = 2;
+  grid.provider_gate.jog_peer = true;
+  // The vertical arm capsule (r 30 mm, core 100 mm) lowered `h` below the slab's top centre + 60:
+  // its core's bottom is `0.06 - h` m deep, so its distance is h - 0.09 m.
+  const auto distance_at = [&](double h) {
+    osk::CollisionScratch s = grasp_scratch_all_away();
+    s.link_world[static_cast<std::size_t>(kGraspArm)] = translate(0.0, 0.0, h);
+    provider.asked = 0;
+    const auto hit = osk::check_voxel_collision(m, s, grid, kGraspMargin);
+    EXPECT_FALSE(hit.hit) << h;
+    EXPECT_EQ(provider.asked, 1) << "one query for the one primitive, not one per cell, " << h;
+    EXPECT_EQ(provider.last.kind, osk::JogPairKind::kPeer);
+    EXPECT_EQ(provider.last.prim_b, -1);
+    return provider.last.distance;
+  };
+  EXPECT_NEAR(distance_at(0.06), -0.03, 1e-9);
+  EXPECT_NEAR(distance_at(0.04), -0.05, 1e-9);
+  EXPECT_NEAR(distance_at(0.02), -0.07, 1e-9);
+}
+
+// The box pass asks the same way: once per box, at its deepest sampled point's depth. Both
+// grippers here are boxes; the shipped finger is rotated, so it is checked by order, and an
+// axis-aligned copy by value.
+TEST(ExemptionProvider, APeerJogAsksABoxOnceAtItsDepthIntoTheGrid) {
+  struct Jog : TolerateEveryPair {
+    osk::ProviderVerdict jog_pair(const osk::JogPairQuery& q) noexcept override {
+      ++asked;
+      last = q;
+      return osk::ProviderVerdict::kTolerate;
+    }
+    int asked{0};
+    osk::JogPairQuery last{};
+  } provider;
+  std::vector<std::array<int, 3>> slab;  // every cell at or below the middle layer
+  for (int z = -8; z <= 0; ++z) {
+    for (int y = -8; y <= 7; ++y) {
+      for (int x = -8; x <= 7; ++x) {
+        slab.push_back({x, y, z});
+      }
+    }
+  }
+  const auto occ = grasp_occ(slab);
+  auto grid = grasp_grid(occ);
+  grid.provider_gate.provider = &provider;
+  grid.provider_gate.jog_phase = 2;
+  grid.provider_gate.jog_peer = true;
+  const auto distance_at = [&](const osk::CollisionModel& m, double h) {
+    osk::CollisionScratch s = grasp_scratch_all_away();
+    s.link_world[static_cast<std::size_t>(kGraspLeftFinger)] = translate(0.0, 0.0, h);
+    provider.asked = 0;
+    EXPECT_FALSE(osk::check_voxel_collision(m, s, grid, kGraspMargin).hit) << h;
+    EXPECT_EQ(provider.asked, 1) << "one query for the box, not one per cell, " << h;
+    EXPECT_EQ(provider.last.kind, osk::JogPairKind::kPeer);
+    EXPECT_EQ(provider.last.prim_a, static_cast<int>(m.capsules.size()))
+        << "a box primitive is numbered after the capsules";
+    return provider.last.distance;
+  };
+  // The shipped (rotated) finger: lowering it reads deeper.
+  const osk::CollisionModel shipped = grasp_cell_model();
+  const double d_high = distance_at(shipped, 0.06);
+  const double d_mid = distance_at(shipped, 0.04);
+  EXPECT_LT(d_mid, d_high - 0.015);
+  EXPECT_LT(distance_at(shipped, 0.02), d_mid - 0.015);
+  // Axis-aligned (half height 81.1 mm, no hull) at the cell centre lowered `h`: its bottom face
+  // is 0.0911 - h below the slab's top (10 mm above the centre), so its distance is h - 0.0911.
+  osk::CollisionModel aligned = grasp_cell_model();
+  aligned.boxes[0].origin = translate(kFingerBoxCentre.x, kFingerBoxCentre.y, kFingerBoxCentre.z);
+  aligned.box_hull = {-1, -1};
+  EXPECT_NEAR(distance_at(aligned, 0.06), -0.0311, 1e-9);
+  EXPECT_NEAR(distance_at(aligned, 0.04), -0.0511, 1e-9);
+  EXPECT_NEAR(distance_at(aligned, 0.02), -0.0711, 1e-9);
+}
+
+// A depth read has a work budget (CodeRabbit on openral#888): on a 1 mm grid a link 50 mm deep
+// would probe ~1e10 cells. Past the budget the read is NaN, the provider is never asked and the
+// cell trips: the jog step is refused, never admitted on a partial search.
+TEST(ExemptionProvider, APeerJogDepthPastItsBudgetIsRefusedUnasked) {
+  struct Jog : TolerateEveryPair {
+    osk::ProviderVerdict jog_pair(const osk::JogPairQuery& /*q*/) noexcept override {
+      ++asked;
+      return osk::ProviderVerdict::kTolerate;
+    }
+    int asked{0};
+  } provider;
+  const int n = 300;  // 0.3 m at 1 mm, the lower half occupied
+  std::vector<std::uint8_t> occ(static_cast<std::size_t>(n) * n * n, 0);
+  std::fill(occ.begin(), occ.begin() + static_cast<std::ptrdiff_t>(n) * n * (n / 2), 1);
+  osk::VoxelGrid grid;
+  grid.pose.t = {-0.15, -0.15, -0.15};  // the slab's top at z = 0
+  grid.resolution = 0.001;
+  grid.sx = grid.sy = grid.sz = n;
+  grid.occupancy = occ.data();
+  grid.provider_gate.provider = &provider;
+  grid.provider_gate.jog_phase = 2;
+  grid.provider_gate.jog_peer = true;
+  osk::CollisionModel m;
+  m.n_links = 2;
+  m.parent = {-1, 0};
+  m.joint_kind = {osk::JointKind::kFixed, osk::JointKind::kFixed};
+  m.dof_index = {-1, -1};
+  m.origin = {osk::Transform{}, osk::Transform{}};
+  m.axis = {osk::Vec3{0, 0, 1}, osk::Vec3{0, 0, 1}};
+  osk::Obb box;
+  box.half_extents = {0.05, 0.05, 0.05};
+  m.box_link = {1};
+  m.boxes = {box};
+  m.box_hull = {-1};
+  osk::CollisionScratch s;
+  s.link_world = {osk::Transform{}, translate(0.0, 0.0, 0.0)};  // half of it 50 mm deep
+  EXPECT_TRUE(osk::check_voxel_collision(m, s, grid, 0.0).hit);
+  EXPECT_EQ(provider.asked, 0);
+}
+
+// A boxed link with tight geometry trips on its hull, so its jog depth is the hull's too, not
+// its box's: on the OpenArm a box corner reaches up to 56 mm past the hull, and a forearm whose
+// hull only grazed the peer read 35.6 mm deep (pro#129). A cube stood on a corner, whose 26-DOP
+// cuts that corner off at 50 mm from the centre where the box's reaches 86.6 mm.
+TEST(ExemptionProvider, APeerJogReadsABoxWithTightGeometryAtItsHullsDepth) {
+  struct Jog : TolerateEveryPair {
+    osk::ProviderVerdict jog_pair(const osk::JogPairQuery& q) noexcept override {
+      ++asked;
+      last = q;
+      return osk::ProviderVerdict::kTolerate;
+    }
+    int asked{0};
+    osk::JogPairQuery last{};
+  } provider;
+  osk::CollisionModel m;
+  m.n_links = 2;
+  m.parent = {-1, 0};
+  m.joint_kind = {osk::JointKind::kFixed, osk::JointKind::kFixed};
+  m.dof_index = {-1, -1};
+  m.origin = {identity(), identity()};
+  m.axis = {osk::Vec3{0, 0, 1}, osk::Vec3{0, 0, 1}};
+  osk::Obb cube;
+  cube.half_extents = {0.05, 0.05, 0.05};
+  m.box_link = {1};
+  m.boxes = {cube};
+  osk::LinkHull dop;  // the cube's faces, every edge, and the corners cut at 50 mm
+  for (int i = 0; i < osk::kDopAxes; ++i) {
+    const double h = i < 3 ? 0.05 : i < 7 ? 0.05 : 0.0707;
+    dop.dop_lo[i] = -h;
+    dop.dop_hi[i] = h;
+  }
+  m.box_hull = {0};
+  m.hulls = {dop};
+  std::vector<std::array<int, 3>> slab;  // top face 10 mm above the grid's centre cell centre
+  for (int z = -8; z <= 0; ++z) {
+    for (int y = -8; y <= 7; ++y) {
+      for (int x = -8; x <= 7; ++x) {
+        slab.push_back({x, y, z});
+      }
+    }
+  }
+  const auto occ = grasp_occ(slab);
+  auto grid = grasp_grid(occ);
+  grid.provider_gate.provider = &provider;
+  grid.provider_gate.jog_phase = 2;
+  grid.provider_gate.jog_peer = true;
+  // Rows a, b, c: c sends the cube's (1,1,1) corner straight down.
+  const double s3 = std::sqrt(3.0);
+  const double s2 = std::sqrt(2.0);
+  const double s6 = std::sqrt(6.0);
+  osk::Transform pose;
+  const double r[9] = {1 / s2, -1 / s2, 0, -1 / s6, -1 / s6, 2 / s6, -1 / s3, -1 / s3, -1 / s3};
+  std::copy(std::begin(r), std::end(r), std::begin(pose.r));
+  // The cut corner 10 mm into the slab: the box's own corner is 46.6 mm in.
+  const double top = kFingerBoxCentre.z + 0.01;
+  pose.t = {kFingerBoxCentre.x, kFingerBoxCentre.y, top + 0.05 - 0.01};
+  osk::CollisionScratch s;
+  s.link_world = {identity(), pose};
+  EXPECT_FALSE(osk::check_voxel_collision(m, s, grid, 0.0).hit);
+  ASSERT_EQ(provider.asked, 1);
+  EXPECT_LT(provider.last.distance, 0.0) << "it is in contact";
+  EXPECT_GT(provider.last.distance, -0.015) << "the hull's 10 mm, not the box corner's 46.6 mm";
+}
+
+// With a vertex hull the depth is the hull's exactly, not its 26-DOP's: an octahedron in a cube
+// whose DOP is left at the cube, stood on a corner. Along the corner its hull reaches 28.9 mm
+// from the centre, the DOP and the box 86.6 mm.
+TEST(ExemptionProvider, APeerJogReadsAVertexHullExactlyNotItsDop) {
+  struct Jog : TolerateEveryPair {
+    osk::ProviderVerdict jog_pair(const osk::JogPairQuery& q) noexcept override {
+      ++asked;
+      last = q;
+      return refuse ? osk::ProviderVerdict::kRefuse : osk::ProviderVerdict::kTolerate;
+    }
+    int asked{0};
+    bool refuse{false};
+    osk::JogPairQuery last{};
+  } provider;
+  osk::CollisionModel m;
+  m.n_links = 2;
+  m.parent = {-1, 0};
+  m.joint_kind = {osk::JointKind::kFixed, osk::JointKind::kFixed};
+  m.dof_index = {-1, -1};
+  m.origin = {identity(), identity()};
+  m.axis = {osk::Vec3{0, 0, 1}, osk::Vec3{0, 0, 1}};
+  osk::Obb cube;
+  cube.half_extents = {0.05, 0.05, 0.05};
+  m.box_link = {1};
+  m.boxes = {cube};
+  osk::LinkHull hull;  // the DOP is the cube's: faces at 50 mm, corners and edges uncut
+  for (int i = 0; i < osk::kDopAxes; ++i) {
+    const double h = i < 3 ? 0.05 : i < 7 ? 0.0866 : 0.0707;
+    hull.dop_lo[i] = -h;
+    hull.dop_hi[i] = h;
+  }
+  hull.vertex_first = 0;
+  hull.vertex_count = 6;
+  m.hull_vertices = {{0.05, 0, 0},  {-0.05, 0, 0}, {0, 0.05, 0},
+                     {0, -0.05, 0}, {0, 0, 0.05},  {0, 0, -0.05}};
+  m.box_hull = {0};
+  m.hulls = {hull};
+  std::vector<std::array<int, 3>> slab;
+  for (int z = -8; z <= 0; ++z) {
+    for (int y = -8; y <= 7; ++y) {
+      for (int x = -8; x <= 7; ++x) {
+        slab.push_back({x, y, z});
+      }
+    }
+  }
+  const auto occ = grasp_occ(slab);
+  auto grid = grasp_grid(occ);
+  grid.provider_gate.provider = &provider;
+  grid.provider_gate.jog_phase = 2;
+  grid.provider_gate.jog_peer = true;
+  const double s3 = std::sqrt(3.0);
+  const double s2 = std::sqrt(2.0);
+  const double s6 = std::sqrt(6.0);
+  osk::Transform pose;  // the cube's (1,1,1) corner straight down
+  const double r[9] = {1 / s2, -1 / s2, 0, -1 / s6, -1 / s6, 2 / s6, -1 / s3, -1 / s3, -1 / s3};
+  std::copy(std::begin(r), std::end(r), std::begin(pose.r));
+  const double top = kFingerBoxCentre.z + 0.01;
+  const double reach = 0.05 / s3;  // the octahedron's support along the corner
+  pose.t = {kFingerBoxCentre.x, kFingerBoxCentre.y, top + reach - 0.01};  // the hull 10 mm in
+  osk::CollisionScratch s;
+  s.link_world = {identity(), pose};
+  EXPECT_FALSE(osk::check_voxel_collision(m, s, grid, 0.0).hit);
+  ASSERT_EQ(provider.asked, 1);
+  EXPECT_NEAR(provider.last.distance, -0.010, 1e-9) << "the hull's own 10 mm, not the DOP's 67.7";
+  // Refused, the hit names the depth the provider judged beside its cell's distance.
+  provider.refuse = true;
+  const auto hit = osk::check_voxel_collision(m, s, grid, 0.0);
+  ASSERT_TRUE(hit.hit);
+  EXPECT_NEAR(hit.jog_refused_distance, -0.010, 1e-9);
+  EXPECT_LT(hit.min_distance, hit.jog_refused_distance) << "a cell reads deeper than the hull";
+}
+
+// The depth is the primitive's deepest point to within 1 mm, never deeper, even where that point
+// lies between samples: a thin bar crossing a solid's corner is deepest midway along an edge,
+// 5 mm from any half-cell sample. Read with and without a vertex hull.
+TEST(ExemptionProvider, APeerJogReadsTheDeepestPointBetweenSamples) {
+  struct Jog : TolerateEveryPair {
+    osk::ProviderVerdict jog_pair(const osk::JogPairQuery& q) noexcept override {
+      last = q;
+      return osk::ProviderVerdict::kTolerate;
+    }
+    osk::JogPairQuery last{};
+  } provider;
+  constexpr int kN = 40;  // 20 mm cells, the solid at x, y, z < 0
+  std::vector<std::uint8_t> occ(kN * kN * kN, 0);
+  for (int z = 0; z < kN / 2; ++z) {
+    for (int y = 0; y < kN / 2; ++y) {
+      for (int x = 0; x < kN / 2; ++x) {
+        occ[static_cast<std::size_t>((z * kN + y) * kN + x)] = 1;
+      }
+    }
+  }
+  osk::VoxelGrid grid;
+  grid.pose.t = {-0.4, -0.4, -0.4};
+  grid.resolution = 0.02;
+  grid.sx = grid.sy = grid.sz = kN;
+  grid.occupancy = occ.data();
+  grid.provider_gate.provider = &provider;
+  grid.provider_gate.jog_phase = 2;
+  grid.provider_gate.jog_peer = true;
+  const osk::Vec3 he{0.15, 0.005, 0.005};
+  const double s2 = std::sqrt(2.0);
+  osk::Transform pose;  // the bar along (1,-1,0), its deepest point 5 mm along it from its centre
+  const double r[9] = {1 / s2, 1 / s2, 0, -1 / s2, 1 / s2, 0, 0, 0, 1};
+  std::copy(std::begin(r), std::end(r), std::begin(pose.r));
+  pose.t = {-0.02 - 0.005 / s2, -0.02 + 0.005 / s2, -0.03};
+  const double truth = 0.02 + 0.005 / s2;  // its far edge, midway: min(-x, -y, -z)
+  for (const bool with_hull : {false, true}) {
+    osk::CollisionModel m;
+    m.n_links = 2;
+    m.parent = {-1, 0};
+    m.joint_kind = {osk::JointKind::kFixed, osk::JointKind::kFixed};
+    m.dof_index = {-1, -1};
+    m.origin = {identity(), identity()};
+    m.axis = {osk::Vec3{0, 0, 1}, osk::Vec3{0, 0, 1}};
+    osk::Obb bar;
+    bar.half_extents = he;
+    m.box_link = {1};
+    m.boxes = {bar};
+    if (with_hull) {
+      osk::LinkHull hull;
+      for (int c = 0; c < 8; ++c) {
+        m.hull_vertices.push_back(
+            {c & 1 ? he.x : -he.x, c & 2 ? he.y : -he.y, c & 4 ? he.z : -he.z});
+      }
+      for (int i = 0; i < osk::kDopAxes; ++i) {
+        hull.dop_lo[i] = std::numeric_limits<double>::infinity();
+        hull.dop_hi[i] = -std::numeric_limits<double>::infinity();
+        for (const auto& v : m.hull_vertices) {
+          const double u =
+              osk::kDopAxis[i][0] * v.x + osk::kDopAxis[i][1] * v.y + osk::kDopAxis[i][2] * v.z;
+          hull.dop_lo[i] = std::min(hull.dop_lo[i], u);
+          hull.dop_hi[i] = std::max(hull.dop_hi[i], u);
+        }
+      }
+      hull.vertex_first = 0;
+      hull.vertex_count = 8;
+      m.box_hull = {0};
+      m.hulls = {hull};
+    }
+    osk::CollisionScratch s;
+    s.link_world = {identity(), pose};
+    EXPECT_FALSE(osk::check_voxel_collision(m, s, grid, 0.0).hit);
+    EXPECT_LE(-provider.last.distance, truth + 1e-6) << "never deeper, hull " << with_hull;
+    EXPECT_GE(-provider.last.distance, truth - 0.001) << "within 1 mm, hull " << with_hull;
+  }
+}
+
+// Past the depth search (0.10 m) a step deeper would read the same as the latch, so a primitive
+// that deep is not measured but reported -infinity, which every provider must refuse.
+TEST(ExemptionProvider, APeerPrimitiveTooDeepToMeasureReadsMinusInfinity) {
+  const osk::CollisionModel m = grasp_cell_model();
+  struct Jog : TolerateEveryPair {
+    osk::ProviderVerdict jog_pair(const osk::JogPairQuery& q) noexcept override {
+      last = q;
+      return osk::ProviderVerdict::kRefuse;
+    }
+    osk::JogPairQuery last{};
+  } provider;
+  // Every cell occupied: the grid's centre is 8 cells (160 mm) from the nearest free one.
+  const std::vector<std::uint8_t> occ(kGraspN * kGraspN * kGraspN, 1);
+  auto grid = grasp_grid(occ);
+  grid.provider_gate.provider = &provider;
+  grid.provider_gate.jog_phase = 2;
+  grid.provider_gate.jog_peer = true;
+  osk::CollisionScratch s = grasp_scratch_all_away();
+  s.link_world[static_cast<std::size_t>(kGraspArm)] = identity();
+  EXPECT_TRUE(osk::check_voxel_collision(m, s, grid, kGraspMargin).hit) << "refused: it trips";
+  EXPECT_EQ(provider.last.kind, osk::JogPairKind::kPeer);
+  EXPECT_TRUE(std::isinf(provider.last.distance) && provider.last.distance < 0.0)
+      << provider.last.distance;
 }
 
 TEST(ExemptionProvider, ADefaultProviderRefusesAndIsTodayBitForBit) {

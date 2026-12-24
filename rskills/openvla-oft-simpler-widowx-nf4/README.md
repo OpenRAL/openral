@@ -111,7 +111,8 @@ the upstream card for the full protocol.
 ## Manifest summary
 
 See [`rskill.yaml`](./rskill.yaml). Key fields: `model_family: openvla`,
-`license: mit`, `quantization.dtype: int4`, `chunk_size: 8`,
+`license: mit`, `quantization.dtype: bf16` with an
+`int4` variant (the default with OpenRAL Pro), `chunk_size: 8`,
 `evaluated_tasks` = `simpler_env/widowx_carrot_on_plate`,
 `benchmarks.simpler_env_widowx: 0.4`, `policy_extras` = the RLinf generation
 and action-transform knobs, `action_contract` = `delta_ee_6d_plus_gripper`

@@ -34,12 +34,30 @@ full_run_globs = [
   "python/core/src/**",
 ]
 
-# Source domains the *Python* suite legitimately does not cover, so a change
-# confined to them selects nothing here rather than forcing a wasteful full
-# Python run. They are covered by their own workflows: cpp/ by `test-ros2`
-# (colcon) and the safety-kernel ctest, packages/**/*.cpp likewise.
+# Changed paths that may select nothing. Every other path that no test observes
+# forces a full run, so list a path here only when no pytest can see it. A test
+# that names a listed path (find_tests_naming_path in select_tests.py) still runs:
+# cpp/ constants mirrored in Python have such readers. cpp/ itself is covered by
+# `test-ros2` (colcon + the safety-kernel ctest), docs by `quality` (mkdocs).
 ignore_globs = [
   "cpp/**",
+  "docs/**",
+  "*.md",
+  "mkdocs.yml",
+  "LICENSE",
+  "LICENSES/**",
+  "NOTICE",
+  "DCO",
+  ".agents/**",
+  ".coderabbit.yaml",
+  ".devcontainer/**",
+  ".editorconfig",
+  ".env.example",
+  ".gitattributes",
+  ".githooks/**",
+  ".github/**",
+  ".gitignore",
+  ".pre-commit-config.yaml",
 ]
 
 # Test files that must run in their OWN pytest process, never folded into a
@@ -105,17 +123,14 @@ isolate_globs = [
   "tests/unit/test_sam3_segmenter.py",
 ]
 
-# Non-code paths (fixtures, manifests, scenes) that no `import openral_*`
-# scan can attribute to a package, mapped to the tests that load them. Keys
+# Paths whose readers the selector cannot find by itself: it already picks every
+# test that imports the changed package or names the changed path, so an entry is
+# needed only for tests that build the path (a glob over `robots/*`). Keys
 # are globs (matched against the repo-relative changed path); values are
 # pytest targets. CLAUDE.md §1.11 — these fixtures are loaded for real by the
 # listed tests, so a fixture edit must re-run them.
 [extra_triggers]
-# `.yml` is not a source suffix, and dco.yml / quality.yml are deliberately
-# not full-run globs (they run no tests) — but their merge-queue guards must run.
-".github/workflows/dco.yml" = ["tests/unit/test_lockstep_versions.py"]
-".github/workflows/quality.yml" = ["tests/unit/test_lockstep_versions.py"]
-"scenes/**" = ["tests/unit/test_examples_sim_configs_load.py"]
+"scenes/**" = ["tests/unit", "python/hal/tests/test_sim_attached_env_hooks.py"]
 "scenes/benchmark/aloha*.yaml" = ["tests/sim/test_aloha_bimanual_act_aloha.py"]
 "scenes/benchmark/pusht.yaml" = ["tests/sim/test_pusht_2d_diffusion_pusht.py"]
 "scenes/sim/libero*.yaml" = ["tests/sim/test_franka_panda_smolvla_libero.py"]
@@ -128,6 +143,10 @@ isolate_globs = [
 # been raising `AttributeError` ever since, with nothing on any lane to see it.
 "robots/**" = [
   "tests/unit",
+  "python/core/tests",
+  "python/dataset/tests",
+  "python/hal/tests",
+  "packages/openral_hal_node/test",
   "packages/openral_nav2_bringup/test",
   "packages/openral_rskill_ros/test/test_kernel_params_no_empty_lists.py",
   "packages/openral_safety/test/test_urdf_lowering_always_colliding.py",
@@ -150,11 +169,60 @@ isolate_globs = [
   "tests/sim/test_openarm_scene_pnp.py",
   "python/hal/tests/test_sim_attached_openarm_action_dim.py",
 ]
-"rskills/**" = ["tests/unit"]
+"rskills/**" = ["tests/unit", "python/observability/tests/test_dashboard_actions.py"]
+"benchmarks/**" = ["tests/unit"]
+"tests/unit/fixtures/**" = ["tests/unit"]
+"python/observability/tests/fixtures/**" = ["tests/unit/test_dashboard_remote.py"]
+"packages/openral_hal_unitree/config/**" = [
+  "tests/unit/test_h2_agile_velocity_rollout.py",
+  "tests/unit/test_real_hal_estop_fleet_conformance.py",
+]
+# The import-contract test copies this package whole.
+"python/core/*.md" = [
+  "tests/unit/test_check_import_contract.py",
+  "tests/unit/test_git_source_pins.py",
+]
+"cpp/**" = ["python/observability/tests/test_declared_not_emitted.py"]
+"cpp/*/package.xml" = ["tests/unit/test_ros_launch_dependencies.py"]
 "rskills/act-aloha*/**" = ["tests/sim/test_aloha_bimanual_act_aloha.py"]
 "rskills/diffusion-pusht/**" = ["tests/sim/test_pusht_2d_diffusion_pusht.py"]
 "rskills/*libero*/**" = ["tests/sim/test_franka_panda_smolvla_libero.py"]
 "rskills/*robotwin*/**" = ["tests/sim/test_aloha_agilex_smolvla_robotwin.py"]
+
+# Tests that check a rule over a whole tree. They run on every change to that tree, in
+# addition to what the change selects otherwise, and never count as observing a path: one
+# that nothing else observes is still a full run. The scans that `quality` runs as steps
+# (Pro imports, topic graph, state map, nav2 visual, import contract) need no entry.
+[guards]
+"packages/**" = [
+  "python/observability/tests/test_declared_not_emitted.py",
+  "tests/unit/test_camera_topic_layout.py",
+  "tests/unit/test_dds_scope_guard.py",
+  "tests/unit/test_robot_manifests_match_hal_constants.py",
+  "tests/unit/test_ros_launch_dependencies.py",
+  "tests/unit/test_ros_node_exec_bits.py",
+  "tests/unit/test_ros_script_imports.py",
+  "tests/unit/test_tracking_thresholds.py",
+]
+"python/*/src/**" = [
+  "python/observability/tests/test_declared_not_emitted.py",
+  "tests/unit/test_camera_topic_layout.py",
+  "tests/unit/test_dds_scope_guard.py",
+  "tests/unit/test_wheel_self_contained.py",
+]
+# Robot manifests name the function that builds their asset.
+"python/hal/src/openral_hal/_*_assets.py" = ["python/core/tests/test_asset_resolution.py"]
+"python/*/src/*/__init__.py" = ["tests/unit/test_lockstep_versions.py"]
+"python/sim/src/openral_sim/policies/*" = ["tests/unit/test_every_adapter_is_instrumented.py"]
+"python/cli/src/openral_cli/bootstrap/*" = ["tests/unit/test_installer_pins.py"]
+"python/*/pyproject.toml" = [
+  "tests/unit/test_installer_pins.py",
+  "tests/unit/test_lockstep_versions.py",
+  "tests/unit/test_wheel_self_contained.py",
+]
+# A ROS-gated test that no live list names never runs; a test file no CI job collects neither.
+"*/test_*.py" = ["tests/unit/test_ros_live_targets.py", "tests/unit/test_select_tests.py"]
+"tests/sim/**" = ["tests/unit/test_robocasa_sim_targets.py"]
 
 # ---------------------------------------------------------------------------
 # Hosted-runner capability policy (issue #163).
@@ -183,6 +251,7 @@ summary = "an NVIDIA CUDA GPU"
 satisfied_by = "a self-hosted runner with a GPU, or a dev host where `nvidia-smi` resolves (CLAUDE.md §1.12)"
 skip_patterns = [
   "*requires CUDA*",
+  "*CUDA GPU not available*",
   "*requires a CUDA GPU*",
   "*needs CUDA*",
   "*needs a CUDA device*",
@@ -253,6 +322,72 @@ satisfied_by = "a host that already snapshotted the checkpoint, or a CI warm ste
 skip_patterns = [
   "*not in the local HF cache*",
 ]
+
+# ---------------------------------------------------------------------------
+# What the live-ROS suite (docker-build, scripts/ros_live_tests.sh) cannot have.
+# ---------------------------------------------------------------------------
+# Same rule as [capability_gaps], and the shared gaps above apply there too, except
+# `ros`: the suite runs in the deploy image, where a missing ROS package is a defect.
+[ros_live_gaps.root]
+summary = "a non-root user"
+satisfied_by = "the test-selective runner, which runs the same file unprivileged"
+skip_patterns = ["*running as root*"]
+
+[ros_live_gaps.git]
+summary = "a git work tree"
+satisfied_by = "a sourced dev host (the image holds the sources without .git)"
+skip_patterns = ["*not a git work tree*"]
+
+[ros_live_gaps.lowering]
+summary = "the `lowering` dependency group (trimesh, yourdfpy)"
+satisfied_by = "the `lowering` heavy lane; test_lowering_regression.py only on the reference host"
+skip_patterns = ["*trimesh not installed*", "*could not import 'yourdfpy'*"]
+
+[ros_live_gaps.lerobot-dataset]
+summary = "lerobot's `dataset` extra"
+satisfied_by = "a dev host with `just sync --group dataset`"
+skip_patterns = ["*lerobot[[]dataset] extra not installed*"]
+
+[ros_live_gaps.simulator]
+summary = "a simulator the deploy image leaves out (LIBERO, RoboCasa / robosuite, Isaac's USD)"
+satisfied_by = "a dev host with that simulator installed and ROS 2 sourced"
+skip_patterns = [
+  "*could not import 'libero'*",
+  "*could not import 'robosuite'*",
+  "*could not import 'pxr*",
+  "*declares an MJCF twin (robosuite:*",
+]
+
+[ros_live_gaps.no-ros]
+summary = "a host without rclpy"
+satisfied_by = "the test-selective runner"
+skip_patterns = ["*covers the rclpy-absent branch*"]
+
+[ros_live_gaps.gstreamer]
+summary = "PyGObject (GStreamer left the open image)"
+satisfied_by = "a dev host with the `gstreamer` extra, and OpenRAL Pro's image"
+skip_patterns = ["*PyGObject (gstreamer extra) not installed*"]
+
+[ros_live_gaps.vendor-ros]
+summary = "a robot vendor's own ROS packages or model files (Interbotix, NVIDIA's Unitree stack)"
+satisfied_by = "a host with that vendor workspace built and sourced"
+skip_patterns = [
+  "*interbotix_xs_msgs not installed*",
+  "*unitree_g1_description not installed*",
+  "*OPENRAL_ISAAC_ROS_ROBOTS_SRC unset*",
+  "*H2 AGILE export not downloaded*",
+  "*ROS 2 message packages not importable*",  # isaac_ros_deploy_interfaces
+]
+
+[ros_live_gaps.pycuvslam]
+summary = "the PyCuVSLAM wheel (NVIDIA licence, operator-installed)"
+satisfied_by = "a host where the operator installed it"
+skip_patterns = ["*PyCuVSLAM wheel not installed*"]
+
+[ros_live_gaps.robot-description]
+summary = "a robot description fetched at run time from its own package or from the Hub"
+satisfied_by = "a host with that package installed or the Hub reachable"
+skip_patterns = ["*description not resolvable here*"]
 
 # Selected tests matching these globs need an opt-in dependency group. The
 # default selective lane still runs them in the cheap env (where they may skip);

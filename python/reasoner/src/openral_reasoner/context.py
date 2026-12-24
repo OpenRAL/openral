@@ -349,10 +349,40 @@ _CONTROLLER_STATE_REFLECTIONS: dict[str, str] = {
         "anything else: never send the arms home or drive while holding it. If the hand is "
         "empty, the hold is stale: drop it with clear_hold (tell the operator if refused)."
     ),
+    "drop_jog_active": (
+        "an operator is jogging the robot by hand out of a safety stop (#847); the safety "
+        "kernel refuses every skill until they end the jog — do not dispatch or retry, wait "
+        "for the operator."
+    ),
+    "drop_jog_refused": (
+        "an operator's jog step was refused by the safety kernel; the operator is still "
+        "jogging — do not dispatch, wait for the operator."
+    ),
+    "drop_jog_idle": (
+        "an operator jog session was left idle and the safety kernel latched the stop again; "
+        "report it to the operator: they must reset or jog again."
+    ),
     "drop_attached_overflow": (
         "the safety kernel cannot track what the robot is carrying (attachment over "
         "capacity), so it refuses every motion — report it to the operator; retrying will "
         "not help."
+    ),
+    # Issue #790: the runner ends an arm goal when the kernel retires its allowances for
+    # base motion, before the next finger step would latch a collision stop.
+    "base_moved": (
+        "the mobile base moved while the arm skill ran (a slip, a push or a creep after the "
+        "drive), so the safety kernel withdrew the skill's contact allowances and the skill "
+        "was stopped before a collision stop; nothing is latched and the skill did not fault. "
+        "Ask query_scene where the object is now, then retry the same skill once from where "
+        "the base stands. If it happens again, the base is not holding still: report it to "
+        "the operator instead of retrying."
+    ),
+    "station_reset": (
+        "the safety kernel's station was reset (a simulation reset or a kernel restart), not "
+        "a base move, so it withdrew the arm skill's contact allowances and the skill was "
+        "stopped; nothing is latched and the skill did not fault. Ask query_scene where the "
+        "object is now, then retry the same skill once. If it happens again, report it to the "
+        "operator instead of retrying."
     ),
 }
 
@@ -1475,12 +1505,13 @@ class ContextRenderer:
                 insert_at = i
                 break
         self._prompts.insert(insert_at, resolved)
-        # Enforce capacity by evicting the trailing (lowest-priority,
-        # oldest) entry. This preserves the documented contract that
-        # a high-priority prompt never gets dropped on a buffer
-        # overflow caused by lower-priority arrivals.
+        # Over capacity: evict the oldest of the lowest priority present, so an operator's
+        # latest correction is never the one dropped. The list is ordered by priority, then
+        # arrival: that is the first entry of the last band. A lone lowest-priority arrival
+        # is itself that entry.
         while len(self._prompts) > self._buffer_size:
-            self._prompts.pop()
+            lowest = self._prompts[-1].priority
+            del self._prompts[next(i for i, p in enumerate(self._prompts) if p.priority == lowest)]
         self._seq += 1
         return resolved
 

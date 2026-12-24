@@ -20,10 +20,10 @@ Create, quantize, validate, and publish OpenRAL rSkills without violating the sc
 
 Read only the context needed for the task:
 
-1. `CLAUDE.md` for rSkill packaging, VLA licenses, safety, tests, docs, and no-mocks rules.
+1. `CLAUDE.md` for rSkill packaging, safety, tests, docs, and no-mocks rules.
 2. `docs/tutorials/rskill/write-and-publish-an-rskill.md` for the end-to-end workflow.
 3. `docs/reference/rskills.md` for shipped packages and package conventions.
-4. `docs/reference/vla_compatibility.md` for embodiment tags, dimensions, camera keys, model limitations, and license caveats.
+4. `docs/reference/vla_compatibility.md` for embodiment tags, dimensions, camera keys, model limitations, and the VLA license matrix (§7).
 5. `rskills/template/README.md` and `rskills/template/rskill.yaml` for the canonical scaffold shape.
 6. `tools/rskill_scaffolder.py`, `tools/rskill_publisher.py`, and `tools/quantize_rskill.py` before recommending exact commands.
 7. `python/core/src/openral_core/schemas.py` when manifest or eval schema details are unclear.
@@ -48,7 +48,7 @@ Read only the context needed for the task:
 3. Fill the manifest from evidence.
    - Verify state dimension, action dimension, control mode, camera keys, image sizes, preprocessing, normalization sidecars, chunk size, runtime, and latency budget from checkpoint metadata, compatibility docs, or existing package patterns.
    - Match `embodiment_tags` with `RobotCapabilities.embodiment_tags`.
-   - Keep `schema_version: "0.1"` — the current published version. A backward-incompatible manifest change requires bumping the version AND shipping a migrator (CLAUDE.md §1.6); backward-compatible additions may evolve in place.
+   - Write `schema_version: "0.2"`, the current version (0.1 files still load and migrate). A backward-incompatible manifest change requires bumping the version AND shipping a migrator (CLAUDE.md §1.6); backward-compatible additions may evolve in place.
    - Do not invent manifest fields. Search nearby `rskills/*/rskill.yaml` and the Pydantic schema first.
 
 4. Set license and provenance gates honestly.

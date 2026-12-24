@@ -37,7 +37,7 @@ same domain into silent zero traffic; the scene's `drivers:` block launches
 
     openral deploy run --config scenes/deploy/openarm_bench.yaml   # MOVES THE ARM
     OPENARM_DEPLOY_HIL=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
-        pytest -q tests/hil/test_openarm_deploy.py
+        pytest --hil -q tests/hil/test_openarm_deploy.py
 
 `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` is required: sourcing a ROS overlay pulls the
 `launch_testing` pytest plugin off system Python, which is incompatible with the

@@ -42,6 +42,7 @@ from openral_core.schemas import (
     RSkillManifest,
     RSkillRuntime,
 )
+from openral_rskill.loader import check_deployment_license
 from openral_rskill.quantization_gate import (
     pro_quantization_installed,
     require_pro_for_manifest,
@@ -178,14 +179,16 @@ def build_manifest_detector(
         backend exposes ``detect(frame_bgr, width, height, sensor_id)``.
 
     Raises:
-        ROSConfigError: If the manifest is not a detector, or an ONNX runtime is
-            requested without an ``onnx_path``.
+        ROSConfigError: If the manifest is not a detector, an ONNX runtime is
+            requested without an ``onnx_path``, or a commercial deployment may not
+            load the weights' license.
     """
     if manifest.kind != "detector" or manifest.detector is None:
         raise ROSConfigError(
             f"build_manifest_detector: manifest {manifest.name!r} is not a "
             f"kind:detector with a detector block (kind={manifest.kind!r})."
         )
+    check_deployment_license(manifest)
     contract = manifest.detector
     # ADR-0123/0139: the runtime dtype (pro_default under Pro); sub-16-bit needs Pro.
     dtype = require_pro_for_manifest(manifest)

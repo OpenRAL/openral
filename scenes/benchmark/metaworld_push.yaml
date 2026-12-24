@@ -2,7 +2,7 @@
 # MT10/MT50 expansion (the full sweeps live in benchmarks/metaworld_mt{10,50}.yaml).
 # Run: openral benchmark scene --config scenes/benchmark/metaworld_push.yaml \
 #                        --rskill rskills/smolvla-metaworld
-# Setup: uv run pip install metaworld==3.0.0 --no-deps; note MUJOCO_GL=egl.
+# Setup: uv pip install metaworld==3.0.0 --no-deps; note MUJOCO_GL=egl.
 
 robot_id: sawyer
 

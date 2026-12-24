@@ -135,6 +135,22 @@ class TestLiterals:
         assert check_repo_state_map.check_literals('      content: ""; width: 10px;') == []
 
 
+class TestProseNames:
+    def test_a_topic_no_source_names_is_caught(self) -> None:
+        # Four cards said this for /openral/execute_rskill.
+        problems = check_repo_state_map.check_topics("goal on /openral/execute_skill")
+        assert len(problems) == 1 and "/openral/execute_skill" in problems[0]
+
+    def test_real_parent_and_retired_topics_pass(self) -> None:
+        prose = "/openral/execute_rskill, /openral/failure/*, /openral/world_collision (retired)"
+        assert check_repo_state_map.check_topics(prose) == []
+
+    def test_a_dead_path_in_prose_is_caught(self) -> None:
+        prose = "Tests: tests/unit/test_gone.py, tests/unit/test_check_repo_state_map.py"
+        problems = check_repo_state_map.check_prose_paths(prose)
+        assert len(problems) == 1 and "tests/unit/test_gone.py" in problems[0]
+
+
 def test_repo_state_map_has_no_drift() -> None:
     """The real map, against the real tree. Goes red when either side moves."""
     assert check_repo_state_map.main(["--quiet"]) == 0

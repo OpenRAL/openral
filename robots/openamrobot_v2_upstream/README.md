@@ -20,6 +20,8 @@ This robot has no real HAL (`hal.real: null`): the hardware deploys as `openamro
 | Combined URDF | [`openAMRobot/openamr-upperbody-sw`](https://github.com/openAMRobot/openamr-upperbody-sw) @ `ea20059` with #169 (`a9d0451`) and #109 (`e8a5d29`, `d2985a2`), the pin of embodied-ai's `bp000` robot config, `combined_robot.xacro` | MIT; CAD-derived geometry CERN-OHL-P-2.0 |
 | Base meshes | [`openAMRobot/openamr-platform-sw`](https://github.com/openAMRobot/openamr-platform-sw) @ `2ac4070` | MIT; CERN-OHL-P-2.0 |
 | Arm and gripper meshes | [`enactic/openarm_description`](https://github.com/enactic/openarm_description) (upstream pins `14ff67b`; the twin resolves meshes at OpenRAL's `c103041`, byte-identical) | Apache-2.0 |
+| Finger collision parts (MuJoCo twin) | [`enactic/openarm_mujoco`](https://github.com/enactic/openarm_mujoco) @ `1daab06`, `v2/assets/collision`, fetched on first use | Apache-2.0 |
+| Grocery store | openamr-upperbody-sw's `simulation/scenes/grocery/store.py` at `ea20059` + `a9d0451` ("Grocery store") | MIT |
 
 `upstream/combined_robot.urdf` is upstream's xacro expansion (defaults plus
 `sim_dynamics:=on`), vendored byte-for-byte. `openamrobot_v2_upstream.urdf` drops only its
@@ -88,6 +90,28 @@ a finger on the floor or a wall is. The only allowed pairs are `base_link` again
 tote (the legs stand on the cover). In the MuJoCo twin the totes collide with world
 objects: a product dropped in settles on the floor
 (`tests/sim/test_openamrobot_v2_upstream_hal_grocery_store.py`).
+
+## Grocery store
+
+`scenes/sim/openamrobot_v2_upstream_grocery_store.yaml` (`openral sim run`, scene id
+`grocery_store`) and `scenes/deploy/openamrobot_v2_upstream_grocery_store.yaml`
+(`openral deploy sim`) stand the robot at the pick station of upstream's grocery scene
+(openamr-upperbody-sw #169, the embodied-ai Gym's `grocery` scene for task
+`grocery-pick-lift`): a free tote on shelf R1's 0.82 m board holds the free
+`target_product`. The robot is this URDF built into OpenRAL's MuJoCo twin, not upstream's
+generated bp000 MJCF, so upstream's `model_sha256` does not apply.
+
+The store is `scenes/deploy/assets/grocery_store/layout.json`, upstream `store.py`'s
+`layout()`, exported with no MuJoCo or ROS. Re-export it with
+`python tools/export_grocery_store_layout.py <upperbody-sw checkout>` (`--check` compares
+instead, including the recorded `store_yaml_sha256`).
+
+The tote and product contacts are stiff (solref 0.004, priority 1) and the scene runs
+elliptic friction cones with noslip, so the fingers pinch the product instead of sinking
+through it. In the sim scene an action is one target per manifest joint (20) per 30 Hz
+tick, and `is_success` needs one hand to hold the product 3 cm up, clear of the tote, for
+1 s. `tests/sim/test_openamrobot_v2_upstream_hal_grocery_store.py` grasps it with
+upstream's scripted path.
 
 ## Collision
 

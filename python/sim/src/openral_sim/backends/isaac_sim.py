@@ -243,6 +243,9 @@ class IsaacActionLayout:
     joints: tuple[str, ...]
     roles: tuple[str, ...]
     end_effectors: tuple[str, ...] = ()
+    # Per end effector: the gripper joints mounted on its ``parent_link`` (a chained finger
+    # climbed to its mount, as ``gripper_hands``): one arm's hand of a multi-hand robot.
+    hands: tuple[tuple[str, tuple[str, ...]], ...] = ()
     # Per gripper joint: GRIPPER_POSITION command -> jaw position (#864); absent = as sent.
     to_position: tuple[tuple[str, Callable[[float], float]], ...] = field(
         default=(), compare=False, repr=False
@@ -266,11 +269,28 @@ class IsaacActionLayout:
                 return "base"
             return "gripper" if j.role == "gripper" else "arm"
 
+        grippers = [j for j in desc.joints if role(j) == "gripper"]
+        parent_of = {j.child_link: j.parent_link for j in grippers}
+
+        def mount(link: str) -> str:
+            seen: set[str] = set()
+            while link in parent_of and link not in seen:
+                seen.add(link)
+                link = parent_of[link]
+            return link
+
         return cls(
             joints=tuple(j.name for j in desc.joints),
             roles=tuple(role(j) for j in desc.joints),
             end_effectors=tuple(e.name for e in desc.end_effectors),
-            # A gripper tied to no end effector (r1pro's hand) has no map: placed as sent;
+            hands=tuple(
+                (e.name, hand)
+                for e in desc.end_effectors
+                if (
+                    hand := tuple(j.name for j in grippers if mount(j.parent_link) == e.parent_link)
+                )
+            ),
+            # A gripper tied to no end effector has no map: placed as sent;
             # any other unit error refuses the layout (CodeRabbit 4945968611).
             to_position=tuple(jaw_position_maps(desc).items()),
         )
@@ -292,18 +312,33 @@ class IsaacActionLayout:
         """Action vector width."""
         return len(self.slots) + (3 if self.has_base else 0)
 
-    def gripper_for(self, ee_name: str | None) -> str:
-        """The gripper joint a gripper action drives.
+    def grippers_for(self, ee_name: str | None) -> tuple[str, ...]:
+        """The gripper joints a gripper action drives.
 
-        ``ee_name`` naming a gripper joint selects it; with exactly one gripper,
-        any end-effector name (or none) selects that one (franka_panda's
-        end-effector is ``panda_hand``, its gripper joint ``panda_gripper``).
+        ``ee_name`` naming a gripper joint selects it; an end effector with gripper joints
+        mounted on its ``parent_link`` selects those (r1pro's ``left_gripper``: both
+        fingers of the left hand); with exactly one gripper, any end-effector name (or
+        none) selects that one (franka_panda's end-effector is ``panda_hand``, its gripper
+        joint ``panda_gripper``).
+
+        Example:
+            >>> layout = IsaacActionLayout(
+            ...     joints=("j1", "f1", "f2"),
+            ...     roles=("arm", "gripper", "gripper"),
+            ...     end_effectors=("hand",),
+            ...     hands=(("hand", ("f1", "f2")),),
+            ... )
+            >>> layout.grippers_for("hand"), layout.grippers_for("f2")
+            (('f1', 'f2'), ('f2',))
         """
         grippers = [n for n, r in zip(self.joints, self.roles, strict=True) if r == "gripper"]
         if ee_name in grippers:
-            return str(ee_name)
+            return (str(ee_name),)
+        hand = dict(self.hands).get(str(ee_name))
+        if hand:
+            return hand
         if len(grippers) == 1 and (ee_name is None or ee_name in self.end_effectors):
-            return grippers[0]
+            return (grippers[0],)
         raise ROSConfigError(
             f"gripper action names end-effector {ee_name!r}; this robot's grippers are "
             f"{grippers} (end-effectors {list(self.end_effectors)})."
@@ -371,10 +406,10 @@ def pack_isaac_action(
         if not action.gripper:
             raise ROSConfigError("GRIPPER_POSITION action with an empty gripper payload.")
         # The slot is a jaw position; the command is converted here, once (#864).
-        joint = layout.gripper_for(action.ee_name)
-        convert = dict(layout.to_position).get(joint)
         value = float(action.gripper[0])
-        out[index[joint]] = convert(value) if convert is not None else value
+        for joint in layout.grippers_for(action.ee_name):
+            convert = dict(layout.to_position).get(joint)  # each finger in its own units
+            out[index[joint]] = convert(value) if convert is not None else value
         return out
     if mode is not ControlMode.JOINT_POSITION:
         raise ROSConfigError(
@@ -2349,10 +2384,12 @@ def _build_robot_spec(
         if getattr(g.write_mode, "value", g.write_mode) == "passthrough"
     }
     # The encoding each gripper joint's commands arrive in: its end effector's.
+    # A robot with no gripper joint (galaxea_a1: its fingers are fixed in the URDF) has none.
     conventions: dict[str, str] = {}
     for ee in desc.end_effectors:
-        if ee.command_convention is not None:
-            conventions[layout.gripper_for(ee.name)] = ee.command_convention
+        if ee.command_convention is not None and "gripper" in layout.roles:
+            for joint in layout.grippers_for(ee.name):
+                conventions[joint] = ee.command_convention
     by_name = {j.name: j for j in desc.joints}
     claimed: set[str] = set()
     entries: list[dict[str, Any]] = []

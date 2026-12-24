@@ -2898,34 +2898,52 @@ name = "openral-cli"
 version = "0.4.0"
 source = { editable = "python/cli" }
 dependencies = [
+    { name = "click" },
     { name = "fastapi" },
+    { name = "huggingface-hub" },
     { name = "msgpack" },
+    { name = "numpy" },
     { name = "opencv-python-headless" },
     { name = "openral-core" },
+    { name = "openral-dataset" },
     { name = "openral-detect" },
+    { name = "openral-hal" },
     { name = "openral-observability", extra = ["dashboard"] },
+    { name = "openral-reasoner" },
     { name = "openral-rskill" },
     { name = "openral-sensors" },
     { name = "openral-sim" },
+    { name = "pydantic" },
     { name = "pyudev" },
+    { name = "pyyaml" },
     { name = "rich" },
+    { name = "structlog" },
     { name = "typer" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "click", specifier = ">=8.1" },
     { name = "fastapi", specifier = ">=0.110" },
+    { name = "huggingface-hub", specifier = ">=0.20" },
     { name = "msgpack", specifier = ">=1" },
+    { name = "numpy", specifier = ">=1.26" },
     { name = "opencv-python-headless", specifier = ">=4.9,<5" },
     { name = "openral-core", editable = "python/core" },
+    { name = "openral-dataset", editable = "python/dataset" },
     { name = "openral-detect", editable = "python/detect" },
+    { name = "openral-hal", editable = "python/hal" },
     { name = "openral-observability", extras = ["dashboard"], editable = "python/observability" },
+    { name = "openral-reasoner", editable = "python/reasoner" },
     { name = "openral-rskill", editable = "python/rskill" },
     { name = "openral-sensors", editable = "python/sensors" },
     { name = "openral-sim", editable = "python/sim" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
     { name = "pyudev", specifier = ">=0.24.4" },
+    { name = "pyyaml", specifier = ">=6.0" },
     { name = "rich", specifier = ">=13.7" },
+    { name = "structlog", specifier = ">=24.1" },
     { name = "typer", specifier = ">=0.12" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.27" },
 ]
@@ -2938,6 +2956,7 @@ dependencies = [
     { name = "numpy" },
     { name = "pydantic" },
     { name = "pyyaml" },
+    { name = "structlog" },
 ]
 
 [package.metadata]
@@ -2945,6 +2964,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.24" },
     { name = "pydantic", specifier = ">=2.7,<3" },
     { name = "pyyaml", specifier = ">=6.0" },
+    { name = "structlog", specifier = ">=24.1" },
 ]
 
 [[package]]
@@ -2956,6 +2976,7 @@ dependencies = [
     { name = "numpy" },
     { name = "openral-core" },
     { name = "openral-observability" },
+    { name = "opentelemetry-api" },
     { name = "structlog" },
 ]
 
@@ -2978,6 +2999,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.26" },
     { name = "openral-core", editable = "python/core" },
     { name = "openral-observability", editable = "python/observability" },
+    { name = "opentelemetry-api", specifier = ">=1.39,<1.46" },
     { name = "pyarrow", marker = "extra == 'lerobot'", specifier = ">=17" },
     { name = "structlog", specifier = ">=24.1" },
 ]
@@ -3030,8 +3052,12 @@ source = { editable = "python/hal" }
 dependencies = [
     { name = "feetech-servo-sdk" },
     { name = "lerobot", extra = ["feetech"] },
+    { name = "numpy" },
     { name = "openral-core" },
+    { name = "openral-observability" },
     { name = "openral-sensors" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
     { name = "structlog" },
     { name = "torch", version = "2.9.1", source = { registry = "https://pypi.org/simple" }, marker = "(platform_machine != 'aarch64' and sys_platform == 'linux') or (platform_machine == 'aarch64' and extra == 'group-17-openral-workspace-libero' and extra == 'group-17-openral-workspace-robocasa') or (sys_platform != 'linux' and extra == 'group-17-openral-workspace-libero' and extra == 'group-17-openral-workspace-robocasa')" },
     { name = "torch", version = "2.10.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' or (extra == 'group-17-openral-workspace-libero' and extra == 'group-17-openral-workspace-robocasa')" },
@@ -3052,12 +3078,16 @@ so100 = [
 [package.metadata]
 requires-dist = [
     { name = "feetech-servo-sdk", specifier = ">=1.0.0" },
-    { name = "lerobot", extras = ["feetech"], specifier = ">=0.7.0" },
-    { name = "lerobot", extras = ["feetech"], marker = "extra == 'so100'", specifier = ">=0.7.0" },
+    { name = "lerobot", extras = ["feetech"], specifier = ">=0.7.0,<0.7.1" },
+    { name = "lerobot", extras = ["feetech"], marker = "extra == 'so100'", specifier = ">=0.7.0,<0.7.1" },
     { name = "mujoco", marker = "extra == 'arm-sim'", specifier = ">=3.8.0" },
+    { name = "numpy", specifier = ">=1.26" },
     { name = "onnxruntime", marker = "extra == 'arm-sim'", specifier = ">=1.17" },
     { name = "openral-core", editable = "python/core" },
+    { name = "openral-observability", editable = "python/observability" },
     { name = "openral-sensors", editable = "python/sensors" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
+    { name = "pyyaml", specifier = ">=6.0" },
     { name = "robot-descriptions", marker = "extra == 'arm-sim'", specifier = ">=1.12.0" },
     { name = "structlog", specifier = ">=24.0" },
     { name = "torch", marker = "platform_machine != 'aarch64' and sys_platform == 'linux'", specifier = "<2.10" },
@@ -3076,9 +3106,11 @@ dependencies = [
     { name = "openral-core" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-exporter-otlp-proto-grpc" },
+    { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-proto" },
     { name = "opentelemetry-sdk" },
     { name = "psutil" },
+    { name = "pydantic" },
     { name = "structlog" },
 ]
 
@@ -3088,6 +3120,7 @@ dashboard = [
     { name = "faster-whisper" },
     { name = "httpx" },
     { name = "jsonschema" },
+    { name = "protobuf" },
     { name = "pyjwt", extra = ["crypto"] },
     { name = "uvicorn", extra = ["standard"] },
     { name = "websockets" },
@@ -3105,15 +3138,18 @@ requires-dist = [
     { name = "mcap", specifier = ">=1.2" },
     { name = "nvidia-ml-py", specifier = ">=12.560" },
     { name = "openral-core", editable = "python/core" },
-    { name = "opentelemetry-api", specifier = ">=1.37,<1.46" },
-    { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = ">=1.27" },
-    { name = "opentelemetry-proto", specifier = ">=1.27" },
-    { name = "opentelemetry-sdk", specifier = ">=1.37,<1.46" },
+    { name = "opentelemetry-api", specifier = ">=1.39,<1.46" },
+    { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = ">=1.39" },
+    { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.39" },
+    { name = "opentelemetry-proto", specifier = ">=1.39" },
+    { name = "opentelemetry-sdk", specifier = ">=1.39,<1.46" },
+    { name = "protobuf", marker = "extra == 'dashboard'", specifier = ">=5" },
     { name = "psutil", specifier = ">=5.9" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'dashboard'", specifier = ">=2.10" },
     { name = "structlog", specifier = ">=24.1" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'dashboard'", specifier = ">=0.27" },
-    { name = "websockets", marker = "extra == 'dashboard'", specifier = ">=14" },
+    { name = "websockets", marker = "extra == 'dashboard'", specifier = ">=15" },
     { name = "zeroconf", marker = "extra == 'mdns'", specifier = ">=0.131" },
 ]
 provides-extras = ["dashboard", "mdns"]
@@ -3127,6 +3163,7 @@ dependencies = [
     { name = "openai" },
     { name = "openral-core" },
     { name = "openral-observability" },
+    { name = "opentelemetry-api" },
     { name = "pydantic" },
     { name = "structlog" },
 ]
@@ -3137,6 +3174,7 @@ requires-dist = [
     { name = "openai", specifier = ">=1.40" },
     { name = "openral-core", editable = "python/core" },
     { name = "openral-observability", editable = "python/observability" },
+    { name = "opentelemetry-api", specifier = ">=1.39,<1.46" },
     { name = "pydantic", specifier = ">=2.5" },
     { name = "structlog", specifier = ">=24.1" },
 ]
@@ -3147,9 +3185,11 @@ version = "0.4.0"
 source = { editable = "python/rskill" }
 dependencies = [
     { name = "huggingface-hub" },
+    { name = "numpy" },
     { name = "openral-core" },
     { name = "openral-observability" },
     { name = "openral-world-state" },
+    { name = "pydantic" },
     { name = "pyyaml" },
     { name = "structlog" },
 ]
@@ -3157,9 +3197,11 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "huggingface-hub", specifier = ">=0.20" },
+    { name = "numpy", specifier = ">=1.26" },
     { name = "openral-core", editable = "python/core" },
     { name = "openral-observability", editable = "python/observability" },
     { name = "openral-world-state", editable = "python/world_state" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "structlog", specifier = ">=24.1" },
 ]
@@ -3170,12 +3212,16 @@ version = "0.4.0"
 source = { editable = "python/runner" }
 dependencies = [
     { name = "msgpack" },
+    { name = "numpy" },
     { name = "openral-core" },
+    { name = "openral-dataset" },
     { name = "openral-hal" },
     { name = "openral-observability" },
     { name = "openral-rskill" },
     { name = "openral-sensors" },
     { name = "openral-world-state" },
+    { name = "opentelemetry-api" },
+    { name = "pydantic" },
     { name = "structlog" },
 ]
 
@@ -3190,13 +3236,17 @@ opencv = [
 [package.metadata]
 requires-dist = [
     { name = "msgpack", specifier = ">=1.1" },
+    { name = "numpy", specifier = ">=1.26" },
     { name = "opencv-python", marker = "extra == 'opencv'", specifier = ">=4.8" },
     { name = "openral-core", editable = "python/core" },
+    { name = "openral-dataset", editable = "python/dataset" },
     { name = "openral-hal", editable = "python/hal" },
     { name = "openral-observability", editable = "python/observability" },
     { name = "openral-rskill", editable = "python/rskill" },
     { name = "openral-sensors", editable = "python/sensors" },
     { name = "openral-world-state", editable = "python/world_state" },
+    { name = "opentelemetry-api", specifier = ">=1.39,<1.46" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
     { name = "pygobject", marker = "extra == 'gstreamer'", specifier = ">=3.42" },
     { name = "structlog", specifier = ">=24.1" },
 ]
@@ -3208,39 +3258,64 @@ version = "0.4.0"
 source = { editable = "python/sensors" }
 dependencies = [
     { name = "openral-core" },
+    { name = "structlog" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "openral-core", editable = "python/core" }]
+requires-dist = [
+    { name = "openral-core", editable = "python/core" },
+    { name = "structlog", specifier = ">=24.1" },
+]
 
 [[package]]
 name = "openral-sim"
 version = "0.4.0"
 source = { editable = "python/sim" }
 dependencies = [
+    { name = "huggingface-hub" },
     { name = "imageio", extra = ["ffmpeg"] },
+    { name = "lerobot" },
+    { name = "numpy" },
     { name = "openral-core" },
     { name = "openral-dataset" },
+    { name = "openral-hal" },
     { name = "openral-observability" },
     { name = "openral-rskill" },
     { name = "openral-runner" },
     { name = "openral-world-state" },
+    { name = "opentelemetry-api" },
+    { name = "pydantic" },
     { name = "pyyaml" },
+    { name = "rich" },
+    { name = "safetensors" },
     { name = "structlog" },
+    { name = "torch", version = "2.9.1", source = { registry = "https://pypi.org/simple" }, marker = "(platform_machine != 'aarch64' and sys_platform == 'linux') or (platform_machine == 'aarch64' and extra == 'group-17-openral-workspace-libero' and extra == 'group-17-openral-workspace-robocasa') or (sys_platform != 'linux' and extra == 'group-17-openral-workspace-libero' and extra == 'group-17-openral-workspace-robocasa')" },
+    { name = "torch", version = "2.10.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' or (extra == 'group-17-openral-workspace-libero' and extra == 'group-17-openral-workspace-robocasa')" },
+    { name = "torch", version = "2.13.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine != 'aarch64' and extra == 'group-17-openral-workspace-libero' and extra == 'group-17-openral-workspace-robocasa') or (sys_platform != 'linux' and extra == 'group-17-openral-workspace-libero' and extra == 'group-17-openral-workspace-robocasa')" },
     { name = "typer" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "huggingface-hub", specifier = ">=0.20" },
     { name = "imageio", extras = ["ffmpeg"], specifier = ">=2.34" },
+    { name = "lerobot", specifier = ">=0.7.0" },
+    { name = "numpy", specifier = ">=1.26" },
     { name = "openral-core", editable = "python/core" },
     { name = "openral-dataset", editable = "python/dataset" },
+    { name = "openral-hal", editable = "python/hal" },
     { name = "openral-observability", editable = "python/observability" },
     { name = "openral-rskill", editable = "python/rskill" },
     { name = "openral-runner", editable = "python/runner" },
     { name = "openral-world-state", editable = "python/world_state" },
+    { name = "opentelemetry-api", specifier = ">=1.39,<1.46" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
     { name = "pyyaml", specifier = ">=6.0" },
+    { name = "rich", specifier = ">=13.7" },
+    { name = "safetensors", specifier = ">=0.4" },
     { name = "structlog", specifier = ">=24.1" },
+    { name = "torch", marker = "platform_machine != 'aarch64' or sys_platform != 'linux'", specifier = ">=2.2" },
+    { name = "torch", marker = "platform_machine == 'aarch64' and sys_platform == 'linux'", specifier = ">=2.2", index = "https://download.pytorch.org/whl/cu130" },
     { name = "typer", specifier = ">=0.12" },
 ]
 
@@ -3295,7 +3370,6 @@ dev = [
     { name = "mypy" },
     { name = "onnxruntime" },
     { name = "onnxscript" },
-    { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "pre-commit" },
     { name = "pyright" },
     { name = "pytest" },
@@ -3451,7 +3525,6 @@ dev = [
     { name = "mypy", specifier = ">=1.11" },
     { name = "onnxruntime", specifier = ">=1.17" },
     { name = "onnxscript", specifier = ">=0.1.0" },
-    { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.27" },
     { name = "pre-commit", specifier = ">=3.7" },
     { name = "pyright", specifier = ">=1.1" },
     { name = "pytest", specifier = ">=8,<10" },
@@ -3585,6 +3658,7 @@ dependencies = [
     { name = "openral-core" },
     { name = "openral-observability" },
     { name = "opentelemetry-api" },
+    { name = "pydantic" },
     { name = "structlog" },
 ]
 
@@ -3594,6 +3668,7 @@ requires-dist = [
     { name = "openral-core", editable = "python/core" },
     { name = "openral-observability", editable = "python/observability" },
     { name = "opentelemetry-api", specifier = ">=1.27" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
     { name = "structlog", specifier = ">=24.1" },
 ]
 

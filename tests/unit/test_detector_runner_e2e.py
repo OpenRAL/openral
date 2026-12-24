@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import pathlib
 import time
+from importlib.metadata import EntryPoint
 
 import pytest
 import yaml
@@ -26,7 +27,7 @@ pytest.importorskip("onnx")
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst  # noqa: E402
 from openral_core import ObjectsMetadata  # noqa: E402
-from openral_core.exceptions import ROSConfigError  # noqa: E402
+from openral_core.exceptions import ROSConfigError, ROSRuntimeError  # noqa: E402
 from openral_core.schemas import RSkillManifest  # noqa: E402
 from openral_runner.backends.gstreamer.detector_runner import DetectorRunner  # noqa: E402
 from openral_runner.backends.gstreamer.objects_detector import DetectorTier  # noqa: E402
@@ -299,4 +300,30 @@ class TestDetectorRunnerInputSizeHandoff:
         # And the runner caches explicit width/height for the NVMM caps.
         assert (runner._net_w, runner._net_h) == (640, 480)
 
+        pipeline.set_state(Gst.State.NULL)
+
+    def test_nvmm_start_refuses_a_broken_pro_module_and_attaches_nothing(
+        self,
+        onnx_path: pathlib.Path,
+        rtdetr_manifest: RSkillManifest,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Refused once at start, not logged per frame while the robot sees nothing."""
+        spec = PipelineSpec(
+            source=Source.TESTSRC, fps=30, width=640, height=480, enable_ros_tee=True
+        )
+        pipeline = Gst.parse_launch(build_pipeline_string(spec, platform=Platform.CPU_ONLY))
+        runner = DetectorRunner(
+            pipeline,
+            rtdetr_manifest,
+            onnx_path=onnx_path,
+            sensor_id="head_rgb",
+            on_detection=lambda md: None,
+        )
+        runner._tier = DetectorTier.NVMM_AGGREGATOR  # the tier itself needs Pro and a Jetson
+        ep = EntryPoint("nvbufsurface", "openral_no_such_nvbuf", "openral.pro_modules")
+        monkeypatch.setattr("openral_rskill.backend_registry.entry_points", lambda group: (ep,))
+        with pytest.raises(ROSRuntimeError, match=r"nvbufsurface.*openral_no_such_nvbuf"):
+            runner.start()
+        assert runner._handle is None
         pipeline.set_state(Gst.State.NULL)

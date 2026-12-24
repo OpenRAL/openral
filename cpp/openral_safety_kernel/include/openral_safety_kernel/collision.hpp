@@ -637,6 +637,16 @@ struct ProviderGate {
   /// none). A self pair of one mask link and one carrier link is offered to the provider too: a
   /// hand reaching into what the robot carries is a contact phase, never a static allowed pair.
   const std::uint8_t* carriers{nullptr};
+  /// API v7 (#847, operator jog): while a jog session is open the kernel also offers the provider
+  /// every self pair, and (on the peer grid, `jog_peer`) every robot primitive with a cell that
+  /// would trip, once per primitive at its depth into the grid, mask or no mask, through
+  /// `ExemptionProvider::jog_pair`. 0 = no jog; 1 = the
+  /// session's latching pass at the pose it opened at (the provider records, the kernel ignores
+  /// the verdict); 2 = a step's rows; 3 = a step's measured-pose pass. World cells are never
+  /// offered, whatever the phase.
+  std::uint8_t jog_phase{0};
+  std::uint32_t jog_step{0};  ///< the session's step counter, handed to the provider as `step_id`
+  bool jog_peer{false};  ///< this gate is the peer grid's: its cell pairs are `JogPairKind::kPeer`
 };
 
 /// A dense, fixed-capacity 3-D occupancy voxel grid in the robot base frame —
@@ -762,6 +772,10 @@ struct CollisionHit {
   int provider_link{-1};
   int provider_cell{-1};
   double provider_min_distance{std::numeric_limits<double>::infinity()};
+  /// A peer jog pair the provider refused (API v7): the deepest primitive distance it judged,
+  /// +inf when none. `min_distance` stays the tripping cell's narrowphase distance, which can read
+  /// far deeper than the primitive (pro#129: cell 35.1 mm, primitive 18.8 mm).
+  double jog_refused_distance{std::numeric_limits<double>::infinity()};
 };
 
 /// Where a payload primitive's geometry came from (issue #418, hazard OT-10 amendment). Mirrors
@@ -1700,7 +1714,8 @@ std::size_t mark_static_cells(const VoxelGrid& grid, const std::vector<Vec3>& ba
 /// Does a tracked object's box meet the hand that carries `object`, at the
 /// configuration FK'd into `scratch` (issue #418 K3, the binding check)?
 ///
-/// The hand is the attachment's own links: its attach link and its touch links
+/// The hand is the attachment's own links: its attach link, every link welded onto it
+/// through fixed joints (openral#867), and its touch links
 /// (`attached_allows_link`), the links already trusted to contact the payload,
 /// so naming them widens nothing. True iff some capsule or OBB of one of those
 /// links lies within `slack` (one voxel at the call site) of the box
@@ -1718,7 +1733,8 @@ bool tracked_box_meets_hand(const CollisionModel& model, const CollisionScratch&
                             const Transform& box, const Vec3& half_extents, double slack) noexcept;
 
 /// Lower bound on the gap between `object`'s primitives and every robot link
-/// exempt against it (`attached_allows_link`: its attach link, touch links and
+/// exempt against it (`attached_allows_link`: its attach link and what is welded onto it,
+/// touch links and
 /// release hand), at the configuration FK'd into `scratch` (issue #418 K5, the
 /// release window's FK separation). Each primitive is taken as its plain box /
 /// capsule (no stage-2 refinement), so the bound only ever reads low and a
@@ -1875,11 +1891,13 @@ void carry_attached_contacts(std::uint8_t* contact_mask, std::size_t cells,
                              double* temp_block) noexcept;
 
 /// Check every attached payload against the robot's own link geometry
-/// (capsules + boxes), skipping each object's attach link and its explicit
-/// touch links (a grasped object legitimately contacts the fingers that hold
-/// it). On a hit, `link_a` is the attached-object index and `link_b` is the
-/// robot link index of the deepest pair within the margin, and `min_distance`
-/// is that pair's distance (`CollisionHit`). Allocation-free.
+/// (capsules + boxes), skipping each object's attach link, every link welded
+/// onto it through fixed joints (one rigid body with it: the Franka palm on
+/// `panda_link7`, openral#867), and its explicit touch links (a grasped object
+/// legitimately contacts the fingers that hold it). On a hit, `link_a` is the
+/// attached-object index and `link_b` is the robot link index of the deepest
+/// pair within the margin, and `min_distance` is that pair's distance
+/// (`CollisionHit`). Allocation-free.
 ///
 /// `workspace` (#349, draft): a payload is part of the hand carrying it — against
 /// another HAND link it is tolerated by `check_self_collision`'s two-slow-hands rule

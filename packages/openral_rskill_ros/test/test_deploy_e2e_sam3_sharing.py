@@ -34,7 +34,7 @@ pytestmark = pytest.mark.skipif(
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _LAUNCH_FILE = _REPO_ROOT / "packages" / "openral_rskill_ros" / "launch" / "deploy_e2e.launch.py"
 _RSKILLS = _REPO_ROOT / "rskills"
-_LOCATOR_NODE = "openral_ros_image_detector_sam3_any_locator_bf16"
+_LOCATOR_NODE = "openral_ros_image_detector_sam3_any_locator"
 
 
 def _module() -> Any:

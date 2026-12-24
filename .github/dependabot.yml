@@ -1,10 +1,12 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: "/"
+    # "/" covers .github/workflows only; the composite actions pin their own.
+    directories: ["/", "/.github/actions/*"]
     schedule:
       interval: weekly
-  - package-ecosystem: pip
+  # `uv`, not `pip`: only `uv` rewrites uv.lock, and CI installs from the lock.
+  - package-ecosystem: uv
     directory: "/"
     schedule:
       interval: weekly
@@ -20,6 +22,7 @@ updates:
       - dependency-name: "transformers"
 
   - package-ecosystem: docker
-    directory: "/"
+    # Every directory that holds a Dockerfile (tests/unit/test_dependabot_config.py).
+    directories: ["/", "/docker/inference", "/docker/galaxea_a1_sidecar"]
     schedule:
       interval: weekly

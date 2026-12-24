@@ -705,6 +705,97 @@ def test_deploy_sim_explicit_locator_alias_resolves_to_manifest(
     assert f"object_detector_locators:={locator.resolve()}" in " ".join(invocation.argv_template)
 
 
+@pytest.mark.parametrize(
+    "leg",
+    [
+        {"object_detector_manifest": "sam3-continuous"},
+        {"object_detector_locators": ["sam3-locator"], "enable_object_detector": False},
+        {
+            "enable_object_detector": False,
+            "enable_scene_vlm": True,
+            "scene_vlm_manifest": "sam3-locator",
+        },
+        {
+            "enable_object_detector": False,
+            "enable_reward_monitor": True,
+            "reward_monitor_manifest": "sam3-locator",
+        },
+        {
+            "enable_object_detector": False,
+            "runtime_overrides": {
+                "vision_attachment": {
+                    "enabled": True,
+                    "camera": "top",
+                    "rgb_topic": "/openral/cameras/top/image",
+                    "rgb_camera_info_topic": "/openral/cameras/top/camera_info",
+                    "depth_topic": "/openral/cameras/top/depth",
+                    "depth_camera_info_topic": "/openral/cameras/top/depth_camera_info",
+                    "segmenter_manifest": "sam3-grasped-object-mask",
+                }
+            },
+        },
+    ],
+    ids=["detector", "locator", "scene_vlm", "reward", "segmenter"],
+)
+def test_a_commercial_deploy_refuses_restricted_perception_before_launch(
+    leg: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refused in the preflight, not by a node that dies once the graph is up."""
+    monkeypatch.setattr(deploy_sim, "_object_detector_onnx_present", lambda _p: True)
+    monkeypatch.delenv("OPENRAL_ALLOW_NONCOMMERCIAL", raising=False)
+    monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
+    leg = {
+        k: str(_REPO_ROOT / "rskills" / v / "rskill.yaml")
+        if k in ("scene_vlm_manifest", "reward_monitor_manifest")
+        else v
+        for k, v in leg.items()
+    }
+
+    def resolve() -> object:
+        return resolve_launch_invocation(
+            config=_OPENARM_CONFIG,
+            robot_override=None,
+            dashboard_port=4318,
+            reset_to_pose_service=None,
+            hal_param_overrides=None,
+            **leg,
+        )
+
+    with pytest.raises(ROSConfigError, match="Commercial deployment is blocked"):
+        resolve()
+    monkeypatch.setenv("OPENRAL_ALLOW_NONCOMMERCIAL", "1")
+    resolve()
+
+
+def test_a_commercial_deploy_starts_with_the_default_perception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(deploy_sim, "_omdet_runtime_available", lambda: True)
+    monkeypatch.delenv("OPENRAL_ALLOW_NONCOMMERCIAL", raising=False)
+    monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
+    assert resolve_launch_invocation(
+        config=_OPENARM_CONFIG,
+        robot_override=None,
+        dashboard_port=4318,
+        reset_to_pose_service=None,
+        hal_param_overrides=None,
+        enable_scene_vlm=True,
+        enable_reward_monitor=True,
+    ).object_detector_locators
+
+
+def test_a_deploy_refuses_an_unknown_commercial_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "enabled")
+    with pytest.raises(ROSConfigError, match="OPENRAL_COMMERCIAL_DEPLOYMENT='enabled'"):
+        resolve_launch_invocation(
+            config=_OPENARM_CONFIG,
+            robot_override=None,
+            dashboard_port=4318,
+            reset_to_pose_service=None,
+            hal_param_overrides=None,
+        )
+
+
 def test_deploy_sim_no_implicit_locator_when_detector_disabled() -> None:
     """--no-object-detector with no explicit locator → no continuous detector AND
     no implicit on-demand locator (the omdet-turbo-locator default only applies
@@ -3595,6 +3686,18 @@ def test_preflight_preload_rskill_warns_on_an_unloadable_manifest(
     _preflight_preload_rskill(str(tmp_path))
     out = " ".join(capsys.readouterr().out.split())
     assert "does not resolve" in out and "launching anyway" in out, out
+
+
+def test_preflight_preload_rskill_refuses_a_license_the_runner_refuses(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import typer
+
+    monkeypatch.delenv("OPENRAL_ALLOW_NONCOMMERCIAL", raising=False)
+    monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
+    with pytest.raises(typer.Exit):
+        _preflight_preload_rskill(str(_REPO_ROOT / "rskills" / "rldx1-ft-libero-nf4"))
+    assert "Commercial deployment is blocked" in " ".join(capsys.readouterr().out.split())
 
 
 def test_preflight_preload_rskill_passes_when_the_policy_imports() -> None:

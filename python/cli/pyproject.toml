@@ -8,12 +8,16 @@ license = { text = "Apache-2.0" }
 dependencies = [
     # x-release-please-start-version
     "openral-core==0.4.0",   # reason: robot schemas for doctor / detect output
+    "openral-dataset==0.4.0", # reason: `openral dataset push`
     "openral-detect==0.4.0", # reason: detect_hardware + assemble_robot_description for `openral detect`
+    "openral-hal==0.4.0", # reason: robot manifests and drivers for connect / calibrate / deploy
     "openral-sim==0.4.0",   # reason: `openral sim run` mounts openral_sim.cli.sim_app onto the openral tree
     "openral-observability[dashboard]==0.4.0", # reason: configure OTel tracing + log bridge at CLI entry; [dashboard] adds FastAPI+uvicorn for `openral dashboard`
     "openral-sensors==0.4.0", # reason: RealSense launch generator + calibrate_camera_cmd
+    "openral-reasoner==0.4.0", # reason: `openral deploy` builds the reasoner's palette to preflight policy deps and VRAM
     "openral-rskill==0.4.0",  # reason: rSkill loader for 'openral rskill install' / 'openral rskill list'
     # x-release-please-end
+    "structlog>=24.1", # reason: structured logging per CLAUDE.md §2
     "typer>=0.12",        # reason: CLI framework
     "rich>=13.7",         # reason: terminal formatting
     "pyudev>=0.24.4",
@@ -21,6 +25,11 @@ dependencies = [
     "fastapi>=0.110",      # reason: BEHAVIOR evaluator WebSocket + /healthz policy endpoint
     "uvicorn[standard]>=0.27", # reason: serve the BEHAVIOR policy ASGI app
     "msgpack>=1",          # reason: official BEHAVIOR ndarray wire format
+    "pydantic>=2.7,<3",  # reason: manifest validation errors, deploy models
+    "PyYAML>=6.0",  # reason: `openral check`, the rSkill scaffolder
+    "numpy>=1.26",  # reason: BEHAVIOR observation arrays
+    "huggingface_hub>=0.20",  # reason: `openral rskill install`
+    "click>=8.1",  # reason: usage errors of the root command; Typer 0.29+ no longer brings it
 ]
 
 [project.scripts]

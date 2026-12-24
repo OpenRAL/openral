@@ -1513,6 +1513,28 @@ def split_repo_revision(ref: str) -> tuple[str, str | None]:
     return repo, revision or None
 
 
+def split_repo_revision_or_main(ref: str, *, what: str) -> tuple[str, str]:
+    """``split_repo_revision`` for a load that follows ``main`` when nothing is pinned.
+
+    An unpinned Hub reference still loads, but the ``rskill.unpinned_weights`` warning
+    says the weights can change under it (CLAUDE.md §1.4, §1.8). A local path has no
+    revision and is not reported.
+
+    Example:
+        >>> split_repo_revision_or_main("omlab/omdet@7fe93ce", what="OmDet-Turbo")
+        ('omlab/omdet', '7fe93ce')
+    """
+    repo, revision = split_repo_revision(ref)
+    if revision is None and not os.path.exists(repo):
+        structlog.get_logger("openral_rskill._vla_core").warning(
+            "rskill.unpinned_weights",
+            adapter=what,
+            repo=repo,
+            note="no '@<sha>' pin: loading the moving main branch (CLAUDE.md §1.8).",
+        )
+    return repo, revision or "main"
+
+
 def parse_hf_file_uri(uri: str) -> tuple[str, str | None, str]:
     """Split an ``hf://owner/repo[@rev]/path/to/file`` URI into its parts.
 

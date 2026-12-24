@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 from openral_core import RobotDescription, gripper_command_to_position
+from openral_core.exceptions import ROSConfigError
 from openral_core.schemas import GRIPPER_CONVENTION_ENDS, Action, ControlMode
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -53,22 +54,24 @@ def test_every_robot_but_panda_mobile_has_identity_conventions() -> None:
     """Pins the blast radius: the command map and the Isaac command ends are the identity for
     every gripper of every other robot, so this contract leaves them byte-for-byte as they
     were. A robot added with a non-identity convention must be listed here deliberately."""
+    # r1pro: its hand's 0.05 m finger beside the normalised [0, 1] channel.
+    listed = {*_PANDAS, "r1pro"}
     non_identity = set()
     for path in sorted((_REPO / "robots").glob("*/robot.yaml")):
         robot = RobotDescription.from_yaml(str(path))
         for joint in (j for j in robot.joints if j.role == "gripper"):
             try:
                 to_position = gripper_command_to_position(robot, joint.name)
-            except Exception:  # reason: r1pro ties no end effector; unconverted
+            except ROSConfigError:  # reason: a gripper tied to no end effector; unconverted
                 continue
             lo, hi = joint.position_limits or (0.0, 1.0)
             if any(abs(to_position(x) - x) > 0 for x in (lo, (lo + hi) / 2, hi)):
                 non_identity.add(robot.name)
             for ee in robot.end_effectors:
                 ends = GRIPPER_CONVENTION_ENDS.get(ee.command_convention or "")
-                if ends is not None and robot.name not in _PANDAS:
+                if ends is not None and robot.name not in listed:
                     assert sorted(ends) == sorted((lo, hi)), (robot.name, ee.name)
-    assert non_identity == set(_PANDAS)
+    assert non_identity == listed
 
 
 def test_a_fully_open_jaw_row_passes_the_kernel_and_opens_the_isaac_jaw(scene_mod: object) -> None:
@@ -292,7 +295,6 @@ def test_a_tied_grippers_unit_error_reaches_the_caller() -> None:
     not fall back to the identity (+1 would open the panda's jaw)."""
     pytest.importorskip("openral_sim")
     from openral_core import jaw_position_maps
-    from openral_core.exceptions import ROSConfigError
     from openral_sim.backends.isaac_sim import IsaacActionLayout
 
     bare = _without_gripper_limits(_robot())
@@ -300,9 +302,10 @@ def test_a_tied_grippers_unit_error_reaches_the_caller() -> None:
         IsaacActionLayout.from_description(bare)
     with pytest.raises(ROSConfigError, match="position_limits"):
         jaw_position_maps(bare)
-    r1pro = _robot("r1pro")
-    assert jaw_position_maps(r1pro) == {}  # untied hand: placed as sent
-    assert IsaacActionLayout.from_description(r1pro).to_position == ()
+    # r1pro's hand: each finger tied by its mount, mapped onto its own limits.
+    r1pro = jaw_position_maps(_robot("r1pro"))
+    assert r1pro["left_gripper_finger_joint1"](0.5) == pytest.approx(0.5)
+    assert r1pro["left_gripper_finger_joint2"](0.5) == pytest.approx(0.025)
     for path in sorted((_REPO / "robots").glob("*/robot.yaml")):
         jaw_position_maps(RobotDescription.from_yaml(str(path)))  # every shipped robot maps
 

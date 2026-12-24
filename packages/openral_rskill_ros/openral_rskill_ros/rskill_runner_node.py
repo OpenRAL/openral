@@ -61,6 +61,7 @@ from openral_core import (
 )
 from openral_core.exceptions import ROSConfigError, ROSError, ROSSafetyViolation
 from openral_core.kinematics import hand_half_width_m
+from openral_core.licensing import commercial_deployment_from_env
 from openral_core.schemas import ControlMode, JointType
 from openral_core.success import SuccessJudge
 from openral_observability.failure_bus import drop_reason_label
@@ -156,7 +157,7 @@ def base_settled(
     (one at or before its start, none more than ``max_gap_s`` after the previous one).
     A diff-drive Isaac base keeps creeping in yaw for ~3 s after Nav2's in-place turn
     stops (0.03 rad measured, q5090 2026-11-28): a station anchored mid-creep is left
-    (kernel ``station_motion_rotation_rad`` 0.02) and the restock aborts.
+    (kernel ``station_motion_rotation_rad`` 0.01) and the restock aborts.
 
     Example:
         >>> still = [(t / 10, 1.0, 2.0, 0.5 + t * 1e-4) for t in range(7)]  # 0.0 .. 0.6 s
@@ -648,22 +649,6 @@ def _shutdown_skill(skill: Any, logger: Any, *, why: str) -> None:
         )
 
 
-def _commercial_deployment() -> bool:
-    """Return whether the running deployment is commercial.
-
-    Convention: ``OPENRAL_COMMERCIAL_DEPLOYMENT=1`` flips the flag on.
-    Anything else (unset / ``0`` / empty) keeps the deployment in
-    non-commercial mode. This is the second of two
-    license gates (the first is ``ral skill install``).
-    """
-    return os.environ.get("OPENRAL_COMMERCIAL_DEPLOYMENT", "").strip() in (
-        "1",
-        "true",
-        "True",
-        "yes",
-    )
-
-
 def ungrounded_target_queries(queries: Any, tracked: Any, key: str) -> list[str]:
     """Labels of ``queries`` the tracker has not grounded for declaration ``key`` (#418).
 
@@ -1110,6 +1095,10 @@ if _ROS2_AVAILABLE:
             self._resident_key: tuple[str, ...] = ()
             self._chunks_published: int = 0
             self._estop_latched: bool = False
+            # ADR-0140: which /openral/estop_cleared may release the latch.
+            from openral_core.stop_epoch import StopEpochGate
+
+            self._stop_gate = StopEpochGate()
             # (skill name, result future) of a wrapped goal whose cancel was never
             # confirmed: it may still be driving the robot, so no goal is accepted until
             # the future completes. An e-stop reset does not clear it.
@@ -1119,6 +1108,13 @@ if _ROS2_AVAILABLE:
             # declaration (/openral/failure/world_state); the goal then ends along the
             # cancel path with this typed failure (FAILURE_OBJECT_NOT_FOUND).
             self._object_not_found: Any = None
+            # Issue #790: the newest ``SafetyStatus.station_epoch`` seen, and the one an arm
+            # goal's watch started at (``_watch_base_motion``; ``None``: not watching). A change
+            # under a watch ends the goal along the cancel path with ``_base_moved``
+            # (FAILURE_RUNTIME_ERROR, ``ControllerEvidence`` state ``base_moved``).
+            self._station_epoch_seen: int | None = None
+            self._base_watch_epoch: int | None = None
+            self._base_moved: Any = None
             # Serializes ``_execute_cb`` bodies now that the action server
             # lives in a reentrant callback group: goals still execute one
             # at a time (single-resident-skill invariant), only the action
@@ -1155,6 +1151,7 @@ if _ROS2_AVAILABLE:
             from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
             from std_msgs.msg import Empty
 
+            commercial_deployment_from_env()  # neither yes nor no: refused now, not per goal
             if self._description is None:
                 self.get_logger().error(
                     "robot_description was not supplied; rskill_runner_node "
@@ -1332,8 +1329,10 @@ if _ROS2_AVAILABLE:
             # Reset-cleared broadcast — clear the runner latch so a new goal runs
             # after the operator resets (symmetric to /openral/estop; see
             # ManifestHALLifecycleNode._on_estop_cleared).
+            from openral_msgs.msg import EstopCleared
+
             self._estop_reset_sub = self.create_subscription(
-                Empty, "/openral/estop_cleared", self._on_estop_cleared, estop_qos
+                EstopCleared, "/openral/estop_cleared", self._on_estop_cleared, estop_qos
             )
             # ADR-0096 — the latched safety-state topic. Consumed through the
             # EXISTING ``safety_abort_getter`` seam, so a blocked apply-wait
@@ -1960,9 +1959,9 @@ if _ROS2_AVAILABLE:
                 # (2026-10-04 twin pass).
                 self.get_logger().warning(
                     "rskill_runner.goal_rejected: e-stop latched (/openral/estop) — clear "
-                    "it with `openral estop reset` (kernel /openral/estop_reset, then "
-                    "/openral/estop_cleared); the kernel service alone leaves the runner "
-                    "and HAL latched"
+                    "it with `openral estop reset`; if the runner stays latched after a "
+                    "reset, it holds a stop the kernel's release did not cover "
+                    "(rskill_runner.estop_clear_refused)"
                 )
                 return GoalResponse.REJECT
             if self._unterminated_wrapped is not None:
@@ -2050,6 +2049,8 @@ if _ROS2_AVAILABLE:
                 self._chunks_published = 0
                 self._cancel_requested = False
                 self._object_not_found = None
+                self._base_watch_epoch = None
+                self._base_moved = None
                 self._last_deadline_miss = None
                 self._goal_evidence = None
                 self._explained_drop = None
@@ -2185,6 +2186,10 @@ if _ROS2_AVAILABLE:
                             )
                     if wanted and home_arms:
                         self._home_after_goal = goal_handle  # home again when this goal ends
+                    # After the settle wait and the home move, right before this goal declares:
+                    # from here a base move that retires an allowance ends the goal (issue
+                    # #790). Earlier, an exit could only retire a previous goal's leftovers.
+                    self._watch_base_motion(rskill_id, manifest)
                     if declare:
                         self._arm_place_declaration(
                             req,
@@ -2423,6 +2428,10 @@ if _ROS2_AVAILABLE:
                         self._reset_active_goal()
                         return result
 
+                    # The result is decided below: a station exit recorded until now
+                    # requested the cancel it ends on, never a success over it.
+                    self._close_base_watch()
+
                     # The per-tick guard runs before each step, so a step already
                     # running when a stop latched (a wrapped wait, a slow policy) ends
                     # here. A latched stop outranks a cancel and a completion, as it does
@@ -2557,7 +2566,7 @@ if _ROS2_AVAILABLE:
                     prompt_metadata_json=prompt_metadata_json,
                     goal_params_json=goal_params_json,
                     description=self._description,
-                    commercial_deployment=_commercial_deployment(),
+                    commercial_deployment=commercial_deployment_from_env(),
                     ros_node=self,
                 )
             try:
@@ -2574,7 +2583,7 @@ if _ROS2_AVAILABLE:
             check_manifest_gates(
                 manifest,
                 description=self._description,
-                commercial_deployment=_commercial_deployment(),
+                commercial_deployment=commercial_deployment_from_env(),
                 scene_gripper_convention=scene_convention or None,
             )
 
@@ -3055,13 +3064,36 @@ if _ROS2_AVAILABLE:
             """End a cancelled goal (``FAILURE_CANCELLED``, or its typed cause).
 
             ``FAILURE_OBJECT_NOT_FOUND`` when the tracker exhausted the goal's object
-            (issue #418), the cause of that cancel.
+            (issue #418), ``FAILURE_RUNTIME_ERROR`` when the base moved under an arm skill
+            (issue #790): the causes of those cancels.
             """
             from openral_msgs.action import ExecuteRskill
 
             result.success = False
             not_found = self._object_not_found
-            if not_found is not None:
+            base_moved = self._base_moved
+            safety_reason = self._safety_abort_reason() if base_moved is not None else None
+            if safety_reason is not None:
+                # The kernel can latch a stop a millisecond after the exit that ended this goal
+                # (the hand already in a contact the retired allowance covered): the stop is
+                # the result, never "nothing is latched" (issue #790).
+                from openral_core.exceptions import ROSEStopRequested
+
+                self._end_safety_stopped(
+                    goal_handle,
+                    result,
+                    span,
+                    ROSEStopRequested(f"{base_moved!s}; then a safety stop ({safety_reason})"),
+                )
+                return
+            if base_moved is not None:
+                # The kernel retired this goal's allowances for base motion (issue #790): a
+                # typed runtime failure the reasoner reads with its evidence, not a cancel.
+                span.record_exception(base_moved)
+                result.failure_reason = f"{type(base_moved).__name__}: {base_moved!s}"
+                result.failure_kind = ExecuteRskill.Result.FAILURE_RUNTIME_ERROR
+                self._finalize_goal(goal_handle, "abort", result)
+            elif not_found is not None:
                 # The reasoner abandoned this goal's object; a typed failure, recorded on
                 # this goal's rskill.execute span. Only this cancel cause: a
                 # ROSObjectNotInMemory raised elsewhere stays FAILURE_PERCEPTION_STALE
@@ -4436,7 +4468,9 @@ if _ROS2_AVAILABLE:
             if evidence.goal_id not in keys:
                 return
             with self._goal_lock:
-                if self._active_goal is None:
+                if self._active_goal is None or self._base_moved is not None:
+                    # A station exit already ends this goal and wins in ``_end_cancelled``:
+                    # keep its evidence (issue #790).
                     return
                 self._object_not_found = evidence.to_exception()
                 from openral_msgs.action import ExecuteRskill
@@ -4730,7 +4764,7 @@ if _ROS2_AVAILABLE:
                     else None
                 )
                 if resolved is not None:
-                    _check_home_skill(resolved.manifest, _commercial_deployment())
+                    _check_home_skill(resolved.manifest, commercial_deployment_from_env())
                 skill = self._build_and_check(
                     rskill_id=skill_id,
                     revision="",
@@ -4798,6 +4832,10 @@ if _ROS2_AVAILABLE:
             # Every goal end comes through here (`_finalize_goal`, `_reset_active_goal`): a
             # skill's gravity feed-forward switch ends with it, before the move home, whose
             # MoveIt replay needs the arm on its waypoints (no sag).
+            with self._goal_lock:
+                # The result is decided (issue #790, ``_close_base_watch``): an exit during
+                # this move ends nothing, nor relabels a failure already made.
+                self._base_watch_epoch = None
             if getattr(self, "_gravity_off", False):  # tests build the node without __init__
                 self._switch_gravity_compensation(enabled=True)
             self._placed_hold = None  # the move home is MoveIt's, never frozen
@@ -5692,6 +5730,14 @@ if _ROS2_AVAILABLE:
             """
             self._safety_status = msg
             self._safety_status_recv_monotonic = time.monotonic()
+            self._note_station_epoch(msg)
+            # ADR-0140: a latched status names a stop a release must cover, and latches
+            # this runner for a stop whose /openral/estop never reached it.
+            if self._stop_gate.note_status(
+                latched=bool(getattr(msg, "latched", False)),
+                stop_epoch=int(getattr(msg, "stop_epoch", 0)),
+            ):
+                self._latch_for_stop()
             code = int(getattr(msg, "drop_reason", 0))
             key = (code, bool(getattr(msg, "latched", False)))
             # The kernel republishes the standing status every second (its diagnostics
@@ -5718,6 +5764,108 @@ if _ROS2_AVAILABLE:
                     _drop_exception_type(code, type(msg)),
                     label,
                 )
+
+        def _watch_base_motion(self, rskill_id: str, manifest: RSkillManifest | None) -> None:
+            """Start watching the kernel's ``station_epoch`` for this goal (issue #790).
+
+            Watched: a skill that moves an arm, gripper or hand and does not drive the base
+            itself (``actuates_manipulator`` and not ``actuates_base``, and no action slot names
+            one of this robot's ``base_joints``). A whole-body policy moves its base on purpose,
+            whether through a base actuator or a joint slot on the base joints; a base-only
+            skill declares nothing to retire; a goal whose manifest was not read here keeps the
+            old behaviour (unwatched). The watch starts at the newest epoch seen (none yet: the
+            first status is the baseline), so an exit before this goal never ends it.
+            """
+            base = set(self._description.base_joints or ()) if self._description else set()
+            contract = manifest.action_contract if manifest is not None else None
+            slots_drive_base = (
+                bool(base)
+                and contract is not None
+                and any(base & set(s.joint_names) for s in contract.slots or () if not s.discard)
+            )
+            watched = (
+                manifest is not None
+                and bool(manifest.actuates_manipulator)
+                and not manifest.actuates_base
+                and not slots_drive_base
+            )
+            with self._goal_lock:
+                # -1: no status seen yet, the first one sets the baseline (never an exit).
+                seen = self._station_epoch_seen
+                self._base_watch_epoch = (-1 if seen is None else seen) if watched else None
+            self.get_logger().debug(
+                f"rskill_runner.base_motion_watch skill={rskill_id} watched={watched} "
+                f"epoch={self._base_watch_epoch}"
+            )
+
+        def _close_base_watch(self) -> None:
+            """End this goal's station watch: its result is decided (issue #790).
+
+            Under ``_goal_lock``, like ``_note_station_epoch``: an exit it already recorded
+            stands (its cancel is honoured), a later one ends nothing.
+            """
+            with self._goal_lock:
+                self._base_watch_epoch = None
+
+        def _note_station_epoch(self, msg: object) -> None:
+            """End a watched goal when the kernel retired its allowances for base motion.
+
+            ``SafetyStatus.station_epoch`` counts the kernel's station exits that retired a
+            live allowance (grasp, place, workspace, tracked declaration, release window).
+            Under a watch (``_watch_base_motion``) any change ends the goal along the cancel
+            path: ``FAILURE_RUNTIME_ERROR`` with ``ControllerEvidence`` state ``base_moved``
+            (``station_reset`` for a kernel cleanup or a clock reset, not a drive)
+            (``_end_cancelled``), so the reasoner hears why at once instead of a later
+            collision latch. Compared by value, never by level: the epoch rides every
+            republished status.
+            """
+            epoch = int(getattr(msg, "station_epoch", 0) or 0)
+            detail = str(getattr(msg, "station_detail", "") or "")
+            with self._goal_lock:
+                self._station_epoch_seen = epoch
+                watch = self._base_watch_epoch
+                if watch is None or epoch == watch or self._active_goal is None:
+                    return
+                if watch < 0:
+                    self._base_watch_epoch = epoch  # the baseline (_watch_base_motion)
+                    return
+                self._base_watch_epoch = None  # once per goal
+                rskill_id = self._active_skill_id or ""
+                # Not a drive: a lower epoch (the kernel was cleaned up, its status reset) or a
+                # clock that ran backwards (a sim reset teleports the base).
+                cleanup = epoch < watch
+                clock_reset = "reason=clock_reset" in detail
+                if not detail:
+                    detail = f"station_epoch {watch}->{epoch}" + (
+                        " (the kernel's station state was reset)" if cleanup else ""
+                    )
+                if cleanup:
+                    cause = "the kernel's station state was reset"
+                elif clock_reset:
+                    cause = "the clock ran backwards (a simulation reset)"
+                else:
+                    cause = "the mobile base moved"
+                from openral_core import ControllerEvidence
+                from openral_core.exceptions import ROSRuntimeError
+                from openral_msgs.action import ExecuteRskill
+
+                self._base_moved = ROSRuntimeError(
+                    f"{cause} during {rskill_id}: the safety kernel retired its contact "
+                    f"allowances ({detail})"
+                )
+                self._goal_evidence = (
+                    int(ExecuteRskill.Result.FAILURE_RUNTIME_ERROR),
+                    ControllerEvidence(
+                        controller_name="safety_kernel.station",
+                        state="station_reset" if cleanup or clock_reset else "base_moved",
+                        detail=detail,
+                    ).model_dump_json(),
+                )
+                self._cancel_requested = True
+            self.get_logger().error(
+                f"rskill_runner.base_moved skill={rskill_id} epoch={watch}->{epoch} "
+                f"({detail}): ending the goal (FAILURE_RUNTIME_ERROR)"
+            )
 
         def _safety_drop_reason(
             self, since_monotonic: float
@@ -5992,6 +6140,11 @@ if _ROS2_AVAILABLE:
             this guard one e-stop click logged one "aborting in-flight goal" per
             published message, which read as several skill failures.
             """
+            self._stop_gate.note_stop()  # every copy counts, latched already or not (ADR-0140)
+            self._latch_for_stop()
+
+        def _latch_for_stop(self) -> None:
+            """Latch and abort the active goal; idempotent while latched."""
             if self._estop_latched:
                 return
             # The in-flight goal aborts at its next guard: the per-tick check, or, for a
@@ -6008,13 +6161,21 @@ if _ROS2_AVAILABLE:
             self._retract_place_declaration()
             self._retract_grasp_declaration()
 
-        def _on_estop_cleared(self, _msg: object) -> None:
+        def _on_estop_cleared(self, msg: object) -> None:
             """Clear the runner latch on /openral/estop_cleared so a new goal runs.
 
             Without this the runner stayed latched after a reset (every goal
-            aborted immediately), mirroring the HAL gap. The reset authority's
-            cooldown gate has already passed by the time this fires.
+            aborted immediately), mirroring the HAL gap. The kernel publishes it
+            only once its cooldown gate has passed, and a release that does not
+            cover every stop this runner holds is refused (ADR-0140).
             """
+            stop_epoch = int(getattr(msg, "stop_epoch", 0))
+            if not self._stop_gate.accept_release(stop_epoch):
+                self.get_logger().warning(
+                    f"rskill_runner.estop_clear_refused stop_epoch={stop_epoch} "
+                    f"needs>={self._stop_gate.floor}: granted before a stop this runner holds."
+                )
+                return
             if not self._estop_latched:
                 return
             self._estop_latched = False
@@ -7844,7 +8005,6 @@ def _make_policy_adapter_skill(
             # Lets a deploy_sim vs sim_run side-by-side compare the exact
             # bytes the rldx adapter sees on each path without writing a
             # production code path.
-            import os  # reason: defer to keep import light
 
             _dump_env = os.environ.get("OPENRAL_DUMP_OBS_TICK", "").strip()
             self._dump_ticks: set[int] = set()

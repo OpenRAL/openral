@@ -18,6 +18,9 @@
 
   <depend>rclpy</depend>
   <depend>sensor_msgs</depend>
+  <depend>sensor_msgs_py</depend>
+  <depend>std_msgs</depend>
+  <depend>action_msgs</depend>
   <depend>openral_msgs</depend>
   <!-- segmenter_node: the SegmentInView prompt arrives as a geometry_msgs/Point
        in an arbitrary tf2 frame, which the node transforms into the camera's

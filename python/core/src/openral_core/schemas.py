@@ -1384,11 +1384,13 @@ def gripper_command_to_position(
     ``raw_joint_rad`` (or no declared convention) is already the joint's value and maps to
     itself. ``width_meters`` has no mapping onto a joint (Isaac refuses it too).
 
-    The driving end effector is the actuated, non-``tool`` one named like the joint, else,
-    on a robot with one gripper joint, every actuated non-``tool`` end effector
-    (franka_panda's ``panda_hand`` drives ``panda_gripper``): the Isaac scene's
-    ``IsaacActionLayout.gripper_for`` rule. A convention a sim scene declares in place of
-    the end effector's (``scene_gripper_convention``) is not seen here.
+    The driving end effector is the actuated, non-``tool`` one named like the joint, else
+    the one mounted on the joint's hand (r1pro's ``left_gripper`` drives both left fingers,
+    each mapped onto its own limits), else, on a robot with one gripper joint, every
+    actuated non-``tool`` end effector (franka_panda's ``panda_hand`` drives
+    ``panda_gripper``): the Isaac scene's ``IsaacActionLayout.grippers_for`` rule. A
+    convention a sim scene declares in place of the end effector's
+    (``scene_gripper_convention``) is not seen here.
 
     Args:
         description: The robot manifest.
@@ -1400,8 +1402,8 @@ def gripper_command_to_position(
     Raises:
         ROSConfigError: The joint is not a gripper joint of the manifest; its end
             effectors declare conflicting conventions; gripper end effectors declare a
-            convention but none can be tied to this joint (a multi-finger hand whose end
-            effector is named for the hand); the convention is ``width_meters``; or a
+            convention but none can be tied to this joint (by name, hand mount or a single
+            gripper); the convention is ``width_meters``; or a
             normalised convention drives a joint with no ``position_limits``.
 
     Example:
@@ -1464,17 +1466,26 @@ def _gripper_drivers(
     """End effectors whose ``command_convention`` drives gripper ``joint_name``; ``None``: untied.
 
     The actuated non-``tool`` end effector named like the joint, else on a robot with one
-    gripper joint every actuated non-``tool`` one (``gripper_command_to_position``'s rule).
-    ``None`` when the robot declares conventions but none can be tied to this joint (r1pro's
-    hand); ``[]`` when it declares none (the joint's value is its own).
+    gripper joint every actuated non-``tool`` one (``gripper_command_to_position`` refuses
+    conflicting conventions), else the one mounted on the joint's hand (its ``parent_link`` is
+    the finger's mount, as ``gripper_hands``: r1pro's ``left_gripper`` drives both left
+    fingers). ``None`` when the
+    robot declares conventions but none can be tied to this joint; ``[]`` when it declares
+    none (the joint's value is its own).
     """
     declared = [
         ee
         for ee in description.end_effectors
         if ee.actuated and ee.kind != "tool" and ee.command_convention is not None
     ]
-    single = sum(1 for j in description.joints if j.role == "gripper") == 1
-    drivers = [ee for ee in declared if ee.name == joint_name] or (declared if single else [])
+    grippers = [j for j in description.joints if j.role == "gripper"]
+    parent_of = {j.child_link: j.parent_link for j in grippers}
+    mounts = {_gripper_mount(parent_of, j.parent_link) for j in grippers if j.name == joint_name}
+    # One gripper: every declared end effector drives it, so conflicting conventions are refused.
+    # Several (a hand per arm, a hand of fingers): the end effectors mounted on its hand.
+    drivers = [ee for ee in declared if ee.name == joint_name] or (
+        declared if len(grippers) == 1 else [ee for ee in declared if ee.parent_link in mounts]
+    )
     return None if declared and not drivers else drivers
 
 
@@ -1493,9 +1504,9 @@ def jaw_position_maps(
     state: a backend whose jaw integrates its commands (robosuite's ``PandaGripper`` takes only
     the sign, 0.2 of the travel per step) reports the target it holds instead
     (``SimAttachedHAL``'s ``held_gripper_commands`` read), never rebuilt from the commands.
-    A gripper the manifest ties to no end effector (r1pro's hand) is
-    left out (placed as sent); every other unit error raises, and so does a ``convention``
-    that is no ``GripperConvention`` (a misspelt one would otherwise map as the identity).
+    A gripper the manifest ties to no end effector is left out (placed as sent); every
+    other unit error raises, and so does a ``convention`` that is no ``GripperConvention``
+    (a misspelt one would otherwise map as the identity).
 
     Example:
         >>> d = RobotDescription.from_yaml("robots/panda_mobile/robot.yaml")
@@ -4327,9 +4338,13 @@ class RobotDescription(BaseModel):
         once per hand — the mount the hand's leader jaws hang off (a chained finger
         climbed to its arm, as in ``gripper_hands``): the link that carries the gripper;
         then the link that carrier hangs off, the wrist (never a root link: a gripper
-        mounted on the robot's base adds nothing). A carrier welded on through
-        ``fixed_attachments`` (DROID's Robotiq base on panda_link8 on panda_link7) hangs
-        off the first actuated link of that rigid chain. The launch passes this as the safety
+        mounted on the robot's base adds nothing). Each carrier is followed by every link
+        welded onto it through ``fixed_attachments`` (transitively): one rigid body with it,
+        split only by how the manifest is written (panda_mobile's ``panda_hand``, the palm on
+        ``panda_link7``, openral#867: Isaac q39, the palm 18.6 mm clear of the can in PhysX,
+        refused on a can-top cell at -1.4 mm because it was no hand link). A carrier welded
+        on through ``fixed_attachments`` (DROID's Robotiq base on panda_link8 on panda_link7)
+        hangs off the first actuated link of that rigid chain. The launch passes this as the safety
         kernel's ``workspace_contact_links`` (issue #349): the only links the
         manipulation-workspace contact rule ever relaxes. The wrist is in because a hand
         working at a tote's rim brings it within one voxel of the rim (8/8 deploy-sim
@@ -4355,11 +4370,16 @@ class RobotDescription(BaseModel):
             >>> d = RobotDescription.from_yaml("robots/droid_franka_robotiq/robot.yaml")
             >>> d.hand_links()[-1], d.hand_links(wrist_links=2)[-2:]
             ('panda_link7', ('panda_link7', 'panda_link6'))
+            >>> RobotDescription.from_yaml("robots/panda_mobile/robot.yaml").hand_links()[2:]
+            ('panda_link7', 'panda_hand', 'panda_link6')
         """
         if wrist_links not in (1, 2):
             raise ValueError(f"wrist_links must be 1 or 2, got {wrist_links!r}")
         grippers = [j for j in self.joints if j.role == "gripper"]
         parent_of = {j.child_link: j.parent_link for j in grippers}
+        welded: dict[str, list[str]] = {}
+        for a in self.fixed_attachments:
+            welded.setdefault(a.parent_link, []).append(a.child_link)
         links = list(self.grasp_contact_links())
         carriers: list[str] = []
         for j in grippers:
@@ -4367,6 +4387,12 @@ class RobotDescription(BaseModel):
             if carrier not in links:
                 links.append(carrier)
                 carriers.append(carrier)
+                parts = list(welded.get(carrier, ()))
+                while parts:  # the carrier's rigid body: what is welded onto it, transitively
+                    part = parts.pop(0)
+                    if part not in links:
+                        links.append(part)
+                        parts.extend(welded.get(part, ()))
         for carrier in carriers:
             links.extend(w for w in self.wrist_links_of(carrier, wrist_links) if w not in links)
         return tuple(links)
@@ -11391,6 +11417,25 @@ class RSkillManifest(BaseModel):
             return None
         return families != {TaskSpaceFamily.BASE}
 
+    @property
+    def actuates_base(self) -> bool:
+        """Whether the skill drives the mobile base (any ``body_twist`` / ``foot_placement``).
+
+        A whole-body policy that drives and grasps moves the base on purpose, so the runner does
+        not end its goal when the kernel retires an allowance for base motion (issue #790).
+
+        Example:
+            >>> nav2 = "rskills/rskill-nav2-navigate-to-pose/rskill.yaml"
+            >>> RSkillManifest.from_yaml(nav2).actuates_base
+            True
+            >>> pi05 = "rskills/pi05-metal-pick-place/rskill.yaml"
+            >>> RSkillManifest.from_yaml(pi05).actuates_base
+            False
+        """
+        return any(
+            _FAMILY_FOR_MODE[a.kind] is TaskSpaceFamily.BASE for a in self.actuators_required
+        )
+
     # ── Preprocessing block ───────────────────────────────────────────────
     # Knobs the trained checkpoint needs to interpret IO. Grouped here so
     # manifest readers see them together. ``processors`` is the explicit
@@ -14451,6 +14496,18 @@ class DeployRuntime(BaseModel):
     payload touching the robot or a peer, still latch. Default off (every world contact
     latches). **Sim-only until Safety-WG review**: ``openral deploy run`` and the launch on a
     non-sim HAL refuse it."""
+    operator_jog_enabled: bool = False
+    """Let an operator recover a latched stop by jogging one joint at a time (#847): the
+    safety kernel's ``/openral/jog_start`` opens a session from a stop, each
+    ``/openral/jog_step`` (one joint, at most 0.02 rad, ramped from the measured pose at
+    <= 0.1 rad/s per ``action_spec.control_freq_hz`` row) runs every open check, and a
+    refused step is dropped without a latch. The session is its opener's: only the id
+    ``jog_start`` returned steps it or ends it. Nothing else moves the robot meanwhile; an
+    idle session re-latches after 60 s, and only the operator's "done" (``/openral/jog_stop``)
+    hands the robot back. Grippers are held at their last command, not at measured.
+    Refusal-only: the open kernel relaxes no check, so a step out of a real overlap is refused
+    (tolerating it is an ADR-0121 exemption provider's). Not for robots with ``base_joints``
+    (the launch refuses it). Sim and real. Default off. Backward-compatible addition."""
     payload_sweep_clear_enabled: bool = False
     """Turn on the octomap bridge's payload clearing in the OCTREE (its
     ``payload_sweep_clear_service`` = octomap_server's ``~/clear_bbox``): every
