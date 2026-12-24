@@ -8,7 +8,7 @@ the kernel's (wall-clock seeded); nothing is read back from the gate under test.
 from __future__ import annotations
 
 import pytest
-from openral_core.stop_epoch import StopEpochGate
+from openral_core.stop_epoch import KernelStatus, StopAcknowledgement, StopEpochGate
 
 BASE = 1_765_000_000_000_000  # a kernel's wall-clock microsecond seed
 
@@ -62,13 +62,62 @@ def test_a_newer_latched_status_latches_and_a_republished_old_one_does_not() -> 
     assert gate.note_status(latched=True, stop_epoch=BASE + 2)
 
 
-def test_a_stop_the_kernel_never_counted_holds_the_node_until_restart() -> None:
+def test_a_stop_the_kernel_never_counted_is_reported_until_it_counts_it() -> None:
     gate = _gate()
-    gate.note_stop()  # the kernel was down: it never counts this one
+    gate.note_stop()  # the kernel was held up: it never counts this one
     gate.note_stop()  # E-STOP: the kernel counts it as BASE + 1
-    gate.note_status(latched=False, stop_epoch=BASE + 1)
+    gate.note_status(latched=True, stop_epoch=BASE + 1)
     assert not gate.accept_release(BASE + 1)
-    assert StopEpochGate().accept_release(BASE + 1), "a restarted node starts clean"
+    assert gate.unheard_floor(latched=True) == BASE + 2
+    gate.note_status(latched=True, stop_epoch=BASE + 2)  # the kernel took the report
+    assert gate.unheard_floor(latched=True) is None
+    assert gate.accept_release(BASE + 2)
+
+
+def test_a_stop_received_before_any_kernel_is_reported_to_the_first_one() -> None:
+    gate = StopEpochGate()
+    gate.note_stop()
+    gate.note_status(latched=False, stop_epoch=BASE)  # the kernel started after the stop
+    assert gate.unheard_floor(latched=True) == BASE + 1
+    assert not gate.accept_release(BASE)
+
+
+def test_only_a_latched_node_reports() -> None:
+    gate = _gate()
+    assert gate.unheard_floor(latched=True) is None, "the kernel knows this much"
+    gate.note_status(latched=False, stop_epoch=5)  # restarted with an earlier clock
+    assert gate.unheard_floor(latched=False) is None
+    gate.note_stop()
+    assert gate.unheard_floor(latched=True) == BASE + 1
+
+
+def test_a_stop_counts_past_a_latched_status_that_ran_ahead_of_it() -> None:
+    """The kernel counted copies this node never got; the next stop is not among them."""
+    gate = _gate()
+    gate.note_stop()
+    gate.note_status(latched=True, stop_epoch=BASE + 20)
+    gate.note_stop()  # a new stop, while the release of the first is on its way
+    assert not gate.accept_release(BASE + 20)
+
+
+def test_a_stop_counts_past_a_kernel_restarted_while_another_was_held() -> None:
+    gate = _gate()
+    gate.note_stop()
+    gate.note_status(latched=False, stop_epoch=BASE + 5000)  # restarted: it holds no stop
+    gate.note_stop()  # the new kernel missed this one
+    assert gate.unheard_floor(latched=True) == BASE + 5001
+    assert not gate.accept_release(BASE + 5000)
+    assert gate.accept_release(BASE + 5001)
+
+
+def test_a_kernel_restarted_with_an_earlier_clock_still_acknowledges_a_stop() -> None:
+    ack = StopAcknowledgement(KernelStatus(4, False, BASE))
+    assert not ack.by(KernelStatus(5, True, 100)), "may predate the stop"
+    assert not ack.by(KernelStatus(6, True, 100))
+    assert ack.by(KernelStatus(7, True, 101))
+    ack = StopAcknowledgement(KernelStatus(4, False, BASE))
+    ack.by(KernelStatus(5, False, 100))
+    assert ack.by_release(101, "estop_reset")
 
 
 def test_a_status_without_the_field_changes_nothing() -> None:
@@ -76,3 +125,19 @@ def test_a_status_without_the_field_changes_nothing() -> None:
     gate.note_stop()
     assert not gate.note_status(latched=True, stop_epoch=0)
     assert gate.floor == BASE + 1
+
+
+def test_only_a_newer_latched_status_with_a_higher_count_acknowledges_a_stop() -> None:
+    ack = StopAcknowledgement(KernelStatus(4, True, 100))  # latched before the stop
+    assert not ack.by(KernelStatus(4, True, 100)), "nothing new was received"
+    assert not ack.by(KernelStatus(5, True, 100)), "its 1 Hz repeat: this stop is not counted"
+    assert not ack.by(KernelStatus(6, False, 101)), "released since"
+    assert ack.by(KernelStatus(7, True, 101))
+
+
+def test_the_first_status_ever_acknowledges_nothing() -> None:
+    """The topic is TRANSIENT_LOCAL: the first sample may be older than the stop."""
+    ack = StopAcknowledgement(KernelStatus(0, False, 0))
+    assert not ack.by(KernelStatus(1, True, 100))
+    assert not ack.by(KernelStatus(2, True, 100))
+    assert ack.by(KernelStatus(3, True, 101))

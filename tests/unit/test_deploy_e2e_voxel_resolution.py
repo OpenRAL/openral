@@ -370,6 +370,7 @@ def test_workcell_self_collision_margin_tightens_but_never_loosens(
     0.0), so a workcell's requested clearance never reached the kernel.
     """
     from openral_core import RobotDescription, SafetyEnvelope
+    from pydantic import ValidationError
 
     description = RobotDescription.from_yaml(str(REPO_ROOT / "robots/so101_follower/robot.yaml"))
     robot_margin = description.safety.self_collision_margin_m
@@ -379,9 +380,13 @@ def test_workcell_self_collision_margin_tightens_but_never_loosens(
     assert effective(description, SafetyEnvelope(self_collision_margin_m=0.02)) == 0.02
     looser = SafetyEnvelope(self_collision_margin_m=robot_margin - 0.01)
     assert effective(description, looser) == robot_margin
-    # A NaN reads False on ``<``; it (and inf) must not pass as a tightening.
+    # A NaN reads False on ``<``; it (and inf) must not pass as a tightening. The schema
+    # refuses them; an envelope that got past it (``model_copy``) does not loosen anything.
     for bad in (float("nan"), float("inf"), float("-inf")):
-        assert effective(description, SafetyEnvelope(self_collision_margin_m=bad)) == robot_margin
+        with pytest.raises(ValidationError):
+            SafetyEnvelope(self_collision_margin_m=bad)
+        unchecked = SafetyEnvelope().model_copy(update={"self_collision_margin_m": bad})
+        assert effective(description, unchecked) == robot_margin
 
 
 def test_a_robot_without_hands_sends_no_empty_hand_list(launch_module: ModuleType) -> None:

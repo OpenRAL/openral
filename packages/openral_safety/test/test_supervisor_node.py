@@ -314,6 +314,34 @@ _ = threading
 # ── Observability: safety.check spans for the dashboard's Safety card ────────
 
 
+def test_a_held_stop_the_node_missed_latches_it_and_an_older_report_does_not(
+    ros_context: None,
+) -> None:
+    """The kernel's rule (ADR-0140): a HAL's count above this node's is a stop it missed."""
+    from std_msgs.msg import UInt64
+
+    node = SafetyPassthroughNode(node_name="openral_safety_test_stop_held")
+    node.trigger_configure()
+    try:
+        count = node._stop_epoch
+        node._on_stop_held(UInt64(data=count))
+        assert not node._estopped
+        node._on_stop_held(UInt64(data=count + 2))
+        assert node._estopped
+        assert node._stop_epoch == count + 2
+        # Too far ahead: only a stop. A little ahead: taken, or its reporter stays stopped.
+        for report, taken in (
+            (2**64 - 1, count + 2),
+            (2**63 - 1, 2**63 - 1),
+            (2**63 + 1, 2**63 + 1),
+        ):
+            node._on_stop_held(UInt64(data=report))
+            assert node._stop_epoch == taken
+    finally:
+        node.trigger_cleanup()
+        node.destroy_node()
+
+
 @pytest.fixture
 def captured_spans() -> Iterator[InMemorySpanExporter]:
     """Install an in-memory OTel tracer + exporter and return the exporter."""

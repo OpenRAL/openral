@@ -16,10 +16,12 @@ this package is the Python seam around it.
 * **`SafetySupervisorNode`** — back-compat alias for
   `SafetyPassthroughNode`.
 * **`envelope_loader`** (`openral_safety/envelope_loader.py`) — pure
-  Python helper that intersects a `RobotDescription.safety` ceiling
-  with an optional `RSkillManifest.envelope` floor and writes the flat
-  YAML the C++ safety kernel reads at `on_configure()`. Rejects
-  loosening with `ROSConfigError`.
+  Python helper that tightens a `RobotDescription.safety` ceiling with
+  `DeployScene.safety` and returns the ROS parameters the C++ safety
+  kernel reads at `on_configure()`. Rejects loosening with
+  `ROSConfigError`. It can also intersect an `RSkillManifest.envelope`,
+  but no deploy path passes one: a skill's `envelope` is **not enforced**
+  today, and the skill runs at the robot and deploy-scene ceiling.
 * **`kernel_predicates`** (`openral_safety/kernel_predicates.py`) — the
   Python mirror of the C++ kernel's narrow phase
   (`cpp/openral_safety_kernel/src/collision.cpp`): the 15-axis SAT
@@ -147,6 +149,7 @@ package is the **chunk-rate topic boundary** the `rskill_runner_node` and
 | sub | `/openral/candidate_action` | `openral_msgs/ActionChunk` | RELIABLE · VOLATILE · KL=1 |
 | pub | `/openral/safe_action` | `openral_msgs/ActionChunk` | RELIABLE · VOLATILE · KL=1 |
 | pub | `/openral/estop` | `std_msgs/Empty` | RELIABLE · VOLATILE · KL=10 |
+| sub | `/openral/stop_held` | `std_msgs/UInt64` (a stop count a HAL or runner holds; above its own it latches, ADR-0140) | RELIABLE · VOLATILE · KL=10 |
 | pub | `/openral/safety_status` | `openral_msgs/SafetyStatus` | RELIABLE · **TRANSIENT_LOCAL** · KL=1 |
 | pub | `/openral/failure/safety` | `openral_msgs/FailureTrigger` (C++ kernel; feeds the `FailureTrigger` bus) | RELIABLE · VOLATILE · KL=50 |
 | pub | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` (1 Hz) | RELIABLE · VOLATILE · KL=10 |
@@ -178,6 +181,10 @@ skill_runner (defense in depth, CLAUDE.md §1.1).
   (`max_ee_speed_m_s` / `max_ee_angular_speed_rad_s`), base twist speed
   (`max_base_linear_speed_m_s` / `max_base_angular_speed_rad_s`) and gripper
   width (`gripper_min` / `gripper_max`).
+
+No check here or in the kernel bounds the step or the speed of a `JOINT_POSITION` /
+`JOINT_TRAJECTORY` row
+([what is checked](../../cpp/openral_safety_kernel/README.md#per-control-mode-magnitude-bounds)).
 
 Joint-velocity, force, workspace-AABB and collision enforcement live only in
 the C++ kernel, intentionally **not** in Python (CLAUDE.md §3: a divergent

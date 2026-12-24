@@ -8,7 +8,8 @@ neither ``/openral/failure/safety`` nor ``/openral/estop`` fires.
 
 No mocks (CLAUDE.md §1.11): real rclpy, real colcon-built openral_msgs,
 real C++ kernel binary. Gated on ``openral_msgs`` + ``launch_testing``
-being importable — without a sourced ROS env the test skips.
+being importable — without a sourced ROS env the test skips, except under
+``OPENRAL_TEST_ROS_LIVE=1`` (``scripts/ros_live_tests.sh``), where it fails.
 """
 
 from __future__ import annotations
@@ -22,8 +23,9 @@ from typing import Any
 
 import pytest
 
-pytest.importorskip("rclpy")
-pytest.importorskip("openral_msgs")
+if not os.environ.get("OPENRAL_TEST_ROS_LIVE"):  # the live lane has these: missing is a failure
+    pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs")
 
 
 # Minimal 3-DoF envelope, sized to admit the +0.1 chunks the passthrough
@@ -74,7 +76,7 @@ def _start_kernel(node_name: str, domain_id: int) -> Any:
     import shutil
     import subprocess
 
-    if shutil.which("ros2") is None:
+    if shutil.which("ros2") is None and not os.environ.get("OPENRAL_TEST_ROS_LIVE"):
         pytest.skip("ros2 binary not on PATH; source install/setup.bash first")
 
     env = {**os.environ, "ROS_DOMAIN_ID": str(domain_id)}

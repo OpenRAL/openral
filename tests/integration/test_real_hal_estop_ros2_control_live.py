@@ -68,6 +68,10 @@ pytestmark = pytest.mark.skipif(_SKIP_REASON is not None, reason=str(_SKIP_REASO
 
 _STOP_TIMEOUT_S = 10.0
 
+# `build_hal(mode="real")` refuses these, so no lifecycle node can drive one; their stop is
+# covered on the adapters themselves in `tests/unit/test_hal_protocol_conformance.py`.
+_SIM_ONLY = ("franka_panda", "sawyer")
+
 
 def _real_hal(robot: str) -> Any:
     """Build the manifest's real HAL off-robot, just to read its wiring."""
@@ -106,7 +110,7 @@ def _ros2_control_adapters() -> list[str]:
 
     out: list[str] = []
     for path in sorted(_REPO_ROOT.glob("robots/*/robot.yaml")):
-        if not RobotDescription.from_yaml(str(path)).hal.real:
+        if not RobotDescription.from_yaml(str(path)).hal.real or path.parent.name in _SIM_ONLY:
             continue
         hal = _real_hal(path.parent.name)
         if isinstance(hal, RosControlDrivable) and not isinstance(

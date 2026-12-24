@@ -9,11 +9,13 @@ constructed from real in-tree YAMLs.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import pathlib
-from typing import cast
+from typing import Any, cast
 
 import pytest
+import yaml
 from openral_core import (
     ControlMode,
     EmbodimentKind,
@@ -31,6 +33,7 @@ from openral_safety.envelope_loader import (
     merge_deploy_envelope,
     merge_extra_allowed_pairs,
 )
+from pydantic import ValidationError
 
 # ── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -199,6 +202,29 @@ class TestDeployEnvelope:
         with pytest.raises(ROSConfigError, match="deploy envelope"):
             merge_deploy_envelope(robot.safety, SafetyEnvelope(max_force_n=20.0))
 
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"workspace_box_min_xyz": None, "workspace_box_max_xyz": None},
+            {"workspace_box_min_xyz": None},
+            {"workspace_box_max_xyz": None},
+        ],
+        ids=["both", "min", "max"],
+    )
+    def test_a_null_box_cannot_remove_the_robot_box(self, fields: dict[str, None]) -> None:
+        robot = RobotDescription.from_yaml(str(_REPO_ROOT / "robots/so101_follower/robot.yaml"))
+        assert robot.safety.workspace_box_min_xyz is not None
+        with pytest.raises(ROSConfigError, match="deploy envelope sets workspace_box"):
+            merge_deploy_envelope(robot.safety, SafetyEnvelope.model_validate(fields))
+
+    def test_a_null_box_is_accepted_where_the_robot_has_none(self) -> None:
+        robot = RobotDescription.from_yaml(str(_REPO_ROOT / "robots/so101_follower/robot.yaml"))
+        boxless = robot.safety.model_copy(
+            update={"workspace_box_min_xyz": None, "workspace_box_max_xyz": None}
+        )
+        deploy = SafetyEnvelope(workspace_box_min_xyz=None, workspace_box_max_xyz=None)
+        assert merge_deploy_envelope(boxless, deploy).workspace_box_min_xyz is None
+
     def test_robot_deploy_skill_box_intersects_componentwise(self) -> None:
         robot = _toy_robot(workspace_min=(-1.0, -1.0, 0.0), workspace_max=(1.0, 1.0, 1.0))
         deploy = SafetyEnvelope(
@@ -348,6 +374,81 @@ class TestLooseningRejected:
         with pytest.raises(ROSConfigError, match="both must be set together"):
             compute_intersection(robot, skill)
 
+    @pytest.mark.parametrize("corner", ["workspace_box_min_xyz", "workspace_box_max_xyz"])
+    def test_a_lone_corner_is_refused_when_the_robot_has_no_box(self, corner: str) -> None:
+        # The kernel enforces a box only with both corners: a lone one bounded nothing.
+        boxless = _toy_robot(workspace_min=None, workspace_max=None)
+        lone = SafetyEnvelope.model_validate({corner: [0.1, 0.1, 0.1]})
+        half = boxless.model_copy(update={"safety": lone})
+        with pytest.raises(ROSConfigError, match="must be set together"):
+            compute_intersection(half, None)
+        with pytest.raises(ROSConfigError, match="must be set together"):
+            compute_intersection(boxless, None, deploy=lone)
+        with pytest.raises(ROSConfigError, match="must be set together"):
+            compute_intersection(boxless, _skill_with_envelope({corner: [0.1, 0.1, 0.1]}))
+
+    def test_an_inverted_box_is_refused(self) -> None:
+        robot = _toy_robot(workspace_min=(0.0, 0.0, 0.9), workspace_max=(0.4, 0.4, 0.6))
+        with pytest.raises(ROSConfigError, match="min <= max"):
+            compute_intersection(robot, None)
+
+
+class TestUnusableLimitsAreRefusedAtLoad:
+    """A NaN limit never trips ``value > limit``: the manifest that carries one must not load."""
+
+    @staticmethod
+    def _manifest() -> dict[str, Any]:
+        raw = yaml.safe_load((_REPO_ROOT / "robots/ur5e/robot.yaml").read_text())
+        assert isinstance(raw, dict)
+        return raw
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("position_limits", [math.nan, 1.0]),
+            ("position_limits", [-1.0, math.nan]),
+            ("position_limits", [1.0, -1.0]),
+            ("velocity_limit", math.nan),
+            ("velocity_limit", -1.0),
+            ("effort_limit", math.nan),
+            ("origin_xyz", [0.0, math.nan, 0.0]),
+            ("origin_rpy", [math.inf, 0.0, 0.0]),
+            ("axis_xyz", [0.0, 0.0, math.nan]),
+        ],
+    )
+    def test_joint(self, field: str, value: object) -> None:
+        raw = self._manifest()
+        RobotDescription.model_validate(raw)
+        raw["joints"][1][field] = value
+        with pytest.raises(ValidationError, match=field):
+            RobotDescription.model_validate(raw)
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("workspace_box_min_xyz", [0.0, 0.0, math.nan]),
+            ("max_ee_speed_m_s", math.nan),
+            ("max_ee_speed_m_s", -0.1),
+            ("max_joint_speed_factor", math.nan),
+            ("max_torque_nm", math.nan),
+            ("max_cartesian_step_m", math.nan),
+            ("self_collision_margin_m", math.nan),
+        ],
+    )
+    def test_envelope(self, field: str, value: object) -> None:
+        raw = self._manifest()
+        raw["safety"][field] = value
+        with pytest.raises(ValidationError, match=field):
+            RobotDescription.model_validate(raw)
+
+    def test_an_infinite_limit_still_means_no_bound(self) -> None:
+        raw = self._manifest()
+        raw["joints"][1]["position_limits"] = [-math.inf, math.inf]
+        raw["joints"][1]["velocity_limit"] = math.inf
+        robot = RobotDescription.model_validate(raw)
+        params = kernel_params_from_envelope(compute_intersection(robot, None))
+        assert params["joint_velocity_max"][1] == math.inf
+
 
 # ── kernel_params_from_envelope ─────────────────────────────────────────────
 
@@ -359,6 +460,16 @@ class TestKernelParamsFromEnvelope:
     envelope to a YAML file the kernel slurped) were removed with this contract.
     Exactly one transport now: per-field ROS parameters.
     """
+
+    @pytest.mark.parametrize(
+        "field",
+        ["joint_position_min", "joint_position_max", "joint_velocity_max", "joint_torque_max"],
+    )
+    def test_a_nan_joint_limit_is_refused(self, field: str) -> None:
+        intersection = compute_intersection(_toy_robot(), None)
+        broken = dataclasses.replace(intersection, **{field: (1.0, math.nan, 1.0)})
+        with pytest.raises(ValueError, match="NaN limit"):
+            kernel_params_from_envelope(broken)
 
     def test_round_trips_robot_ceiling(self) -> None:
         robot = _toy_robot()

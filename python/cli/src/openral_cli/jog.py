@@ -30,9 +30,11 @@ import time
 import typer
 
 from openral_cli._dds_scope import (
+    KERNEL_NODE,
     ROBOT_OPTION_HELP,
     join_robot_scope_or_exit,
     require_robot_on_graph,
+    subscribers_of,
 )
 from openral_cli.estop import _relatch, announce_operator_action
 
@@ -233,9 +235,14 @@ def jog_step_command(
             JogStep, JOG_STEP_TOPIC, qos
         )
         deadline = time.monotonic() + wait_s
-        while time.monotonic() < deadline and pub.get_subscription_count() == 0:
-            rclpy.spin_once(node, timeout_sec=0.05)
-        if pub.get_subscription_count() == 0:
+        # The kernel by name: a bag recorder on the topic moves nothing (published once).
+        while (
+            KERNEL_NODE not in subscribers_of(node, JOG_STEP_TOPIC)
+            or pub.get_subscription_count() == 0
+        ):
+            if time.monotonic() < deadline:
+                rclpy.spin_once(node, timeout_sec=0.05)
+                continue
             typer.echo(f"{cmd}: no kernel on {JOG_STEP_TOPIC}; is the jog enabled?", err=True)
             raise typer.Exit(code=3)
         pub.publish(JogStep(session_id=session, joint=joint, delta=float(delta)))

@@ -38,6 +38,7 @@ from typing import Any
 
 import structlog
 from openral_core import CollisionEvidence, FailureEvidence, RobotManifest
+from openral_core.stop_epoch import KernelStatus
 from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
 from opentelemetry.proto.logs.v1.logs_pb2 import LogRecord, ResourceLogs
 from opentelemetry.proto.metrics.v1.metrics_pb2 import Metric, ResourceMetrics
@@ -439,6 +440,12 @@ class TelemetryStore:
         # (``set_safety_status``): a release awaited across a newer stop must not clear it
         # (``clear_estopped_if``, and the HAL release in ``app``).
         self._estop_generation = 0
+        # When the newest stop was recorded (wall clock, as span times are): a clean
+        # ``safety.check`` that began before it says nothing about the latch since.
+        self._last_stop_unix = 0.0
+        # Whether a live ``SafetyStatusSubscriber`` feeds ``set_safety_status``.
+        self.safety_status_feed = False
+        self._kernel_status = KernelStatus(0, False, 0)
         # #847: the safety kernel's recent jog verdicts by the sender's step id (``jog_verdict``),
         # the oldest dropped past ``_JOG_VERDICTS_KEPT``.
         self._jog_verdicts: dict[str, tuple[bool, str]] = {}
@@ -704,7 +711,7 @@ class TelemetryStore:
         with self._lock:
             self._topics["safety"]["estopped"] = bool(value)
             if value:
-                self._estop_generation += 1
+                self._count_stop()
             payload = self._snapshot_locked()
         self._publish(payload)
 
@@ -718,6 +725,14 @@ class TelemetryStore:
         with self._lock:
             return self._jog_verdicts.get(step_id)
 
+    @property
+    def kernel_status(self) -> KernelStatus:
+        """The newest ``/openral/safety_status`` (``received`` 0: none yet).
+
+        Lock-free, so reading it never holds back an E-STOP: the tuple is replaced whole.
+        """
+        return self._kernel_status
+
     def note_stop(self) -> None:
         """Record a stop seen on ``/openral/estop``: a release awaited across it is refused.
 
@@ -728,7 +743,12 @@ class TelemetryStore:
         a pending release is never refused by a repeat.
         """
         with self._lock:
-            self._estop_generation += 1
+            self._count_stop()
+
+    def _count_stop(self) -> None:
+        """One more stop, now (lock held)."""
+        self._estop_generation += 1
+        self._last_stop_unix = time.time()
 
     @property
     def estop_generation(self) -> int:
@@ -803,6 +823,7 @@ class TelemetryStore:
         rskill_id: str,
         trace_id: str,
         stamp_unix: float,
+        stop_epoch: int = 0,
     ) -> None:
         """Record one `openral_msgs/SafetyStatus` from the latched topic.
 
@@ -829,9 +850,14 @@ class TelemetryStore:
                 decorative: the publishers re-stamp at 1 Hz, so the UI shows
                 the age and an operator can tell a live latch from a dead
                 publisher's leftover durable value (hazard-log HZ-0096-1).
+            stop_epoch: The kernel's count of the stops it received (ADR-0140);
+                0 from a publisher without the field.
         """
         now = time.time()
         with self._lock:
+            self._kernel_status = KernelStatus(
+                self._kernel_status.received + 1, bool(latched), int(stop_epoch)
+            )
             prev = self._topics.get("safety_status") or {}
             was_latched = prev.get("latched") is True
             if not latched:
@@ -875,7 +901,7 @@ class TelemetryStore:
             if latched:
                 self._topics["safety"]["estopped"] = True
                 if not was_latched:  # a new stop: a release awaited across it must not clear it
-                    self._estop_generation += 1
+                    self._count_stop()
             elif was_latched:
                 self._topics["safety"]["estopped"] = False
             payload = self._snapshot_locked()
@@ -1586,10 +1612,16 @@ class TelemetryStore:
             # `estop_latched` early). The null client is excluded (emits
             # "info" unconditionally, runner/safety.py) so it can't be
             # mistaken for evidence of a clear.
+            # Spans arrive in batches, seconds late: a pass whose check began before the
+            # newest stop never clears it.
+            began_unix = ts_unix - duration_ms / 1000.0
             if severity == "violation":
                 self._topics["safety"]["estopped"] = True
-            elif severity == "info" and attrs.get(semconv.SAFETY_KERNEL) != (
-                semconv.SAFETY_KERNEL_NULL
+                self._last_stop_unix = max(self._last_stop_unix, min(began_unix, time.time()))
+            elif (
+                severity == "info"
+                and attrs.get(semconv.SAFETY_KERNEL) != semconv.SAFETY_KERNEL_NULL
+                and began_unix >= self._last_stop_unix
             ):
                 self._topics["safety"]["estopped"] = False
             if severity == "violation":

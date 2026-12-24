@@ -139,7 +139,7 @@ def _walk_real_deploy(
     walk_launch(launch_module.generate_launch_description(), context, started)
 
 
-_FRANKA = _REPO_ROOT / "robots" / "franka_panda" / "robot.yaml"
+_UR5E = _REPO_ROOT / "robots" / "ur5e" / "robot.yaml"
 _SCOPE_VARS = (
     "ROS_LOCALHOST_ONLY",
     "ROS_STATIC_PEERS",
@@ -172,7 +172,7 @@ def test_a_refused_launch_starts_no_process(
     started: list[object] = []
     with pytest.raises(ROSConfigError, match="OPENRAL_ALLOW_NETWORK_ROS"):
         _walk_real_deploy(
-            launch_module, started, robot_yaml=_FRANKA, hal_params=tmp_path / "hal.yaml"
+            launch_module, started, robot_yaml=_UR5E, hal_params=tmp_path / "hal.yaml"
         )
     assert started == []
 
@@ -206,7 +206,7 @@ def test_the_same_launch_host_confined_starts_the_graph(
     pytest.importorskip("mujoco")
     scope_env.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
     started: list[object] = []
-    _walk_real_deploy(launch_module, started, robot_yaml=_FRANKA, hal_params=tmp_path / "hal.yaml")
+    _walk_real_deploy(launch_module, started, robot_yaml=_UR5E, hal_params=tmp_path / "hal.yaml")
     assert _HAL_NODE in {str(getattr(entity, "_Node__node_name", "")) for entity in started}
 
 
@@ -277,7 +277,7 @@ def test_a_secured_launch_with_peers_names_the_peers_before_the_keystore(
     started: list[object] = []
     with pytest.raises(ROSConfigError, match="ROS_SECURITY_ENABLE=true: the SROS2 keystore"):
         _walk_real_deploy(
-            launch_module, started, robot_yaml=_FRANKA, hal_params=tmp_path / "hal.yaml"
+            launch_module, started, robot_yaml=_UR5E, hal_params=tmp_path / "hal.yaml"
         )
     assert started == []
 
@@ -293,7 +293,7 @@ def test_a_malformed_peer_list_is_a_typed_refusal(
     started: list[object] = []
     with pytest.raises(ROSConfigError, match="is not a list of"):
         _walk_real_deploy(
-            launch_module, started, robot_yaml=_FRANKA, hal_params=tmp_path / "hal.yaml"
+            launch_module, started, robot_yaml=_UR5E, hal_params=tmp_path / "hal.yaml"
         )
     assert started == []
 

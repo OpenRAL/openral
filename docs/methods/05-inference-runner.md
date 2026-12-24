@@ -14,6 +14,16 @@ _High-precision cadence helpers for the inference runner._
 - `sleep_until(deadline_perf_counter_s: float) -> None` — Convenience wrapper taking an absolute `time.perf_counter` deadline. Used by `InferenceRunnerBase.run` to enforce cadence. (L60)
 - module constant `_BUSY_LOOP_THRESHOLD_S = 1e-3` — Busy-wait threshold used by `precise_sleep`. (L26)
 
+### `python/runner/src/openral_runner/held_joints.py`
+_Completes a partial joint row before the safety kernel checks it, for a HAL that maps rows by position._
+
+- `class HeldJoints` — The last acknowledged position command of every joint, and the rows completed from it; a joint with none is held at its fresh measured position, or the row is refused. (L39)
+  - `epoch` [@property] — Changes with every `forget`; read before a send, passed to `applied`. (L92)
+  - `forget(reason) -> None` — Drops every remembered command (stop, release, jog, HAL gone). (L97)
+  - `begin_goal() -> None` — Until this goal moves, an arm joint away from its last command is held where measured. (L111)
+  - `applied(tick, epoch, *, confirmed=True) -> None` — Remembers an acknowledged tick (all its slots), or marks its joints unknown when the acknowledgement never came; ignored when a `forget` came in between. (L116)
+  - `complete(action, read_state) -> Action` — The whole row (`joint_names=None`; every non-base joint named on a robot with `base_joints`), or `ROSConfigError` / `ROSPerceptionStale`. Grouped slots and whole rows pass through. (L164)
+
 ### `python/runner/src/openral_runner/protocol.py`
 _Inference runner Protocol. The structural contract every runner shape satisfies._
 
@@ -412,8 +422,8 @@ _Runtime glue that wires a ``kind: detector`` rSkill to a live camera pipeline �
 _Public surface of the inference runner. Imports are PEP 562 lazy: heavy symbols (`InferenceRunnerBase`, `factory.*`, `DeployRunner`, `safety.*`) are resolved on first attribute access so importing any subpackage does not eagerly drag in torch or trigger downstream glib conflicts._
 
 - light eager imports: `precise_sleep`, `sleep_until`, `InferenceRunner` (Protocol), `SensorReader` (Protocol).
-- `_LAZY_ATTRS: dict[str, tuple[str, str]]` — `attr → (module, name)` map driving the `__getattr__` resolver. (L70)
-- `__getattr__(name) -> Any` — Resolves heavy symbols on first access (torch / glib-sensitive deferral). (L84)
+- `_LAZY_ATTRS: dict[str, tuple[str, str]]` — `attr → (module, name)` map driving the `__getattr__` resolver. (L72)
+- `__getattr__(name) -> Any` — Resolves heavy symbols on first access (torch / glib-sensitive deferral). (L87)
 
 ### `python/runner/src/openral_runner/factory.py`
 _Library deploy runner used by runtime nodes; the public deploy CLI now shells the ROS graph from a `DeployScene`._

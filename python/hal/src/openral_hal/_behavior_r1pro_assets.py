@@ -86,15 +86,23 @@ def derive_urdf(urdf_xml: str, urdf_dir: Path) -> str:
     return _FILENAME.sub(absolute, xml)
 
 
+def _missing_meshes(urdf: Path) -> list[str]:
+    files = _FILENAME.findall(urdf.read_text(encoding="utf-8"))
+    return [f for f in files if not Path(f).is_file()]
+
+
 def ensure_r1pro_urdf() -> Path:
     """Return the derived R1 Pro URDF, downloading the pinned dataset files if needed.
 
+    The derived file names meshes in the Hugging Face cache, which can be cleared on its own,
+    so a cached copy counts only while they are all there.
+
     Raises:
         ROSConfigError: ``huggingface_hub`` is missing, or the download failed
-            (``.__cause__`` carries the hub error).
+            (``.__cause__`` carries the hub error) or left a mesh out.
     """
     out = _derived_path()
-    if out.is_file():
+    if out.is_file() and not _missing_meshes(out):
         return out
     try:
         from huggingface_hub import snapshot_download  # noqa: PLC0415  # reason: optional dep
@@ -119,6 +127,12 @@ def ensure_r1pro_urdf() -> Path:
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(xml)
     os.replace(tmp, out)
+    # The hub client answers with what it has when it can't reach the Hub, also a part of it.
+    if missing := _missing_meshes(out):
+        raise ROSConfigError(
+            f"Failed to fetch {_REPO_ID}@{BEHAVIOR_ASSETS_REVISION[:10]}: {len(missing)} of the "
+            f"R1 Pro's meshes are missing, first {missing[0]}. Retry with network access."
+        )
     return out
 
 

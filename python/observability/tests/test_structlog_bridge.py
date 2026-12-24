@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import subprocess
+import sys
 from collections.abc import Mapping, MutableMapping
 
 import pytest
@@ -119,3 +121,18 @@ def test_level_floor_applies_without_an_otlp_endpoint(
         assert "floor.dropped" not in out
     finally:
         structlog.reset_defaults()
+
+
+def test_the_level_floor_leaves_an_installed_bridge_alone() -> None:
+    """A process may lose its endpoint later: its next log line must not raise."""
+    code = (  # its own process: the bridge is installed once and for all
+        "import structlog\n"
+        "from openral_observability.logging import *\n"
+        "from opentelemetry.sdk._logs import LoggerProvider\n"
+        "install_structlog_bridge(LoggerProvider())\n"
+        "apply_structlog_level_floor()\n"
+        "structlog.get_logger('openral.test_floor').error('floor.after_bridge', a=1)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    assert "floor.after_bridge" in done.stdout

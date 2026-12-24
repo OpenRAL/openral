@@ -40,7 +40,11 @@ anyone on the same network as the robot host can:
   only on the same domain and range. Pass `--robot <robot_id>` instead and they
   derive the scope themselves (`join_robot_scope`), print the domain and where
   it came from, and act only if `openral_hal_<robot_id>` is on the joined graph
-  (`require_robot_on_graph`, exit 3 otherwise).
+  (`require_robot_on_graph`, exit 3 otherwise). `openral dashboard --robot <robot_id>`
+  joins the same way and prints the scope, but starts even when the robot is not up yet:
+  its E-STOP answers "NOT CONFIRMED" until the safety kernel reports
+  the stop and `openral_hal_<robot_id>` is on its graph, and it refuses reset, prompt, jog and skills
+  while that HAL is absent (checked at every action, not only at start).
 - Before starting, the deploy refuses a graph that is already occupied
   (`assert_graph_unoccupied`; no env var overrides that). The separate refusal
   for a graph that cannot be *read* (`rclpy` fails to import) can be bypassed
@@ -230,7 +234,8 @@ needs: a laptop running `rviz2` needs the default enclave (`enclaves/` files plu
   `openral_human_estop_forwarder`, `openral_compliance_recorder` and `safety_controller`
   (`change_state`, `set_parameters`, `set_parameters_atomically`).
 
-Every enclave may subscribe to every topic and publish `/openral/estop`.
+Every enclave may subscribe to every topic and publish `/openral/estop` and
+`/openral/stop_held` (a HAL's or runner's stop count: it can stop the robot, never release it).
 **Serving** is denied where a fake server could answer the real one's callers
 first: only the kernel may serve `/openral/estop_reset`, `/openral/jog_start` and
 `/openral/jog_stop` (a fake "success" would make `openral estop reset` or `openral jog start`

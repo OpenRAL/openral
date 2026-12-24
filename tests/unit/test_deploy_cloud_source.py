@@ -10,7 +10,7 @@ Audit findings (generalization of the OpenArm/Thor fixes):
 * a sim twin fed by a real driver's cloud had to remember ``clock_origin: host_wall``;
 * the voxel deadline / octree-age bound were Thor-tuned module constants.
 
-Every case runs against real manifests: panda_mobile (sim depth), a franka_panda real-HAL
+Every case runs against real manifests: panda_mobile (sim depth), a ur5e real-HAL
 manifest given a RealSense-style depth camera or a 3D lidar, and so101 (no depth).
 """
 
@@ -42,12 +42,12 @@ def _front_depth() -> dict[str, object]:
     return dict(entry)
 
 
-def _real_franka_with(
+def _real_ur5e_with(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *extra: dict[str, object]
 ) -> None:
-    """franka_panda (a real-HAL manifest) with ``extra`` sensors, served via OPENRAL_ROBOTS_DIR."""
-    dst = tmp_path / "robots" / "franka_panda"
-    shutil.copytree(_REPO_ROOT / "robots" / "franka_panda", dst)
+    """ur5e (a real-HAL manifest) with ``extra`` sensors, served via OPENRAL_ROBOTS_DIR."""
+    dst = tmp_path / "robots" / "ur5e"
+    shutil.copytree(_REPO_ROOT / "robots" / "ur5e", dst)
     manifest = dst / "robot.yaml"
     data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
     data["sensors"] = [*(data.get("sensors") or []), *extra]
@@ -56,10 +56,9 @@ def _real_franka_with(
 
 
 def _real_scene(tmp_path: Path, runtime: str = "") -> Path:
-    scene = tmp_path / "franka_cell.yaml"
+    scene = tmp_path / "ur5e_cell.yaml"
     scene.write_text(
-        "scene:\n  id: franka_cell\nrobot_id: franka_panda\n"
-        + (f"runtime:\n{runtime}" if runtime else ""),
+        "scene:\n  id: ur5e_cell\nrobot_id: ur5e\n" + (f"runtime:\n{runtime}" if runtime else ""),
         encoding="utf-8",
     )
     return scene
@@ -120,18 +119,18 @@ def test_real_depth_camera_without_a_pinned_cloud_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The silent-empty-map case: refused before launch, naming the fix."""
-    _real_franka_with(tmp_path, monkeypatch, _front_depth())
+    _real_ur5e_with(tmp_path, monkeypatch, _front_depth())
     with pytest.raises(ROSConfigError, match=r"octomap_cloud_topic.*enable_octomap: false"):
-        _resolve(None, "real", robot="franka_panda")
+        _resolve(None, "real", robot="ur5e")
 
 
 def test_real_3d_lidar_also_needs_its_cloud_pinned(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lidar = {"name": "top_lidar", "modality": "point_cloud", "frame_id": "lidar", "rate_hz": 10.0}
-    _real_franka_with(tmp_path, monkeypatch, lidar)
+    _real_ur5e_with(tmp_path, monkeypatch, lidar)
     with pytest.raises(ROSConfigError, match="octomap_cloud_topic"):
-        _resolve(None, "real", robot="franka_panda")
+        _resolve(None, "real", robot="ur5e")
     # With the kernel's world check on, a lidar with no declared mount is refused: the
     # world check would place obstacles through a pose nobody wrote down.
     checked = _real_scene(tmp_path, "  octomap_cloud_topic: /ouster/points\n")
@@ -146,7 +145,7 @@ def test_real_3d_lidar_also_needs_its_cloud_pinned(
 def test_real_depth_camera_with_the_driver_topic_pinned_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _real_franka_with(tmp_path, monkeypatch, _front_depth())
+    _real_ur5e_with(tmp_path, monkeypatch, _front_depth())
     invocation = _resolve(
         _real_scene(tmp_path, f"  octomap_cloud_topic: {_REALSENSE_POINTS}\n{_NO_KERNEL_CHECK}"),
         "real",
@@ -159,17 +158,17 @@ def test_real_depth_camera_with_the_driver_topic_pinned_runs(
 def test_real_depth_camera_with_octomap_declared_off_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _real_franka_with(tmp_path, monkeypatch, _front_depth())
+    _real_ur5e_with(tmp_path, monkeypatch, _front_depth())
     invocation = _resolve(_real_scene(tmp_path, "  enable_octomap: false\n"), "real")
     assert invocation.enable_octomap is False
 
 
 def test_real_robot_without_a_cloud_source_is_unchanged() -> None:
-    """franka_panda as committed has no depth sensor: octomap stays off, nothing refused.
+    """ur5e as committed has no depth sensor: octomap stays off, nothing refused.
 
     With no scene, the launch still gets the schema's default voxel freshness pair.
     """
-    invocation = _resolve(None, "real", robot="franka_panda")
+    invocation = _resolve(None, "real", robot="ur5e")
     assert invocation.enable_octomap is False
     deadline, age = DeployRuntime().voxel_freshness_s
     assert f"world_voxel_deadline_s:={deadline}" in invocation.argv_template
@@ -258,7 +257,7 @@ def test_scene_voxel_freshness_reaches_the_launch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A slow cloud source's rig declares a longer deadline instead of editing the launch."""
-    _real_franka_with(tmp_path, monkeypatch, _front_depth())
+    _real_ur5e_with(tmp_path, monkeypatch, _front_depth())
     scene = _real_scene(
         tmp_path,
         f"  octomap_cloud_topic: {_REALSENSE_POINTS}\n{_NO_KERNEL_CHECK}"
@@ -290,7 +289,7 @@ def test_scene_rig_perception_values_reach_the_launch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A rig declares its measured budget and padding in the scene, not in the launch."""
-    _real_franka_with(tmp_path, monkeypatch, _front_depth())
+    _real_ur5e_with(tmp_path, monkeypatch, _front_depth())
     scene = _real_scene(
         tmp_path,
         f"  octomap_cloud_topic: {_REALSENSE_POINTS}\n{_NO_KERNEL_CHECK}"
@@ -323,8 +322,8 @@ def test_rig_perception_values_have_hard_caps(field: str, cap: float) -> None:
 def test_a_scene_above_a_cap_is_refused_before_launch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, cap: float
 ) -> None:
-    """On a franka_panda (not OpenArm) scene: the cap is enforced where the scene loads."""
-    _real_franka_with(tmp_path, monkeypatch, _front_depth())
+    """On a ur5e (not OpenArm) scene: the cap is enforced where the scene loads."""
+    _real_ur5e_with(tmp_path, monkeypatch, _front_depth())
     base = f"  octomap_cloud_topic: {_REALSENSE_POINTS}\n{_NO_KERNEL_CHECK}"
     argv = _resolve(_real_scene(tmp_path, f"{base}  {field}: {cap}\n"), "real").argv_template
     assert f"{field}:={cap}" in argv

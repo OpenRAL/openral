@@ -89,7 +89,7 @@ ros2 run octomap_server octomap_server_node \
 | `static_points_file` | `""` | Base-frame surface points of declared static geometry, marked occupied in every grid. Only adds occupancy; a file that fails to load is fatal. |
 | `attached_clear_enabled` | `true` | Enable identity-validated tracked-object clearing. |
 | `tracked_clear_enabled` | `false` | Fail closed: no track drives a clear unless set. The launch sets it for `object_tracking: tracking` and `on`. The attachment revision is acknowledged either way. |
-| `attached_state_timeout_s` | `0.5` | Attachment state older than this clears nothing. |
+| `attached_state_timeout_s` | `0.5` | Attachment state older than this, or stamped further in the future than this, clears nothing and certifies no revision. |
 | `payload_sweep_clear_service` | `""` (off) | octomap_server `~/clear_bbox`, used for identity-validated sweeps, vacated boxes and the release window only. |
 | `payload_sweep_clear_period_s` | `0.2` | Period of those clear requests. |
 | `released_clear_timeout_s` | `3.0` | Release window; must equal the tracker's and the kernel's `tracked_release_timeout_s` (the launch passes one value). |

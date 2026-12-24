@@ -35,7 +35,9 @@ ALLOWED: dict[str, frozenset[str]] = {
     "packages/openral_hal_openarm": frozenset({"openral_core"}),
     "packages/openral_hal_rizon": frozenset({"openral_core"}),
     "packages/openral_hal_unitree": frozenset({"openral_core", "openral_hal"}),
-    "packages/openral_human_estop": frozenset({"openral_msgs", "openral_safety_watchdog"}),
+    "packages/openral_human_estop": frozenset(
+        {"openral_core", "openral_msgs", "openral_safety_watchdog"}
+    ),
     "packages/openral_nav2_bringup": frozenset({"openral_core", "openral_msgs", "openral_runner"}),
     "packages/openral_perception_ros": frozenset(
         {
@@ -81,7 +83,7 @@ ALLOWED: dict[str, frozenset[str]] = {
         }
     ),
     "packages/openral_safety": frozenset({"openral_core", "openral_msgs", "openral_observability"}),
-    "packages/openral_safety_watchdog": frozenset({"openral_msgs"}),
+    "packages/openral_safety_watchdog": frozenset({"openral_core", "openral_msgs"}),
     "packages/openral_slam_bringup": frozenset({"openral_core"}),
     "packages/world_state": frozenset(
         {"openral_core", "openral_msgs", "openral_observability", "openral_world_state"}
