@@ -43,6 +43,8 @@ import os
 import shlex
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import sysconfig
@@ -2814,6 +2816,7 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
     ``run_preflight`` probes the rSkill palette extras.
     """
     vram_refused: list[str] = []
+    domain_hold: socket.socket | None = None
     if run_preflight:
         repo_root = repo_root_from(Path(__file__))
         # Same preflight sequence, and order, as ``deploy sim``: overlay
@@ -2830,7 +2833,7 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
             raise typer.Exit(code=1) from exc
 
         try:
-            _reap_orphans_with_log(invocation.hal_mode, invocation.robot_id)
+            domain_hold = _reap_orphans_with_log(invocation.hal_mode, invocation.robot_id)
         except ROSConfigError as exc:
             _console.print(f"[red]refusing to launch:[/red] {exc}")
             raise typer.Exit(code=1) from exc
@@ -2892,7 +2895,11 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
         if record is not None:
             argv.append(f"start_record_file:={record.path}")
         return _run_launch(
-            argv, venv_env, orphan_guard=invocation.hal_mode != "real", start_record=record
+            argv,
+            venv_env,
+            orphan_guard=invocation.hal_mode != "real",
+            start_record=record,
+            domain_hold=domain_hold,
         )
     finally:
         with contextlib.suppress(OSError):
@@ -3079,8 +3086,44 @@ def _ros2_pkg_prefix(pkg: str) -> str | None:
     return out or None
 
 
-def _reap_orphans_with_log(hal_mode: str = "sim", robot_id: str = "") -> None:
-    """Kill orphan openral-graph processes and log the count.
+def _hold_ros_domain(env: Mapping[str, str]) -> socket.socket | None:
+    """Keep every other ``openral deploy`` off this host's ROS domain while the result is open.
+
+    Two deploys started together both found no graph, and both started one. The hold is an
+    abstract unix socket: the kernel gives it to one process at a time, whoever its user or
+    checkout, and takes it back when that process ends in any way. Like the graph itself it is
+    one per network namespace. ``None`` where there are none (not Linux).
+
+    Raises:
+        ROSConfigError: Another deploy holds the domain; its pid is named.
+    """
+    if sys.platform != "linux":
+        return None
+    domain = env.get("ROS_DOMAIN_ID") or "0"
+    address = f"\0openral-deploy-domain-{domain}"
+    hold = socket.socket(socket.AF_UNIX)
+    try:
+        hold.bind(address)
+        hold.listen(1)  # so that a refused deploy can ask whose it is
+    except OSError as exc:
+        hold.close()
+        who = "unknown"
+        with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX) as asking:
+            asking.setblocking(False)
+            asking.connect(address)
+            peer = asking.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+            who = str(struct.unpack("3i", peer)[0] or "in another container")
+        raise ROSConfigError(
+            f"another `openral deploy` starts or runs on ROS domain {domain} (its pid: {who}). "
+            "Nothing was stopped. End that deploy first (Ctrl-C where it runs)."
+        ) from exc
+    return hold
+
+
+def _reap_orphans_with_log(hal_mode: str = "sim", robot_id: str = "") -> socket.socket | None:
+    """Kill orphan openral-graph processes and log the count; return ``_hold_ros_domain``'s hold.
+
+    The hold is taken first, and is for ``_run_launch`` to release.
 
     Reap orphan graph processes from a prior crashed/Ctrl-C'd run.
     Without this, a stale HAL still holds the robocasa MJCF env +
@@ -3090,9 +3133,16 @@ def _reap_orphans_with_log(hal_mode: str = "sim", robot_id: str = "") -> None:
     prompt_router, etc.
 
     Raises:
-        ROSConfigError: The graph is another running deploy's, or a leftover safety process
-            did not end (``_stop_leftover_graph``).
+        ROSConfigError: Another deploy holds this ROS domain or runs this graph, or a leftover
+            safety process did not end (``_stop_leftover_graph``).
     """
+    # Only what `_graph_identity` reads (domain + checkout): `_prepare_launch_env` also
+    # purges the DDS SHM and prints DDS_TRANSPORT_READY_MARKER, which must come once,
+    # after this reap (#421 review).
+    env = os.environ.copy()
+    _confine_launch_scope(env, hal_mode=hal_mode, robot_id=robot_id)
+    env[GRAPH_ROOT_ENV] = str(repo_root_from(Path(__file__)))
+    hold = _hold_ros_domain(env)
     if os.environ.get("OPENRAL_SKIP_ORPHAN_REAP") == "1":
         # Parallel workers (``tools/ceiling_battery.sh``) share a host and an
         # argv signature, so this sweep cannot tell a concurrent sibling from a
@@ -3104,18 +3154,13 @@ def _reap_orphans_with_log(hal_mode: str = "sim", robot_id: str = "") -> None:
         # tell siblings apart: `_reap_domain` in ``tools/_ceiling_probe.py``,
         # scoped by ``ROS_DOMAIN_ID``.
         _console.print("[yellow]orphan reap skipped (OPENRAL_SKIP_ORPHAN_REAP=1)[/yellow]")
-        return
-    # Only what `_graph_identity` reads (domain + checkout): `_prepare_launch_env` also
-    # purges the DDS SHM and prints DDS_TRANSPORT_READY_MARKER, which must come once,
-    # after this reap (#421 review).
-    env = os.environ.copy()
-    _confine_launch_scope(env, hal_mode=hal_mode, robot_id=robot_id)
-    env[GRAPH_ROOT_ENV] = str(repo_root_from(Path(__file__)))
+        return hold
     killed = _stop_leftover_graph(env)
     if killed:
         _console.print(
             f"[yellow]reaped {killed} orphan openral-graph process(es) from a prior run[/yellow]"
         )
+    return hold
 
 
 # Argv substrings that identify a process as belonging to the openral
@@ -3129,10 +3174,14 @@ def _reap_orphans_with_log(hal_mode: str = "sim", robot_id: str = "") -> None:
 _ORPHAN_GRAPH_NEEDLES: tuple[str | tuple[str, ...], ...] = (
     "deploy_e2e.launch.py",
     "openral_rskill_ros/runtime_node",
-    "install/lib/openral_hal_node/",
+    "/lib/openral_hal_node/",
     "openral_reasoner_ros/reasoner_node.py",
     "openral_prompt_router/prompt_router_node.py",
     "openral_safety_kernel/safety_kernel_node",
+    # An old watchdog or E-stop node beside the new graph's: two of one name, one of them stale.
+    "openral_safety_watchdog/deadman_watchdog_node.py",
+    "openral_safety_watchdog/hardware_estop_node.py",
+    "openral_human_estop/forwarder_node.py",
     # A surviving recorder would stamp the next run's records with this run's identity.
     "openral_compliance/recorder_node.py",
     "openral dashboard",
@@ -3290,8 +3339,12 @@ def _kill_orphan_openral_graph_processes(env: Mapping[str, str] | None = None) -
     return killed
 
 
-#: Graph members that may stop the robot: never SIGKILLed while a new deploy starts.
-_SUPERVISOR_NEEDLES: Final = ("/safety_kernel_node", "deadman_watchdog_node.py")
+#: Graph members that may stop the robot: a new deploy asks them last and SIGKILLs none.
+_SUPERVISOR_NEEDLES: Final = (
+    "/safety_kernel_node",
+    "deadman_watchdog_node.py",
+    "hardware_estop_node.py",
+)
 
 
 @dataclass(frozen=True)
@@ -3301,7 +3354,11 @@ class _GraphMember:
     pid: int
     start: int  # clock ticks: with ``pid``, one process and not a later one
     cmdline: str
-    owned: bool  # another ``openral deploy`` that still runs started it
+    owner: str  # the other ``openral deploy`` that started it and still runs, or ""
+
+    @property
+    def owned(self) -> bool:
+        return bool(self.owner)
 
     @property
     def supervises(self) -> bool:
@@ -3312,18 +3369,18 @@ class _GraphMember:
         return _same(self.pid, self.start)
 
 
-def _has_live_owner(entry: Path) -> bool:
-    """Whether another live deploy started ``/proc/<pid>`` (``DEPLOY_OWNER_ENV``)."""
+def _live_owner(entry: Path) -> str:
+    """The other live deploy that started ``/proc/<pid>`` (``DEPLOY_OWNER_ENV``), or ``""``."""
     try:
         pairs = (entry / "environ").read_bytes().decode(errors="replace").split("\x00")
         owner = dict(kv.split("=", 1) for kv in pairs if "=" in kv).get(DEPLOY_OWNER_ENV, "")
         # In another container the owner's pid means nothing here; its graph ends with it.
         if os.readlink(entry / "ns/pid") != os.readlink("/proc/self/ns/pid"):
-            return True
+            return f"in another container, with pid {entry.name} here in its graph"
         pid, start = map(int, owner.split(":"))
     except (OSError, ValueError):
-        return False  # gone, or not tagged: an older CLI's
-    return pid != os.getpid() and _same(pid, start)
+        return ""  # gone, or not tagged: an older CLI's
+    return f"pid {pid}" if pid != os.getpid() and _same(pid, start) else ""
 
 
 def _graph_members(env: Mapping[str, str] | None = None) -> list[_GraphMember]:
@@ -3353,7 +3410,7 @@ def _graph_members(env: Mapping[str, str] | None = None) -> list[_GraphMember]:
             continue  # another graph's (domain or checkout), or untagged
         stat = _stat(int(entry.name))
         if stat is not None:
-            members.append(_GraphMember(int(entry.name), stat[1], cmdline, _has_live_owner(entry)))
+            members.append(_GraphMember(int(entry.name), stat[1], cmdline, _live_owner(entry)))
     return members
 
 
@@ -3361,36 +3418,53 @@ def _stop_leftover_graph(env: Mapping[str, str], *, grace_s: float = 12.0) -> in
     """End what a crashed deploy left of this graph, before a new one starts; return the count.
 
     A graph whose ``openral deploy`` still runs is no leftover: it is left alone and refused.
-    A leftover gets the stop a deploy's own end gives it: SIGINT, to its ``ros2 launch`` when
-    that still runs (which passes it on), then ``grace_s`` for the HAL to let go of the robot.
-    Only then is the rest SIGKILLed, and never the safety kernel or the deadman watchdog.
+
+    A leftover whose ``ros2 launch`` still runs gets the stop of a deploy's normal end: SIGINT
+    to the launch's process group, so to every node. (To the launch alone is not enough: one
+    started on a terminal takes it that the terminal has told the nodes.) The launch itself
+    sends SIGTERM after 5 s and SIGKILL after 10 s to a node that has not ended, its safety
+    kernel included.
+
+    Without its launch, SIGINT goes to the HAL and the rest first, and to what supervises them
+    only once they are gone. Whatever is left after ``grace_s`` gets SIGKILL from here, except a
+    safety kernel, a deadman watchdog or a hardware E-stop node.
 
     Raises:
-        ROSConfigError: Another deploy runs this graph, or a leftover safety kernel or
-            watchdog did not end. Nothing may start beside it.
+        ROSConfigError: Another deploy runs this graph, or a leftover safety process did not
+            end. Nothing may start beside it.
     """
     leftover = _graph_members(env)
     if owned := [m for m in leftover if m.owned]:
         raise ROSConfigError(
-            f"another `openral deploy` already runs this robot's graph (pid {owned[0].pid}: "
-            f"{owned[0].cmdline[:120]}). Nothing was stopped. End that deploy first (Ctrl-C "
-            "where it runs)."
+            f"another `openral deploy` already runs this robot's graph ({owned[0].owner}). "
+            "Nothing was stopped. End that deploy first (Ctrl-C where it runs)."
         )
+
+    def wait(members: list[_GraphMember], wait_s: float) -> None:
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline and any(m.runs for m in members):
+            time.sleep(0.1)
 
     def ask(members: list[_GraphMember], signum: signal.Signals, wait_s: float) -> None:
         for m in members:
             if m.runs:
                 with contextlib.suppress(OSError):
                     os.kill(m.pid, signum)
-        deadline = time.monotonic() + wait_s
-        while time.monotonic() < deadline and any(m.runs for m in leftover):
-            time.sleep(0.1)
+        wait(members, wait_s)
 
     launches = [m for m in leftover if "deploy_e2e.launch.py" in m.cmdline]
-    ask(launches or leftover, signal.SIGINT, grace_s)
-    ask([m for m in leftover if not m.supervises], signal.SIGKILL, 1.0)
-    ask([m for m in leftover if m.supervises], signal.SIGINT, 5.0)
-    if stuck := [m for m in leftover if m.runs and m.supervises]:
+    supervisors = [m for m in leftover if m.supervises]
+    others = [m for m in leftover if not m.supervises]
+    for launch in launches:
+        with contextlib.suppress(OSError):
+            os.killpg(launch.pid, signal.SIGINT)  # its leader: `_spawn_launch` starts a session
+    if launches:
+        wait(leftover, grace_s)
+    else:
+        ask(others, signal.SIGINT, grace_s)
+    ask(others, signal.SIGKILL, 1.0)
+    ask(supervisors, signal.SIGINT, 5.0)
+    if stuck := [m for m in supervisors if m.runs]:
         raise ROSConfigError(
             "a crashed deploy left a safety process that does not end: "
             f"{', '.join(f'pid {m.pid} ({m.cmdline[:80].strip()})' for m in stuck)}. Check that "
@@ -3435,7 +3509,13 @@ def _spawn_launch(argv: list[str], env: dict[str, str]) -> subprocess.Popen[byte
     node; everything died at the SIGKILL/orphan backstop instead (the Isaac HAL exited
     -15 on every scripted stop, 2026-10-04).
     """
-    return subprocess.Popen(argv, env=env, start_new_session=True, preexec_fn=_default_sigint)  # noqa: PLW1509  # reason: only resets one signal disposition before exec; no locks, no imports
+    return subprocess.Popen(
+        argv,
+        env=env,
+        start_new_session=True,
+        # reason: only resets one signal disposition before exec; no locks, no imports
+        preexec_fn=_default_sigint,  # noqa: PLW1509
+    )
 
 
 def _spawn_orphan_guard(launch_pid: int, launch_tag: str) -> subprocess.Popen[bytes]:
@@ -3461,6 +3541,7 @@ def _run_launch(
     grace_s: float = 12.0,
     orphan_guard: bool = False,
     start_record: StartRecord | None = None,
+    domain_hold: socket.socket | None = None,
 ) -> int:
     """Run ``ros2 launch`` in its own session, reaping the whole tree on exit.
 
@@ -3506,6 +3587,8 @@ def _run_launch(
 
     ``start_record`` (a real deploy) learns whether this run was asked to end by SIGINT or
     SIGTERM; a graph that stopped by itself, or a dropped session (SIGHUP), was not.
+
+    ``domain_hold`` (``_hold_ros_domain``) is released once nothing of the graph is left.
 
     Returns the launch process's exit code (0 if it exited via signal
     with no recorded returncode).
@@ -3564,6 +3647,8 @@ def _run_launch(
         if start_record is not None:
             with contextlib.suppress(OSError):  # then the next start asks
                 start_record.finish()
+        if domain_hold is not None:
+            domain_hold.close()
     return 0 if proc.returncode is None else proc.returncode
 
 
@@ -4936,7 +5021,7 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
     _preflight_scene_assets(config)
 
     try:
-        _reap_orphans_with_log()
+        domain_hold = _reap_orphans_with_log()
     except ROSConfigError as exc:
         _console.print(f"[red]refusing to launch:[/red] {exc}")
         raise typer.Exit(code=1) from exc
@@ -5033,7 +5118,12 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
         # every node — and the static_transform_publisher /
         # robot_state_publisher / HAL it spawns — is reaped on shutdown
         # instead of orphaning onto ``/tf_static`` + the GPU.
-        returncode = _run_launch(argv, venv_env, orphan_guard=invocation.hal_mode != "real")
+        returncode = _run_launch(
+            argv,
+            venv_env,
+            orphan_guard=invocation.hal_mode != "real",
+            domain_hold=domain_hold,
+        )
         raise typer.Exit(code=returncode)
     finally:
         with contextlib.suppress(OSError):

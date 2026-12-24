@@ -19,6 +19,9 @@ from pathlib import Path
 
 import pytest
 
+#: This run's own ROS domain: another run on this machine may be at the same test.
+_DOMAIN = str(110 + os.getpid() % 100)
+
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the sweep reads /proc")
 
 
@@ -63,7 +66,7 @@ import os, sys
 from openral_cli import deploy_sim
 sys.exit(deploy_sim._run_launch(
     [sys.executable, "-c", {node!r}, {up!r}, "openral_safety_kernel/safety_kernel_node"],
-    {{**os.environ, "ROS_DOMAIN_ID": "93", "OPENRAL_DEPLOY_GRAPH_ROOT": {root!r}}}))
+    {{**os.environ, "ROS_DOMAIN_ID": {domain!r}, "OPENRAL_DEPLOY_GRAPH_ROOT": {root!r}}}))
 """
 #: Says when it runs, and which signal ended it.
 _NODE = """
@@ -84,7 +87,7 @@ def _until(ready: Path, timeout_s: float = 60.0) -> None:
 
 
 def _env(root: Path) -> dict[str, str]:
-    return {"ROS_DOMAIN_ID": "93", "OPENRAL_DEPLOY_GRAPH_ROOT": str(root)}
+    return {"ROS_DOMAIN_ID": _DOMAIN, "OPENRAL_DEPLOY_GRAPH_ROOT": str(root)}
 
 
 @pytest.fixture
@@ -92,7 +95,7 @@ def checkout(monkeypatch: pytest.MonkeyPatch) -> Path:
     """This checkout, on a domain no graph of this host runs on: what a new deploy sweeps."""
     from openral_cli import deploy_sim
 
-    monkeypatch.setenv("ROS_DOMAIN_ID", "93")
+    monkeypatch.setenv("ROS_DOMAIN_ID", _DOMAIN)
     monkeypatch.delenv("OPENRAL_SKIP_ORPHAN_REAP", raising=False)
     return deploy_sim.repo_root_from(Path(deploy_sim.__file__))
 
@@ -119,11 +122,15 @@ def test_a_second_deploy_refuses_a_running_one_and_touches_nothing(
 
     up = tmp_path / "up"
     cli = subprocess.Popen(
-        [sys.executable, "-c", _CLI.format(node=_NODE, up=str(up), root=str(checkout))]
+        [
+            sys.executable,
+            "-c",
+            _CLI.format(node=_NODE, up=str(up), domain=_DOMAIN, root=str(checkout)),
+        ]
     )
     try:
         _until(up)
-        with pytest.raises(ROSConfigError, match="already runs this robot's graph"):
+        with pytest.raises(ROSConfigError, match=rf"robot's graph \(pid {cli.pid}\)"):
             deploy_sim._reap_orphans_with_log()
         # Nor does the sweep at the end of another deploy, which started at the same moment.
         assert deploy_sim._kill_orphan_openral_graph_processes(_env(checkout)) == 0
@@ -149,7 +156,7 @@ def test_a_crashed_deploys_leftover_is_asked_to_end_first(tmp_path: Path, checko
         kernel.wait()
 
 
-def test_a_leftover_safety_kernel_is_never_killed(tmp_path: Path) -> None:
+def test_a_leftover_safety_kernel_without_a_launch_is_never_killed(tmp_path: Path) -> None:
     """A HAL that hangs is; a kernel that hangs stops the new deploy, and is named."""
     from openral_cli import deploy_sim
     from openral_core.exceptions import ROSConfigError
@@ -166,3 +173,152 @@ def test_a_leftover_safety_kernel_is_never_killed(tmp_path: Path) -> None:
         for p in (kernel, hal):
             p.kill()
             p.wait()
+
+
+def test_a_leftover_watchdog_and_estop_node_are_found(tmp_path: Path) -> None:
+    """The new graph started beside them: two watchdogs of one name, one of them stale."""
+    from openral_cli import deploy_sim
+
+    lib = "/ws/install/lib"
+    names = ("openral_safety_watchdog/deadman_watchdog_node.py",
+             "openral_safety_watchdog/hardware_estop_node.py",
+             "openral_human_estop/forwarder_node.py")  # fmt: skip
+    nodes = [
+        _node(tmp_path, tmp_path / str(i), name=f"{lib}/{name}") for i, name in enumerate(names)
+    ]
+    try:
+        assert deploy_sim._stop_leftover_graph(_env(tmp_path), grace_s=5.0) == len(names)
+        assert [n.wait(timeout=5) for n in nodes] == [0, 0, 0]  # each by its own SIGINT
+    finally:
+        for n in nodes:
+            n.kill()
+            n.wait()
+
+
+def test_a_leftover_hal_lets_go_before_its_kernel_is_asked(tmp_path: Path) -> None:
+    from openral_cli import deploy_sim
+
+    timed = _NODE.replace("str(signum)", "str(time.time())")
+    slow = timed.replace("sys.exit(0)", "time.sleep(1.0); sys.exit(0)")
+    kernel = _node(tmp_path, tmp_path / "kernel", timed)
+    hal = _node(tmp_path, tmp_path / "hal", slow, "install/lib/openral_hal_node/hal")
+    try:
+        assert deploy_sim._stop_leftover_graph(_env(tmp_path), grace_s=5.0) == 2
+        asked = {n: float((tmp_path / f"{n}.got").read_text()) for n in ("kernel", "hal")}
+        assert asked["kernel"] - asked["hal"] > 0.9
+    finally:
+        for p in (kernel, hal):
+            p.kill()
+            p.wait()
+
+
+#: ``ros2 launch`` as far as Ctrl-C goes (ros2launch's ``--noninteractive`` default and launch's
+#: ``ExecuteLocal``): its node, in its own process group, gets SIGINT from it unless stdin is a
+#: terminal, and SIGTERM 5 s later.
+_LAUNCH = """
+import signal, subprocess, sys, time
+node = subprocess.Popen([sys.executable, "-c", sys.argv[2], sys.argv[1], sys.argv[3]])
+def stop(*_):
+    if not sys.stdin.isatty():
+        node.send_signal(signal.SIGINT)
+    try:
+        node.wait(5)
+    except subprocess.TimeoutExpired:
+        node.terminate()
+    sys.exit(0)
+signal.signal(signal.SIGINT, stop)
+while True: time.sleep(0.1)
+"""
+
+
+@pytest.mark.parametrize("ends", ["ctrl-c", "crash"])
+def test_a_deploy_typed_on_a_terminal_passes_its_stop_to_the_nodes_at_once(
+    tmp_path: Path, ends: str
+) -> None:
+    """After a crash they heard nothing for 5 s, and ended by SIGTERM."""
+    from openral_cli import deploy_sim
+
+    up = tmp_path / "up"
+    argv = [sys.executable, "-c", _LAUNCH, str(up), _NODE, "x/lib/openral_hal_node/hal",
+            "deploy_e2e.launch.py"]  # fmt: skip
+    env = {**os.environ, **_env(tmp_path)}
+    main, terminal = os.openpty()
+    code = f"from openral_cli import deploy_sim; deploy_sim._run_launch({argv!r}, {env!r})"
+    cli = subprocess.Popen([sys.executable, "-c", code], stdin=terminal)
+    try:
+        _until(up)
+        if ends == "ctrl-c":
+            cli.send_signal(signal.SIGINT)
+        else:
+            cli.kill()
+            cli.wait()
+            assert deploy_sim._stop_leftover_graph(_env(tmp_path)) == 2
+        cli.wait(timeout=30)
+        assert (tmp_path / "up.got").read_text() == str(int(signal.SIGINT))
+    finally:
+        cli.kill()
+        cli.wait()
+        deploy_sim._kill_orphan_openral_graph_processes(_env(tmp_path))
+        os.close(main)
+        os.close(terminal)
+
+
+# --- two deploys started in the same moment ---
+
+
+@pytest.mark.parametrize("ending", ["close", "sigkill"])
+def test_one_ros_domain_is_held_by_one_deploy(checkout: Path, ending: str) -> None:
+    """Both saw no leftover and an empty graph, and both kernels then ran on one domain."""
+    from openral_cli import deploy_sim
+    from openral_core.exceptions import ROSConfigError
+
+    first = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from openral_cli import deploy_sim as d; h = d._reap_orphans_with_log();"
+            "print('held', flush=True); sys.stdin.readline(); h.close();"
+            "print('open', flush=True); sys.stdin.readline()",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert first.stdin is not None and first.stdout is not None
+    try:
+        assert first.stdout.readline() == "held\n"
+        with pytest.raises(ROSConfigError, match=rf"ROS domain {_DOMAIN} \(its pid: {first.pid}\)"):
+            deploy_sim._reap_orphans_with_log()
+        # Another domain is another graph.
+        other = deploy_sim._hold_ros_domain({"ROS_DOMAIN_ID": "94"})
+        assert other is not None
+        other.close()
+        if ending == "close":
+            first.stdin.write("\n")
+            first.stdin.flush()
+            assert first.stdout.readline() == "open\n"
+        else:
+            first.kill()
+            first.wait()
+        mine = deploy_sim._reap_orphans_with_log()
+        assert mine is not None
+        mine.close()
+    finally:
+        first.kill()
+        first.wait()
+        first.stdin.close()
+        first.stdout.close()
+
+
+def test_the_hold_lasts_as_long_as_the_launch(checkout: Path) -> None:
+    from openral_cli import deploy_sim
+
+    second = (
+        "from openral_cli import deploy_sim as d; from openral_core.exceptions import *\n"
+        "try: d._reap_orphans_with_log()\nexcept ROSConfigError: raise SystemExit(7)"
+    )
+    argv = [sys.executable, "-c", second]
+    env = {**os.environ, "ROS_DOMAIN_ID": _DOMAIN}
+    hold = deploy_sim._reap_orphans_with_log()
+    assert deploy_sim._run_launch(argv, env, domain_hold=hold) == 7
+    assert deploy_sim._run_launch(argv, env) == 0
