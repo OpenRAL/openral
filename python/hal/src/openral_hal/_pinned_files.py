@@ -90,7 +90,12 @@ def fetch_pinned_file(
     connection are tried again, up to 4 attempts in all, after growing pauses (or the
     server's ``Retry-After``, up to 30 s). Each retry logs ``pinned_files.download_retry``.
     Nothing else is tried again: not another HTTP error, not a host that cannot be reached,
-    not a wrong digest. A slow download may take as long as it needs while data arrives.
+    not a wrong digest.
+
+    There is no limit for the whole file: a slow download may take as long as it needs. Only
+    60 s without a single byte end an attempt, so a server that sends a byte now and then, in
+    the headers, the chunk sizes or the body, can hold the download until the caller ends it.
+    The pinned hosts are trusted not to.
 
     Args:
         url: Raw-file URL at a pinned commit (never a branch).
