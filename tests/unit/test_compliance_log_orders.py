@@ -1,20 +1,22 @@
 """The compliance log's promises in any order of events (openral_observability.compliance_log).
 
 A robot that writes, tears a line, loses its newest lines, reboots, runs on a wrong clock, ships
-to a collector that comes and goes or refuses some records for good, prunes and verifies, in the
-orders hypothesis finds. The log, ``ship``, ``prunable`` / ``unshipped`` / ``delete`` and
-``verify`` are the real ones; only the collector is a fake (``FlakyCollector`` and
+to a collector that comes and goes or refuses some records for good, is interrupted, prunes and
+verifies, in the orders hypothesis finds. The log, ``ship``, ``prunable`` / ``unshipped`` /
+``delete`` and ``verify`` are the real ones; only the collector is a fake (``FlakyCollector`` and
 ``PickyCollector``, a network boundary).
 """
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
 import shutil
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from hypothesis import HealthCheck, settings
 from hypothesis import strategies as st
@@ -55,6 +57,7 @@ class Robot(RuleBasedStateMachine):
         self.day = 0
         self.born: dict[str, int] = {}  # record_id: the true day it was written
         self.accepted: set[str] = set()  # by a collector
+        self.refused: set[str] = set()  # at least once: these go after the new ones
         self.damaged = False  # lines were torn or lost, or ship.state broken
         self.state_broken = False
 
@@ -148,7 +151,8 @@ class Robot(RuleBasedStateMachine):
     # ── the network and the operator ────────────────────────────────────────
 
     def _ship(self, collector: FlakyCollector | PickyCollector) -> None:
-        ship(self.root, collector, resource_attributes={}, on_problem=lambda _: None)
+        with contextlib.suppress(KeyboardInterrupt):
+            ship(self.root, collector, resource_attributes={}, on_problem=lambda _: None)
         self.accepted |= {json.loads(body)["record_id"] for body in collector.got}
         self.state_broken &= not collector.got
 
@@ -156,16 +160,35 @@ class Robot(RuleBasedStateMachine):
     def ship_some(self, ok: int) -> None:
         self._ship(FlakyCollector(ok=ok))
 
-    @rule(third=st.sampled_from([0, 1, 2]), week=st.booleans())
-    def ship_to_a_picky_collector(self, third: int, week: bool) -> None:
-        """It refuses every third record, or those older than a week, for good."""
+    @rule(
+        third=st.sampled_from([0, 1, 2]),
+        week=st.booleans(),
+        end=st.sampled_from(["", "", "interrupted", "expired"]),
+        after=st.integers(0, 12),
+    )
+    def ship_to_a_picky_collector(self, third: int, week: bool, end: str, after: int) -> None:
+        """It refuses every third record, or those older than a week, for good.
+
+        ``after`` that many requests Ctrl-C stops the run, or the token expires.
+        """
         born = list(self.born)  # not the ``cli`` writer's
         bad = {i for i in born if week and self.day - self.born[i] > 7}
         bad |= set() if week else set(born[third::3])
-        collector = PickyCollector(lambda record: record["record_id"] in bad)
+
+        def refuses(record: dict[str, Any]) -> bool:  # reason: any record
+            if end and len(collector.asked) > after:
+                if end == "interrupted":
+                    raise KeyboardInterrupt
+                return True
+            return record["record_id"] in bad
+
+        collector = PickyCollector(refuses)
         blocked = len(bad & self._on_disk() - self.accepted)
         self._ship(collector)
-        assert blocked > 10 or self._on_disk() - bad <= self.accepted, "one refused blocks others"
+        if not end:
+            left = self._on_disk() - bad - self.accepted - self.refused
+            assert blocked > 10 or not left, "one refused blocks others"
+        self.refused |= set(collector.asked) - self.accepted
 
     @precondition(lambda self: self.accepted)
     @rule(text=st.sampled_from([b"", b"{", b"[]", b'{"recorder/ai_log_6m/2026-01-01.jsonl": -1}']))

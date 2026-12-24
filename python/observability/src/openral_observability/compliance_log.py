@@ -158,11 +158,16 @@ _CLOCK_JUMP_DAYS = 366
 """A gap in the log longer than this may be a wrong clock as well as a robot that was off."""
 
 _SHIP_SAVE_EVERY = 100
-"""``ship`` saves its state after this many records: a killed run re-sends at most so many."""
+"""``ship`` saves its state after the first record and then after this many, sent or refused: a
+killed run re-sends at most so many."""
 
 _MAX_REFUSALS = 10
 """How many refusals ``ship`` takes to find a record the collector accepts, or for the records an
 earlier run noted as refused, before it stops trying."""
+
+
+_Line = tuple[str, int, ComplianceRecord]
+"""Segment (its key in ``ship.state``), index and record of one line."""
 
 
 def _line_hash(line: bytes) -> str:
@@ -1047,9 +1052,9 @@ def ship(
     * A record the collector refused, with its segment, line and ``record_id``. It is not
       shipped. If the collector then takes another one (the newest ones are tried), the refusal
       was about that record alone: it is noted in ``ship.state`` and the rest goes on.
-      Later runs try such records again, after the new ones and without naming them. If it
-      takes none (an expired token, a wrong path), the run stops there and the next one starts
-      there.
+      Later runs try such records again, after the new ones and without naming them (one line
+      for all if the collector takes nothing in that run). If it takes none (an expired token, a
+      wrong path), the run stops there and the next one starts there.
     * A line that is not a record this version can read. It never holds back the ones after it:
       it is skipped, tried again and named on every run (a newer release may read it).
     * Shipped lines that are gone from a segment. Told once, by the run that finds it (``verify``
@@ -1075,44 +1080,60 @@ def ship(
     _forget_deleted(root, state)
     ships = state.ships  # until then nothing is saved: a log nobody took is not a shipped log
     refused_before = len(state.refused)
-    ahead: tuple[str, int] | None = None  # the newer record that went before its turn
+    took: _Line | None = None  # the first record it accepts; a newer one goes before its turn
+    in_a_row = passed = 0  # refusals; records done
     sender = _Sender(exporter, resource_attributes)
     try:
-        for seg in [seg for _, class_dir in _class_dirs(root) for seg in _segments(class_dir)]:
-            key = str(seg.relative_to(root))
-            lines = _lines(seg)
-            done = _resume(state, key, seg, lines, problem)
-            again = [n for n in state.skipped.get(key, []) if n < done]
-            for n in [*again, *range(done, len(lines))]:
-                record = _record(lines[n])
-                if record is None:
-                    problem(f"{seg}:{n + 1}: not a compliance record line, not shipped")
-                    if n >= done:
-                        state.skipped.setdefault(key, []).append(n)
-                        state.pass_line(key, n, lines[n])
-                    continue
-                if (key, n) != ahead and (why := sender.refusal(record)) is not None:
-                    if not why:
-                        return sent
-                    problem(f"{seg}:{n + 1}: record {record.record_id} not shipped: {why}")
-                    ahead = ahead or _send_newest(root, state, sender, but=(key, n))
-                    if ahead is None:
-                        return sent
-                    ships = True
-                    state.pass_line(key, n, lines[n])
-                    state.refused.append((key, n))
-                    continue
-                ships = True
-                state.pass_line(key, n, lines[n])
+        for key, n, line, record in _to_send(root, state, problem):
+            why = None if took and took[:2] == (key, n) else sender.refusal(record)
+            if why == "":
+                return sent
+            if why:
+                problem(f"{root / key}:{n + 1}: record {record.record_id} not shipped: {why}")
+                in_a_row += 1
+                took = _takes(root, state, sender, took, in_a_row, but=(key, n))
+                if took is None:
+                    return sent
+                state.refused.append((key, n))  # first: an interrupted run must not lose it
+            else:
+                took, in_a_row = took or (key, n, record), 0
                 sent += 1
-                if sent % _SHIP_SAVE_EVERY == 0:
-                    _save_ship_state(root, state)
-        sent += _retry_refused(root, state, sender, refused_before)
+            state.pass_line(key, n, line)
+            ships = True
+            if passed % _SHIP_SAVE_EVERY == 0:
+                _save_ship_state(root, state)
+            passed += 1
+        retried, why = _retry_refused(root, state, sender, refused_before)
+        sent += retried
+        if why and not sent:
+            problem(f"{len(state.refused)} record(s) refused before are still not shipped: {why}")
     finally:
         if ships:
             _save_ship_state(root, state)
         sender.close()
     return sent
+
+
+def _to_send(
+    root: Path, state: _ShipState, problem: Callable[[str], None]
+) -> Iterator[tuple[str, int, bytes, ComplianceRecord]]:
+    """Segment, index, line and record of all that is not done, oldest first in each chain.
+
+    An unreadable line is named and passed here.
+    """
+    for seg in [seg for _, class_dir in _class_dirs(root) for seg in _segments(class_dir)]:
+        key = str(seg.relative_to(root))
+        lines = _lines(seg)
+        done = _resume(state, key, seg, lines, problem)
+        again = [n for n in state.skipped.get(key, []) if n < done]
+        for n in [*again, *range(done, len(lines))]:
+            if (record := _record(lines[n])) is not None:
+                yield key, n, lines[n], record
+                continue
+            problem(f"{seg}:{n + 1}: not a compliance record line, not shipped")
+            if n >= done:
+                state.skipped.setdefault(key, []).append(n)
+                state.pass_line(key, n, lines[n])
 
 
 def _resume(
@@ -1135,9 +1156,30 @@ def _resume(
     return done
 
 
+def _takes(
+    root: Path,
+    state: _ShipState,
+    sender: _Sender,
+    took: _Line | None,
+    in_a_row: int,
+    *,
+    but: tuple[str, int],
+) -> _Line | None:
+    """A record the collector takes although it refused ``but``; ``None`` if it refuses all.
+
+    After more refusals in a row (a token can expire), it is asked once more to take the one it
+    ``took``: at the second, the fourth, the eighth, ... so a long row costs few requests.
+    """
+    if took is None:
+        return _send_newest(root, state, sender, but=but)
+    if in_a_row > 1 and in_a_row.bit_count() == 1 and sender.refusal(took[2]) is not None:
+        return None
+    return took
+
+
 def _send_newest(
     root: Path, state: _ShipState, sender: _Sender, *, but: tuple[str, int]
-) -> tuple[str, int] | None:
+) -> _Line | None:
     """Send the newest records of the chains until the collector takes one; return which.
 
     ``but`` was just refused: does the collector refuse that record, or everything? The newest one
@@ -1149,7 +1191,7 @@ def _send_newest(
             if (key, n) == but:
                 continue
             if (why := sender.refusal(record)) is None:
-                return key, n
+                return key, n, record
             if not why:
                 return None  # nobody is there any more
             refusals += 1
@@ -1158,9 +1200,7 @@ def _send_newest(
     return None
 
 
-def _undone(
-    root: Path, class_dir: Path, state: _ShipState
-) -> Iterator[tuple[str, int, ComplianceRecord]]:
+def _undone(root: Path, class_dir: Path, state: _ShipState) -> Iterator[_Line]:
     """Segment, index and record of the lines of one chain that are not done, newest first."""
     for seg in reversed(_segments(class_dir)):
         key, lines = str(seg.relative_to(root)), _lines(seg)
@@ -1169,28 +1209,35 @@ def _undone(
                 yield key, n, record
 
 
-def _retry_refused(root: Path, state: _ShipState, sender: _Sender, count: int) -> int:
-    """Try the first ``count`` refused records again, up to ``_MAX_REFUSALS`` refusals."""
+def _retry_refused(
+    root: Path, state: _ShipState, sender: _Sender, count: int
+) -> tuple[int, str | None]:
+    """Try the first ``count`` refused records again, up to ``_MAX_REFUSALS`` refusals.
+
+    Returns how many went, and the last refusal (``""``: nobody was there).
+    """
     sent = refusals = 0
+    why: str | None = None
     key, lines = "", list[bytes]()
     for _ in range(min(count, len(state.refused))):
-        line = state.refused.pop(0)
+        line = state.refused[0]  # stays in the list until the collector has it
         if line[0] != key:
             key = line[0]
             lines = _lines(root / key) if (root / key).is_file() else []
         record = _record(lines[line[1]]) if line[1] < len(lines) else None
         if record is not None and (why := sender.refusal(record)) is None:
+            del state.refused[0]
             sent += 1
             if sent % _SHIP_SAVE_EVERY == 0:
                 _save_ship_state(root, state)
             continue
-        state.refused.append(line)  # to the end: the others get their turn on the next run
+        state.refused.append(state.refused.pop(0))  # the others get their turn on the next run
         refusals += 1
-        if refusals == _MAX_REFUSALS or (record is not None and not why):
+        if refusals == _MAX_REFUSALS or why == "":
             break
     if state.refused:
         _LOG.info("compliance_log.refused_records", records=len(state.refused))
-    return sent
+    return sent, why
 
 
 class _Sender:

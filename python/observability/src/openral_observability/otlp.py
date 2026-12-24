@@ -254,7 +254,7 @@ def _said(text: object, sent: Iterable[tuple[str, str | bytes]] = ()) -> str:
     for name, raw in sent:
         if name.lower() not in _PLAIN_HEADERS:
             value = raw.decode("latin-1") if isinstance(raw, bytes) else raw
-            secrets |= {value, *_credentials(value)}
+            secrets |= {*_secrets(name, value)}
     for secret in sorted((s for s in secrets if len(s) >= _SECRET_MIN), key=len, reverse=True):
         text = text.replace(secret, "***")
     text = _TOKEN.sub("***", text)
@@ -267,15 +267,20 @@ def _is_key(word: str) -> bool:
     return any(re.search(r"\d", run) for run in _KEY.findall(word))
 
 
-def _credentials(header: str) -> Iterator[str]:
-    """The parts of a header value that may be secret on their own."""
-    scheme, _, rest = header.partition(" ")
-    yield rest
-    yield from (part for part in re.split(r"[\s,;=:]+", header) if re.search(r"\d", part))
-    if scheme.lower() == "basic":
-        with contextlib.suppress(ValueError):  # not base64: nothing to decode
-            user = base64.b64decode(rest).decode("utf-8", errors="replace")
-            yield from (user, user.partition(":")[2])
+def _secrets(name: str, value: str) -> Iterator[str]:
+    """A header's value, and the parts of it that may be secret on their own."""
+    yield value
+    if name.lower().endswith("authorization"):
+        scheme, _, rest = value.partition(" ")
+        value = rest or value  # the scheme is no secret
+        yield value
+        if scheme.lower() == "basic":
+            with contextlib.suppress(ValueError):  # not base64: nothing to decode
+                user = base64.b64decode(rest).decode("utf-8", errors="replace")
+                yield from (user, user.partition(":")[2])
+    for part in re.split(r'[\s,;:"]+', value):
+        key, _, secret = part.rstrip("=").partition("=")
+        yield secret or key
 
 
 def _error_text(resp: _Response) -> object:

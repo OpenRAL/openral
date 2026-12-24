@@ -175,9 +175,13 @@ After a refusal `ship` offers the newest records, first the last one of each cha
 are refused. If the collector takes one, it refused that record and not everything (it may take only
 a week of history, say): the record is noted in `ship.state` as refused, and the others go on. Later
 runs send the new records first, then try the noted ones again, without naming them, until ten of
-them are refused once more. They never count as shipped: `prune` keeps their segments, unless
-`--include-unshipped`. If the collector takes none, it probably refuses everything: the run stops,
-and the next one starts at the same record.
+them are refused once more. A run in which the collector accepts nothing and refuses noted records
+reports that in one line and exits 1: its token may have expired. They never count as shipped:
+`prune` keeps their segments, unless `--include-unshipped`. If the collector takes none, it probably
+refuses everything: the run stops, and the next one starts at the same record. A token can also
+expire during a run, so at the second, fourth, eighth, ... refusal in a row `ship` sends the first
+record it delivered once more, and stops if that is refused. A few good records may then be noted as
+refused; a later run delivers them.
 
 Only no answer at all, and the "try again later" ones (HTTP 408, 429, 502, 503 and 504, gRPC
 `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `CANCELLED`, `ABORTED`, and `RESOURCE_EXHAUSTED` with a time to
@@ -186,10 +190,11 @@ retry), pass as an outage.
 `ship.state` remembers the hash of the last delivered line of each segment. When that line is not
 where it was (a power cut took it, and new records may be in its place), `ship` sends the segment
 again from its first line; the receiver drops duplicates by `record_id`. The state is saved every
-100 records, so a killed run re-sends at most that many. If the file is damaged, `ship` says so and
-sends everything again. A `ship.state` of 0.4.0
-has only line counts, which do not show whether lost lines were replaced, so after the update every
-record is sent once more. Those the collector now finds too old are noted as refused. A collector that does not drop duplicates by `record_id` stores them twice.
+100 records, sent or refused, so a killed run re-sends at most that many. If the file is damaged,
+`ship` says so and sends everything again. A `ship.state` of 0.4.0 has only line counts, which do
+not show whether lost lines were replaced, so after the update every record is sent once more. Those
+the collector now finds too old are noted as refused. A collector that does not drop duplicates by
+`record_id` stores them twice.
 
 Run `prune` from a daily timer and `ship` as often as the site's network allows; `verify`
 before any export.
