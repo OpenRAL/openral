@@ -102,6 +102,7 @@ def run_dashboard(  # noqa: PLR0915, PLR0912  # reason: linear bootstrap (app + 
     store: TelemetryStore | None = None,
     log_level: str = "warning",
     world_pose: tuple[float, float, float] | None = None,
+    robot_hal: str | None = None,
 ) -> None:
     """Start the dashboard's listeners and block until SIGINT.
 
@@ -132,6 +133,10 @@ def run_dashboard(  # noqa: PLR0915, PLR0912  # reason: linear bootstrap (app + 
             demo without being silent on errors.
         world_pose: ``(x, y, yaw)`` of this robot's map in its scene's shared ``world``,
             for a robot of a scene with several robots (``/api/mission``'s ``world_pose``).
+        robot_hal: The HAL node of the one robot this dashboard is for
+            (``openral_hal_<robot id>``). While it is not on the ROS graph, every action but
+            E-STOP is refused, and an E-STOP is sent but not reported as confirmed. ``None``
+            acts on whatever robot is on the graph.
 
     Raises:
         ValueError: ``remote_port`` was given but the robot is not linked, or the
@@ -191,6 +196,7 @@ def run_dashboard(  # noqa: PLR0915, PLR0912  # reason: linear bootstrap (app + 
         else None
     )
     app = create_app(store, verifier=verifier, bridge_url=f"ws://127.0.0.1:{bridge_port}")
+    app.state.robot_hal = robot_hal
     if host.strip():  # browsing http://<bind address>:<port>/ from this machine is local
         app.state.local_hosts.add(host.strip().strip("[]").lower())
     if manifest_path is not None:

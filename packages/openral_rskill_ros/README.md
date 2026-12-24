@@ -48,8 +48,8 @@ Main launch arguments (see the `DeclareLaunchArgument` list for all of them):
 
 | Group | Arguments |
 |---|---|
-| Robot / HAL | `robot_yaml`, `hal_package`, `hal_executable`, `hal_node_name`, `hal_params_file`, `hal_mode`, `hardware_estop_device`, `gripper_convention`, `reset_to_pose_service` |
-| Scene | `deploy_config`, `workcell_json`, `static_geometry_file`, `map_path`, `clock_origin`, `initial_task_prompt` |
+| Robot / HAL | `robot_yaml`, `hal_package`, `hal_executable`, `hal_node_name`, `hal_params_file`, `hal_mode`, `hardware_estop_device`, `gripper_convention` |
+| Scene | `deploy_config`, `workcell_json`, `static_geometry_file`, `map_path`, `clock_origin`, `initial_task_prompt`, `start_record_file` |
 | Declarations | `grasp_declaration_json`, `place_declaration_json`, `place_zones_json`, `success_conditions_json`, `object_queries_json`, `nav_goals_json` |
 | Object tracking | `object_tracking` (`off` / `tracking` / `on`), `object_tracking_cameras`, `grounding_wait_s`, `grounding_required`, `tracked_release_timeout_s` |
 | Perception | `enable_octomap`, `enable_octomap_kernel_check`, `octomap_cloud_topic`, `world_voxel_deadline_s`, `max_octree_age_s`, `robot_self_filter_padding_m`, `enable_object_detector`, `enable_vision_attachment`, `enable_slam`, `enable_nav2` |
@@ -68,6 +68,7 @@ Main launch arguments (see the `DeclareLaunchArgument` list for all of them):
 | pub | `/openral/reward/active_task` | `std_msgs/String` (instruction being executed) |
 | pub | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` (1 Hz) |
 | sub | `/openral/estop` | `std_msgs/Empty` (defense in depth beside the HAL) |
+| pub | `/openral/stop_held` | `std_msgs/UInt64` (while latched on a stop the kernel has not counted; ADR-0140) |
 | sub | `/openral/estop_cleared` | `openral_msgs/EstopCleared` (the kernel's release; clears the runner latch only when it covers every stop the runner holds, ADR-0140) |
 | sub | `/openral/safety_status` | `openral_msgs/SafetyStatus` (RELIABLE, TRANSIENT_LOCAL) |
 | sub | `/openral/failure/safety` | typed safety failure report (feeds `evidence_json`) |
@@ -79,7 +80,7 @@ Main launch arguments (see the `DeclareLaunchArgument` list for all of them):
 ROS parameters (declared by the node; the launch sets most from its arguments):
 `rate_hz`, `action_applied_timeout_s`, `execution_wall_cap_factor`, `graph_clock_stall_s`,
 `gripper_convention`, `joint_state_staleness_limit_s`, `starting_pose_max_delta_per_s`,
-`starting_pose_tolerance`, `estop_topic`, `reset_to_pose_service`, `joint_states_topic`,
+`starting_pose_tolerance`, `estop_topic`, `joint_states_topic`,
 `approach_skill_id` / `approach_skill_revision`, `preload_rskill_id` / `_revision` /
 `preload_prompt`, `release_rskill_after_goal`, `place_declaration_json`,
 `grasp_declaration_json`, `success_conditions_json`, `grasp_approach_enabled`,
@@ -102,6 +103,10 @@ for more than 3 s is reported as unknown, not safe.
 
 `_raise_if_safety_aborted(where)` is the one guard every blocking wait calls. It raises
 `ROSEStopRequested`, which ends the goal as `FAILURE_SAFETY_ESTOP`.
+
+A stop ends the running goal for good, even one that was loading its skill or computing a step
+while the stop and its reset both happened: it never commands the robot after the reset
+(`_goal_stopped`). A goal sent after the reset runs.
 
 | Wait | What a stopped safety layer starves |
 |---|---|
@@ -205,6 +210,9 @@ station perception on, declarations armed, grounding wait, skill load, starting 
   (`ROSConfigError`).
 - Either move holds every joint the home pose does not name, the `role: gripper` joints, and
   any joint already at its home value or measured outside its range (`home_held_joints`).
+  On a robot whose HAL cannot hold a joint, `hold_unnamed_joints` (set by the deploy launch)
+  makes the runner complete the row before the kernel; see "Partial rows are refused on real
+  hardware" in `python/hal/README.md`.
 - **Isaac twin starting pose.** For the OpenAMRobot 2.0 and OpenArm Isaac scenes the launch
   sets `starting_pose_tolerance` to 0.10 rad (`_runner_starting_pose_tolerance`) because the
   arm settles short of the pose without gravity feed-forward; real hardware and MuJoCo keep

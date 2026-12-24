@@ -76,6 +76,7 @@ if TYPE_CHECKING:
         SensorSpec,
         VisionAttachmentRuntime,
     )
+    from openral_core.start_record import StartRecord
 
 __all__ = [
     "LaunchInvocation",
@@ -247,7 +248,8 @@ class LaunchInvocation:
     controller can execute; real admits only the robot's declared
     ``supported_control_modes``)."""
     reset_to_pose_service: str
-    """Deprecated launch-compatibility value; startup motion uses checked actions."""
+    """Deprecated and unused: no longer passed to the launch. Startup motion uses checked
+    actions, and a real HAL serves no reset."""
     approach_skill_id: str
     """MoveIt approach rSkill id (e.g. ``OpenRAL/rskill-moveit-multi-motion``)
     forwarded into the launch as ``approach_skill_id:=…`` so the skill_runner
@@ -380,6 +382,8 @@ class LaunchInvocation:
     foxglove_port: int
     """Foxglove WebSocket port. Forwarded as ``foxglove_port:=…``.
     Default 8765 (the ``foxglove_bridge`` upstream default)."""
+    unit_serial: str | None
+    """The unit's serial (``resolve_unit_identity``); keys its start record."""
     initial_task_prompt: str
     """Operator goal delivered to the reasoner at startup (cli priority).
 
@@ -1594,7 +1598,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
         from openral_cli.rskill_install import auto_install_rskills
 
         auto_install_rskills(echo=_console.print)
-    resolve_unit_identity(robot_yaml, scene_unit, required=hal_mode == "real")
+    unit_serial = resolve_unit_identity(robot_yaml, scene_unit, required=hal_mode == "real").serial
     # The same selection `resolve_sensor_overlays` made; `None` only for a robot without
     # `units/` on a real deploy (it refuses otherwise). The extrinsic preflight reads that
     # unit's calibration.
@@ -1654,6 +1658,10 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
             f"robot {robot_id!r} has no real-hardware HAL (hal.real is null); it is "
             "simulation-only. Use `openral deploy sim` instead of `openral deploy run`."
         )
+    if hal_mode == "real":
+        from openral_hal.resolver import refuse_unsupported_real_hal
+
+        refuse_unsupported_real_hal(description)
 
     # SLAM is ON BY DEFAULT for any robot that can localise/map: a lidar
     # (slam_toolbox) or camera-based visual SLAM (cuVSLAM+nvblox, for
@@ -2148,7 +2156,6 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
         f"hal_executable:={hal.executable}",
         f"hal_node_name:={hal.node_name}",
         "hal_params_file:=HAL_PARAMS_FILE_PLACEHOLDER",
-        f"reset_to_pose_service:={service}",
         f"dashboard_port:={dashboard_port}",
         # forward the deploy path so the reasoner's action-mode
         # palette gate matches the HAL this graph brings up. ``deploy sim``
@@ -2558,6 +2565,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
         preload_prompt=preload_prompt,
         enable_foxglove=enable_foxglove,
         foxglove_port=foxglove_port,
+        unit_serial=unit_serial,
         initial_task_prompt=_resolved_initial_prompt,
         enable_reward_monitor=enable_reward_monitor,
         reward_monitor_manifest=resolved_reward_monitor_manifest,
@@ -2870,10 +2878,53 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
         # passing ``run_preflight=False`` means it.
         if run_preflight:
             _assert_graph_unoccupied_or_exit(venv_env, hal_mode=invocation.hal_mode)
-        return _run_launch(argv, venv_env, orphan_guard=invocation.hal_mode != "real")
+        record = _begin_start_record(invocation) if invocation.hal_mode == "real" else None
+        if record is not None:
+            argv.append(f"start_record_file:={record.path}")
+        return _run_launch(
+            argv, venv_env, orphan_guard=invocation.hal_mode != "real", start_record=record
+        )
     finally:
         with contextlib.suppress(OSError):
             Path(hal_params_tmp.name).unlink(missing_ok=True)
+
+
+def _begin_start_record(invocation: LaunchInvocation) -> StartRecord | None:
+    """Record how this real deploy starts; ``None`` when that cannot be written.
+
+    Decides whether the reasoner may act on ``--initial-task`` or must first ask an operator
+    (``openral_core.start_record``), and says so when it must ask.
+    """
+    from openral_core.start_record import (
+        StartRecord,
+        kernel_ended_stopped,
+        start_record_path,
+        started_by_a_person,
+    )
+
+    record = StartRecord(start_record_path(invocation.robot_id, invocation.unit_serial))
+    kept = True
+    try:
+        why = record.begin(
+            by_person=started_by_a_person(),
+            kernel_stopped=kernel_ended_stopped(
+                invocation.robot_manifest_name, invocation.unit_serial
+            ),
+        )
+    except OSError as exc:
+        kept, why = False, f"how this run ends cannot be recorded ({exc})"
+        if record.is_stale():
+            _console.print(
+                f"[red]{record.path} is out of date and cannot be changed:[/red] delete it "
+                "before you restart this computer, or a later --initial-task may move the "
+                "robot without asking."
+            )
+    if why and invocation.initial_task_prompt:
+        _console.print(
+            f"[yellow]--initial-task waits for an operator:[/yellow] {why}. The robot will ask, "
+            'and moves once it is told "continue" (openral prompt, or the dashboard).'
+        )
+    return record if kept else None
 
 
 def _assert_graph_unoccupied_or_exit(env: dict[str, str], *, hal_mode: str) -> None:
@@ -3258,7 +3309,12 @@ def _spawn_orphan_guard(launch_pid: int, launch_tag: str) -> subprocess.Popen[by
 
 
 def _run_launch(
-    argv: list[str], env: dict[str, str], *, grace_s: float = 12.0, orphan_guard: bool = False
+    argv: list[str],
+    env: dict[str, str],
+    *,
+    grace_s: float = 12.0,
+    orphan_guard: bool = False,
+    start_record: StartRecord | None = None,
 ) -> int:
     """Run ``ros2 launch`` in its own session, reaping the whole tree on exit.
 
@@ -3302,6 +3358,9 @@ def _run_launch(
        node or sim sidecar on the ROS domain (#418 r4dr_shadow2). Sim deploys only for
        now: a real HAL's teardown on its CLI's death is a Safety-WG decision.
 
+    ``start_record`` (a real deploy) learns whether this run was asked to end by SIGINT or
+    SIGTERM; a graph that stopped by itself, or a dropped session (SIGHUP), was not.
+
     Returns the launch process's exit code (0 if it exited via signal
     with no recorded returncode).
     """
@@ -3311,8 +3370,10 @@ def _run_launch(
     proc: subprocess.Popen[bytes] | None = None
     pending = False
 
-    def _forward(_signum: int, _frame: object) -> None:
+    def _forward(signum: int, _frame: object) -> None:
         nonlocal pending
+        if start_record is not None and signum != signal.SIGHUP:
+            start_record.stopping()
         if proc is None:  # before the spawn returned: forwarded right after it
             pending = True
             return
@@ -3352,6 +3413,9 @@ def _run_launch(
             # ``tools/_ceiling_probe.py``).
             if os.environ.get("OPENRAL_SKIP_ORPHAN_REAP") != "1":
                 _kill_orphan_openral_graph_processes(env)
+        if start_record is not None:
+            with contextlib.suppress(OSError):  # then the next start asks
+                start_record.finish()
     return 0 if proc.returncode is None else proc.returncode
 
 
@@ -4222,10 +4286,7 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
     reset_to_pose_service: str | None = typer.Option(
         None,
         "--reset-to-pose-service",
-        help=(
-            "Deprecated launch-compatibility option; startup motion now uses "
-            "kernel-checked actions."
-        ),
+        help=("Deprecated and ignored; startup motion uses kernel-checked actions."),
     ),
     approach_skill_id: str | None = typer.Option(
         None,
@@ -4622,7 +4683,6 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
         f"hal_node_name=[bold]{invocation.hal.node_name}[/bold]"
     )
     _console.print(f"  robot_yaml:    {invocation.robot_yaml}")
-    _console.print(f"  reset_service:    {invocation.reset_to_pose_service}")
     _console.print(f"  approach_skill:   {invocation.approach_skill_id or '(checked joint ramp)'}")
     _console.print(f"  hal_params:    {invocation.hal_params}")
     _console.print(

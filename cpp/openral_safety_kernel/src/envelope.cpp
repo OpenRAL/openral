@@ -34,6 +34,21 @@ bool read_xyz_array(rclcpp_lifecycle::LifecycleNode& node, const std::string& na
   return true;
 }
 
+// Why joint `j`'s limits cannot be enforced, or nullptr. Every limit is compared as
+// `value > bound`, so a NaN bound passes everything. Infinity means "no bound declared".
+const char* unusable_joint_limit(const EnvelopeIntersection& env, std::size_t j) {
+  if (!(env.joint_position_min[j] <= env.joint_position_max[j])) {  // false on NaN too
+    return "joint_position_min / _max";
+  }
+  if (!(env.joint_velocity_max[j] >= 0.0)) {
+    return "joint_velocity_max";
+  }
+  if (!(env.joint_torque_max[j] >= 0.0)) {
+    return "joint_torque_max";
+  }
+  return nullptr;
+}
+
 }  // namespace
 
 EnvelopeLoadStatus load_envelope_from_ros_parameters(rclcpp_lifecycle::LifecycleNode& node,
@@ -71,9 +86,43 @@ EnvelopeLoadStatus load_envelope_from_ros_parameters(rclcpp_lifecycle::Lifecycle
     return EnvelopeLoadStatus::kInvalidShape;
   }
 
+  for (std::size_t j = 0; j < out.n_dof; ++j) {
+    const char* bad = unusable_joint_limit(out, j);
+    if (bad != nullptr) {
+      std::ostringstream oss;
+      oss << bad << " of joint " << j
+          << " must not be NaN, needs min <= max and a limit >= 0; got ["
+          << out.joint_position_min[j] << ", " << out.joint_position_max[j]
+          << "] vel=" << out.joint_velocity_max[j] << " tau=" << out.joint_torque_max[j];
+      error_message = oss.str();
+      out = EnvelopeIntersection{};
+      return EnvelopeLoadStatus::kInvalidValue;
+    }
+  }
+
   const bool have_min = read_xyz_array(node, "workspace_box_min_xyz", out.workspace_box.min_xyz);
   const bool have_max = read_xyz_array(node, "workspace_box_max_xyz", out.workspace_box.max_xyz);
   out.workspace_box.set = have_min && have_max;
+  // Absent is "no box". One corner, or a corner that is not three values, is a box somebody
+  // declared and the kernel would not enforce.
+  if (!out.workspace_box.set && !(read_double_array(node, "workspace_box_min_xyz").empty() &&
+                                  read_double_array(node, "workspace_box_max_xyz").empty())) {
+    error_message = "workspace_box_min_xyz and workspace_box_max_xyz must both be set, with three "
+                    "values each, or both be left out";
+    out = EnvelopeIntersection{};
+    return EnvelopeLoadStatus::kInvalidShape;
+  }
+  for (std::size_t i = 0; out.workspace_box.set && i < 3; ++i) {
+    const double lo = out.workspace_box.min_xyz[i];
+    const double hi = out.workspace_box.max_xyz[i];
+    if (!(lo <= hi)) {  // false on NaN too
+      std::ostringstream oss;
+      oss << "workspace_box axis " << i << " needs min <= max; got [" << lo << ", " << hi << "]";
+      error_message = oss.str();
+      out = EnvelopeIntersection{};
+      return EnvelopeLoadStatus::kInvalidValue;
+    }
+  }
 
   out.max_ee_speed_m_s = node.get_parameter("max_ee_speed_m_s").as_double();
   out.max_ee_accel_m_s2 = node.get_parameter("max_ee_accel_m_s2").as_double();
@@ -87,11 +136,15 @@ EnvelopeLoadStatus load_envelope_from_ros_parameters(rclcpp_lifecycle::Lifecycle
   out.max_cartesian_step_rad = node.get_parameter("max_cartesian_step_rad").as_double();
   out.deadman_required = node.get_parameter("deadman_required").as_bool();
 
-  // The per-mode bounds are compared as `magnitude > bound`, so a NaN bound
+  // The scalar bounds are compared as `magnitude > bound`, so a NaN bound
   // passes everything and a negative one refuses everything. +inf is the
   // "no bound declared" sentinel and stays legal. kernel_params_from_envelope
   // already refuses NaN; this guards a direct ROS-parameter override.
-  const std::pair<const char*, double> per_mode_bounds[] = {
+  const std::pair<const char*, double> scalar_bounds[] = {
+      {"max_ee_speed_m_s", out.max_ee_speed_m_s},
+      {"max_ee_accel_m_s2", out.max_ee_accel_m_s2},
+      {"max_force_n", out.max_force_n},
+      {"max_torque_nm", out.max_torque_nm},
       {"max_ee_angular_speed_rad_s", out.max_ee_angular_speed_rad_s},
       {"max_base_linear_speed_m_s", out.max_base_linear_speed_m_s},
       {"max_base_angular_speed_rad_s", out.max_base_angular_speed_rad_s},
@@ -99,7 +152,7 @@ EnvelopeLoadStatus load_envelope_from_ros_parameters(rclcpp_lifecycle::Lifecycle
       {"max_cartesian_step_rad", out.max_cartesian_step_rad},
       {"contact_force_threshold_n", out.contact_force_threshold_n},
   };
-  for (const auto& [name, value] : per_mode_bounds) {
+  for (const auto& [name, value] : scalar_bounds) {
     if (std::isnan(value) || value < 0.0) {
       std::ostringstream oss;
       oss << name << " must be >= 0 or +inf (unbounded); got " << value;

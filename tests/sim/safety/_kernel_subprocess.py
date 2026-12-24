@@ -267,21 +267,40 @@ def activate_kernel_node(
     subscribers come online. This helper performs that handshake from a
     plain ``rclpy`` helper node and returns whether activation succeeded
     inside ``transition_timeout_s`` per transition.
+
+    On a busy machine a reply can be lost: the server answers before it has discovered this
+    client. So after a silent second the kernel is asked for its state, and the transition is
+    requested again only if it is not there yet.
     """
     import rclpy
-    from lifecycle_msgs.msg import Transition
-    from lifecycle_msgs.srv import ChangeState
+    from lifecycle_msgs.msg import State, Transition
+    from lifecycle_msgs.srv import ChangeState, GetState
 
-    client = helper.create_client(ChangeState, f"/{node_name}/change_state")
-    if not client.wait_for_service(timeout_sec=service_timeout_s):
-        return False
-    for t in (Transition.TRANSITION_CONFIGURE, Transition.TRANSITION_ACTIVATE):
-        req = ChangeState.Request()
-        req.transition.id = t
-        fut = client.call_async(req)
-        deadline = time.time() + transition_timeout_s
-        while time.time() < deadline and not fut.done():
+    def _call(client: Any, request: Any) -> Any:
+        future = client.call_async(request)
+        silent_at = time.monotonic() + 1.0
+        while not future.done() and time.monotonic() < silent_at:
             rclpy.spin_once(helper, timeout_sec=0.05)
-        if not fut.done() or not fut.result().success:
-            return False
+        return future.result() if future.done() else None
+
+    change = helper.create_client(ChangeState, f"/{node_name}/change_state")
+    get = helper.create_client(GetState, f"/{node_name}/get_state")
+    if not change.wait_for_service(timeout_sec=service_timeout_s):
+        return False
+    for transition, reached in (
+        (Transition.TRANSITION_CONFIGURE, State.PRIMARY_STATE_INACTIVE),
+        (Transition.TRANSITION_ACTIVATE, State.PRIMARY_STATE_ACTIVE),
+    ):
+        request = ChangeState.Request()
+        request.transition.id = transition
+        deadline = time.monotonic() + transition_timeout_s
+        while True:
+            reply = _call(change, request)
+            if reply is not None and reply.success:
+                break
+            state = _call(get, GetState.Request())
+            if state is not None and state.current_state.id == reached:
+                break
+            if reply is not None or time.monotonic() > deadline:
+                return False
     return True

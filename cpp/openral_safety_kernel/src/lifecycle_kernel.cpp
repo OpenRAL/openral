@@ -92,6 +92,33 @@ double log_distance(double value) noexcept {
   return std::isfinite(value) ? value : std::numeric_limits<double>::quiet_NaN();
 }
 
+/// Longest `estop_reset_cooldown_s` configure accepts: a day.
+constexpr double kMaxEstopResetCooldownS = 86400.0;
+
+bool collision_scalars_usable(const rclcpp_lifecycle::LifecycleNode& node, std::string& error) {
+  // Each of these is compared as `distance <= margin` or `age > deadline`: a NaN (and an
+  // infinite deadline) switches its check off, a negative margin lets a link reach into what it
+  // must clear. `self_collision_margin_m` may be negative and is checked with the model.
+  for (const char* name :
+       {"world_voxel_margin_m", "attached_collision_margin_m", "attached_contact_tolerance_m",
+        "support_witness_max_patch_radius_m", "support_witness_max_penetration_m",
+        "collision_seed_dt_s", "collision_predict_lambda", "collision_predict_margin_growth_m"}) {
+    const double value = node.get_parameter(name).as_double();
+    if (!std::isfinite(value) || value < 0.0) {
+      error = std::string(name) + " must be finite and >= 0, got " + std::to_string(value);
+      return false;
+    }
+  }
+  for (const char* name : {"collision_state_deadline_ms", "attached_collision_deadline_ms"}) {
+    const double value = node.get_parameter(name).as_double();
+    if (!std::isfinite(value) || value <= 0.0) {
+      error = std::string(name) + " must be finite and > 0, got " + std::to_string(value);
+      return false;
+    }
+  }
+  return true;
+}
+
 /// Every rotation entry and translation component finite. A wire pose with a
 /// non-finite translation or quaternion component decodes to NaN entries here,
 /// and NaN geometry yields NaN distances, which a `d <= margin` reads as clear.
@@ -781,6 +808,13 @@ SafetyKernelLifecycleNode::on_configure(const rclcpp_lifecycle::State& state) {
 SafetyKernelLifecycleNode::CallbackReturn
 SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& /*state*/) {
   estop_reset_cooldown_s_ = this->get_parameter("estop_reset_cooldown_s").as_double();
+  // NaN, a negative or a value past the clock's nanosecond range makes the cooldown read as
+  // already elapsed.
+  if (!(estop_reset_cooldown_s_ >= 0.0 && estop_reset_cooldown_s_ <= kMaxEstopResetCooldownS)) {
+    RCLCPP_ERROR(this->get_logger(), "estop_reset_cooldown_s=%g is outside [0, %g]",
+                 estop_reset_cooldown_s_, kMaxEstopResetCooldownS);
+    return CallbackReturn::FAILURE;
+  }
 
   // Stand up the OTel TracerProvider before we start handling chunks so
   // the very first ``safety.check`` span lands on the collector. The
@@ -1368,6 +1402,9 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
         }
         on_external_estop(msg, own, counted);
       });
+  stop_held_sub_ = this->create_subscription<std_msgs::msg::UInt64>(
+      "/openral/stop_held", estop_qos(),
+      std::bind(&SafetyKernelLifecycleNode::on_stop_held, this, std::placeholders::_1));
 
   // Subscribe /joint_states only when a geometric check (or the #847 jog, whose rows are
   // built from the measured pose) is enabled and the joint-name map is plumbed (otherwise
@@ -1594,6 +1631,7 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
   jog_provider_session(false);
   candidate_sub_.reset();
   estop_sub_.reset();
+  stop_held_sub_.reset();
   voxel_sub_.reset();
   peer_voxel_sub_.reset();
   world_state_sub_.reset();
@@ -4248,6 +4286,26 @@ void SafetyKernelLifecycleNode::on_external_estop(const std_msgs::msg::Empty::Sh
   }
 }
 
+void SafetyKernelLifecycleNode::on_stop_held(const std_msgs::msg::UInt64::SharedPtr msg) {
+  if (msg->data <= stop_epoch_) {
+    return;  // counted already, or an older report
+  }
+  // A stop that a HAL or runner holds and this kernel never counted. It latches like the
+  // /openral/estop it stands for, and the raised count lets the next reset cover it.
+  RCLCPP_WARN(this->get_logger(), "safety.stop_held_reported count=%llu reported=%llu latched=%d",
+              static_cast<unsigned long long>(stop_epoch_),
+              static_cast<unsigned long long>(msg->data), static_cast<int>(fault_latch_));
+  // A jump past half the range could let a later ++stop_epoch_ wrap: it only latches. A count a
+  // little ahead is real wherever it is: refused, its reporter could never be released.
+  constexpr std::uint64_t kHalf = std::numeric_limits<std::int64_t>::max();
+  constexpr std::uint64_t kLittle = std::uint64_t{1} << 32U;
+  if (msg->data <= kHalf || msg->data - stop_epoch_ < kLittle) {
+    stop_epoch_ = msg->data;
+  }
+  on_external_estop(nullptr, false, false);
+  publish_safety_status_now();  // latched already: the reporter waits for the new count
+}
+
 void SafetyKernelLifecycleNode::on_estop_reset(
     const std_srvs::srv::Trigger::Request::SharedPtr /*request*/,
     const std_srvs::srv::Trigger::Response::SharedPtr response) {
@@ -4956,6 +5014,7 @@ void SafetyKernelLifecycleNode::publish_diagnostics() {
 void SafetyKernelLifecycleNode::set_safety_status(bool latched, std::uint8_t drop_reason,
                                                   const char* detail, const std::string& rskill_id,
                                                   const std::string& trace_id) {
+  ever_stopped_ = ever_stopped_ || latched || fault_latch_;  // an inactive kernel latches too
   if (status_msg_.latched == latched && status_msg_.drop_reason == drop_reason) {
     return;  // not a transition — see the header comment for why this gates
   }
@@ -4968,6 +5027,7 @@ void SafetyKernelLifecycleNode::set_safety_status(bool latched, std::uint8_t dro
 }
 
 void SafetyKernelLifecycleNode::publish_safety_status_now() {
+  ever_stopped_ = ever_stopped_ || status_msg_.latched || fault_latch_;
   if (status_pub_ == nullptr || !status_pub_->is_activated()) {
     // Not activated: the transition is still recorded in status_msg_ and goes
     // out with the activation publish. Skipping keeps the deactivated-publish
@@ -4976,6 +5036,7 @@ void SafetyKernelLifecycleNode::publish_safety_status_now() {
   }
   status_msg_.header.stamp = this->now();
   status_msg_.stop_epoch = stop_epoch_;
+  status_msg_.never_stopped = !ever_stopped_;
   status_pub_->publish(status_msg_);
 }
 
@@ -5372,6 +5433,9 @@ bool SafetyKernelLifecycleNode::load_collision_model(std::string& error) {
   binding_scratch_.link_world.clear();
   collision_required_dof_ = 0;
   self_collision_enabled_ = this->get_parameter("self_collision_enabled").as_bool();
+  if (!collision_scalars_usable(*this, error)) {
+    return false;
+  }
 
   // Voxel (dense occupancy grid) config. Pre-size the occupancy buffer once so
   // the subscription callback never reallocates and the view pointer is stable.
@@ -5645,6 +5709,19 @@ bool SafetyKernelLifecycleNode::load_collision_model(std::string& error) {
     error = "collision_* array shapes disagree with collision_n_links / primitive count";
     return false;
   }
+  // A non-finite pose or size makes every distance NaN, and `NaN <= margin` is never a contact.
+  // The hull arrays are proved against their box by `validate_tight_geometry` below.
+  const auto all_finite = [](const std::vector<double>& v) {
+    return std::all_of(v.begin(), v.end(), [](double x) { return std::isfinite(x); });
+  };
+  const auto all_sizes = [](const std::vector<double>& v) {
+    return std::all_of(v.begin(), v.end(), [](double x) { return std::isfinite(x) && x >= 0.0; });
+  };
+  if (!all_finite(origin) || !all_finite(axis) || !all_finite(cap_o) || !all_finite(box_o) ||
+      !all_sizes(cap_r) || !all_sizes(cap_h) || !all_sizes(box_he)) {
+    error = "collision_* origins and axes must be finite, primitive sizes finite and >= 0";
+    return false;
+  }
   // Tight geometry is all-or-nothing per model: either no box declares any, or
   // `collision_box_hull` names one entry per box. A partially-shaped set is a
   // producer bug, and refusing it keeps the shipped narrow phase everywhere
@@ -5739,6 +5816,20 @@ bool SafetyKernelLifecycleNode::load_collision_model(std::string& error) {
     }
   }
   for (std::size_t i = 0; i < n_links; ++i) {
+    // FK walks the links in order, so a parent must come before its child.
+    if (parent[i] < -1 || parent[i] >= static_cast<std::int64_t>(i)) {
+      error = "collision_parent[" + std::to_string(i) + "]=" + std::to_string(parent[i]) +
+              " must be -1 or an earlier link";
+      return false;
+    }
+    // A column past `n_dof` is in no row this kernel accepts. The geometric check runs only on
+    // rows that carry every column the model reads, so it would never run at all.
+    if (dof[i] >= static_cast<std::int64_t>(envelope_.n_dof)) {
+      error = "collision_dof_index[" + std::to_string(i) + "]=" + std::to_string(dof[i]) +
+              " is past n_dof=" + std::to_string(envelope_.n_dof) +
+              ": no commanded row could be checked for collisions";
+      return false;
+    }
     m.parent[i] = static_cast<int>(parent[i]);
     if (kind[i] < 0 || kind[i] > static_cast<std::int64_t>(JointKind::kMimicPrismatic)) {
       error = "collision_joint_kind carries an unknown joint code";

@@ -40,6 +40,8 @@ from openral_core.exceptions import (
 from openral_core.schemas import Action, ControlMode, JointState, RobotDescription
 from openral_observability import propagation
 
+from openral_runner.held_joints import HeldJoints
+
 if TYPE_CHECKING:
     from rclpy.lifecycle import LifecycleNode
 
@@ -167,6 +169,10 @@ class ROSPublishingHAL:
             application acknowledgement for an active tick.
         joint_state_staleness_limit_s: Maximum age of the last received
             ``/joint_states`` frame. Defaults to 0.5 seconds.
+        hold_unnamed_joints: The robot's HAL maps a joint row by position and cannot hold a
+            joint the row leaves unnamed (``HALBase.needs_whole_joint_rows``): complete a
+            partial row here, before the kernel (``HeldJoints``). Off, the row is published
+            as it is and the HAL holds the joints, or refuses.
     """
 
     description: RobotDescription
@@ -189,6 +195,7 @@ class ROSPublishingHAL:
         ),
         action_applied_timeout_s: float = 5.0,
         joint_state_staleness_limit_s: float = 0.5,
+        hold_unnamed_joints: bool = False,
     ) -> None:
         """Store references; opens no ROS resources until ``connect``."""
         self._node = node
@@ -228,6 +235,10 @@ class ROSPublishingHAL:
         self._last_state: JointState | None = None
         self._last_state_received_s: float = 0.0
         self._connected: bool = False
+        self._held = HeldJoints(description) if hold_unnamed_joints else None
+        # The tick being sent, for ``HeldJoints.applied``.
+        self._sent_actions: list[Action] = []
+        self._sent_epoch = 0
 
     # ── HAL Protocol ─────────────────────────────────────────────────────────
 
@@ -238,6 +249,7 @@ class ROSPublishingHAL:
         self._last_state = None
         self._last_state_received_s = 0.0
         from openral_msgs.msg import ActionChunk  # type: ignore[import-not-found,unused-ignore]
+        from rclpy.event_handler import SubscriptionEventCallbacks
         from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
         from sensor_msgs.msg import JointState as RosJointState
         from std_msgs.msg import UInt64
@@ -274,6 +286,15 @@ class ROSPublishingHAL:
                 self._action_applied_topic,
                 self._on_action_applied,
                 chunk_qos,
+                # The HAL opens this publisher on activate: a change means it went away or
+                # came back, and may have dropped the commands this runner remembers.
+                event_callbacks=(
+                    None
+                    if self._held is None
+                    else SubscriptionEventCallbacks(
+                        matched=lambda _info: self.forget_commands("the HAL joined or left")
+                    )
+                ),
             )
         except Exception as exc:  # reason: surface as typed error
             raise ROSConfigError(f"ROSPublishingHAL.connect failed: {exc!r}") from exc
@@ -300,6 +321,7 @@ class ROSPublishingHAL:
         self._last_state = None
         self._last_state_received_s = 0.0
         self._connected = False
+        self.forget_commands("disconnect")
 
     def read_state(self) -> JointState:
         """Return the latest cached ``JointState`` from ``/joint_states``."""
@@ -324,23 +346,49 @@ class ROSPublishingHAL:
         chunk on ``/openral/safe_action``, which the per-robot HAL
         lifecycle node consumes and forwards to the underlying
         controller.
+
+        With ``hold_unnamed_joints`` a partial joint row is completed first
+        (``HeldJoints.complete``), so the kernel judges the row the motors get. A row that
+        cannot be completed raises and nothing is published.
         """
         if not self._connected:
             raise ROSRuntimeError("ROSPublishingHAL.send_action called before connect")
+        if self._held is not None:
+            if self._published_group_tick is None:  # the tick's first (or only) slot
+                self._sent_actions = []
+                self._sent_epoch = self._held.epoch
+            action = self._held.complete(action, self.read_state)
+            self._sent_actions.append(action)
         chunk = self._action_to_chunk(action)
         if self._published_group_tick is None:  # the tick's first (or only) slot
             self._tick_published_at = time.monotonic()
         self._publisher.publish(chunk)
         chunk_message: Any = chunk
-        self._wait_for_group_applied(action, tick_index=int(chunk_message.tick_index))
+        applied = self._wait_for_group_applied(action, tick_index=int(chunk_message.tick_index))
+        if applied and self._held is not None:
+            self._held.applied(self._sent_actions, self._sent_epoch)
 
     def begin_goal(self) -> None:
         """Reset goal-local partial-group state."""
         self._published_group_tick = None
         self._published_group_count = 0
+        if self._held is not None:
+            self._held.begin_goal()
 
-    def _wait_for_group_applied(self, action: Action, *, tick_index: int | None = None) -> None:
+    def forget_commands(self, reason: str) -> None:
+        """The robot may no longer hold what was last commanded (a stop, its release, a jog)."""
+        if self._held is not None:
+            self._held.forget(reason)
+
+    def _wait_for_group_applied(  # noqa: PLR0912  # reason: one linear wait, each branch a distinct outcome
+        self, action: Action, *, tick_index: int | None = None
+    ) -> bool:
         """Apply backpressure after publishing every complete action tick.
+
+        Returns:
+            Whether the HAL acknowledged the tick this action completes. ``False`` when there
+            is no acknowledgement to wait for (no goal, or more slots to come) and when the
+            kernel refused the tick but the goal goes on.
 
         Raises:
             ROSEStopRequested: When ``safety_abort_getter`` reports a
@@ -363,7 +411,7 @@ class ROSPublishingHAL:
                 raise ROSConfigError(
                     "ROSPublishingHAL: grouped action requires a positive tick_index"
                 )
-            return  # no active goal, therefore no tick id to correlate with an ack
+            return False  # no active goal, therefore no tick id to correlate with an ack
         if group_size > 1:
             if self._published_group_tick is None:
                 self._published_group_tick = tick
@@ -375,7 +423,7 @@ class ROSPublishingHAL:
                 )
             self._published_group_count += 1
             if self._published_group_count < group_size:
-                return
+                return False
             if self._published_group_count > group_size:
                 raise ROSRuntimeError(
                     f"ROSPublishingHAL: tick {tick} published more than {group_size} slots"
@@ -404,18 +452,22 @@ class ROSPublishingHAL:
                     reason, exc_type = dropped
                     if exc_type is None:
                         log.warning("ros_publishing_hal.tick_refused", tick=tick, reason=reason)
-                        return
+                        return False
                     raise exc_type(
                         f"ROSPublishingHAL: {tick_label} {tick} was not applied "
                         f"(kernel dropped it: {reason})"
                     )
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
+                    if self._held is not None:  # it may have been applied, its ack lost
+                        self._held.applied(self._sent_actions, self._sent_epoch, confirmed=False)
                     raise ROSRuntimeError(
                         f"ROSPublishingHAL: {tick_label} {tick} was not applied within "
-                        f"{self._action_applied_timeout_s:g} s"
+                        f"{self._action_applied_timeout_s:g} s: the HAL refused it (its log "
+                        "says why) or is not running"
                     )
                 self._applied_condition.wait(timeout=min(remaining, _SAFETY_ABORT_POLL_S))
+        return True
 
     def _on_action_applied(self, msg: Any) -> None:  # noqa: ANN401  # reason: ROS message untyped
         tick = int(msg.data)

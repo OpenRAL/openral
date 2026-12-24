@@ -181,6 +181,7 @@ class SafetyStatusSubscriber:
             daemon=True,
         )
         self._thread.start()
+        self._store.safety_status_feed = True
 
     @property
     def available(self) -> bool:
@@ -199,6 +200,7 @@ class SafetyStatusSubscriber:
             rskill_id=str(msg.rskill_id),
             trace_id=str(msg.trace_id),
             stamp_unix=float(stamp.sec) + float(stamp.nanosec) * 1e-9,
+            stop_epoch=int(getattr(msg, "stop_epoch", 0)),
         )
 
     @_guarded
@@ -251,6 +253,7 @@ class SafetyStatusSubscriber:
         """Tear down the node + executor; shut down rclpy only if we started it."""
         import contextlib
 
+        self._store.safety_status_feed = False
         if self._executor is not None:
             with contextlib.suppress(Exception):
                 self._executor.shutdown()

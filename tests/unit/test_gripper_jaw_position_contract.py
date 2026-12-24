@@ -416,6 +416,24 @@ def test_grouped_close_ungrouped_opens_then_a_grouped_zero_follow_the_backend() 
     assert _jaw(hal.last_applied_action) == pytest.approx(to_jaw(1.0 - 2 * speed))
 
 
+def test_a_whole_row_named_in_the_policys_order_records_the_jaw_in_its_own_column() -> None:
+    """The columns are in robot order (ADR-0102) however the slot orders its names."""
+    hal = _held_hal()
+    speed, to_jaw = _ramp(hal)
+    _grouped(hal, 1, 1.0)
+    names = [j.name for j in _robot().joints]
+    row = Action(
+        control_mode=ControlMode.JOINT_POSITION,
+        joint_targets=[[0.01 * i for i in range(len(names))]],
+        joint_names=names[::-1],
+    )
+    record = hal.applied_command(row)
+    assert record.joint_targets is not None
+    applied = dict(zip(names, record.joint_targets[0], strict=True))
+    assert applied.pop("panda_gripper") == pytest.approx(to_jaw(speed))
+    assert applied == {n: 0.01 * i for i, n in enumerate(names) if n != "panda_gripper"}
+
+
 def test_the_record_follows_the_backend_across_a_reset() -> None:
     """CodeRabbit 4946821572: robosuite's (hard) reset re-loads the gripper, its target back
     to mid-travel (jaw 0.5). The first record after ``reset_episode`` reads it there, not

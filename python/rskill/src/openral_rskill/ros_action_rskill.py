@@ -728,7 +728,7 @@ class ROSActionRskill(rSkillBase):
         )
 
     def _require_plan_only_for_replay(self) -> None:
-        """Refuse a MoveGroup replay goal whose merged goal lets MoveIt execute.
+        """Refuse a MoveGroup goal whose merged goal lets MoveIt execute.
 
         In trajectory mode OpenRAL replays the planned waypoints through its own
         safety-checked actuation path; ``planning_options.plan_only: false`` would
@@ -738,15 +738,12 @@ class ROSActionRskill(rSkillBase):
         Raises:
             ROSConfigError: The merged goal's ``planning_options.plan_only`` is not ``true``.
         """
-        if (
-            self._integration.interface_type != "MoveGroup"
-            or self._integration.result_trajectory_field is None
-        ):
+        if self._integration.interface_type != "MoveGroup":
             return
         options = self._goal_dict.get("planning_options")
         if not isinstance(options, dict) or options.get("plan_only") is not True:
             raise ROSConfigError(
-                f"ROSActionRskill({self.name!r}): a MoveGroup replay goal must keep "
+                f"ROSActionRskill({self.name!r}): a MoveGroup goal must keep "
                 "planning_options.plan_only = true (OpenRAL executes the plan, not "
                 f"move_group); got planning_options={options!r}."
             )

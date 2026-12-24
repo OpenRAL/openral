@@ -262,6 +262,11 @@ A multi-step goal is decomposed into an ordered mission queue by the reasoner's
 `decompose_mission` tool; the queue advances only when the active task passes the
 reward gate.
 
+The robot acts on this goal by itself only when you typed the command at a shell and the
+last run ended cleanly (Ctrl-C, with no skill running and the robot not stopped). Otherwise, such as on the first start, after a
+crash or under systemd or docker, it asks first: answer `continue` with `openral prompt` or
+on the dashboard ([details](../../reference/reasoner.md)).
+
 **While it runs**, from another terminal (needs a sourced ROS 2 install):
 
 ```bash
@@ -276,14 +281,16 @@ it joined, and exits 3 otherwise, so a typo cannot reach another robot. An
 exported `ROS_DOMAIN_ID` still wins over `--robot`.
 
 A prompt arriving mid-mission is conversational context (an answer or a hint) and
-does not rebuild the queue. To replace the mission, add `--new-goal`:
+does not rebuild the queue. To replace the mission, add `--new-goal` (or, at a text box, begin
+the text with "new goal:"). After an e-stop reset a goal starts only when marked this way:
 
 ```bash
 uv run openral prompt --robot so101_follower --new-goal "stop that, clear the table instead"
 ```
 
-On a cold-booted graph the router may not have discovered the publisher yet;
-`--discovery-wait-s 15` covers that (default 5 s).
+Without a prompt router on the graph the command publishes nothing and exits 3. On a
+cold-booted graph discovery can take longer; `--discovery-wait-s 15` covers that (default
+5 s).
 
 **From the dashboard**, with its `prompt` action, which posts to the same path.
 
@@ -348,7 +355,11 @@ install, no root, and the tunnel survives reboots. See the
 points the dashboard at a local build of the robot UI instead of the released one.
 
 For headless runs use `--no-dashboard`. To run the dashboard on its own, start
-`uv run openral dashboard` (binds `127.0.0.1:4318`), then export
+`uv run openral dashboard --robot so101_follower` (binds `127.0.0.1:4318`) with the
+deploy's robot id. `--robot` puts it on the deploy's `ROS_DOMAIN_ID`; without it the
+page still shows telemetry, but its E-STOP reaches nothing and says "NOT CONFIRMED".
+While that robot's HAL is not on the graph, the page refuses reset, prompt, jog and skills.
+Then export
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` and
 `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` for the workload.
 
@@ -361,8 +372,11 @@ For headless runs use `--no-dashboard`. To run the dashboard on its own, start
 | Refused with a ROS scope message | The graph must stay on this host; see "The graph stays on this host". |
 | `runtime.object_tracking` ... sim-only | Set it to `off` for `deploy run`. |
 | Robot idles after launch | No goal yet; pass `--initial-task` or use `openral prompt`. |
-| `openral prompt` exits 3 | That robot's HAL node is not on the graph the command joined; check `--robot` and the `ros scope:` line. |
-| Goals rejected after an e-stop | Follow [After an e-stop](#after-an-e-stop). If the runner still rejects goals, look for `estop_clear_refused` in its log: it holds a stop that the kernel never saw, so restart the deploy. |
+| "I will not move until you tell me to" after launch | This start was not typed by a person after a clean run; answer `continue`. |
+| `openral prompt` exits 3 | Nothing was sent. That robot's HAL node or the prompt router is not on the graph the command joined (stderr says which); check `--robot` and the `ros scope:` line. |
+| `estop_clear_refused` in the HAL log after a reset | The HAL holds a stop newer than that release. If the safety kernel missed the stop, the HAL tells it and the kernel stops too: reset once more. If it comes back every time, no kernel is receiving `/openral/stop_held`: check `ros2 lifecycle get /openral_safety_kernel`. |
+| "... starts nothing while I wait" | The robot was stopped. Answer exactly `continue`, or mark the goal: `--new-goal`, or begin with `new goal:`. |
+| Goals rejected after an e-stop | Follow [After an e-stop](#after-an-e-stop). |
 | Goals run after a reset but the arm does not move | This HAL needs a restart after a stop (`openral_hal.estop_clear_rejected` in its log). Restart the deploy. |
 | Reasoner does not plan | `OPENRAL_REASONER_MODEL` is unset; see the reasoner reference. |
 

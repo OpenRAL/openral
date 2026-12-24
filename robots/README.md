@@ -57,6 +57,11 @@ robot has a prismatic joint (the runner also caps each joint at its
 `velocity_limit`). A value copied from another robot rather than measured on
 this one is marked `provisional` in the manifest comment.
 
+Four `safety` fields load but are **not enforced** by anything: `no_go_zones`,
+`human_in_loop_required`, `e_stop_topic` (the e-stop topic is always
+`/openral/estop`) and `cycle_time_violation_threshold_ms`. Setting one prints a
+`NOT ENFORCED` warning at load; guard the cell by other means.
+
 Robot manifests are at `schema_version: "0.2"`, and only `"0.2"` loads. There is
 no migration path: a `"0.1"` manifest is refused with a `ROSConfigError`. To update
 one, move `hal.parameters.defaults.staleness_limit_s` to

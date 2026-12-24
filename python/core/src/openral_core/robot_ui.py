@@ -173,7 +173,8 @@ _PROMPT_SCHEMA: dict[str, Any] = {
         # The id the mission this prompt starts will carry; the dashboard makes one when absent.
         # ``(?![\s\S])`` is "end of text" in Python and in a browser alike; ``$`` is not.
         "correlation_id": {"type": "string", "pattern": f"^{CORRELATION_ID_PATTERN}(?![\\s\\S])"},
-        # Replace a mission in progress (``should_rebuild_mission``), not a reply to it.
+        # Replace a mission in progress (``should_rebuild_mission``), not a reply to it. After
+        # a stop, a goal without it starts nothing (``reply_after_stop``).
         "new_goal": {"type": "boolean"},
     },
     "required": ["text"],
@@ -306,6 +307,7 @@ def rskill_matches_robot(
 
     The one predicate the reasoner palette (``build_tool_palette``) and the robot
     manifest share: not the scaffold template; ``kind`` in ``EXECUTE_RSKILL_KINDS``;
+    no wrapped server the safety kernel might not see (``RosIntegration.kernel_bypass``);
     an ``embodiment_tags`` overlap; every ``capabilities_required`` key a ``True``
     capability flag; and a licence this deployment may load (``license_blocks_loading``,
     the rule the runner applies; ``commercial_deployment=None`` reads the environment).
@@ -318,6 +320,8 @@ def rskill_matches_robot(
         False
     """
     if skill.is_scaffold_placeholder or skill.kind not in EXECUTE_RSKILL_KINDS:
+        return False
+    if skill.ros_integration is not None and skill.ros_integration.kernel_bypass:
         return False
     if not set(skill.embodiment_tags) & set(capabilities.embodiment_tags):
         return False

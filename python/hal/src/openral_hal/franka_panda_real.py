@@ -158,6 +158,11 @@ class FrankaPandaRealHAL(RosControlHAL):
         >>> hal.disconnect()
     """
 
+    real_unsupported = (
+        "OpenRAL has never driven a physical Panda, and this adapter cannot read one: the "
+        "manifest's gripper joint is not in the driver's joint states"
+    )
+
     #: ``stopRobot()`` ends the FCI session; the reflex must be cleared and
     #: the FCI re-armed by the operator before any command may flow.
     estop_recovery: EStopRecovery = EStopRecovery.RESTART_REQUIRED

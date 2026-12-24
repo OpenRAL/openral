@@ -107,13 +107,17 @@ def test_hal_constant_mirrors_robot_yaml(manifest_path: str, hal_constant_attr: 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+# `build_hal(mode="real")` refuses these; `test_hal_resolver.py` covers the refusal.
+_SIM_ONLY = ("franka_panda", "sawyer")
+
+
 def _hal_cases() -> list[tuple[str, str]]:
     cases: list[tuple[str, str]] = []
     for manifest in sorted((_REPO_ROOT / "robots").glob("*/robot.yaml")):
         desc = RobotDescription.from_yaml(str(manifest))
         if desc.hal.sim is not None or desc.sim is not None:
             cases.append((manifest.parent.name, "sim"))
-        if desc.hal.real is not None:
+        if desc.hal.real is not None and manifest.parent.name not in _SIM_ONLY:
             cases.append((manifest.parent.name, "real"))
     return cases
 

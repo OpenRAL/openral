@@ -73,13 +73,6 @@ def _exits_within(pid: int, timeout_s: float = 2.0) -> bool:
     return True
 
 
-def _bypasses_tiocexcl() -> bool:
-    """CAP_SYS_ADMIN (bit 21) opens a TIOCEXCL tty anyway, so no EBUSY to escalate on."""
-    with open("/proc/self/status") as f:
-        effective = next(line for line in f if line.startswith("CapEff:"))
-    return bool(int(effective.split()[1], 16) & (1 << 21))
-
-
 def _read_until_eof(stream: object, timeout_s: float) -> bytes:
     fd = stream.fileno()  # type: ignore[attr-defined]  # reason: any pipe file
     out = b""
@@ -136,7 +129,8 @@ def test_clean_stop_exits_without_touching_the_bus(bus: FakeFeetechSerial) -> No
     assert all(bus.torque(i) == 1 for i in _IDS)
 
 
-def test_a_dropped_pipe_without_the_stop_byte_fails_closed(bus: FakeFeetechSerial) -> None:
+def test_an_unproven_stop_asks_for_a_cut_and_leaves_the_hal_alive(bus: FakeFeetechSerial) -> None:
+    """This process is the HAL: it stays up to report the stop, so reaching the assert proves it."""
     watcher = FeetechTorqueWatcher.spawn(bus.path, _IDS, _BAUD)
     assert watcher.stop(clean=False) == 0
     assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS)
@@ -150,7 +144,8 @@ import fcntl, importlib.util, os, sys, termios, time
 import structlog
 structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=sys.stderr))
 fd = os.open(sys.argv[2], os.O_RDWR | os.O_NOCTTY)
-fcntl.ioctl(fd, termios.TIOCEXCL)
+if sys.argv[4] == "exclusive":
+    fcntl.ioctl(fd, termios.TIOCEXCL)
 spec = importlib.util.spec_from_file_location("watcher", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
@@ -161,14 +156,15 @@ time.sleep(60)
 """
 
 
-@pytest.mark.skipif(
-    sys.platform == "linux" and _bypasses_tiocexcl(),
-    reason="CAP_SYS_ADMIN opens a TIOCEXCL port anyway; run as a normal user",
-)
-def test_a_dropped_pipe_from_a_live_hal_holding_the_port_still_cuts_torque(
-    bus: FakeFeetechSerial,
+@pytest.mark.parametrize("hold", ["exclusive", "shared"])
+def test_a_live_hal_that_drops_the_pipe_is_killed_and_torque_is_cut(
+    bus: FakeFeetechSerial, hold: str
 ) -> None:
-    """rustypot's exclusive open would leave torque on: the watcher kills the HAL first."""
+    """``shared`` is what a watcher with CAP_SYS_ADMIN sees: the exclusive open does not stop it.
+
+    The port opens, so the old watcher cut torque and left a live HAL that could command the
+    servos again.
+    """
     hal = subprocess.Popen(  # reason: fixed argv
         [
             sys.executable,
@@ -177,6 +173,7 @@ def test_a_dropped_pipe_from_a_live_hal_holding_the_port_still_cuts_torque(
             feetech_torque_watcher.__file__,
             bus.path,
             ",".join(map(str, _IDS)),
+            hold,
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -193,7 +190,7 @@ def test_a_dropped_pipe_from_a_live_hal_holding_the_port_still_cuts_torque(
         hal.kill()
         hal.wait()
     assert returncode == -signal.SIGKILL, log
-    assert b"killing_hal_holding_port" in log and b"pipe_closed" in log, log
+    assert b"hal.torque_watcher.killing_hal" in log and b"pipe_closed" in log, log
     assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS), log
     assert _exits_within(watcher_pid)
     assert {(addr, value) for _, addr, value in bus.writes} == {(TORQUE_ENABLE_ADDR, 0)}

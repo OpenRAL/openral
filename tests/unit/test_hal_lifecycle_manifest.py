@@ -81,9 +81,16 @@ class TestManifestNode:
             node.destroy_node()
 
     def test_real_mode_builds_real_hal(self) -> None:
-        from openral_hal.franka_panda_real import FrankaPandaRealHAL
+        from openral_hal.ur_real import UR5eRealHAL
 
-        assert isinstance(_build("t_franka_real", "franka_panda", "real"), FrankaPandaRealHAL)
+        assert isinstance(_build("t_ur5e_real", "ur5e", "real"), UR5eRealHAL)
+
+    @pytest.mark.parametrize("robot_id", ["franka_panda", "sawyer"])
+    def test_an_unsupported_real_hal_is_refused(self, robot_id: str) -> None:
+        """Its gripper joint is never reported, so every read would fail and, once a target
+        was held, e-stop the robot as a tracking fault."""
+        with pytest.raises(ROSCapabilityMismatch, match="supported in simulation only"):
+            _build(f"t_{robot_id}_real", robot_id, "real")
 
     @pytest.mark.parametrize("robot_id", ["h1"])
     def test_sim_only_robot_real_mode_raises(self, robot_id: str) -> None:

@@ -28,8 +28,9 @@ from typing import Any
 
 import pytest
 
-pytest.importorskip("rclpy")
-pytest.importorskip("openral_msgs")
+if not os.environ.get("OPENRAL_TEST_ROS_LIVE"):  # the live lane has these: missing is a failure
+    pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs")
 
 
 # Tight envelope: position_max=0.5 forces the +0.6 chunk to violate
@@ -65,7 +66,7 @@ _KERNEL_PARAM_ARGS: list[str] = [
 
 
 def _start_kernel(node_name: str, domain_id: int) -> Any:
-    if shutil.which("ros2") is None:
+    if shutil.which("ros2") is None and not os.environ.get("OPENRAL_TEST_ROS_LIVE"):
         pytest.skip("ros2 binary not on PATH; source install/setup.bash first")
     env = {**os.environ, "ROS_DOMAIN_ID": str(domain_id)}
     return subprocess.Popen(

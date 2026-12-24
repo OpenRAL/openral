@@ -101,9 +101,9 @@ struct EnvelopeIntersection {
 /// Outcome of `load_envelope_from_ros_parameters`.
 enum class EnvelopeLoadStatus : std::uint8_t {
   kOk = 0,
-  kInvalidShape = 1,  ///< joint arrays disagree with `n_dof`
+  kInvalidShape = 1,  ///< joint arrays disagree with `n_dof`, or half a workspace box
   kUnconfigured = 2,  ///< `n_dof` is 0 — no envelope supplied
-  kInvalidValue = 3,  ///< a per-mode bound is NaN or negative
+  kInvalidValue = 3,  ///< a bound is NaN or negative, or a min is above its max
 };
 
 /// Build the envelope from this node's ROS parameters.

@@ -22,9 +22,64 @@ from openral_reasoner.node_policy import (
     is_operator_prompt,
     judged_prompt_is_task,
     prompt_correlation_id,
+    reply_after_stop,
     should_rebuild_mission,
     task_step_without_verifier,
 )
+
+# ── reply_after_stop ────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("continue", "continue"),
+        ("Yes, continue the mission please!", "continue"),
+        ("Carry on with your task.", "continue"),
+        ("OK resume", "continue"),
+        # Goals, but not marked as one.
+        ("put everything down and go home", "unclear"),
+        ("pick the red cube", "unclear"),
+        ("there is no new goal", "unclear"),
+        ("no new goal: wait", "unclear"),
+        ("new goal", "unclear"),
+        ("new goal: ", "unclear"),
+        ("new goal: ?!", "unclear"),
+        # Marked.
+        ("new goal: put everything down", "new_goal"),
+        ("New goal. Wave.", "new_goal"),
+        ("  NEW GOAL - go home\n", "new_goal"),
+        # Refusals, warnings, questions, stop words.
+        ("don't move", "unclear"),
+        ("wait, my hand is in there", "unclear"),
+        ("not safe yet", "unclear"),
+        ("what happened?", "unclear"),
+        ("hold still", "unclear"),
+        ("stop the robot", "unclear"),
+        ("I'm still in the cell", "unclear"),
+        ("do not continue", "unclear"),
+        ("don\u2019t resume yet", "unclear"),
+        ("shall we continue?", "unclear"),
+        ("continue but slower", "unclear"),
+        ("yes please", "unclear"),
+        ("go", "unclear"),
+        ("", "unclear"),
+        ("?!", "unclear"),
+        ("nicht bewegen, meine Hand steckt noch drin", "unclear"),
+        ("weiter", "unclear"),
+        ("no te muevas todav\u00eda", "unclear"),
+        ("ne bouge pas", "unclear"),
+        ("n\u00e3o se mexa", "unclear"),
+        ("\u4e0d\u8981\u52a8", "unclear"),
+        ("\u52d5\u304b\u306a\u3044\u3067", "unclear"),
+        ("\u043d\u0435 \u0434\u0432\u0438\u0433\u0430\u0439\u0441\u044f", "unclear"),
+        ("\u0644\u0627 \u062a\u062a\u062d\u0631\u0643", "unclear"),
+    ],
+)
+def test_only_a_plain_go_on_or_a_marked_goal_ends_a_hold(text: str, want: str) -> None:
+    assert reply_after_stop(text, "") == want
+    assert reply_after_stop(text, '{"new_goal": true}') == "new_goal"
+
 
 # ── CASCADE_PROMPT_SOURCES ──────────────────────────────────────────────────
 
@@ -416,3 +471,17 @@ def test_only_an_unjudged_unverified_final_goal_asks_after_its_budget() -> None:
         assert not asks_completion_after_budget(**{**kw, flip: False})
     for flip in ("judged", "reward_available"):
         assert not asks_completion_after_budget(**{**kw, flip: True})
+
+
+@pytest.mark.parametrize("text", ["continue", "Yes, carry on please."])
+def test_a_plain_go_on_never_starts_or_replaces_a_mission(text: str) -> None:
+    """It arrived twice, or after somebody else had answered."""
+    done = MissionState(["wave"])
+    done.complete_active("ok")
+    for mission in (None, MissionState([]), MissionState(["wave"]), done, _in_progress_mission()):
+        for succeeded in (False, True):
+            assert not should_rebuild_mission(
+                "dashboard", "", mission, text=text, active_succeeded_unverified=succeeded
+            )
+        assert should_rebuild_mission("dashboard", '{"new_goal": true}', mission, text=text)
+    assert should_rebuild_mission("dashboard", "", None, text="continue the row of cubes")

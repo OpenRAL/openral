@@ -37,6 +37,7 @@ import datetime
 import json
 import os
 import pathlib
+import signal
 import sys
 import threading
 import time
@@ -93,6 +94,7 @@ from openral_core import (
 )
 from openral_core.depth_extrinsic import MAX_PLANAR_ERR_M
 from openral_core.exceptions import ROSConfigError, ROSGPUMemoryError, ROSReasonerInvalidPlan
+from openral_core.start_record import StartRecord
 from openral_observability import log_lifecycle_errors
 from openral_observability.failure_bus import drop_reason_label
 from openral_reasoner.active_search import (
@@ -173,10 +175,15 @@ from openral_reasoner.node_policy import (
     asks_completion_after_budget,
     forgets_conversation,
     is_operator_prompt,
+    is_plain_go_on,
+    is_startup_prompt,
     judged_prompt_is_task,
+    mark_new_goal,
     prompt_correlation_id,
+    reply_after_stop,
     should_rebuild_mission,
     task_step_without_verifier,
+    typed_new_goal,
 )
 from openral_reasoner.palette import (
     ToolPalette,
@@ -204,7 +211,7 @@ from openral_reasoner.tool_use import (
 from pydantic import TypeAdapter, ValidationError
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.clock import Clock, ClockType
-from rclpy.executors import ExternalShutdownException
+from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 from rclpy.qos import (
     QoSDurabilityPolicy,
@@ -212,6 +219,7 @@ from rclpy.qos import (
     QoSProfile,
     QoSReliabilityPolicy,
 )
+from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 
 log = structlog.get_logger(__name__)
@@ -321,6 +329,17 @@ _QOS_REGISTRY_CHANGED = QoSProfile(
 # A SafetyStatus latch within this long of a safety FailureTrigger's forced tick is
 # the same stop: it does not force a second LLM call (``_on_safety_status``).
 _SAFETY_TICK_DEDUP_S: float = 2.0
+# The kernel repeats SafetyStatus at 1 Hz: older than this, its state is not known
+# (``note_clean_end``).
+_KERNEL_HEARD_S: float = 2.0
+# How long a reasoner asked to end still listens for a stop at least: the kernel may latch
+# while the robot comes to rest.
+_LAST_LOOK_S: float = 0.5
+# How long it waits at most for proof of what the kernel said last (two of its 1 Hz statuses).
+_LAST_WORD_S: float = 2.5
+# A repeated request to end within this is the same one (Ctrl-C reaches the terminal's whole
+# process group, and the launch may pass it on); a later one ends the process by force.
+_HUNG_S: float = 3.0
 
 _QOS_SAFETY_STATUS = QoSProfile(
     history=QoSHistoryPolicy.KEEP_LAST,
@@ -1094,6 +1113,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # instead of resetting every cap mid-mission (CLAUDE.md §1.8
         # replayability). Empty disables persistence (previous behaviour).
         self.declare_parameter("ladder_state_path", "")
+        # `openral deploy run`'s start record (``openral_core.start_record``): whether the
+        # start prompt may move a real robot. Empty = nobody vouches for this start.
+        self.declare_parameter("start_record_file", "")
         # Dispatch-phase watchdog ceiling (s) for the send→goal-response
         # window (see `_dispatch_watchdog`). Generous vs. the ~1 s accept
         # latency observed live so executor starvation (issue #21) cannot
@@ -1444,6 +1466,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # busy latch, so late callbacks cannot mutate a newer dispatch.
         self._dispatch_generation: int = 0
         self._active_dispatch_generation: int | None = None
+        # ``OperatorHold.generation`` when the active dispatch was decided.
+        self._active_dispatch_hold: int = 0
         # rskill_id of the VLA the runner most recently ACCEPTED (and keeps
         # warm after the goal ends). The live free-VRAM probe skips a
         # re-dispatch of this exact skill: the resident policy's own VRAM is
@@ -1465,6 +1489,14 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # Crash-safe ladder persistence (`ladder_state_path` param): the
         # snapshot file, or None when persistence is disabled.
         self._ladder_state_path: pathlib.Path | None = None
+        self._start_record: StartRecord | None = None
+        self._safety_status_at_s: float | None = None  # monotonic; None: none seen
+        # A real robot's start prompt that came before the kernel's first status.
+        self._early_start_prompt: Any = None
+        self._safety_status_sub: Any = None  # rclpy Subscription, untyped
+        self._estop_sub: Any = None  # rclpy Subscription, untyped
+        self._estop_heard_at_s: float | None = None  # time.monotonic()
+        self._ended_clean_at_s: float | None = None  # ``note_clean_end`` said so, and when
         # A spent object-query recovery budget stays stopped across ticks and restarts
         # until a genuine operator goal replaces the mission.
         self._object_query_blocked_task_id: str | None = None
@@ -1634,6 +1666,15 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             durability=QoSDurabilityPolicy.VOLATILE,
             depth=10,
         )
+        # Only for the start record: the kernel says when the robot is stopped, but one that is
+        # ending exits with a stop still in its queue (``note_clean_end``).
+        if IDLEmpty is not None:
+            self._estop_sub = self.create_subscription(
+                IDLEmpty,
+                "/openral/estop",
+                lambda _msg: self._note_estop(),
+                _estop_qos,
+            )
         self.create_subscription(
             IDLEstopCleared,
             "/openral/estop_cleared",
@@ -1695,7 +1736,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # weakens a stop; it only needs to know one is latched so it stops
         # planning motion and hands the situation to the operator.
         if IDLSafetyStatus is not None:
-            self.create_subscription(
+            self._safety_status_sub = self.create_subscription(
                 IDLSafetyStatus,
                 "/openral/safety_status",
                 self._on_safety_status,
@@ -1798,6 +1839,14 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
 
         self._maybe_load_memory()
         self._maybe_restore_ladder_state()
+        record = self.get_parameter("start_record_file").get_parameter_value().string_value
+        self._start_record = StartRecord(record) if record else None
+        if self._start_record is not None:
+            try:
+                self._start_record.reopen()
+            except OSError as exc:
+                self.get_logger().warning(f"start record: {exc}; a start prompt will wait")
+                self._start_record = None
 
         # Single-resident-skill VRAM eviction — GPU lifecycle peers to deactivate before a VLA
         # dispatch and reactivate after (the object detector is the canonical one). Read
@@ -2020,6 +2069,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._tick_timer = self.create_timer(1.0 / tick_hz, self._on_tick, clock=_STEADY_CLOCK)
         self._liveness_timer = self.create_timer(1.0, self._check_liveness, clock=_STEADY_CLOCK)
         self._is_active = True
+        if self._renderer.operator_hold.releasable:
+            self._ask_operator_to_resume("I was switched on with an unfinished mission.")
         self.get_logger().info("on_activate: ticking")
         return TransitionCallbackReturn.SUCCESS
 
@@ -2030,6 +2081,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # First: a prompt/failure callback landing after this point must not
         # start a fresh tick (it would capture the bumped generation below).
         self._is_active = False
+        self._early_start_prompt = None
         if self._tick_timer is not None:
             self._tick_timer.cancel()
             self._tick_timer = None
@@ -2048,6 +2100,10 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._tick_replays = 0
         # A dispatch waiting for the runner must not fire on a deactivated node.
         self._abandon_execute_server_wait()
+        # Whoever switched it off did not say to go on with the mission on the next activate.
+        mission = self._renderer.mission
+        if mission is not None and mission.active() is not None:
+            self._renderer.operator_hold.arm()
         self.get_logger().info("on_deactivate: stopped")
         return TransitionCallbackReturn.SUCCESS
 
@@ -2057,6 +2113,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         del state
         self._core = None
         self._occupancy_grid = None
+        self._safety_status_at_s = None
+        self._early_start_prompt = None
         self._renderer = ContextRenderer(now_ns=self._now_ns)
         # Drop the spatial memory this node built; a re-configure rebuilds it from the
         # parameters instead of mistaking it for an injected backend.
@@ -2154,6 +2212,86 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         if guard is not None:
             self.destroy_guard_condition(guard)
 
+    def note_clean_end(self) -> None:
+        """Tell the start record this node ended normally, if that is proven.
+
+        ``main`` calls it when the node is asked to end, never on a crash, and before the ROS
+        context goes. Proven means: no skill was running or being sent, no stop waits for its
+        operator, the kernel's last word is known (``_heard_the_last_word``), and no stop was
+        sent around the end: a kernel that is ending exits without reading it. A stop on
+        its way here can be late, so silence proves nothing: the next start then asks.
+        ``destroy_node`` looks for a stop once more.
+        """
+        if self._start_record is None:
+            return
+        asked = time.monotonic()
+        why = None
+        if self._rskill_inflight or self._active_rskill_goal is not None:
+            why = "a skill was running"
+        elif not self._heard_the_last_word():
+            why = "the safety kernel's last state is not known"
+        elif self._estop_heard_since(asked - _KERNEL_HEARD_S):
+            why = "a stop was sent as the robot was asked to end"
+        elif self._renderer.operator_hold.held or self._renderer.operator_hold.blocked:
+            why = "the robot was stopped, or waits for its operator"
+        if why:
+            self.get_logger().warning(f"not a clean end: {why}; the next start will ask")
+            return
+        try:
+            self._start_record.ended()
+            self._ended_clean_at_s = asked
+        except OSError as exc:
+            self.get_logger().warning(f"start record: {exc}; the next start will ask")
+
+    def _heard_the_last_word(self) -> bool:
+        """Listen on, without the executor; ``True`` once no earlier stop can be missing.
+
+        Either the kernel published a status after this call began (statuses arrive in order,
+        so it covers every stop before it), or it was heard just before and has now left the
+        graph in good order: a middleware that ends normally has delivered what it published.
+        A kernel that was killed stays on the graph for seconds, which is no proof.
+        """
+        sub = self._safety_status_sub
+        if sub is None or self._estop_sub is None:
+            return False
+        asked_ns, asked = time.time_ns(), time.monotonic()
+        heard = self._safety_status_at_s
+        proven = False
+        while self.context.ok():
+            gone = sub.get_publisher_count() == 0  # before the queue: what it sent is in there
+            if self._estop_heard_since(asked):
+                return proven  # it is not a clean end, so there is no more to wait for
+            newest_ns = self._take_waiting_safety_status()
+            if newest_ns:
+                heard = time.monotonic()
+            recent = heard is not None and time.monotonic() - heard <= _KERNEL_HEARD_S
+            proven = proven or newest_ns > asked_ns or (gone and recent)
+            waited = time.monotonic() - asked
+            if waited >= (_LAST_LOOK_S if proven else _LAST_WORD_S):
+                return proven
+            time.sleep(0.02)
+        return False
+
+    def _take_waiting_safety_status(self) -> int:
+        """Note the statuses in the subscription's queue; for a node that spins no more.
+
+        Returns when the newest was published (system clock, ns); 0 when there was none.
+        """
+        newest_ns = 0
+        for msg, info in _take_waiting(self._safety_status_sub):
+            newest_ns = max(newest_ns, int(info["source_timestamp"]))
+            self._note_kernel_state(msg)
+        return newest_ns
+
+    def _note_estop(self) -> None:
+        self._estop_heard_at_s = time.monotonic()
+
+    def _estop_heard_since(self, since_s: float) -> bool:
+        """Whether a stop was sent after ``since_s``; for a node that spins no more."""
+        if self._estop_sub is not None and _take_waiting(self._estop_sub):
+            self._note_estop()
+        return self._estop_heard_at_s is not None and self._estop_heard_at_s >= since_s
+
     def destroy_node(self) -> None:
         """Reap the LLM / VLM workers' hand-back path, then destroy the node.
 
@@ -2169,7 +2307,20 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         """
         self._shutdown_worker_pools()
         self._release_inbox_guard()
+        self._take_back_clean_end()
         super().destroy_node()
+
+    def _take_back_clean_end(self) -> None:
+        """The last thing this node hears: a stop since ``note_clean_end`` was not a clean end."""
+        since, self._ended_clean_at_s = self._ended_clean_at_s, None
+        if self._start_record is None or since is None or not self.context.ok():
+            return
+        if self._estop_heard_since(since):
+            self.get_logger().warning("not a clean end: a stop was sent; the next start will ask")
+            try:
+                self._start_record.reopen()
+            except OSError as exc:
+                self.get_logger().warning(f"start record: {exc}; the next start will ask")
 
     @log_lifecycle_errors
     def on_shutdown(self, state: LifecycleState) -> TransitionCallbackReturn:
@@ -2656,6 +2807,15 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         external prompt also resets the core's consecutive-call streak and the
         active-search bounds before forcing the tick; cascade re-prompts reset
         nothing (they are responses the bounds are counting).
+
+        While the robot is held after a stop, ``reply_after_stop`` reads the prompt: only a
+        plain "continue" resumes an unfinished mission and only a marked new goal starts
+        another. Anything else moves nothing and the operator is asked again.
+
+        The start prompt of ``openral deploy`` on a real robot is an operator's word only
+        when a person started this run after a clean one (``StartRecord``), and only once.
+        Otherwise it is the mission the operator is asked about. It waits for the kernel's
+        first status: only that says whether the robot was stopped since the person typed it.
         """
         # frame_id is the canonical "who sent this"; prompt_router rewrites it to
         # the source name (cli/dashboard/auto) for external sources and preserves
@@ -2665,16 +2825,24 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         source = str(getattr(msg.header, "frame_id", "") or "")
         # Asked before this prompt arrived: then a prompt without ``new_goal`` is the reply.
         asked = self._renderer.awaiting_operator is not None
-        if is_operator_prompt(source):
-            # The operator spoke: whatever the reasoner asked them is answered (#660).
-            self._renderer.awaiting_operator = None
-            self._operator_wait_since = None  # the same question asked again waits anew
-        record = PromptRecord(
-            text=msg.text,
-            metadata_json=msg.metadata_json,
-            stamp_ns=int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec),
-        )
-        record = self._renderer.append_prompt(record)  # as stored: its priority resolved
+        if is_startup_prompt(msg.metadata_json) and self._start_prompt_waits(msg):
+            return
+        operator = is_operator_prompt(source)
+        hold = self._renderer.operator_hold
+        reply = self._read_operator_words(msg) if operator else None
+        if operator:
+            self._note_operator_spoke(may_release=reply != "unclear")
+        if not (asked and operator) and self._has_nothing_to_continue(msg, source):
+            return
+        # Replaced by what the operator says now.
+        dropped = operator and self._early_start_prompt is not None
+        self._early_start_prompt = None if operator else self._early_start_prompt
+        record = self._append_prompt(msg)
+        if reply == "unclear" and hold.releasable:
+            self._ask_operator_to_resume(
+                f'"{msg.text[:80]}" starts nothing while I wait.', always=True
+            )
+            return
         # Reward-gated task verification §1 — a genuine operator goal (re)builds the mission
         # queue so it survives the pull-once prompt drain. Cascade re-prompts (advisory query
         # responses, spatial-memory) are NOT new goals. While a mission is IN PROGRESS, an
@@ -2688,43 +2856,29 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             self._mission_generation,
             current_active.task_id,
         )
-        if should_rebuild_mission(
+        rebuild = should_rebuild_mission(
             source,
             msg.metadata_json,
             current,
+            text=msg.text,
             active_succeeded_unverified=succeeded_unverified,
-            answers_question=asked and is_operator_prompt(source),
-        ):
+            answers_question=asked and operator,
+        )
+        if reply is not None:
+            rebuild = reply == "new_goal"
+        elif hold.held and not operator:
+            rebuild = False  # the operator is asked about the mission as it stands
+        if dropped and not rebuild:
+            self._tell_operator(
+                "I dropped the task this run started with. Send it again to start it."
+            )
+        if rebuild:
             if succeeded_unverified and current_active is not None:
                 self.get_logger().info(
                     f"mission: task {current_active.task_id} succeeded with no verifier; "
                     "the new operator prompt replaces the mission",
                 )
-            # The caller's id for this prompt (a fleet program, the dashboard): the mission
-            # carries it, so the caller can tell this mission is its command's (#658).
-            mission = MissionState.from_prompt(
-                msg.text, correlation_id=prompt_correlation_id(msg.metadata_json)
-            )
-            if not mission.is_empty():
-                self._mission_generation += 1
-                self._object_query_blocked_task_id = None
-                if forgets_conversation(
-                    previous=current, asked=asked, metadata_json=msg.metadata_json
-                ):
-                    # A new goal: the old goal's words must not reach the model (#661).
-                    self._renderer.forget_conversation(keep=record)
-                self._renderer.set_mission(mission)
-                self._subdivide_offered.clear()  # #123 — fresh goal, fresh offers
-                self._reset_task_locate_budget()  # fresh goal, fresh budget
-                self._collective_decompose_nudges.clear()  # fresh goal, fresh nudge cap
-                # Sticky open-vocab grounding from the previous goal is stale
-                # authority for a new one (objects may have been moved).
-                self._renderer.clear_located()
-                self._persist_ladder_state()
-                self.get_logger().info(
-                    f"mission: {len(mission)} task(s) — "
-                    f"active={getattr(mission.active(), 'text', '')[:80]!r}",
-                )
+            self._start_mission(record, asked=asked and reply is None)
         # A fresh *operator* prompt is a new situation — reset the retry-cap
         # call streak and the active-search bounds. The reasoner's own cascade
         # re-prompts (detector / spatial_memory / reward_monitor / mission /
@@ -2745,6 +2899,158 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             trigger=f"tool_result:{source}" if source in CASCADE_PROMPT_SOURCES else "prompt",
         )
 
+    def _note_operator_spoke(self, *, may_release: bool) -> None:
+        """Whatever the reasoner asked is answered (#660); ``may_release``: a stop's hold too."""
+        self._renderer.awaiting_operator = None
+        self._operator_wait_since = None  # the same question asked again waits anew
+        if may_release and self._renderer.operator_hold.release():
+            self.get_logger().info("reasoner.operator_hold released by an operator prompt")
+            self._persist_ladder_state()
+
+    def _read_operator_words(self, msg: Any) -> Literal["continue", "new_goal", "unclear"] | None:
+        """What the operator's prompt says to a held robot; ``None`` when nothing is held.
+
+        Turns a typed "new goal:" into the ``new_goal`` mark on ``msg``, held or not.
+        """
+        held = self._renderer.operator_hold.held
+        if (goal := typed_new_goal(msg.text)) is not None:
+            msg.text, msg.metadata_json = goal, mark_new_goal(msg.metadata_json)
+        elif held and is_startup_prompt(msg.metadata_json):
+            # Typed for this very start. On a real robot no stop caused this hold: a stop voids
+            # the go (``_on_stop_held``), and without one ``_on_prompt`` does not get here.
+            msg.metadata_json = mark_new_goal(msg.metadata_json)
+        if not held:
+            return None
+        reply = reply_after_stop(msg.text, msg.metadata_json)
+        mission = self._renderer.mission
+        if reply == "continue" and (mission is None or mission.active() is None):
+            return "unclear"  # nothing to go on with
+        return reply
+
+    def _has_nothing_to_continue(self, msg: Any, source: str) -> bool:
+        """Refuse a plain go-on to a robot with no unfinished mission, and tell the operator.
+
+        Not called when the reasoner had asked the operator something: the model reads the
+        answer then, and it still becomes no mission (``should_rebuild_mission``).
+        Not while held: the hold asks its own question. Nothing waits for the answer, so
+        ``awaiting_operator`` stays empty: a fleet program would take the robot for blocked.
+        """
+        mission = self._renderer.mission
+        if (
+            source in CASCADE_PROMPT_SOURCES
+            or self._renderer.operator_hold.held
+            or (mission is not None and mission.active() is not None)
+            or not is_plain_go_on(msg.text, msg.metadata_json)
+        ):
+            return False
+        self.get_logger().info(f"{msg.text[:80]!r} from {source!r}: no mission to continue")
+        if is_operator_prompt(source):
+            self._tell_operator(
+                "Nothing to continue: tell me the task."
+                if self._early_start_prompt is None
+                else "Your task waits for the safety kernel."
+            )
+        return True
+
+    def _append_prompt(self, msg: Any) -> PromptRecord:
+        """Queue a ``PromptStamped`` for the model; the record as stored, priority resolved."""
+        stamp = msg.header.stamp
+        return self._renderer.append_prompt(
+            PromptRecord(
+                text=msg.text,
+                metadata_json=msg.metadata_json,
+                stamp_ns=int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec),
+            )
+        )
+
+    def _start_mission(self, record: PromptRecord, *, asked: bool) -> None:
+        """Make ``record`` the mission, with fresh bounds; a blank one changes nothing."""
+        # The caller's id for this prompt (a fleet program, the dashboard): the mission
+        # carries it, so the caller can tell this mission is its command's (#658).
+        mission = MissionState.from_prompt(
+            record.text, correlation_id=prompt_correlation_id(record.metadata_json)
+        )
+        if mission.is_empty():
+            return
+        self._mission_generation += 1
+        self._object_query_blocked_task_id = None
+        if forgets_conversation(
+            previous=self._renderer.mission, asked=asked, metadata_json=record.metadata_json
+        ):
+            # A new goal: the old goal's words must not reach the model (#661).
+            self._renderer.forget_conversation(keep=record)
+        self._renderer.set_mission(mission)
+        self._subdivide_offered.clear()  # #123 — fresh goal, fresh offers
+        self._reset_task_locate_budget()  # fresh goal, fresh budget
+        self._collective_decompose_nudges.clear()  # fresh goal, fresh nudge cap
+        # Sticky open-vocab grounding from the previous goal is stale
+        # authority for a new one (objects may have been moved).
+        self._renderer.clear_located()
+        self._persist_ladder_state()
+        self.get_logger().info(
+            f"mission: {len(mission)} task(s) — "
+            f"active={getattr(mission.active(), 'text', '')[:80]!r}",
+        )
+
+    def _on_unattended_start(self, msg: Any) -> None:
+        """A start prompt nobody vouches for: the operator is asked about it, nothing moves."""
+        mission = self._renderer.mission
+        if mission is not None and mission.active() is not None:
+            self.get_logger().warning(
+                f"start prompt ignored, a mission is unfinished: {msg.text[:80]!r}"
+            )
+            return
+        self._renderer.operator_hold.arm()
+        self._start_mission(self._append_prompt(msg), asked=False)
+        if self._renderer.operator_hold.releasable:  # else the release of the stop asks
+            self._ask_operator_to_resume(
+                "I was started with a goal, but I cannot tell that a person is here."
+            )
+
+    def _start_prompt_waits(self, msg: Any) -> bool:
+        """Whether the start prompt waits, for the kernel or for the operator (then asked)."""
+        if self._safety_status_at_s is None and not self._in_sim():
+            self._early_start_prompt = msg
+            self.get_logger().info("start prompt kept until the safety kernel is heard")
+            return True
+        if self._may_start():
+            return False
+        self._on_unattended_start(msg)
+        return True
+
+    def _may_start(self) -> bool:
+        """Whether a start prompt may move the robot: always in sim, else on a person's go."""
+        if self._in_sim():
+            return True
+        return self._start_record is not None and self._start_record.take_go()
+
+    def _in_sim(self) -> bool:
+        return bool(self.get_parameter("hal_mode").get_parameter_value().string_value == "sim")
+
+    def _note_kernel_state(self, msg: Any) -> bool:
+        """Feed a kernel status to the operator hold; ``True`` when it reports a new stop.
+
+        The first status may tell of a stop that came and went before this node could hear it.
+        A mission a person sent by then may be older than that stop, so it is held as well.
+        """
+        first, self._safety_status_at_s = self._safety_status_at_s is None, time.monotonic()
+        unseen = False
+        if not getattr(msg, "never_stopped", False):
+            self._revoke_go()  # stopped before this node could hear it, or not known
+            mission = self._renderer.mission
+            if first and mission is not None and mission.active() is not None:
+                unseen = not self._in_sim()  # a sim may have nobody to ask
+        if unseen:
+            self._renderer.operator_hold.arm()
+            if self._active_rskill_goal is not None:  # no runner aborts it for a stop long over
+                self._cancel_accepted_goal(self._active_rskill_goal[0])
+        return unseen | self._renderer.operator_hold.note_status(
+            latched=bool(msg.latched),
+            jogging=int(msg.drop_reason)
+            in (int(IDLSafetyStatus.DROP_JOG_ACTIVE), int(IDLSafetyStatus.DROP_JOG_REFUSED)),
+            stop_epoch=int(getattr(msg, "stop_epoch", 0)),
+        )
+
     def _on_safety_status(self, msg: Any) -> None:
         """Track ``/openral/safety_status``; a new latch forces a Tier-A tick.
 
@@ -2763,6 +3069,11 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             latched=bool(msg.latched), stop_epoch=int(getattr(msg, "stop_epoch", 0))
         )
         was_latched = self._renderer.safety_latched
+        hold = self._renderer.operator_hold
+        was_releasable = hold.releasable
+        stopped = self._note_kernel_state(msg)
+        if stopped:
+            self._on_stop_held()
         self._renderer.set_safety_status(
             SafetyStateRecord(
                 latched=bool(msg.latched),
@@ -2783,6 +3094,56 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         )
         if msg.latched and not was_latched and not recent_safety_tick:
             self._on_tick(force=True, tier="A", trigger="safety_latched")
+        if hold.releasable and (stopped or not was_releasable):
+            self._ask_operator_to_resume()
+        early, self._early_start_prompt = self._early_start_prompt, None
+        if early is not None:
+            self._on_prompt(early)
+
+    def _on_stop_held(self) -> None:
+        """A stop armed the operator hold: drop what has not reached the runner yet.
+
+        A goal already sent is the runner's to abort (it latches on the same stop); one
+        accepted late is cancelled in ``_on_execute_rskill_goal_response``. The go a person
+        gave this start is void: their start prompt, arriving later, was typed before the stop.
+        """
+        self._revoke_go()
+        self._abandon_execute_server_wait()
+        self._persist_ladder_state()
+
+    def _revoke_go(self) -> None:
+        """Void the go a person gave this start; their start prompt then asks."""
+        if self._start_record is None:
+            return
+        try:
+            self._start_record.revoke()
+        except OSError as exc:
+            self.get_logger().warning(f"start record: {exc}; the go is void in memory only")
+
+    def _ask_operator_to_resume(
+        self, why: str = "The stop is released.", *, always: bool = False
+    ) -> None:
+        """The robot can move again and the reasoner waits: tell the operator what it needs.
+
+        Only when something would have run (a mission task or a queued prompt), or
+        ``always``: they said something it did not act on. The forced
+        tick is refused by the hold; it records the span the dashboard reads the wait from.
+        """
+        self._latched_since = None  # the operator gets a full wait from here
+        mission = self._renderer.mission
+        idle = mission is None or mission.active() is None
+        if idle and not self._renderer.prompts and not always:
+            return
+        active = mission.active() if mission is not None else None
+        go_on = f'reply "continue" to go on with "{active.text[:120]}", or ' if active else ""
+        # "continue" is always about the held mission: text that was not marked as a goal is
+        # never offered as one, so an old "continue" cannot start it.
+        # A remote console knows a held robot by "I will not move until you tell me to".
+        self._handoff_to_operator(
+            f"{why} I will not move until you tell me to: {go_on}begin your message with "
+            f'"new goal:" to give me {"another" if active else "one"}.',
+        )
+        self._on_tick(force=True, tier="A", trigger="operator_hold")
 
     def _on_estop_cleared(self, msg: Any) -> None:
         """Operator cleared the safety e-stop — drop stale failure context.
@@ -2793,8 +3154,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         retry ("the e-stop aborted the motion / please clear the e-stop") even
         after the HAL + runner have un-latched. Clearing them (and the retry-cap
         streak) lets the NEXT operator prompt dispatch cleanly. We deliberately
-        do NOT auto-dispatch: the operator re-prompts when ready (they may want
-        to reposition the arm or the object first).
+        do NOT auto-dispatch: ``OperatorHold`` keeps every tick from the model until the
+        operator re-prompts (they may want to reposition the arm or the object first).
         """
         stop_epoch = int(getattr(msg, "stop_epoch", 0))
         if not self._stop_gate.accept_release(stop_epoch):
@@ -2803,6 +3164,12 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 "newer latched stop; keeping the e-stop failure context."
             )
             return
+        hold = self._renderer.operator_hold
+        unseen_stop = hold.note_release(
+            stop_epoch=stop_epoch, reason=str(getattr(msg, "reason", ""))
+        )
+        if unseen_stop:
+            self._on_stop_held()
         self._renderer.clear_failures()
         if self._core is not None:
             self._core.reset_kind_streak()
@@ -2810,6 +3177,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             "reasoner.estop_cleared; dropped stale e-stop failure context "
             "— ready to retry on the next prompt.",
         )
+        if unseen_stop and hold.releasable:
+            self._ask_operator_to_resume()
 
     def _on_skill_registry_changed(self, msg: Any) -> None:
         """Rebuild the tool palette from the local rSkill registry.
@@ -2970,9 +3339,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
     def _maybe_restore_ladder_state(self) -> None:
         """Restore a persisted mission + ladder bounds at configure (crash resume).
 
-        A missing/corrupt/finished snapshot starts fresh (logged). Restoring
-        sets the mission on the renderer — the next tick resumes on the
-        restored active task instead of idling for a new operator goal.
+        A missing/corrupt/finished snapshot starts fresh (logged). A restored
+        mission is held (``OperatorHold``): the robot may have been stopped and
+        reset while this process was down, so only an operator prompt resumes it.
         """
         path = self.get_parameter("ladder_state_path").get_parameter_value().string_value
         self._ladder_state_path = pathlib.Path(path) if path else None
@@ -2994,6 +3363,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             and not restored.mission.is_complete()
         ):
             self._renderer.set_mission(restored.mission)
+            self._renderer.operator_hold.arm()
             active = restored.mission.active()
             if active is not None and active.task_id == self._object_query_blocked_task_id:
                 # Its pending verdicts did not survive the restart: abandon the task at its
@@ -3003,7 +3373,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             active_txt = active.text[:60] if active is not None else "(no active task)"
             self.get_logger().info(
                 f"ladder persistence: restored mission ({len(restored.mission)} task(s), "
-                f"active={active_txt!r})",
+                f"active={active_txt!r}); waiting for an operator prompt",
             )
         elif restored.mission is not None and restored.mission.is_complete():
             # A finished mission restarts fresh (per the docstring contract) —
@@ -5832,8 +6202,10 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         * A question to the operator unanswered for ``operator_reply_timeout_s`` abandons
           the active task: the mission moves on. Only idle time counts: the wait restarts
           on each new thing said and while a skill runs (the reasoner acting, not waiting).
-        * A safety latch nobody reset for ``operator_reply_timeout_s`` ends the mission:
-          every remaining task is abandoned as blocked (the reasoner never resets a latch).
+        * A safety latch nobody reset for ``operator_reply_timeout_s``, or a reset no
+          operator prompt followed for as long, ends the mission: every remaining task is
+          abandoned as blocked (the reasoner never resets a latch, nor resumes after one).
+          An operator jog counts towards neither.
         """
         now = time.monotonic()
         self._check_inflight_goal(now)
@@ -5841,7 +6213,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         mission = self._renderer.mission
         active = mission.active() if mission is not None else None
         asked = self._renderer.awaiting_operator
-        if asked is None or self._active_rskill_goal is not None or self._rskill_inflight:
+        held = self._renderer.operator_hold.held
+        if (
+            asked is None
+            or held  # the hold's own wait, below, ends the whole mission
+            or self._active_rskill_goal is not None
+            or self._rskill_inflight
+        ):
             self._operator_wait_since = None
         else:
             if self._operator_wait_since is None or self._operator_wait_since[0] != asked:
@@ -5860,7 +6238,10 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                         f"no operator reply in {reply_s:.0f}s to: {asked}",
                         traceparent=None,
                     )
-        if not self._renderer.safety_latched:
+        latched = self._renderer.safety_latched
+        if not latched and not self._renderer.operator_hold.releasable:
+            # Free, or an operator is jogging: no prompt could end the hold yet, so the
+            # wait for one starts when the jog does end.
             self._latched_since = None
             return
         if self._latched_since is None:
@@ -5870,11 +6251,15 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             return
         verdict = (
             f"blocked: the safety stop stayed latched {reply_s:.0f}s; only an operator resets it"
+            if latched
+            else f"blocked: no operator prompt in {reply_s:.0f}s after the safety stop"
         )
         self.get_logger().error(f"reasoner.mission_blocked {verdict}")
         while (task := mission.active()) is not None:
             self._abandon_and_advance(mission, task, verdict, traceparent=None, tick=False)
         self._latched_since = None  # the next mission gets its own full wait
+        if held and not latched:
+            self._renderer.awaiting_operator = None  # the mission it asked about is over
 
     def _check_inflight_goal(self, now: float) -> None:
         """``_check_liveness``'s goal leg: a lost runner, or no result past the budget."""
@@ -6660,6 +7045,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             dispatched_entry is not None and dispatched_entry.completes_task_on_success
         )
         self._dispatch_generation += 1
+        self._active_dispatch_hold = self._renderer.operator_hold.generation
         generation = self._dispatch_generation
         self._active_dispatch_generation = generation
         self._grounded_declarations = (generation, grasp_declaration, place_declaration)
@@ -6822,6 +7208,20 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
     ) -> None:
         """Build and send the ``ExecuteRskill.Goal`` (the VLA dispatch itself)."""
         if generation != self._active_dispatch_generation:
+            return
+        if self._renderer.operator_hold.generation != self._active_dispatch_hold:
+            # Peer eviction outlasted a stop: the goal was decided before it.
+            self._cancel_dispatch_watchdog(generation)
+            self._settle_dispatch_step("failed")
+            self.get_logger().warning(
+                f"dispatch: not sending execute_rskill {call.rskill_id!r}: a stop came first"
+            )
+            self._note_outcome(
+                "execute_rskill",
+                f"not sent: {call.rskill_id} was decided before a stop",
+                ok=False,
+            )
+            self._release_execute_dispatch_after_response()
             return
         assert self._execute_rskill_client is not None
         goal = IDLExecuteRskill.Goal()
@@ -7280,8 +7680,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 traceparent,
             ),
         )
-        if self._object_query_recovery_pending:
-            self._cancel_accepted_object_query_goal(goal_handle)
+        if (
+            self._object_query_recovery_pending
+            # A stop came between the send and this accept: the runner may have accepted
+            # after its release, so it would run a goal decided before the stop.
+            or self._renderer.operator_hold.generation != self._active_dispatch_hold
+        ):
+            self._cancel_accepted_goal(goal_handle)
 
     def _release_execute_dispatch_after_response(self) -> None:
         """Release a rejected/failed dispatch and finish any pending query recovery."""
@@ -7299,13 +7704,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._rskill_cancel_reason = None
         self._finish_object_query_cancel(cancel_reason, task_id, mission_generation)
 
-    def _cancel_accepted_object_query_goal(self, goal_handle: Any) -> None:
-        """Cancel a goal accepted after its object-query failure arrived."""
+    def _cancel_accepted_goal(self, goal_handle: Any) -> None:
+        """Cancel a goal accepted after its object-query failure, or a stop, arrived."""
         try:
             goal_handle.cancel_goal_async()
         except Exception as exc:  # reason: query refusal still blocks dispatch if cancel fails
             self.get_logger().error(
-                f"object_query cancel_goal_async failed after accept: {type(exc).__name__}: {exc}",
+                f"cancel_goal_async failed after accept: {type(exc).__name__}: {exc}",
             )
 
     def _on_execute_rskill_result(
@@ -7823,16 +8228,21 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         context as what was said.
         """
         self.get_logger().error(f"reasoner hand-off: {text}")
+        if self._tell_operator(text, handoff=True):
+            self._renderer.awaiting_operator = text
+
+    def _tell_operator(self, text: str, *, handoff: bool = False) -> bool:
+        """Say ``text`` on ``/openral/prompt``, expecting no reply; ``False``: no publisher."""
         if self._prompt_pub is None or IDLPromptStamped is None:
-            return
+            return False
         msg = IDLPromptStamped()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = self.get_name()
         msg.text = text
-        msg.metadata_json = json.dumps({"source": "openral_reasoner", "handoff": True})
+        msg.metadata_json = json.dumps({"source": "openral_reasoner", "handoff": handoff})
         self._prompt_pub.publish(msg)
-        self._renderer.awaiting_operator = text
         self._note_outcome("emit_prompt", f"said to the operator: {text}", ok=True, wake=False)
+        return True
 
     def _task_key(self) -> tuple[int, str | None]:
         """``(mission generation, active task id)``: what a plan was made for."""
@@ -8018,6 +8428,15 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._renderer.set_rskills_block(block)
 
 
+def _take_waiting(sub: Any) -> list[tuple[Any, Any]]:
+    """Take what waits in a subscription's queue, as ``(message, info)``, without an executor."""
+    taken = []
+    with sub.handle:
+        while (one := sub.handle.take_message(sub.msg_type, sub.raw)) is not None:
+            taken.append(one)
+    return taken
+
+
 def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_reasoner_ros reasoner_node``."""
     from openral_observability import configure_observability
@@ -8027,13 +8446,30 @@ def main(args: list[str] | None = None) -> int:
     # `reasoner.tick` spans + metrics land on the live UI.
     configure_observability(service_name="openral.reasoner")
 
-    rclpy.init(args=args)
+    # Not rclpy's handlers: they end the ROS context at once, and a stop that has arrived but
+    # was not handled yet would be lost (``note_clean_end``).
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    asked_at: float | None = None
+
+    def _ask(_signum: int, _frame: object) -> None:
+        nonlocal asked_at
+        if asked_at is None:
+            asked_at = time.monotonic()
+        elif time.monotonic() - asked_at > _HUNG_S:
+            raise KeyboardInterrupt  # still here: a callback hangs
+
     try:
         node = ReasonerNode()
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(signum, _ask)
         try:
-            rclpy.spin(node)
+            executor = SingleThreadedExecutor()
+            executor.add_node(node)
+            while asked_at is None:
+                executor.spin_once(timeout_sec=0.2)  # a handler runs between two waits
+            node.note_clean_end()
         except (KeyboardInterrupt, ExternalShutdownException):
-            pass  # context already shut down by the SIGINT handler
+            pass  # forced, or the context is gone: the start record stays as it was
         finally:
             node.destroy_node()
     finally:
