@@ -516,10 +516,9 @@ def _add_license_files(out_dir: Path) -> None:
             flush=True,
         )
         license_id = real
-    for name, content in license_files(license_id).items():
-        if not (out_dir / name).exists():
-            (out_dir / name).write_bytes(content)
-            print(f"[quantize] added {name} (license: {license_id})", flush=True)
+    for name, content in license_files(license_id, out_dir).items():
+        (out_dir / name).write_bytes(content)
+        print(f"[quantize] added {name} (license: {license_id})", flush=True)
 
 
 def _auto_map_modules(out_dir: Path) -> set[str]:

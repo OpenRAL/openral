@@ -53,7 +53,7 @@ before any network call, then
 (§6.4: missing/short README, missing sections, template sentinels
 ``TEMPLATE_ORG``/``TODO:``, or template placeholders in
 ``description``/``paper_url``/``weights_uri``/``source_repo``) — reported in
-dry-run too. Uploads via ``HfApi.upload_folder`` with ``ignore_patterns``
+dry-run too. Uploads in one ``HfApi.create_commit``, with ``_IGNORE_PATTERNS``
 excluding non-distributable files.
 """
 
@@ -485,8 +485,9 @@ def _publish(
     2. Re-fetch repo metadata and abort if the visibility does not match the
        requested mode (safety gate — catches a reused repo of the wrong kind);
        for ``gated``, set and verify manual gating here, before any upload.
-    3. Upload the terms and notice the weights' license requires (``license_files``).
-    4. Upload all files from ``skill_dir`` (excluding ``_IGNORE_PATTERNS``).
+    3. Upload all files from ``skill_dir`` (excluding ``_IGNORE_PATTERNS``), the model card
+       and the terms and notice the weights' license requires (``license_files``), in one
+       commit.
 
     Args:
         skill_dir: Local rSkill directory containing ``rskill.yaml``.
@@ -502,7 +503,11 @@ def _publish(
         SystemExit: On any API error or if the visibility check fails.
     """
     try:
-        from huggingface_hub import HfApi
+        from huggingface_hub import CommitOperationAdd, HfApi
+        from huggingface_hub.utils import (  # type: ignore[attr-defined]  # reason: re-exported without __all__
+            DEFAULT_IGNORE_PATTERNS,
+            filter_repo_objects,
+        )
     except ImportError:
         log.error("rskill_publisher.missing_hf_hub")
         sys.exit(1)
@@ -545,38 +550,33 @@ def _publish(
         _ensure_private(api, repo_id)
 
     # ── 3. Upload files ────────────────────────────────────────────────────────
-    # README.md is excluded from the folder upload and rebuilt below: the HF
-    # model-card front-matter is DERIVED from the manifest so every published repo
-    # — private OR public — carries a consistent, discoverable card, regardless of
-    # whatever front-matter the in-tree README happens to have.
+    # README.md is rebuilt rather than copied: the HF model-card front-matter is DERIVED
+    # from the manifest so every published repo — private OR public — carries a consistent,
+    # discoverable card, regardless of whatever front-matter the in-tree README has.
     log.info("rskill_publisher.uploading", skill_dir=str(skill_dir), repo_id=repo_id)
     try:
-        # Before the package itself, so it is never on the Hub without them.
-        for name, content in license_files(manifest.license.value).items():
-            if not (skill_dir / name).exists():  # the author's own copy wins
-                api.upload_file(
-                    path_or_fileobj=content,
-                    path_in_repo=name,
-                    repo_id=repo_id,
-                    repo_type="model",
-                    commit_message=f"docs: {name} for {manifest.name}",
-                )
-        api.upload_folder(
-            folder_path=str(skill_dir),
-            repo_id=repo_id,
-            repo_type="model",
-            ignore_patterns=[*_IGNORE_PATTERNS, "README.md"],
-            commit_message=f"chore: publish rSkill {manifest.name} v{manifest.version}",
-        )
         readme_path = skill_dir / "README.md"
         body = readme_path.read_text(encoding="utf-8") if readme_path.exists() else ""
-        card = build_rskill_readme(manifest, body)
-        api.upload_file(
-            path_or_fileobj=card.encode("utf-8"),
-            path_in_repo="README.md",
+        generated = {
+            **license_files(manifest.license.value, skill_dir),
+            "README.md": build_rskill_readme(manifest, body).encode("utf-8"),
+        }
+        paths = [p.relative_to(skill_dir).as_posix() for p in skill_dir.rglob("*") if p.is_file()]
+        ignored = [*_IGNORE_PATTERNS, *DEFAULT_IGNORE_PATTERNS, *generated]
+        content: dict[str, bytes | Path] = {
+            path: skill_dir / path for path in filter_repo_objects(paths, ignore_patterns=ignored)
+        }
+        content.update(generated)
+        # One commit: the package is never on the Hub without its license files or card, and
+        # a publish that fails leaves the published package as it was.
+        api.create_commit(
             repo_id=repo_id,
             repo_type="model",
-            commit_message=f"docs: HF model card for {manifest.name} v{manifest.version}",
+            operations=[
+                CommitOperationAdd(path_in_repo=path, path_or_fileobj=content[path])
+                for path in sorted(content)
+            ],
+            commit_message=f"chore: publish rSkill {manifest.name} v{manifest.version}",
         )
     except Exception as exc:
         log.error("rskill_publisher.upload_failed", error=str(exc))

@@ -59,7 +59,15 @@ IGNORE_PATTERNS: Final[list[str]] = [
 ]
 
 
-def license_files(license_id: str) -> dict[str, bytes]:
+#: What section 3.1 of the Gemma terms requires in the "Notice" file, word for word: the
+#: original wording, or the one of the terms as modified on April 1, 2026.
+_GEMMA_NOTICES: Final[tuple[str, ...]] = tuple(
+    f"Gemma is provided under and subject to the Gemma Terms of Use found at {url}"
+    for url in ("ai.google.dev/gemma/terms", "gemma.ai/resources/terms")
+)
+
+
+def license_files(license_id: str, folder: Path | None = None) -> dict[str, bytes]:
     """Files a Hub repo must carry because of its weights' license: ``{file name: content}``.
 
     The Gemma Terms of Use (section 3.1) require a copy of the terms, a "Notice" text file
@@ -68,6 +76,9 @@ def license_files(license_id: str) -> dict[str, bytes]:
 
     Args:
         license_id: An ``RSkillLicensePosture`` value or a Hub card's ``license``.
+        folder: The folder about to be uploaded. A file it already has is the author's and is
+            left out, except a ``Notice.txt`` without the sentence the terms require: that
+            one is returned with our notice added below the author's text.
 
     Example:
         >>> sorted(license_files("gemma"))
@@ -84,8 +95,22 @@ def license_files(license_id: str) -> dict[str, bytes]:
         )
     if license_id != RSkillLicensePosture.GEMMA.value:
         return {}
-    folder = Path(__file__).parent / "licenses"
-    return {name: (folder / name).read_bytes() for name in ("LICENSE_GEMMA.txt", "Notice.txt")}
+    ours = Path(__file__).parent / "licenses"
+    files = {name: (ours / name).read_bytes() for name in ("LICENSE_GEMMA.txt", "Notice.txt")}
+    if folder is None:
+        return files
+    for name in list(files):
+        own = folder / name
+        if not own.exists():
+            continue
+        text = own.read_bytes()
+        words = " ".join(text.decode("utf-8", "replace").split())
+        if name != "Notice.txt" or any(notice in words for notice in _GEMMA_NOTICES):
+            del files[name]
+        else:
+            log.warning("hf_publish.notice_completed", file=str(own), license=license_id)
+            files[name] = text.rstrip() + b"\n\n" + files[name]
+    return files
 
 
 def refuse_device_bound_artifacts(folder: Path) -> None:

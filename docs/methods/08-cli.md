@@ -158,12 +158,12 @@ Two controls, covering different directions: confinement stops a sim reaching a 
 ### `python/cli/src/openral_cli/_hf_publish.py`
 _Shared HF Hub publishing helpers, de-duped from `tools/rskill_publisher.py`._
 
-- `resolve_token(token_arg: str | None = None) -> str` — Resolve the HF token from arg → `HF_TOKEN` → `HUGGINGFACE_HUB_TOKEN`. Raises `ROSConfigError` with actionable hint when missing. (L122)
-- `ensure_private(api: HfApi, repo_id: str, *, repo_type: str = "model") -> None` — Re-fetch repo metadata and raise `ROSConfigError` if the repo is public. Critical safety gate; `repo_type` supports `"model"` / `"dataset"` / `"space"`. (L155)
+- `resolve_token(token_arg: str | None = None) -> str` — Resolve the HF token from arg → `HF_TOKEN` → `HUGGINGFACE_HUB_TOKEN`. Raises `ROSConfigError` with actionable hint when missing. (L147)
+- `ensure_private(api: HfApi, repo_id: str, *, repo_type: str = "model") -> None` — Re-fetch repo metadata and raise `ROSConfigError` if the repo is public. Critical safety gate; `repo_type` supports `"model"` / `"dataset"` / `"space"`. (L180)
 - `IGNORE_PATTERNS: Final[list[str]]` — Glob patterns excluded from every upload (`.env`, `__pycache__`, `*.key`, etc.). (L50)
 - `DEVICE_BOUND_SUFFIXES: Final[frozenset[str]]` — `{.engine, .plan, .trt}`: TensorRT engines, compiled for one GPU and TensorRT version, never published (ADR-0139). (L46)
-- `license_files(license_id: str) -> dict[str, bytes]` — Files a Hub repo must carry for its weights' license. `gemma`: `LICENSE_GEMMA.txt` and `Notice.txt` (Gemma Terms of Use §3.1); every other license: none, with a `hf_publish.license_files_needed` warning for `llama2`. The rSkill publisher uploads them before the package; `tools/quantize_rskill.py` adds them to the pack, and treats every pi0, pi0-FAST and pi0.5 pack as `gemma` and every OpenVLA pack as `llama2`, whatever its card says. (L62)
-- `refuse_device_bound_artifacts(folder: Path) -> None` — Raise `ROSConfigError` listing any device-compiled file under `folder`; the rSkill publisher (dry run too) and `tools/quantize_rskill.py` call it before uploading. (L91)
+- `license_files(license_id: str, folder: Path | None = None) -> dict[str, bytes]` — Files a Hub repo must carry for its weights' license. `gemma`: `LICENSE_GEMMA.txt` and `Notice.txt` (Gemma Terms of Use §3.1); every other license: none, with a `hf_publish.license_files_needed` warning for `llama2`. A file `folder` already has is the author's and is left out, except a `Notice.txt` without the sentence the terms require: ours is added below the author's text. The rSkill publisher sends them in the commit with the package; `tools/quantize_rskill.py` adds them to the pack, and treats every pi0, pi0-FAST and pi0.5 pack as `gemma` and every OpenVLA pack as `llama2`, whatever its card says. (L70)
+- `refuse_device_bound_artifacts(folder: Path) -> None` — Raise `ROSConfigError` listing any device-compiled file under `folder`; the rSkill publisher (dry run too) and `tools/quantize_rskill.py` call it before uploading. (L116)
 
 ### `python/cli/src/openral_cli/_rskill_doc_validator.py`
 _rSkill README + manifest publish-readiness validator (the publish gate)._
