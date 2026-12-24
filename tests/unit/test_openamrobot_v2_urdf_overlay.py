@@ -45,5 +45,12 @@ def test_a_failed_re_vendor_changes_neither_file(tmp_path: Path) -> None:
         tool._replace({source: "new source", target: "\ud800"})
     assert (source.read_text(), target.read_text()) == ("old source", "old target")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["ours.urdf", "up.urdf"]
+    # The second rename fails (a folder is in the way): the first is taken back.
+    blocked = tmp_path / "blocked.urdf"
+    blocked.mkdir()
+    with pytest.raises(OSError):
+        tool._replace({source: "new source", blocked: "new target"})
+    assert source.read_text() == "old source"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["blocked.urdf", "ours.urdf", "up.urdf"]
     tool._replace({source: "new source", target: "new target"})
     assert (source.read_text(), target.read_text()) == ("new source", "new target")

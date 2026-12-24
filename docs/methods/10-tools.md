@@ -50,7 +50,7 @@ _Builds `robots/openamrobot_v2_upstream/openamrobot_v2_upstream.urdf` (upstream'
 - `strip(upstream_xml) -> str` (L103) — upstream's URDF with comments and the ros2_control/transmission blocks dropped.
 - `overlay(upstream_xml) -> str` (L196) — the overlaid URDF text (comments dropped, `ET.indent`). The CLI's `--check` (read-only) and `--expand` (re-vendor: overlays the new expansion in memory before writing either file) are mutually exclusive.
 - `expand(upperbody, platform, openarm_description) -> str` (L223) — runs upstream's `combined_robot.xacro` from a scratch ament prefix (path-independent header).
-- `main(argv=None) -> int` (L269) — CLI entry: rewrite (default), `--check`, `--expand`.
+- `main(argv=None) -> int` (L275) — CLI entry: rewrite (default), `--check`, `--expand`.
 
 ### `tools/export_grocery_store_layout.py`
 _Writes `scenes/deploy/assets/grocery_store/layout.json`, the grocery store the `grocery_store` sim scene composes, from an openamr-upperbody-sw checkout's `simulation/scenes/grocery/store.py` (`ea20059` + #169's `a9d0451`): `layout()` with the tote parts expanded, floats at 6 significant digits, one entry per line. `--check` compares instead, including the recorded `store_yaml_sha256`. Imports the checkout's `store.py`: trusted clones only._

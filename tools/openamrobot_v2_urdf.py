@@ -253,14 +253,20 @@ def expand(upperbody: Path, platform: Path, openarm_description: Path) -> str:
 def _replace(texts: dict[Path, str]) -> None:
     """Write every file beside its target, then rename them all into place.
 
-    A full disk or an interrupt while writing leaves the vendored files as they were.
+    A failure or an interrupt on the way puts the vendored files back as they were.
     """
     staged = {p: p.with_name(f".{p.name}.tmp") for p in texts}
+    before = {p: p.read_bytes() for p in texts if p.is_file()}
     try:
         for path, text in texts.items():
             staged[path].write_text(text)
         for path, tmp in staged.items():
             tmp.replace(path)
+    except BaseException:
+        for path, old in before.items():
+            if path.read_bytes() != old:
+                path.write_bytes(old)
+        raise
     finally:
         for tmp in staged.values():
             tmp.unlink(missing_ok=True)
