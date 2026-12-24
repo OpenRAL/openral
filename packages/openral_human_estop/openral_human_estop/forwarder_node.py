@@ -18,7 +18,7 @@ from typing import Any
 
 import rclpy
 from openral_core.ros_log_dir import writable_ros_log_dir
-from openral_safety_watchdog.stop_repeater import StopRepeater
+from openral_safety_watchdog.stop_repeater import StopRepeater, finish_stop
 from openral_safety_watchdog.transition_guard import refuse_unavailable_transitions
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
@@ -137,6 +137,7 @@ def main(args: list[str] | None = None) -> int:
         except (KeyboardInterrupt, ExternalShutdownException):
             pass  # context already shut down by the SIGINT handler
         finally:
+            finish_stop(node._stop, args)  # the kernel may not have the last stop yet
             node.destroy_node()
     finally:
         rclpy.try_shutdown()  # idempotent — no-op if already shut down

@@ -14,6 +14,9 @@ release of a newer stop ends it as well, for a node that was held up and missed 
 **A kernel that never answers** is sent the stop for as long as the node is configured, with an
 ERROR after ``FIRST_LOG_S`` and then every ``LOG_PERIOD_S``. A kernel that comes back is
 therefore latched by the first repeat it receives.
+
+**A signal that ends the node** does not end a stop that is still unconfirmed: ``finish_stop``
+goes on with it for up to ``FINISH_S``.
 """
 
 from __future__ import annotations
@@ -21,15 +24,25 @@ from __future__ import annotations
 import time
 from typing import Any, Final
 
+from openral_core.ros_signals import stop_through_signals
 from openral_core.stop_epoch import KernelStatus, StopAcknowledgement
 
-__all__ = ["FIRST_LOG_S", "LOG_PERIOD_S", "REPEAT_PERIOD_S", "StopRepeater"]
+__all__ = [
+    "FINISH_S",
+    "FIRST_LOG_S",
+    "LOG_PERIOD_S",
+    "REPEAT_PERIOD_S",
+    "StopRepeater",
+    "finish_stop",
+]
 
 #: Shorter than the kernel's default ``estop_reset_cooldown_s`` (0.5 s), see the module text.
 REPEAT_PERIOD_S: Final[float] = 0.2
 #: An already latched kernel answers with its next 1 Hz status, so not sooner than that.
 FIRST_LOG_S: Final[float] = 2.0
 LOG_PERIOD_S: Final[float] = 10.0
+#: Shorter than the 5 s that ``ros2 launch`` and ``openral deploy`` leave a node before SIGKILL.
+FINISH_S: Final[float] = 4.0
 
 
 class StopRepeater:
@@ -52,6 +65,7 @@ class StopRepeater:
         from openral_safety_watchdog._qos import estop_qos, status_qos
 
         self._node = node
+        self._status_topic = status_topic
         self._empty = Empty
         self._status = KernelStatus(0, False, 0)
         self._pending: StopAcknowledgement | None = None
@@ -139,3 +153,41 @@ class StopRepeater:
         self._node.get_logger().info(
             f"safety.stop_{how} sent={self._sent} after_s={time.monotonic() - self._since:.2f}"
         )
+
+
+def finish_stop(repeater: StopRepeater | None, args: list[str] | None = None) -> None:
+    """Go on with a stop that is still unconfirmed when its node ends, for up to ``FINISH_S``.
+
+    For the ``finally`` around a stop source's ``rclpy.spin``. A signal has shut the node's ROS
+    context down by then, and a publisher on it sends nothing more without saying so. The stop
+    therefore goes out on a node and context of its own, until the kernel confirms it or, with
+    an ERROR, until the time is up. Does nothing when no stop is pending.
+
+    Args:
+        repeater: The node's own, or ``None`` when it never configured.
+        args: What the process gave ``rclpy.init``: remaps and the security enclave apply here.
+    """
+    if repeater is not None and repeater.pending:
+        stop_through_signals(lambda: _finish_stop(repeater._status_topic, args))
+
+
+def _finish_stop(status_topic: str, args: list[str] | None) -> None:
+    import rclpy
+    from rclpy.executors import SingleThreadedExecutor
+
+    context = rclpy.Context()
+    # No log file: on a full or read-only disk rcl would refuse to start, and no stop go out.
+    context.init(args=args, initialize_logging=False)
+    try:
+        node = rclpy.create_node("openral_stop_finisher", context=context)
+        repeater = StopRepeater(node, status_topic=status_topic)
+        executor = SingleThreadedExecutor(context=context)
+        executor.add_node(node)
+        repeater.stop()
+        deadline = time.monotonic() + FINISH_S
+        while repeater.pending and time.monotonic() < deadline:
+            executor.spin_once(timeout_sec=0.05)
+        repeater.close()  # says so when the kernel never confirmed it
+        node.destroy_node()
+    finally:
+        context.try_shutdown()

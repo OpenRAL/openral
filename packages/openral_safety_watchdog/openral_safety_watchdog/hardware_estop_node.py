@@ -42,7 +42,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
 from openral_safety_watchdog._param_guard import install_parameter_guard
-from openral_safety_watchdog.stop_repeater import StopRepeater
+from openral_safety_watchdog.stop_repeater import StopRepeater, finish_stop
 from openral_safety_watchdog.transition_guard import refuse_unavailable_transitions
 
 __all__ = ["DEFAULT_POLL_RATE_HZ", "HardwareEstopNode", "main"]
@@ -286,6 +286,7 @@ def main(args: list[str] | None = None) -> int:
         except (KeyboardInterrupt, ExternalShutdownException):
             pass  # context already shut down by the SIGINT handler
         finally:
+            finish_stop(node._stop, args)  # the kernel may not have the last stop yet
             node.destroy_node()
     finally:
         rclpy.try_shutdown()  # idempotent — no-op if already shut down

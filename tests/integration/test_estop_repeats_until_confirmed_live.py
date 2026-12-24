@@ -2,8 +2,9 @@
 
 The deadman watchdog, the hardware pendant bridge and the human forwarder each stop while no
 kernel runs. The real C++ kernel is started seconds later and must latch, without a second
-press. A person's reset after that must hold: no old repeat may undo it. Real nodes in their own
-processes, on both RMWs.
+press. A person's reset after that must hold: no old repeat may undo it. The same when a signal
+ends the source meanwhile: it finishes the stop first. Real nodes in their own processes, run by
+their own ``main``, on both RMWs.
 """
 
 from __future__ import annotations
@@ -11,8 +12,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -27,13 +31,15 @@ pytestmark = pytest.mark.skipif(
 #: A per-PID test domain (50–99 is reserved for tests, `RESERVED_DOMAINS`).
 _DOMAIN = str(50 + os.getpid() % 50)
 
-#: Each source, stopping as soon as it is active, with nobody there to hear it.
+#: Each source's module, node class and set-up: it stops as soon as it is active, with nobody
+#: there to hear it.
 _SOURCES = {
-    "deadman watchdog": """
-from openral_safety_watchdog.deadman_watchdog_node import DeadmanWatchdogNode as Node
+    "deadman watchdog": (
+        "openral_safety_watchdog.deadman_watchdog_node",
+        "DeadmanWatchdogNode",
+        """
 from rclpy.parameter import Parameter
 from action_msgs.msg import GoalStatus, GoalStatusArray
-rclpy.init(); node = Node()
 # As a deploy runs it: a goal is live and its chunks never come. It ends once the watchdog has
 # stopped, or the watchdog would rightly stop again after the reset.
 node.set_parameters([Parameter("arm_status_topic", value="/goal_status"),
@@ -48,18 +54,22 @@ def announce():
     goal.publish(GoalStatusArray(status_list=live))
 node.create_timer(0.1, announce)
 """,
-    "hardware pendant": """
-from openral_safety_watchdog.hardware_estop_node import HardwareEstopNode as Node
+    ),
+    "hardware pendant": (
+        "openral_safety_watchdog.hardware_estop_node",
+        "HardwareEstopNode",
+        """
 from rclpy.parameter import Parameter
-rclpy.init(); node = Node()
 node.read_pressed_hook = lambda: True
 node.set_parameters([Parameter("device", value="/dev/null")])
 node.trigger_configure(); node.trigger_activate()
 """,
-    "human e-stop forwarder": """
-from openral_human_estop.forwarder_node import HumanEstopForwarderNode as Node
+    ),
+    "human e-stop forwarder": (
+        "openral_human_estop.forwarder_node",
+        "HumanEstopForwarderNode",
+        """
 from std_msgs.msg import Empty
-rclpy.init(); node = Node()
 node.trigger_configure(); node.trigger_activate()
 button = node.create_publisher(Empty, "/openral/human_estop", 10)
 presses = []
@@ -68,17 +78,43 @@ def press():
         presses.append(button.publish(Empty()))
 node.create_timer(0.05, press)
 """,
+    ),
 }
+
+
+def _source_command(source: str) -> list[str]:
+    """The source's own ``main``, on a node that sets itself up as ``_SOURCES`` says."""
+    module, node_class, set_up = _SOURCES[source]
+    code = (
+        f"import {module} as source\n"
+        f"Node = source.{node_class}\n"
+        "def make():\n"
+        "    node = Node()\n"
+        f"{textwrap.indent(set_up, '    ')}"
+        "    return node\n"
+        f"source.{node_class} = make\n"
+        "raise SystemExit(source.main())\n"
+    )
+    return [sys.executable, "-c", code]
+
+
+def _env(rmw: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ROS_SECURITY_", "ROS_STATIC"))}
+    env.update(
+        RMW_IMPLEMENTATION=rmw, ROS_DOMAIN_ID=_DOMAIN, ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST"
+    )
+    return env
+
 
 #: Drives one case and prints what it saw as JSON.
 _DRIVER = """
-import json, subprocess, sys, time, rclpy
+import json, signal, subprocess, sys, time, rclpy
 from lifecycle_msgs.srv import ChangeState
 from openral_msgs.msg import SafetyStatus
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Empty
 from std_srvs.srv import Trigger
-source, kernel = json.loads(sys.argv[1])
+source, kernel, source_is_ended = json.loads(sys.argv[1])
 rclpy.init(); node = rclpy.create_node("openral_estop_repeat_driver")
 stops, statuses, seen = [], [], {}
 node.create_subscription(Empty, "/openral/estop", lambda m: stops.append(time.monotonic()), 100)
@@ -102,6 +138,11 @@ try:
     seen["alone"] = until(lambda: stops, 20.0)
     until(lambda: False, 2.5)
     children.append(subprocess.Popen(kernel, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    assert change.wait_for_service(20.0)  # up, but it hears no stop until it is configured
+    if source_is_ended:
+        for _ in range(2):  # Ctrl+C, and the launch passing it on
+            children[0].send_signal(signal.SIGINT)
+            until(lambda: False, 0.05)
     for transition in (1, 3):
         request = ChangeState.Request(); request.transition.id = transition
         assert call(change, request).success
@@ -110,6 +151,8 @@ try:
     settled = len(stops)
     until(lambda: False, 1.5)
     seen["ended"] = len(stops) == settled
+    if source_is_ended:
+        seen["source_exit"] = children[0].wait(10.0)
     seen["reset"] = call(reset, Trigger.Request()).message
     until(lambda: not statuses[-1][0], 3.0)
     epoch = statuses[-1][1]
@@ -146,24 +189,20 @@ def _kernel_command() -> list[str]:
 
 
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+@pytest.mark.parametrize("ended", [False, True], ids=["running", "ended-by-a-signal"])
 @pytest.mark.parametrize("source", sorted(_SOURCES))
 def test_a_stop_sent_before_the_kernel_runs_latches_it_and_a_reset_holds(
-    source: str, rmw: str
+    source: str, ended: bool, rmw: str
 ) -> None:
     pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
     # Cyclone is OpenRAL's RMW: its lane fails, never skips, when the RMW is missing.
     if rmw != "rmw_cyclonedds_cpp" and not ros_pkg_available(rmw):
         pytest.skip(f"{rmw} is not installed")
-    code = "import rclpy\n" + _SOURCES[source] + "rclpy.spin(node)\n"
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("ROS_SECURITY_", "ROS_STATIC"))}
-    env.update(
-        RMW_IMPLEMENTATION=rmw, ROS_DOMAIN_ID=_DOMAIN, ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST"
-    )
-    case = json.dumps([[sys.executable, "-c", code], _kernel_command()])
+    case = json.dumps([_source_command(source), _kernel_command(), ended])
     done = subprocess.run(
         [sys.executable, "-c", _DRIVER, case],
-        env=env, capture_output=True, text=True, timeout=120, check=False,
+        env=_env(rmw), capture_output=True, text=True, timeout=120, check=False,
     )  # fmt: skip
     said = [line for line in done.stdout.splitlines() if "ESTOP_REPEAT_RESULT" in line]
     assert said, done.stdout + done.stderr
@@ -173,4 +212,33 @@ def test_a_stop_sent_before_the_kernel_runs_latches_it_and_a_reset_holds(
         "ended": True,
         "reset": "estop cleared",
         "still_reset": True,
+        **({"source_exit": 0} if ended else {}),
     }, done.stderr
+
+
+def test_a_stop_that_no_kernel_confirms_does_not_hold_the_process_for_long() -> None:
+    """``ros2 launch`` kills a node 5 s after its signal: it says before that what is left open."""
+    pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    from openral_safety_watchdog.stop_repeater import FINISH_S
+
+    source = subprocess.Popen(
+        _source_command("hardware pendant"),
+        env=_env("rmw_cyclonedds_cpp"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )  # fmt: skip
+    try:
+        assert source.stdout is not None
+        said = ""
+        while "safety.stop_unconfirmed" not in said:  # it is stopping, and nobody answers
+            line = source.stdout.readline()
+            assert line, said
+            said += line
+        ended_at = time.monotonic()
+        source.send_signal(signal.SIGINT)
+        rest, _ = source.communicate(timeout=30)
+        assert FINISH_S - 0.5 < time.monotonic() - ended_at < FINISH_S + 3.0
+        assert source.returncode == 0, rest
+        assert "safety.stop_abandoned" in rest
+    finally:
+        source.kill()
+        source.wait()
