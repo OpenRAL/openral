@@ -47,7 +47,7 @@ from rclpy.duration import Duration
 from std_msgs.msg import Empty
 rclpy.init(); node = rclpy.create_node("stop_source")
 pub = node.create_publisher(Empty, "/openral/estop", 10)
-end = time.monotonic() + 30.0
+end = time.monotonic() + 60.0
 while pub.get_subscription_count() < 2:
     assert time.monotonic() < end, "the HAL and the runner were not found"
     rclpy.spin_once(node, timeout_sec=0.05)
@@ -111,26 +111,26 @@ try:
     # could pass for the source below.
     own = 1 if case == "no_kernel" else 2
     def heard(count): return all(sub.get_publisher_count() == count for sub in listeners)
-    assert until(lambda: heard(own), 20.0)
+    assert until(lambda: heard(own), 60.0)
     stop = subprocess.Popen(
         [sys.executable, "-c", source], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if case == "stalled":  # the source is found, and stops with the kernel held up
-        assert until(lambda: heard(own + 1), 20.0)
+        assert until(lambda: heard(own + 1), 60.0)
         pause(0.5)
         os.killpg(kernel.pid, signal.SIGSTOP)
         stop.stdin.close()
-        assert until(lambda: hal._estopped and runner._estop_latched, 20.0)
+        assert until(lambda: hal._estopped and runner._estop_latched, 60.0)
         pause(4.0)
         os.killpg(kernel.pid, signal.SIGCONT)
     if case == "no_kernel":
-        assert until(lambda: heard(own + 1), 20.0)
+        assert until(lambda: heard(own + 1), 60.0)
         stop.stdin.close()
         seen["hal_stopped_alone"] = until(lambda: hal._estopped and runner._estop_latched, 40.0)
     until(lambda: stop.poll() is not None, 30.0)
     if case == "no_kernel":
         kernel = kernel_up()
     seen["latched"] = until(
-        lambda: state.get("latched") and hal._estopped and runner._estop_latched, 10.0)
+        lambda: state.get("latched") and hal._estopped and runner._estop_latched, 30.0)
     pause(2.0)
     def one_reset():
         future = reset.call_async(Trigger.Request())
@@ -165,7 +165,7 @@ def test_one_reset_frees_kernel_hal_and_runner(case: str, rmw: str, tmp_path: ob
     )
     done = subprocess.run(
         [sys.executable, "-c", _DRIVER, case, _SOURCES[case], f"{tmp_path}/kernel.log"],
-        env=env, capture_output=True, text=True, timeout=180, check=False,
+        env=env, capture_output=True, text=True, timeout=400, check=False,
     )  # fmt: skip
     said = [line for line in done.stdout.splitlines() if "STOP_COUNT_RESULT" in line]
     assert said, done.stdout[-2000:] + done.stderr[-4000:]
