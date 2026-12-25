@@ -327,7 +327,7 @@ def test_a_failed_relatch_never_replaces_the_original_error(
 
     tried: list[bool] = []
     # No ROS node: the stop cannot be sent.
-    _relatch_keeping_error(object(), 0.1, "test", lambda: tried.append(True))
+    _relatch_keeping_error(object(), 0.1, "test", lambda _used: tried.append(True))
     assert tried == [True]
     assert "press the independent E-STOP" in capsys.readouterr().err
 
@@ -356,8 +356,12 @@ def test_a_signal_right_after_the_stop_does_not_cause_a_second_one(
     monkeypatch.setattr(jog, "_session_call", interrupted_call)
     monkeypatch.setattr(jog, "_relatch_keeping_error", interrupted_after_it)
     monkeypatch.setattr(rclpy, "try_shutdown", lambda: None)  # the context is this module's
-    with pytest.raises(KeyboardInterrupt):
-        jog.jog_start_command(operator="test", robot=None, wait_s=0.1)
+    before = signal.getsignal(signal.SIGINT)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            jog.jog_start_command(operator="test", robot=None, wait_s=0.1)
+    finally:
+        signal.signal(signal.SIGINT, before)
     assert capsys.readouterr().err.count("Ctrl+C is ignored until then") == 1
 
 

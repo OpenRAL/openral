@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 import os
+import signal
 import time
 from collections.abc import Callable
 
@@ -97,22 +98,24 @@ def _node(cmd: str, robot: str | None, wait_s: float) -> object:
 
 
 def _relatch_keeping_error(
-    node: object, wait_s: float, cmd: str, on_done: Callable[[], None]
+    node: object, wait_s: float, cmd: str, on_done: Callable[[object], None]
 ) -> None:
     """Stop again while another error unwinds: a failed stop never replaces that error.
 
     Nor does a signal end it (``stop_through_signals``), a second Ctrl+C included. ``on_done``
-    runs once it was tried, while signals are still held: one right after must not repeat it.
+    runs once it was tried, while signals are still held: one right after must not repeat it. It
+    is given the ROS objects to keep (see ``_relatch``).
     """
     begun = False
 
     def stop() -> None:
         nonlocal begun
         begun = True  # signals are held from here on
+        used: object = None
         try:
-            _relatch(node, wait_s, cmd)
+            used = _relatch(node, wait_s, cmd)
         finally:
-            on_done()
+            on_done(used)
 
     while not begun:
         try:
@@ -205,9 +208,15 @@ def jog_start_command(
         node = _node(cmd, robot, wait_s)  # exits 2 with a diagnostic when ROS is not sourced
         import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
 
+        kept: list[object] = []
+
+        def stopped(used: object) -> None:
+            progress.add("stopped")
+            kept.append(used)
+
         def stop_a_session_nobody_holds() -> None:
             if _start_may_have_opened(progress):
-                _relatch_keeping_error(node, wait_s, cmd, lambda: progress.add("stopped"))
+                _relatch_keeping_error(node, wait_s, cmd, stopped)
 
         try:
             # Opening a session clears the latch: the recorder files it as a reset.
@@ -231,6 +240,9 @@ def jog_start_command(
                 stop_a_session_nobody_holds()
         finally:
             signals_as_before()  # the stop is out: the next Ctrl+C ends what is left
+            if kept and signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+                # Even while Cyclone waits for a kernel that hangs, where Python runs no handler.
+                signal.signal(signal.SIGINT, signal.SIG_DFL)
             rclpy.try_shutdown()
 
 

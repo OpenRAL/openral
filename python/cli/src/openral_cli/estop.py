@@ -151,7 +151,7 @@ _RELATCH_MIN_WAIT_S = 3.0
 _RELATCH_MAX_WAIT_S = 5.0
 
 
-def _relatch(node: object, wait_s: float, cmd: str) -> None:
+def _relatch(node: object, wait_s: float, cmd: str) -> object:
     """Stop again: a jog start that may have opened a session nobody holds (#847 review).
 
     No answer in time, or an interrupted start: ``/openral/estop`` latches the kernel again
@@ -162,6 +162,10 @@ def _relatch(node: object, wait_s: float, cmd: str) -> None:
     kernel, and neither does a hung kernel that is subscribed. Without that it never claims the
     robot stays stopped.
     Run it with ``stop_through_signals``: a signal may still be closing ``node``'s context.
+
+    Returns:
+        The ROS objects it used. Drop them only where signals end the process again: Cyclone then
+        waits about 5 s for a subscriber that hangs, such as the kernel.
     """
     import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
     from openral_core.stop_epoch import (  # noqa: PLC0415  # reason: lazy CLI import
@@ -195,6 +199,7 @@ def _relatch(node: object, wait_s: float, cmd: str) -> None:
         Empty, _ESTOP_TOPIC, qos
     )
     pub.publish(Empty())  # before anything that listens for the answer
+    used = (context, node, executor, pub)
     bounded_s = min(_RELATCH_MAX_WAIT_S, max(_RELATCH_MIN_WAIT_S, wait_s))  # nan: the minimum
     with contextlib.suppress(OSError):  # a closed terminal must not end the stop
         typer.echo(
@@ -231,7 +236,7 @@ def _relatch(node: object, wait_s: float, cmd: str) -> None:
                 "the robot stays stopped.",
                 err=True,
             )
-            return
+            return used
     receivers = subscribers_of(node, _ESTOP_TOPIC)
     why = (
         f"{KERNEL_NODE} is subscribed but did not report the stop"
@@ -243,6 +248,7 @@ def _relatch(node: object, wait_s: float, cmd: str) -> None:
         "confirmed, press the independent E-STOP.",
         err=True,
     )
+    return used
 
 
 def _announce_reset(node: object, operator: str, discovery_wait_s: float) -> None:
