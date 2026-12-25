@@ -47,7 +47,9 @@ def nav2(*, goal_params_json="", ros_node=None, **_):
     skill.configure(); skill.activate()
     return skill
 rclpy.init(); runtime = compose_so100_runtime(skill_resolver=nav2)
-runtime.skill_runner_node.set_parameters([Parameter("joint_state_staleness_limit_s", value=0.5)])
+runtime.skill_runner_node.set_parameters([
+    Parameter("joint_state_staleness_limit_s", value=0.5),
+    Parameter("base_motion_refusal", value="")])  # as the deploy says: Nav2 may move this base
 executor = MultiThreadedExecutor(num_threads=4)
 for node in (runtime.world_state_node, runtime.skill_runner_node):
     executor.add_node(node); node.trigger_configure(); node.trigger_activate()
