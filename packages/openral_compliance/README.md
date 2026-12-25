@@ -34,7 +34,7 @@ dashboard) or recorded as unattributed. When a record cannot be written to the l
 disk runs low, the recorder sends `/openral/estop` until the safety kernel confirms it, and for up to 4 s after a
 signal (Ctrl+C, a closed terminal) has ended the recorder, also when the signal arrives in the
 callback that stops. Its `FailureTrigger` is then lost; the reason is in the node's own log
-(`compliance.estop_published`)
+(`compliance.estop_publish_failed`: that first copy did not go out, the ones after it do)
 ([`StopRepeater`](../openral_safety_watchdog/README.md#a-stop-is-repeated-until-the-kernel-has-it),
 hazard-log Entry 070); a low disk only logs a warning; on `deploy run`
 it is a required node.

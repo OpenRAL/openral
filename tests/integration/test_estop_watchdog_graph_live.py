@@ -346,7 +346,12 @@ def _clear_safety_status(probe: _Probe) -> Any:
     kernel emits: ``latched=True`` (a restarted one, latched from its start), ``latched=True``
     with a stop more (it got the sources' repeats, and that ends them: ``StopRepeater``), then
     ``latched=False`` (the operator's ``/openral/estop_reset`` landed), each stamped now.
+
+    Each goes out once the deadman and the forwarder have acted on the one before: their readers
+    keep one sample, and a source that never saw the latch would go on stopping. A source answers
+    ``get_state`` from the same single-threaded executor, which runs subscriptions before services.
     """
+    from lifecycle_msgs.srv import GetState
     from openral_msgs.msg import SafetyStatus
     from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 
@@ -361,6 +366,10 @@ def _clear_safety_status(probe: _Probe) -> Any:
     )
     probe.matched(pub, others=3)  # the deadman listens twice, the forwarder once
     probe.spin_for(0.5)
+    sources = [
+        probe.node.create_client(GetState, f"/{name}/get_state")
+        for name in (_DEADMAN_NODE, _FORWARDER_NODE)
+    ]
     epoch = time.time_ns() // 1000  # seeded as the kernel does
     for latched, stops in ((True, 0), (True, 1), (False, 1)):
         msg = SafetyStatus()
@@ -371,7 +380,9 @@ def _clear_safety_status(probe: _Probe) -> Any:
         msg.header.stamp = probe.node.get_clock().now().to_msg()
         pub.publish(msg)
         probe.arrived(pub)
-        probe.spin_for(0.3)
+        for source in sources:
+            assert source.wait_for_service(timeout_sec=20.0), source.srv_name
+            assert probe.call(source, GetState.Request()) is not None, source.srv_name
     return pub
 
 

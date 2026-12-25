@@ -364,16 +364,18 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
         self._log_failure_stopped = True
         try:
             self._stop.stop()
-            trigger = FailureTrigger()
-            trigger.header.stamp = self.get_clock().now().to_msg()
-            trigger.kind = FailureTrigger.KIND_CONTROLLER
-            trigger.severity = FailureTrigger.SEVERITY_ABORT
-            trigger.evidence_json = ControllerEvidence(
-                controller_name=self.get_name(), state=state, detail=detail[:200]
-            ).model_dump_json()
-            self._failure_pub.publish(trigger)
-        finally:  # a signal can have closed ROS under us: then this line alone has the reason
-            self.get_logger().error(f"compliance.estop_published ({state}): {detail[:200]}")
+        except Exception:  # a signal can have closed ROS under us: this line alone has the reason
+            self.get_logger().error(f"compliance.estop_publish_failed ({state}): {detail[:200]}")
+            raise
+        self.get_logger().error(f"compliance.estop_published ({state}): {detail[:200]}")
+        trigger = FailureTrigger()
+        trigger.header.stamp = self.get_clock().now().to_msg()
+        trigger.kind = FailureTrigger.KIND_CONTROLLER
+        trigger.severity = FailureTrigger.SEVERITY_ABORT
+        trigger.evidence_json = ControllerEvidence(
+            controller_name=self.get_name(), state=state, detail=detail[:200]
+        ).model_dump_json()
+        self._failure_pub.publish(trigger)
 
     def _check_disk(self) -> None:
         """Warn while the log's filesystem is below ``DISK_WARN_FREE_FRACTION`` free."""
@@ -592,12 +594,14 @@ def main(args: list[str] | None = None) -> int:
                     # A signal has closed ROS: a disk that fails only at the records below can stop
                     # nothing any more, and must not claim to. The recorder is ending with the
                     # robot, and the next start stops it while the disk takes no record. After a
-                    # crash ROS is open, and the stop still goes out.
+                    # crash ROS is open, and the stop still goes out: repeated, because one copy
+                    # right before the end was lost on Fast DDS.
                     if not rclpy.ok():
                         node._stop = None
                     # rclpy destroys a lifecycle node without its shutdown transition, so the
                     # session's end (and a stop still waiting for its cause) is recorded here.
                     node.close_session()
+                    finish_stop(node._stop, args)
                     node.destroy_node()
         finally:
             rclpy.try_shutdown()  # idempotent — no-op if already shut down

@@ -235,6 +235,7 @@ def finish_stop(
         nonlocal begun
         begun = True  # signals are held from here on
         _finish_stop(repeater, args, press)
+        repeater._pending = None  # done: a second call is for a later stop
 
     while not begun:
         try:
