@@ -87,6 +87,9 @@ ros2 run octomap_server octomap_server_node \
 | `publish_rate_hz` | `10.0` | Republish rate (the grid follows the robot via TF). |
 | `max_octree_age_s` | `1.0` | Stop publishing once the last octree was received longer ago than this. Must be in (0, `kMaxOctreeAgeS` = 2.0]; otherwise nothing is published. |
 | `static_points_file` | `""` | Base-frame surface points of declared static geometry, marked occupied in every grid. Only adds occupancy; a file that fails to load is fatal. |
+| `map_static_points_file`, `map_static_frame` | `""`, `map` | The same geometry, fixed in the localiser's frame (a site's racks) and placed at the robot's current pose in it. Nothing is published while that transform is missing. |
+| `max_map_transform_age_s` | `1.0` | Nor while it is older than this, or stamped further in the future: TF keeps answering with the last pose of a stopped localiser. Must be in (0, `kMaxMapTransformAgeS` = 2.0]. A lidar or camera localiser must therefore keep its scans or frames coming at about 1 Hz or faster. |
+| `max_odom_transform_age_s` | `0.5` | Publish nothing while the base's pose in the octree's frame (`odom` on a mobile base) is older than this, or stamped further in the future: TF keeps answering with the last pose of a stopped odometry source. Must be in (0, 2.0]. No age applies to an all-static chain or to a map kept in the base frame (a fixed-base arm). The `odom` source must therefore publish at about 5 Hz or faster; the sim HAL's runs at 20 Hz. |
 | `attached_clear_enabled` | `true` | Enable identity-validated tracked-object clearing. |
 | `tracked_clear_enabled` | `false` | Fail closed: no track drives a clear unless set. The launch sets it for `object_tracking: tracking` and `on`. The attachment revision is acknowledged either way. |
 | `attached_state_timeout_s` | `0.5` | Attachment state older than this, or stamped further in the future than this, clears nothing and certifies no revision. |
@@ -149,7 +152,10 @@ the deploy defaults).
 - The bound must exceed octomap's normal inter-publish gap (0.25-0.45 s measured on the Thor
   ZED path at 2.2-4 Hz) and not exceed the kernel's deadline, so the kernel fails closed. Too
   small only costs availability.
-- Both are per-rig `DeployRuntime` fields: `world_voxel_deadline_s` (default 1.0 s, hard cap
+- The pose the octree is placed with is bounded the same way: past `max_odom_transform_age_s` of
+  silent odometry nothing is published, and the next transform resumes it. Worst case from the
+  last odometry sample to the drop is 0.5 s + 1 s.
+- The octree bound and the deadline are per-rig `DeployRuntime` fields: `world_voxel_deadline_s` (default 1.0 s, hard cap
   2.0 s) and `max_octree_age_s` (default the deadline; a larger value is refused by the schema
   and the launch). A source slower than about 1 Hz needs both raised in its scene.
 - `header.stamp` is `now()` (when the grid was placed in `base_frame`; the HAL's evidence

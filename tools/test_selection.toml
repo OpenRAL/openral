@@ -389,11 +389,6 @@ summary = "a robot description fetched at run time from its own package or from 
 satisfied_by = "a host with that package installed or the Hub reachable"
 skip_patterns = ["*description not resolvable here*"]
 
-[ros_live_gaps.kernel-stop-record]
-summary = "a safety kernel that keeps a record of its last stop"
-satisfied_by = "nothing yet: no kernel writes one (openral_core.start_record), and the test runs once cpp/openral_safety_kernel/src/stop_record.cpp exists"
-skip_patterns = ["*this safety kernel keeps no stop record*"]
-
 # Selected tests matching these globs need an opt-in dependency group. The
 # default selective lane still runs them in the cheap env (where they may skip);
 # CI then reruns the matching targets with the named group installed so a

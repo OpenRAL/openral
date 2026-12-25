@@ -94,6 +94,7 @@ from openral_core import (
 )
 from openral_core.depth_extrinsic import MAX_PLANAR_ERR_M
 from openral_core.exceptions import ROSConfigError, ROSGPUMemoryError, ROSReasonerInvalidPlan
+from openral_core.schemas import BASE_MOTION_NOT_STATED
 from openral_core.start_record import StartRecord
 from openral_observability import log_lifecycle_errors
 from openral_observability.failure_bus import drop_reason_label
@@ -970,11 +971,18 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         ``None`` the query tools are never offered.
         """
         super().__init__(node_name)
-        from openral_observability import refuse_unavailable_transitions
+        from openral_observability import (
+            install_parameter_guard,
+            refuse_unavailable_transitions,
+        )
 
         # A change_state the current state lacks (a repeated deactivate) is refused,
         # not raised out of the executor (rclpy kills the node on an unknown id).
         refuse_unavailable_transitions(self)
+        # Fixed from the first configure on, as the runner's: a re-configure or a palette
+        # refresh would otherwise read a changed gate (hal_mode, base_motion_refusal).
+        self._parameters_fixed = False
+        install_parameter_guard(self, lambda: self._parameters_fixed)
         if tick_hz <= 0:
             raise ValueError(f"ReasonerNode.tick_hz must be > 0; got {tick_hz!r}")
         self._tick_hz = tick_hz
@@ -1152,12 +1160,17 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self.declare_parameter("occupancy_map_topic", "/map")
         self.declare_parameter("approach_inflation_m", 0.25)
         # Deploy-path-aware action-mode palette gate — deploy-path selector for the palette gate.
-        # ``"sim"`` (default; deploy sim is the common path) admits skills
-        # whose action modes a robosuite OSC / composite controller can
-        # synthesise; ``"real"`` admits only the robot's declared
-        # ``supported_control_modes``. The deploy launch sets this
-        # explicitly to match the HAL it brings up (a later task).
-        self.declare_parameter("hal_mode", "sim")
+        # ``"sim"`` admits skills whose action modes a robosuite OSC / composite
+        # controller can synthesise; ``"real"`` admits only the robot's declared
+        # ``supported_control_modes``. The deploy launch sets this explicitly to match
+        # the HAL it brings up. Anything but "sim" is a real robot, unset included: a
+        # start prompt then waits for a person (``_may_start``).
+        self.declare_parameter("hal_mode", "real")
+        # Why this deploy refuses a wrapped server that drives the base itself; "" = offered.
+        # The runner gets the same text and refuses the goal. Read at configure; never set, it
+        # refuses on a real robot.
+        self.declare_parameter("base_motion_refusal", BASE_MOTION_NOT_STATED)
+        self._base_motion_refusal = BASE_MOTION_NOT_STATED
         # Grasp/place targets named by the LLM (real pick-and-place design §2.2/§2.3): the
         # seed-box padding a grounded grasp object or place surface gets — one octomap cell
         # plus the depth extrinsic's planar accuracy bound. The cell is the
@@ -1564,6 +1577,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
     ) -> TransitionCallbackReturn:
         """Build the tool-use client + subscribers; no ticking yet."""
         del state
+        self._parameters_fixed = True
         commercial_deployment_from_env()  # neither yes nor no: refused, not an empty palette
         if (
             IDLPromptStamped is None
@@ -1586,6 +1600,11 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # opened -- not per tool call, where it would burn the LLM's replanning ladder.
         # Its ROSConfigError reaches ``log_lifecycle_errors``: logged, configure FAILURE.
         self._load_grounding_context()
+        self._base_motion_refusal = str(self.get_parameter("base_motion_refusal").value)
+        if self._base_motion_refusal == BASE_MOTION_NOT_STATED and (
+            self.get_parameter("hal_mode").value == "sim"
+        ):
+            self._base_motion_refusal = ""
         # The spatial memory too: a malformed nav_goals_json raises ROSConfigError here,
         # before any subscription or client exists, so a retried configure duplicates none.
         self._maybe_load_spatial_memory()
@@ -3816,6 +3835,11 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                     f"manifest is missing required ros_integration block."
                 )
                 continue
+            if self._base_motion_refusal and integration.moves_base_itself:
+                self.get_logger().warning(
+                    f"palette: dropping rSkill {m.name!r}: {self._base_motion_refusal}"
+                )
+                continue
             interface_name = integration.interface_name
             # Action servers advertise ``<name>/_action/feedback``,
             # ``..goal``, etc. Services advertise ``<name>`` as a service
@@ -3956,7 +3980,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # admits only the robot's declared ``supported_control_modes``. Non-vla skills
         # (``ros_action`` / ``ros_service``) pass through — they don't emit an ``ActionChunk`` from
         # a learned action vector.
-        hal_mode = self.get_parameter("hal_mode").get_parameter_value().string_value or "sim"
+        hal_mode = self.get_parameter("hal_mode").get_parameter_value().string_value
         if hal_mode == "sim":
             executable_modes = set(SIM_EXECUTABLE_CONTROL_MODES)
         else:
@@ -4110,8 +4134,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             elif rskill_id not in in_palette:
                 self.get_logger().warning(
                     f"rSkill list: {installed[rskill_id].name} is installed but can't run on "
-                    "this robot now (its embodiment or capabilities, its ROS server, or its "
-                    "import dependencies; see the warnings above)",
+                    "this robot now (its embodiment or capabilities, an 'envelope' in its "
+                    "manifest, its ROS server, or its import dependencies; see the "
+                    "warnings above)",
                 )
         self.get_logger().info(
             f"rSkill list: {len(palette.execute_rskill_ids)} of "

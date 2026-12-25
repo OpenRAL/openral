@@ -43,7 +43,8 @@ __all__ = [
     "finish_stop",
 ]
 
-#: Shorter than the kernel's default ``estop_reset_cooldown_s`` (0.5 s), see the module text.
+#: The kernel refuses an ``estop_reset_cooldown_s`` (0.5 s by default) below this, see the module
+#: text; ``kMinEstopResetCooldownS`` in lifecycle_kernel.cpp must not be shorter.
 REPEAT_PERIOD_S: Final[float] = 0.2
 #: An already latched kernel answers with its next 1 Hz status, so not sooner than that.
 FIRST_LOG_S: Final[float] = 2.0

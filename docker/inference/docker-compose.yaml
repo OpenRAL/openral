@@ -41,6 +41,10 @@ services:
       - ../../rskills:/workspace/rskills:ro
       - ../../robots:/workspace/robots:ro
       - ../../scenes:/workspace/scenes:ro
+      # What the robot must remember when the container is replaced: the safety kernel's
+      # stop record (without it every start is latched and needs a reset) and the
+      # compliance log.
+      - openral-state:/root/.local/state
     # ROS graph: no ROS_DOMAIN_ID default. `deploy run` confines discovery to
     # this container on a per-robot domain; a graph that must reach other hosts
     # needs `network_mode: host` and, exported on the host (passed through under
@@ -54,3 +58,6 @@ services:
     # is the bare `openral` CLI; with no command it prints `deploy run --help`.
     # An `--initial-task` here waits for an operator's "continue" at every start:
     # nothing shows that a person started the container.
+
+volumes:
+  openral-state:

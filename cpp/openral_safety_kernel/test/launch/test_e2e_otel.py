@@ -73,7 +73,7 @@ _KERNEL_PARAM_ARGS: list[str] = [
     "-p",
     "deadman_required:=false",
     "-p",
-    "estop_reset_cooldown_s:=0.1",
+    "estop_reset_cooldown_s:=0.2",
 ]
 
 

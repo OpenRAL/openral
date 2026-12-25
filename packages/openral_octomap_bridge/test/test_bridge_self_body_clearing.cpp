@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -34,6 +35,7 @@
 #include <octomap_msgs/srv/bounding_box_query.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <tf2_ros/static_transform_broadcaster.h>
+#include <tf2_ros/transform_broadcaster.h>
 
 #include <openral_msgs/msg/attached_collision_object.hpp>
 #include <openral_msgs/msg/attached_collision_primitive.hpp>
@@ -347,6 +349,76 @@ TEST_F(BridgeSelfBodyClearing, DeclaredMapFrameGeometryTheBodyReachesIsNeverClea
   EXPECT_FALSE(occupied(kA)) << "the body is still cleared";
   EXPECT_TRUE(occupied(kB)) << "the declared map-frame cell survives the self-body clear";
   std::remove(path.c_str());
+}
+
+// The declared geometry is placed at the base's map pose, so a map transform that stopped
+// (a dead localiser) would leave the racks where the robot was. TF answers with it for its
+// whole buffer (10 s), so the bridge itself bounds the age, both ways.
+class BridgeMapStaticAge : public BridgeSelfBodyClearing {
+protected:
+  void start_racks(const std::vector<rclcpp::Parameter>& extra = {}) {
+    path_ = ::testing::TempDir() + "map_static_age_points.txt";
+    std::ofstream(path_) << kD.x() << " " << kD.y() << " " << kD.z() << "\n";
+    std::vector<rclcpp::Parameter> params{{"map_static_points_file", path_},
+                                          {"map_static_frame", "site_map"}};
+    params.insert(params.end(), extra.begin(), extra.end());
+    start(params);
+    localiser_ = std::make_unique<tf2_ros::TransformBroadcaster>(peer_);
+    // The octree stays in `map` (static on the base here); `site_map` is the localiser's.
+  }
+  void localise(rclcpp::Duration age) {
+    geometry_msgs::msg::TransformStamped t;
+    t.header.stamp = peer_->now() - age;
+    t.header.frame_id = "map";
+    t.child_frame_id = "site_map";
+    t.transform.rotation.w = 1.0;
+    localiser_->sendTransform(t);
+  }
+  /// Grids published in `d` of live octrees, localised at 20 Hz `age` ago (NaN: not at all).
+  int grids_in(std::chrono::milliseconds d, double age_s) {
+    const int before = grids_.load();
+    const auto end = std::chrono::steady_clock::now() + d;
+    while (std::chrono::steady_clock::now() < end) {
+      send_octree();
+      if (!std::isnan(age_s)) {
+        localise(rclcpp::Duration::from_seconds(age_s));
+      }
+      spin_for(50ms);
+    }
+    return grids_.load() - before;
+  }
+  void TearDown() override {
+    std::remove(path_.c_str());
+    BridgeSelfBodyClearing::TearDown();
+  }
+  static constexpr double kNone = std::numeric_limits<double>::quiet_NaN();
+  std::string path_;
+  std::unique_ptr<tf2_ros::TransformBroadcaster> localiser_;
+};
+
+TEST_F(BridgeMapStaticAge, AStoppedLocaliserStopsTheGridsUntilItIsBack) {
+  start_racks();
+  // 0.6 s old is a healthy slow localiser (slam_toolbox on a 1 Hz scan reads up to 0.5 s).
+  EXPECT_GT(grids_in(1000ms, 0.6), 5);
+  EXPECT_TRUE(occupied(kD));
+  grids_in(700ms, kNone);  // past the 1 s bound
+  EXPECT_EQ(grids_in(1000ms, kNone), 0) << "racks placed with a transform over 1 s old";
+  EXPECT_GT(grids_in(1000ms, 0.0), 5) << "localised again: grids are back";
+}
+
+TEST_F(BridgeMapStaticAge, ATransformFromTheFuturePlacesNothing) {
+  start_racks();
+  EXPECT_EQ(grids_in(1000ms, -5.0), 0);
+}
+
+TEST_F(BridgeMapStaticAge, TheBoundIsAParameterWithACap) {
+  start_racks({{"max_map_transform_age_s", 0.3}});
+  EXPECT_EQ(grids_in(1000ms, 0.6), 0);
+}
+
+TEST_F(BridgeMapStaticAge, ABoundPastTheCapPublishesNothing) {
+  start_racks({{"max_map_transform_age_s", 30.0}});
+  EXPECT_EQ(grids_in(1000ms, 0.0), 0);
 }
 
 // ── Carrier strand clear (issue #844) ───────────────────────────────────────

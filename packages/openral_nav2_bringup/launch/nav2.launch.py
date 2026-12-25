@@ -170,11 +170,12 @@ def generate_launch_description() -> LaunchDescription:
             "cmd_vel_relay",
             default_value="false",
             description=(
-                "Opt-in: run `twist_to_action_relay_node.py`, which republishes Nav2's "
+                "Run `twist_to_action_relay_node.py`, which republishes Nav2's "
                 "`/cmd_vel` as BODY_TWIST chunks on `/openral/candidate_action` so the safety "
-                "kernel bounds them. Only for a manifest WITHOUT `base_joints` that supports "
-                "`body_twist` (the node refuses otherwise; `MobileBaseBridge` owns `/cmd_vel` "
-                "for base_joints robots, ADR-0040/0099). Requires `robot_yaml`."
+                "kernel bounds them. A real deploy always sets it. In sim it is opt-in, only for a "
+                "manifest WITHOUT `base_joints` that supports `body_twist` (the node refuses "
+                "otherwise; `MobileBaseBridge` owns `/cmd_vel` for base_joints robots there, "
+                "ADR-0040/0099). Requires `robot_yaml`."
             ),
         ),
     ]
@@ -224,7 +225,7 @@ def _payload_scan_filter_nodes(
 
 
 def _cmd_vel_relay_nodes(*, robot_yaml: str) -> list[object]:
-    """The opt-in ``/cmd_vel`` -> ``/openral/candidate_action`` relay.
+    """The ``/cmd_vel`` -> ``/openral/candidate_action`` relay.
 
     ``robot_yaml`` is required: the relay reads the base limits and frame from it. Without one
     the launch fails here, rather than starting Nav2 with a relay that exits on its first line

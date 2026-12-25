@@ -276,8 +276,9 @@ under encryption vs 26.6 Hz without, with 18 % more subscriber CPU.
 - **Same-user key access.** Keys are files: a process running as the deploy user can
   read any enclave's key. Keep the keystore on the robot, owner-only, and give
   remote hosts only the default enclave.
-- **Unlisted topics.** `/openral/prompt*`, perception topics and `/cmd_vel` (Nav2
-  drives a base through it, ADR-0127) stay writable by every enclave.
+- **Unlisted topics.** `/openral/prompt*`, perception topics and `/cmd_vel` stay
+  writable by every enclave. On a real robot OpenRAL reads `/cmd_vel` only through
+  the relay, so what is written there passes the safety kernel's speed bound.
 - **Vendor topics outside the conventions.** Declare a HAL's controller topic under
   `onboard_compute` (`command_topic`, `gripper_command_topic`, `joint_state_topic`)
   so the policy names it, then re-run `openral security init --force`.

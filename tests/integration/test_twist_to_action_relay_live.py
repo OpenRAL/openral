@@ -24,6 +24,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -55,12 +56,15 @@ _RELAY = (
 )
 _R1PRO = _REPO_ROOT / "robots" / "r1pro" / "robot.yaml"
 _G1 = _REPO_ROOT / "robots" / "g1" / "robot.yaml"
+_AMR = _REPO_ROOT / "robots" / "openamrobot_v2" / "robot.yaml"
 _PANDA_MOBILE = _REPO_ROOT / "robots" / "panda_mobile" / "robot.yaml"
 _BODY_TWIST = 7  # openral_core.CONTROL_MODE_TO_UINT8[BODY_TWIST]
 _TIMEOUT_S = 0.3
 
 
-def _relay(robot_yaml: Path, log_path: Path) -> subprocess.Popen[bytes]:
+def _relay(
+    robot_yaml: Path, log_path: Path, *, cmd_vel_topic: str = "/cmd_vel", hal_mode: str = "sim"
+) -> subprocess.Popen[bytes]:
     return subprocess.Popen(
         [
             sys.executable,
@@ -70,6 +74,10 @@ def _relay(robot_yaml: Path, log_path: Path) -> subprocess.Popen[bytes]:
             f"robot_yaml:={robot_yaml}",
             "-p",
             f"cmd_vel_timeout_s:={_TIMEOUT_S}",
+            "-p",
+            f"cmd_vel_topic:={cmd_vel_topic}",
+            "-p",
+            f"hal_mode:={hal_mode}",
         ],
         stdout=log_path.open("wb"),
         stderr=subprocess.STDOUT,
@@ -86,20 +94,37 @@ def _twist(vx: float, vy: float, wz: float) -> Any:
 
 
 # (manifest, base_frame, in-bound twist, over-bound twist). r1pro: 0.7 m/s, 0.3 rad/s;
-# g1: 0.5 m/s, 1.0 rad/s.
+# g1: 0.5 m/s, 1.0 rad/s; openamrobot_v2: 0.2 m/s, 0.5 rad/s. The last one declares
+# base_joints: on real hardware it has no MobileBaseBridge, and its platform's own navigation
+# twist comes in on a topic of its own (PlatformBaseHAL nav_twist_topic).
 _CASES = [
-    pytest.param(_R1PRO, "base_link", (0.4, 0.3, 0.2), (0.6, 0.6, 0.0), id="r1pro"),
-    pytest.param(_G1, "pelvis", (0.3, 0.2, 0.8), (0.4, 0.4, 0.0), id="g1"),
+    pytest.param(
+        _R1PRO, "base_link", (0.4, 0.3, 0.2), (0.6, 0.6, 0.0), "sim", "/cmd_vel", id="r1pro"
+    ),
+    pytest.param(_G1, "pelvis", (0.3, 0.2, 0.8), (0.4, 0.4, 0.0), "sim", "/cmd_vel", id="g1"),
+    pytest.param(
+        _AMR,
+        "base_footprint",
+        (0.15, 0.0, 0.3),
+        (0.3, 0.0, 0.0),
+        "real",
+        "/platform/nav_twist",
+        id="openamrobot_v2_real",
+    ),
 ]
 
 
-@pytest.mark.parametrize(("manifest", "base_frame", "in_bound", "over_bound"), _CASES)
+@pytest.mark.parametrize(
+    ("manifest", "base_frame", "in_bound", "over_bound", "hal_mode", "topic"), _CASES
+)
 def test_relay_routes_cmd_vel_through_the_kernel(
     tmp_path: Path,
     manifest: Path,
     base_frame: str,
     in_bound: tuple[float, float, float],
     over_bound: tuple[float, float, float],
+    hal_mode: str,
+    topic: str,
 ) -> None:
     pytest.importorskip("openral_msgs")
     import rclpy
@@ -113,7 +138,7 @@ def test_relay_routes_cmd_vel_through_the_kernel(
     kernel = start_kernel(
         RobotDescription.from_yaml(str(manifest)), kernel_name, log_path=tmp_path / "kernel.log"
     )
-    relay = _relay(manifest, tmp_path / "relay.log")
+    relay = _relay(manifest, tmp_path / "relay.log", cmd_vel_topic=topic, hal_mode=hal_mode)
     rclpy.init()
     try:
         helper = rclpy.create_node(f"relay_helper_{uuid.uuid4().hex[:6]}")
@@ -131,11 +156,11 @@ def test_relay_routes_cmd_vel_through_the_kernel(
         cand_sub = helper.create_subscription(
             ActionChunk, "/openral/candidate_action", candidates.append, qos
         )
-        helper.create_subscription(ActionChunk, "/openral/safe_action", safe.append, qos)
+        safe_sub = helper.create_subscription(ActionChunk, "/openral/safe_action", safe.append, qos)
         helper.create_subscription(Empty, "/openral/estop", estops.append, 10)
         from geometry_msgs.msg import Twist
 
-        cmd_vel = helper.create_publisher(Twist, "/cmd_vel", 10)
+        cmd_vel = helper.create_publisher(Twist, topic, 10)
         executor = SingleThreadedExecutor()
         executor.add_node(helper)
 
@@ -144,13 +169,23 @@ def test_relay_routes_cmd_vel_through_the_kernel(
             while time.monotonic() < end:
                 executor.spin_once(timeout_sec=0.02)
 
-        deadline = time.monotonic() + 20.0
-        while time.monotonic() < deadline and not (
-            cmd_vel.get_subscription_count() >= 1 and cand_sub.get_publisher_count() >= 1
-        ):
-            spin(0.1)
+        def spin_until(done: Callable[[], bool], timeout_s: float) -> None:
+            end = time.monotonic() + timeout_s
+            while time.monotonic() < end and not done():
+                executor.spin_once(timeout_sec=0.02)
+
+        spin_until(
+            lambda: (
+                cmd_vel.get_subscription_count() >= 1
+                and cand_sub.get_publisher_count() >= 1
+                and safe_sub.get_publisher_count() >= 1
+                and helper.count_subscribers("/openral/candidate_action") >= 2
+            ),
+            20.0,
+        )
+        spin(1.0)  # the relay and the kernel match each other on their own time
         assert relay.poll() is None, (tmp_path / "relay.log").read_text(errors="replace")
-        assert cmd_vel.get_subscription_count() >= 1, "relay never subscribed /cmd_vel"
+        assert cmd_vel.get_subscription_count() >= 1, "relay never subscribed"
 
         # In-bound: Nav2-style 10 Hz stream.
         vx, vy, wz = in_bound
@@ -168,10 +203,14 @@ def test_relay_routes_cmd_vel_through_the_kernel(
         for _ in range(5):
             cmd_vel.publish(_twist(vx, vy, wz))
             spin(0.1)
-        spin(0.05)
-        moving = [
-            c for c in candidates if any(c.flat) and list(c.flat) != pytest.approx(connecting)
-        ]
+
+        def moving_chunks() -> list[Any]:
+            return [
+                c for c in candidates if any(c.flat) and list(c.flat) != pytest.approx(connecting)
+            ]
+
+        spin_until(lambda: len(moving_chunks()) >= 5 and bool(safe), 5.0)
+        moving = moving_chunks()
         assert len(moving) == 5, [list(c.flat) for c in candidates]
         chunk = moving[0]
         assert chunk.control_mode == _BODY_TWIST
@@ -184,9 +223,8 @@ def test_relay_routes_cmd_vel_through_the_kernel(
         assert not estops
 
         # Nav2 goes silent: exactly one zero, and it too passes the kernel.
-        n_before = len(candidates)
         spin(_TIMEOUT_S * 5)
-        zeros = candidates[n_before:]
+        zeros = [c for c in candidates if not any(c.flat)]
         assert len(zeros) == 1, [list(c.flat) for c in zeros]
         assert list(zeros[0].flat) == [0.0] * 6
         assert list(safe[-1].flat) == [0.0] * 6, "stale zero must reach safe_action"
@@ -195,7 +233,8 @@ def test_relay_routes_cmd_vel_through_the_kernel(
         n_safe = len(safe)
         ox, oy, owz = over_bound
         cmd_vel.publish(_twist(ox, oy, owz))
-        spin(0.5)
+        spin_until(lambda: bool(estops), 5.0)
+        spin(0.2)
         assert any(list(c.flat)[:2] == pytest.approx([ox, oy]) for c in candidates)
         assert all(list(c.flat)[:2] != pytest.approx([ox, oy]) for c in safe[n_safe:])
         assert estops, "kernel must E-stop on an over-speed /cmd_vel"
@@ -216,7 +255,7 @@ def test_relay_routes_cmd_vel_through_the_kernel(
     assert relay.returncode is not None and relay.returncode >= 0, "relay ignored SIGTERM"
 
 
-def test_relay_refuses_a_base_joints_manifest(tmp_path: Path) -> None:
+def test_relay_refuses_a_base_joints_manifest_in_sim(tmp_path: Path) -> None:
     """``panda_mobile``'s ``/cmd_vel`` belongs to ``MobileBaseBridge`` (ADR-0040/0099)."""
     pytest.importorskip("openral_msgs")
     log = tmp_path / "relay.log"

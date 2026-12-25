@@ -201,10 +201,19 @@ def _compose_harness(
     rclpy.init()
     runtime = compose_so100_runtime(skill_resolver=resolver or _local_skill_resolver)
     # The runner has no staleness window of its own (issue #303): production
-    # declares it in deploy_e2e.launch.py; this harness plays the launch's role.
-    parameters = {"joint_state_staleness_limit_s": 0.5, **(runner_parameters or {})}
+    # declares it in deploy_e2e.launch.py; this harness plays the launch's role. A ``None``
+    # leaves the parameter unset.
+    parameters = {
+        "joint_state_staleness_limit_s": 0.5,
+        "base_motion_refusal": "",
+        **(runner_parameters or {}),
+    }
     runtime.skill_runner_node.set_parameters(
-        [rclpy.parameter.Parameter(name, value=value) for name, value in parameters.items()]
+        [
+            rclpy.parameter.Parameter(name, value=value)
+            for name, value in parameters.items()
+            if value is not None
+        ]
     )
     safety = SafetyPassthroughNode(node_name="openral_safety_test")
     safety.set_parameters(
@@ -1365,7 +1374,14 @@ def test_safety_loss_aborts_the_starting_pose_move() -> None:
     def _resolver(*_args: Any, **_kwargs: Any) -> Any:
         return _make_starting_pose_skill()
 
-    with _compose_harness(resolver=_resolver) as (executor, runtime, safety, _observed):
+    # On "real" the runner refuses this goal earlier (test_runner_needs_kernel_live.py);
+    # in simulation the preamble's own check is the one that must hold.
+    with _compose_harness(resolver=_resolver, runner_parameters={"hal_mode": "sim"}) as (
+        executor,
+        runtime,
+        safety,
+        _observed,
+    ):
         client = ActionClient(runtime.skill_runner_node, ExecuteRskill, "/openral/execute_rskill")
         _spin_for(executor, 0.5)
         assert client.wait_for_server(timeout_sec=2.0)
@@ -1400,7 +1416,6 @@ def test_the_starting_pose_wait_tells_a_missed_pose_from_no_measurement() -> Non
     import threading
     from types import SimpleNamespace
 
-    import rclpy
     from openral_core import ControllerEvidence
     from openral_core.exceptions import ROSPerceptionStale, ROSRuntimeError
     from openral_core.schemas import JointState
@@ -1413,9 +1428,13 @@ def test_the_starting_pose_wait_tells_a_missed_pose_from_no_measurement() -> Non
     assert skill.manifest.starting_pose == [0.0] * 6
     goal = SimpleNamespace(is_cancel_requested=False)  # the wait reads only this flag
 
-    with _compose_harness() as (executor, runtime, _safety, _observed):
+    with _compose_harness(runner_parameters={"action_applied_timeout_s": 0.3}) as (
+        executor,
+        runtime,
+        _safety,
+        _observed,
+    ):
         runner = runtime.skill_runner_node
-        runner.set_parameters([rclpy.parameter.Parameter("action_applied_timeout_s", value=0.3)])
         names = [joint.name for joint in runtime.description.joints]
         _spin_for(executor, 0.5)  # a fresh safety status for _raise_if_safety_aborted
 
@@ -2540,6 +2559,69 @@ def _nav2_goal(deadline_s: float) -> Any:
     goal.goal_params_json = _nav2_goal_params(2.0)
     goal.deadline_s = deadline_s
     return goal
+
+
+_ROUTE_REFUSED = "robot 'openamrobot_v2': its navigation would drive the real base"
+
+
+@pytest.mark.parametrize(
+    ("parameters", "opened_later", "reason"),
+    [
+        ({"base_motion_refusal": _ROUTE_REFUSED}, False, _ROUTE_REFUSED),
+        # Nothing said that the twist is routed: a runner started without the deploy launch.
+        ({"hal_mode": "real", "base_motion_refusal": None}, False, "base_motion_refusal"),
+        # `ros2 param set` on the active node opens nothing.
+        ({"hal_mode": "real", "base_motion_refusal": None}, True, "base_motion_refusal"),
+        ({"base_motion_refusal": _ROUTE_REFUSED}, True, _ROUTE_REFUSED),
+    ],
+    ids=["refused", "never_set", "never_set_opened_later", "refused_opened_later"],
+)
+def test_a_navigation_goal_the_kernel_would_not_see_is_refused(
+    parameters: dict[str, Any], opened_later: bool, reason: str
+) -> None:
+    """On a real base whose twist skips the kernel, the goal ends before the skill is built."""
+    from openral_core import RSkillManifest
+    from openral_msgs.action import ExecuteRskill
+    from openral_rskill_ros.rskill_runner_node import ResolvedRskill
+    from rclpy.parameter import Parameter
+
+    manifest = RSkillManifest.from_yaml(str(_NAV2_MANIFEST)).model_copy(
+        update={"embodiment_tags": ["so100_follower"]}
+    )
+    built: list[str] = []
+
+    class _Resolver:
+        def resolve(self, *, rskill_id: str, revision: str) -> ResolvedRskill:
+            return ResolvedRskill(rskill_id, manifest, _NAV2_MANIFEST, True, revision)
+
+        def build(self, resolved: ResolvedRskill, **_k: Any) -> Any:
+            built.append(resolved.rskill_id)
+            raise AssertionError("built")
+
+        def __call__(self, **_k: Any) -> Any:
+            raise AssertionError("called as an opaque resolver")
+
+    with _compose_harness(resolver=_Resolver(), runner_parameters=parameters) as (
+        executor,
+        runtime,
+        _s,
+        _o,
+    ):
+        rig = _EstopRig(executor, runtime)
+        runner = runtime.skill_runner_node
+        runner._needs_kernel = False  # this harness has none; see test_runner_needs_kernel_live
+        if opened_later:
+            runner.set_parameters([Parameter("base_motion_refusal", value="")])
+            runner.set_parameters([Parameter("hal_mode", value="sim")])
+        try:
+            result = rig.result(rig.send(_nav2_goal(60.0)), 15.0)
+        finally:
+            rig.close()
+
+    assert not result.success
+    assert result.failure_kind == ExecuteRskill.Result.FAILURE_CAPABILITY_MISMATCH
+    assert reason in result.failure_reason
+    assert built == []
 
 
 @pytest.mark.parametrize("accept_cancel", [True, False], ids=["cancelled", "cancel_rejected"])

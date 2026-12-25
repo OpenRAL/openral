@@ -1,10 +1,10 @@
 """An E-STOP sent before the safety kernel can hear it still stops the robot (ADR-0140).
 
-The deadman watchdog, the hardware pendant bridge and the human forwarder each stop while no
-kernel runs. The real C++ kernel is started seconds later and must latch, without a second
-press. A person's reset after that must hold: no old repeat may undo it. The same when Ctrl+C or
-a closed terminal ends the source meanwhile: it finishes the stop first. Real nodes in their own
-processes, run by their own ``main``, on both RMWs.
+The deadman watchdog, the hardware pendant bridge, the human forwarder and the compliance
+recorder each stop while no kernel runs. The real C++ kernel is started seconds later and must
+latch, without a second press. A person's reset after that must hold: no old repeat may undo it.
+The same when Ctrl+C or a closed terminal ends the source meanwhile: it finishes the stop first.
+Real nodes in their own processes, run by their own ``main``, on both RMWs.
 """
 
 from __future__ import annotations
@@ -80,6 +80,20 @@ def press():
     if not presses and button.get_subscription_count():
         presses.append(button.publish(Empty()))
 node.create_timer(0.05, press)
+""",
+    ),
+    "compliance recorder": (
+        "openral_compliance.recorder_node",
+        "ComplianceRecorderNode",
+        """
+import os, tempfile
+from rclpy.parameter import Parameter
+os.environ["OPENRAL_COMPLIANCE_DIR"] = tempfile.mkdtemp()
+node.set_parameters([Parameter("stop_when_inactive", value=True)])
+node.trigger_configure(); node.trigger_activate()
+def deactivate():  # inside spin, as when a person or a launch asks for it
+    once.cancel(); node.trigger_deactivate()
+once = node.create_timer(0.1, deactivate)
 """,
     ),
 }
@@ -366,6 +380,8 @@ def make():
     )
     for signum, output in zip(signals, said, strict=True):
         assert "safety.stop_abandoned" in output, f"{signum.name}\n{output}"
+        if source == "compliance recorder":  # its report is lost with ROS: the log has the reason
+            assert "compliance.estop_published (inactive)" in output, f"{signum.name}\n{output}"
 
 
 #: Sources that are pressed inside a callback of their own, which then holds the node up until
@@ -504,6 +520,41 @@ node.last_look = last_look
     assert len(heard) == 1, f"{heard}\n{said}"
     who = json.loads(heard[0].removeprefix("EVIDENCE True "))
     assert who == {**_WHO_PRESSED[source], "reason": "read_interrupted"}
+
+
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+def test_a_recorder_that_ends_on_a_broken_disk_claims_no_stop_it_cannot_send(rmw: str) -> None:
+    """The disk fails at the last record. After a signal ROS is closed and nothing can go out: the
+    log says what was not written, and no more. After a crash ROS is open, and the stop goes out."""
+    set_up = """
+import os, pathlib, shutil, signal, tempfile, time
+os.environ["OPENRAL_COMPLIANCE_DIR"] = tempfile.mkdtemp()
+node.trigger_configure(); node.trigger_activate()
+def end():
+    log = pathlib.Path(os.environ["OPENRAL_COMPLIANCE_DIR"])
+    shutil.rmtree(log); log.write_text("no directory any more")
+    {ends}
+node.create_timer(0.5, end)
+"""
+    says_how_it_ended = """
+main = source.main
+def source_main():
+    print("ENDED WITH", main())
+source.main = source_main
+"""
+    ends = ("signal.raise_signal(signal.SIGTERM); time.sleep(0.3)", "raise RuntimeError('a bug')")
+    signalled, crashed = _say(
+        [
+            _source_command("compliance recorder", says_how_it_ended, set_up.format(ends=e))
+            for e in ends
+        ],
+        rmw,
+    )
+    for output in (signalled, crashed):
+        assert "compliance.log_write_failed session" in output, output
+    assert "compliance.estop_published" not in signalled, signalled
+    assert "ENDED WITH 0" in signalled, signalled
+    assert "compliance.estop_published (log_write_failed)" in crashed, crashed
 
 
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])

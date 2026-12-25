@@ -390,3 +390,26 @@ def test_a_params_file_cannot_turn_the_tracking_watch_off_on_a_real_hal(
         _compose("real", str(params_file))
     # The same file is fine on a sim twin, where the watch is not armed.
     _compose("sim", str(params_file))
+
+
+def test_only_a_real_deploy_remembers_a_stop_across_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kernel of a real robot gets a stop record of its own unit; a sim world gets none."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("OPENRAL_UNIT_SERIAL", "cell-7")
+    kernel = _params(_lifecycle_nodes(_compose("real"))["openral_safety_kernel"])
+    assert kernel["stop_record_file"] == str(tmp_path / "openral" / "safety" / "ur5e-cell-7.stop")
+    assert kernel["start_stopped_reason"] == ""
+    sim = _params(_lifecycle_nodes(_compose("sim"))["openral_safety_kernel"])
+    assert not sim["stop_record_file"]
+
+    # The same arm, stopped when it ran without its serial, is not free under its serial.
+    folder = tmp_path / "openral" / "safety"
+    folder.mkdir(parents=True)
+    (folder / "ur5e-cell-7.stop").write_text(f"{'openral-stop-record 1 clear':<63}\n")
+    (folder / "ur5e.stop").write_text(f"{'openral-stop-record 1 running':<63}\n")
+    kernel = _params(_lifecycle_nodes(_compose("real"))["openral_safety_kernel"])
+    assert "ur5e.stop" in kernel["start_stopped_reason"]
+    sim = _params(_lifecycle_nodes(_compose("sim"))["openral_safety_kernel"])
+    assert not sim["start_stopped_reason"], "each sim is a new world"

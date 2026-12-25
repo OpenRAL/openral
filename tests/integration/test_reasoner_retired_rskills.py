@@ -24,6 +24,7 @@ import os
 import pathlib
 import time
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -53,6 +54,7 @@ class _Live:
         self.client = client  # the fake LLM: answers every tick with `wait until=operator`
         self.helper = rclpy.create_node("openral_retired_rskills_helper")
         self.hal: Any = None
+        self.robot_yaml = _ROBOT_YAML
 
     def spin_until(self, done: Callable[[], bool], what: str, timeout_s: float = 10.0) -> None:
         deadline = time.monotonic() + timeout_s
@@ -118,7 +120,9 @@ def _oom_result() -> Any:
 
 @pytest.fixture
 def live(
-    require_policy_runtime: Callable[[RSkillManifest], None], monkeypatch: pytest.MonkeyPatch
+    require_policy_runtime: Callable[[RSkillManifest], None],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> Iterator[_Live]:
     """The radio skill admitted (policy state published), then retired for a GPU OOM."""
     monkeypatch.delenv("OPENRAL_RSKILLS", raising=False)  # no declared set: every match
@@ -131,11 +135,13 @@ def live(
 
     from tests.integration.fakes.fake_llm import FakeToolUseClient
 
+    robot_yaml = tmp_path / "robot.yaml"  # a link, so a test can take the manifest away
+    robot_yaml.symlink_to(_ROBOT_YAML)
     rclpy.init(
         args=[
             "--ros-args",
             "-p",
-            f"robot_yaml:={_ROBOT_YAML}",
+            f"robot_yaml:={robot_yaml}",
             "-p",
             "grasp_target_voxel_m:=0.05",
             "-p",
@@ -150,6 +156,7 @@ def live(
         reasoner = ReasonerNode(tick_hz=2.0, client=client)
         reasoner.trigger_configure()
         env = _Live(rclpy, reasoner, client)
+        env.robot_yaml = robot_yaml
         env.hal_up()
         assert _SKILL_ID in env.palette, "the radio skill must be admitted before it is retired"
         assert "## RSKILLS" not in env.context(), "no set, nothing retired: context unchanged"
@@ -213,13 +220,11 @@ def test_a_skill_already_dropped_by_a_reseed_is_still_retired(live: _Live) -> No
 
 
 def test_readmit_keeps_the_retirement_when_the_palette_cannot_be_rebuilt(live: _Live) -> None:
-    from rclpy.parameter import Parameter
-
-    live.reasoner.set_parameters([Parameter("robot_yaml", value="/nonexistent/robot.yaml")])
+    live.robot_yaml.unlink()
     reply = live.readmit()
     assert not reply.success and "still retired" in reply.message
     assert f"{_SKILL_ID} (gpu_out_of_memory)" in live.context()
-    live.reasoner.set_parameters([Parameter("robot_yaml", value=str(_ROBOT_YAML))])
+    live.robot_yaml.symlink_to(_ROBOT_YAML)
     assert live.readmit().success
     assert _SKILL_ID in live.palette
 

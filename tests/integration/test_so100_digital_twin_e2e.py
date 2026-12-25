@@ -229,6 +229,8 @@ def _make_hal_bridge_node(hal_adapter: Any) -> Any:
 @contextmanager
 def _digital_twin_harness(
     resolver: Any = _local_skill_resolver,
+    *,
+    runner_parameters: dict[str, Any] | None = None,
 ) -> Iterator[tuple[Any, Any, Any, Any, Any, list[Any], list[Any]]]:
     """Compose every F1/F5/F8 node + an SO-100 HAL bridge wrapping the twin.
 
@@ -276,7 +278,13 @@ def _digital_twin_harness(
     # default nobody measured is refused at configure); deploy_e2e.launch.py is
     # where production declares it. This harness plays the launch's role.
     runtime.skill_runner_node.set_parameters(
-        [rclpy.parameter.Parameter("joint_state_staleness_limit_s", value=0.5)]
+        [
+            rclpy.parameter.Parameter(name, value=value)
+            for name, value in {
+                "joint_state_staleness_limit_s": 0.5,
+                **(runner_parameters or {}),
+            }.items()
+        ]
     )
     try:
         for node in (
@@ -399,11 +407,13 @@ def test_so100_digital_twin_end_to_end_action_chunk_moves_twin() -> None:
 )
 def test_starting_pose_ramp_is_kernel_checked_and_verified() -> None:
     """The SO-101 start pose reaches the twin only through safe_action waypoints."""
-    import rclpy
     from openral_msgs.action import ExecuteRskill
     from rclpy.action import ActionClient
 
-    with _digital_twin_harness(resolver=lambda *_a, **_k: _starting_pose_skill()) as (
+    with _digital_twin_harness(
+        resolver=lambda *_a, **_k: _starting_pose_skill(),
+        runner_parameters={"starting_pose_max_delta_per_s": 4.0},
+    ) as (
         executor,
         runtime,
         _safety,
@@ -412,11 +422,6 @@ def test_starting_pose_ramp_is_kernel_checked_and_verified() -> None:
         observed_safe,
         observed_joint_states,
     ):
-        runtime.skill_runner_node.set_parameters(
-            [
-                rclpy.parameter.Parameter("starting_pose_max_delta_per_s", value=4.0),
-            ]
-        )
         client = ActionClient(runtime.skill_runner_node, ExecuteRskill, "/openral/execute_rskill")
         deadline = time.monotonic() + 1.0
         while time.monotonic() < deadline:
@@ -466,12 +471,14 @@ def test_starting_pose_ramp_is_kernel_checked_and_verified() -> None:
 )
 def test_starting_pose_ramp_honors_action_cancel() -> None:
     """Cancellation stops a long starting-pose ramp before the policy begins."""
-    import rclpy
     from action_msgs.msg import GoalStatus
     from openral_msgs.action import ExecuteRskill
     from rclpy.action import ActionClient
 
-    with _digital_twin_harness(resolver=lambda *_a, **_k: _starting_pose_skill()) as (
+    with _digital_twin_harness(
+        resolver=lambda *_a, **_k: _starting_pose_skill(),
+        runner_parameters={"starting_pose_max_delta_per_s": 0.1},
+    ) as (
         executor,
         runtime,
         _safety,
@@ -480,11 +487,6 @@ def test_starting_pose_ramp_honors_action_cancel() -> None:
         observed_safe,
         _observed_joint_states,
     ):
-        runtime.skill_runner_node.set_parameters(
-            [
-                rclpy.parameter.Parameter("starting_pose_max_delta_per_s", value=0.1),
-            ]
-        )
         client = ActionClient(runtime.skill_runner_node, ExecuteRskill, "/openral/execute_rskill")
         deadline = time.monotonic() + 1.0
         while time.monotonic() < deadline:

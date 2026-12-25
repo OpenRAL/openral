@@ -31,15 +31,24 @@ the on-robot, hash-chained log as writer `recorder`, and every activation record
 `SoftwareInventoryRecord` (`docs/reference/compliance-log.md`). Each latch clearing is recorded as an `estop_reset` intervention, attributed by an
 `OperatorAction` on `/openral/operator_action` (published by `openral estop reset` and the
 dashboard) or recorded as unattributed. When a record cannot be written to the log, or the
-disk runs low, the recorder publishes `/openral/estop` (hazard-log Entry 070); a low disk only logs a warning; on `deploy run`
+disk runs low, the recorder sends `/openral/estop` until the safety kernel confirms it, and for up to 4 s after a
+signal (Ctrl+C, a closed terminal) has ended the recorder, also when the signal arrives in the
+callback that stops. Its `FailureTrigger` is then lost; the reason is in the node's own log
+(`compliance.estop_published`)
+([`StopRepeater`](../openral_safety_watchdog/README.md#a-stop-is-repeated-until-the-kernel-has-it),
+hazard-log Entry 070); a low disk only logs a warning; on `deploy run`
 it is a required node.
+
+A disk that fails only at the session's end, after a signal, stops nothing: ROS is closed by then
+and the recorder ends with the robot. The log says `compliance.log_write_failed`, and the next start
+stops the robot if the disk still takes no record.
 
 ## Parameters
 
 | Parameter | Default | Meaning |
 |---|---|---|
 | `run_mode` | `"sim"` | `"sim"` or `"hardware"`, recorded on the `SessionRecord`. The deploy launch sets it from `hal_mode`. |
-| `stop_when_inactive` | `false` | When true, deactivating the recorder also publishes `/openral/estop`. The deploy launch sets it for `hal_mode:=real`. |
+| `stop_when_inactive` | `false` | When true, deactivating the recorder also sends that stop. The deploy launch sets it for `hal_mode:=real`. |
 
 ## Bringup
 
