@@ -178,6 +178,9 @@ TARGETS=(
     tests/integration/test_operator_cli_robot_domain_live.py
     # Issue #664: under the deploy Fast DDS profile, sims on adjacent ROS domains do not merge.
     tests/integration/test_adjacent_domain_isolation_live.py
+    # Cyclone with OpenRAL's settings: 40 nodes and an `openral estop reset` fit on one computer,
+    # and nodes that lost each other meet again within a second.
+    tests/integration/test_cyclone_rediscovery_live.py
     # ADR-0130: each SROS2 enclave gets exactly its surfaces under Enforce; keyless participants are shut out.
     tests/integration/test_sros2_enclaves_live.py
     # Opt-in /cmd_vel relay for body_twist robots without base_joints: real
