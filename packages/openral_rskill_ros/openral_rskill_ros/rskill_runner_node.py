@@ -5816,10 +5816,16 @@ if _ROS2_AVAILABLE:
             message's own ``header.stamp`` so liveness survives a node whose
             ROS clock is sim-time.
             """
+            from openral_core.stop_epoch import PASSTHROUGH_FRAME_ID
+
             with self._safety_evidence_cv:
                 before, self._safety_status = self._safety_status, msg
                 self._safety_status_recv_monotonic = time.monotonic()
-                if before is not None and before.header.stamp != msg.header.stamp:  # type: ignore[attr-defined]  # reason: untyped ROS message
+                if (
+                    before is not None
+                    and before.header.stamp != msg.header.stamp  # type: ignore[attr-defined]  # reason: untyped ROS message
+                    and PASSTHROUGH_FRAME_ID not in (before.header.frame_id, msg.header.frame_id)  # type: ignore[attr-defined]  # reason: untyped ROS message
+                ):
                     self._kernel_alive_monotonic = self._safety_status_recv_monotonic
                 self._safety_evidence_cv.notify_all()
             self._note_station_epoch(msg)
@@ -6173,7 +6179,8 @@ if _ROS2_AVAILABLE:
             first one a new runner gets proves nothing, because DDS keeps it for late readers
             also after the kernel was deactivated; a goal that comes that early waits for the
             next. Its stamp is only ever compared with the kernel's own, so the clocks of two
-            computers may differ. A latched one refuses the goal in ``_goal_cb`` already.
+            computers may differ. The Python pass-through, which checks less, does not count
+            (``PASSTHROUGH_FRAME_ID``). A latched one refuses the goal in ``_goal_cb`` already.
 
             Raises:
                 ROSEStopRequested: The kernel is latched (it stopped after the goal was

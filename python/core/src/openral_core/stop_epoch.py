@@ -34,12 +34,18 @@ from __future__ import annotations
 from typing import Final, NamedTuple
 
 __all__ = [
+    "PASSTHROUGH_FRAME_ID",
     "STOP_HELD_PERIOD_S",
     "STOP_HELD_TOPIC",
     "KernelStatus",
     "StopAcknowledgement",
     "StopEpochGate",
 ]
+
+#: The ``header.frame_id`` in every ``SafetyStatus`` of the Python ``SafetyPassthroughNode``; the
+#: kernel leaves it empty. The pass-through checks no joint speed, force or workspace, so a real
+#: robot's runner does not take it for the kernel.
+PASSTHROUGH_FRAME_ID: Final[str] = "safety_passthrough"
 
 #: ``std_msgs/UInt64``, the stop count a latched HAL or runner holds and the kernel has not
 #: shown yet. It can only stop the robot: the kernel latches on it and never releases for it.

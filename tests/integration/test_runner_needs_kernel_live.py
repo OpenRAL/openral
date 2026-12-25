@@ -307,6 +307,30 @@ def test_no_kernel_refuses_every_goal(rig: Callable[..., _Rig], hal_mode: str | 
     assert (r.loads, r.reached_robot, r.drives) == ([], [], [])
 
 
+def test_the_python_pass_through_is_no_kernel(rig: Callable[..., _Rig]) -> None:
+    """It answers on the kernel's topics, and lets through what the kernel would stop."""
+    pytest.importorskip("openral_safety")
+    from openral_safety.supervisor_node import SafetyPassthroughNode
+    from rclpy.lifecycle import TransitionCallbackReturn
+
+    r = rig()
+    safety = SafetyPassthroughNode(node_name="runner_needs_kernel_passthrough")
+    try:
+        r._executor.add_node(safety)
+        assert safety.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        assert safety.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        r.spin(2.5)  # two of its 1 Hz statuses and more
+        assert r.runner._safety_status is not None
+        for skill in r.skills:
+            _assert_refused_for_no_kernel(r.run(skill))
+        assert (r.loads, r.reached_robot, r.drives) == ([], [], [])
+    finally:
+        r._executor.remove_node(safety)
+        safety.trigger_deactivate()
+        safety.trigger_cleanup()
+        safety.destroy_node()
+
+
 def test_a_late_kernel_never_moves_an_earlier_goal(rig: Callable[..., _Rig]) -> None:
     """The refused goal stays refused; once the kernel is up and reset, a new one runs."""
     r = rig()
