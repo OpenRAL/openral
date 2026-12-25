@@ -148,13 +148,13 @@ def _env(rmw: str) -> dict[str, str]:
 
 #: Drives one case and prints what it saw as JSON.
 _DRIVER = """
-import json, signal, subprocess, sys, time, rclpy
+import json, signal, subprocess, sys, threading, time, rclpy
 from lifecycle_msgs.srv import ChangeState
 from openral_msgs.msg import SafetyStatus
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Empty
 from std_srvs.srv import Trigger
-source, kernel, ended_by = json.loads(sys.argv[1])
+source, kernel, ended_by, set_up_says = json.loads(sys.argv[1])
 rclpy.init(); node = rclpy.create_node("openral_estop_repeat_driver")
 stops, statuses, seen = [], [], {}
 node.create_subscription(Empty, "/openral/estop", lambda m: stops.append(time.monotonic()), 100)
@@ -173,10 +173,16 @@ def call(client, request):
     future = client.call_async(request)
     rclpy.spin_until_future_complete(node, future, timeout_sec=10.0)
     return future.result()
-children = [subprocess.Popen(source)]
+children = [subprocess.Popen(source, stdout=subprocess.PIPE, text=True)]
+said = []
+def relay():
+    for line in children[0].stdout:
+        said.append(line); sys.stdout.write(line)
+threading.Thread(target=relay, daemon=True).start()
 try:
     seen["alone"] = until(lambda: stops, 20.0)
     until(lambda: False, 2.5)
+    assert until(lambda: set_up_says in "".join(said), 20.0), set_up_says
     children.append(subprocess.Popen(kernel, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     assert change.wait_for_service(20.0)  # up, but it hears no stop until it is configured
     if ended_by:
@@ -253,7 +259,8 @@ def test_a_stop_sent_before_the_kernel_runs_latches_it_and_a_reset_holds(
 ) -> None:
     _skip_without(rmw)
     set_up = _SOURCES[source][2] + _CLEANED_UP if cleaned_up else None
-    case = json.dumps([_source_command(source, set_up=set_up), _kernel_command(), ended_by])
+    says = "SOURCE CLEANED UP" if cleaned_up else ""
+    case = json.dumps([_source_command(source, set_up=set_up), _kernel_command(), ended_by, says])
     done = subprocess.run(
         [sys.executable, "-c", _DRIVER, case],
         env=_env(rmw), capture_output=True, text=True, timeout=120, check=False,
