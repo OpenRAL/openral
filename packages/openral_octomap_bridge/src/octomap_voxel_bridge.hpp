@@ -347,6 +347,7 @@ private:
                            map_static_frame_.c_str());
       return false;
     }
+    // Asked also when both frames are the same: on a moving base such a map drives along with it.
     if (!transform_is_current(tf_msg, max_map_transform_age_s_, "max_map_transform_age_s")) {
       return false;
     }

@@ -243,8 +243,9 @@ without, `deploy_e2e.launch.py` passes the other name as `other_stop_records`: w
 record without one, without a serial every record of that model with one. The kernel reads them at
 configure and comes up latched while one of them does not say `clear`, whichever is newer: a clock
 can be set back. Its reset deletes them, so under that name the next start is a first one, latched
-too. A record that a running kernel holds is left alone and counts again at the next start. Two arms
-of one model on one computer, one of them without a serial, therefore start stopped after each
+too. A record that a running kernel holds is left alone and counts again at the next start. A
+kernel whose record is deleted in the moment it opens it makes a new one and comes up latched. Two
+arms of one model on one computer, one of them without a serial, therefore start stopped after each
 other: give each its serial. A mistyped serial is a robot of its own. So is another
 `XDG_STATE_HOME`.
 

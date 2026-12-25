@@ -25,8 +25,9 @@ public:
   StopRecord& operator=(StopRecord&&) = delete;
 
   /// Open (creating it and its directory) and lock `path`, then read what the last kernel
-  /// left. False with `error` when the file cannot be created, locked or read; may be tried
-  /// again. The lock lasts until destruction.
+  /// left. False with `error` when the file cannot be created, locked or read, or is deleted or
+  /// replaced between open and lock three times in a row; may be tried again. The lock lasts until
+  /// destruction.
   bool open(const std::string& path, std::string& error);
   bool is_open() const noexcept { return fd_ >= 0; }
   /// The last `open` failed because another running kernel holds the record.
@@ -70,8 +71,8 @@ private:
 std::vector<std::string> records_not_clear(const std::string& pattern);
 
 /// Delete the record at `path`, for a person who reset the robot. Its own next kernel then finds
-/// no record and starts latched, so this never hides a stop from it. False when that failed, or
-/// when a running kernel holds the record.
+/// no record and starts latched, so this never hides a stop from it. False when that failed, when
+/// a running kernel holds the record, or when another file has taken its name.
 bool forget_record(const std::string& path);
 
 }  // namespace openral_safety_kernel

@@ -5,6 +5,7 @@
 // ROS graph — we just drive the lifecycle callbacks directly.
 
 #include "openral_safety_kernel/lifecycle_kernel.hpp"
+#include "openral_safety_kernel/stop_record.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -38,7 +39,9 @@
 #include <rcutils/logging.h>
 #include <rosgraph_msgs/msg/clock.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
+#include <sys/file.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <lifecycle_msgs/msg/state.hpp>
@@ -142,7 +145,32 @@ protected:
   }
 };
 
+/// While one exists, it runs `what` between each open of the file `path` and its lock.
+struct BeforeLock {
+  BeforeLock(std::string path_, std::function<void()> what_)
+      : path(std::move(path_)), what(std::move(what_)) {
+    active = this;
+  }
+  ~BeforeLock() { active = nullptr; }
+  BeforeLock(const BeforeLock&) = delete;
+  BeforeLock& operator=(const BeforeLock&) = delete;
+  std::string path;
+  std::function<void()> what;
+  static inline std::atomic<BeforeLock*> active{nullptr};
+};
+
 }  // namespace
+
+/// The kernel's calls end here, not in the C library: the real lock, after `BeforeLock`.
+extern "C" int flock(int fd, int operation) noexcept {
+  if (const BeforeLock* before = BeforeLock::active; before != nullptr) {
+    std::error_code ec;
+    if (std::filesystem::read_symlink("/proc/self/fd/" + std::to_string(fd), ec) == before->path) {
+      before->what();
+    }
+  }
+  return static_cast<int>(::syscall(SYS_flock, fd, operation));
+}
 
 // ── A stop outlives the kernel that latched it ──────────────────────────────
 // A restart is not a reset: the latch is kept across cleanup, and across processes in
@@ -208,6 +236,17 @@ protected:
   void write_record(const std::string& text) {
     std::filesystem::create_directories(dir_);
     std::ofstream(path_, std::ios::binary | std::ios::trunc) << text;
+  }
+
+  /// The record that says `state`, as it is on disk: 64 bytes, the last one its initial again.
+  static std::string record_text(const std::string& state) {
+    std::string text = "openral-stop-record 1 " + state;
+    text.resize(63, ' ');
+    return text + state.front();
+  }
+  static std::string read_text(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
   }
 
   /// Publish one foreign /openral/estop and spin until the kernel has latched.
@@ -648,6 +687,58 @@ TEST_F(StopRecordTest, TwoKernelsNeverShareARecord) {
   EXPECT_NE(two->on_configure(lifecycle_state(State::PRIMARY_STATE_UNCONFIGURED)), kOk)
       << "the second one's clean exit would erase the first one's stop";
   down(*one);
+}
+
+// The reset of a kernel under this robot's other name deletes this record between the open and
+// the lock: the stops written after that would be in a file that nobody finds.
+TEST_F(StopRecordTest, ARecordDeletedWhileItIsOpenedIsOpenedAgain) {
+  write_record(record_text("clear"));
+  auto node = kernel();
+  int deleted = 0;
+  {
+    const BeforeLock reset_elsewhere(path_, [&] {
+      if (deleted++ == 0) {
+        std::filesystem::remove(path_);
+      }
+    });
+    ASSERT_TRUE(up(*node));
+  }
+  EXPECT_EQ(deleted, 2);
+  EXPECT_TRUE(node->fault_latched()) << "the record that said clear is gone";
+  EXPECT_TRUE(reset(node).success);
+  EXPECT_EQ(read_text(path_), record_text("running")) << "this kernel's record has its name";
+  down(*node);
+}
+
+TEST_F(StopRecordTest, ARecordThatIsDeletedEveryTimeStaysStoppedUntilTheReset) {
+  auto node = kernel();
+  int deleted = 0;
+  {
+    const BeforeLock reset_elsewhere(path_, [&] {
+      ++deleted;
+      std::filesystem::remove(path_);
+    });
+    ASSERT_TRUE(up(*node));
+    EXPECT_FALSE(reset(node).success) << "a stop after this reset would be forgotten";
+  }
+  EXPECT_EQ(deleted, 6);
+  EXPECT_TRUE(node->fault_latched());
+  EXPECT_TRUE(reset(node).success);
+  EXPECT_EQ(read_text(path_), record_text("running"));
+  down(*node);
+}
+
+// Two resets at once: the slower one opened the old record, and a new kernel has made its own.
+TEST_F(StopRecordTest, AResetDeletesOnlyTheRecordItHasOpened) {
+  write_record(record_text("clear"));
+  {
+    const BeforeLock new_kernel(path_, [&] {
+      std::filesystem::rename(path_, path_ + ".old");  // so that its inode is not used again
+      write_record(record_text("running"));
+    });
+    EXPECT_FALSE(osk::forget_record(path_));
+  }
+  EXPECT_EQ(read_text(path_), record_text("running"));
 }
 
 // ── Joint-position steps are measured, never refused ────────────────────────

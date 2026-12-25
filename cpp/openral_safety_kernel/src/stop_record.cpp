@@ -25,6 +25,7 @@ constexpr const char* kClear = "clear";
 constexpr const char* kStopped = "stopped ";        // then the reason
 constexpr const char* kRunning = "running ";        // then the stop it started with, if any
 constexpr std::size_t kTextSize = kRecordSize - 2;  // then a space and the state's initial
+constexpr int kOpenTries = 3;                       // each one lost to a reset that deletes it
 
 /// The one byte sequence that means `state`: fixed size, space-padded, and as the last byte the
 /// state's initial again. A write that the disk cut short leaves the old one there, so it reads
@@ -58,6 +59,26 @@ bool read_record(int fd, std::string& text) {
   const ssize_t n = ::pread(fd, buf.data(), buf.size(), 0);
   text.assign(buf.data(), n < 0 ? 0 : static_cast<std::size_t>(n));
   return n >= 0;
+}
+
+/// Lock the record at `fd`, and make sure that it still is the file called `path`: a reset under
+/// this robot's other name may delete it between the open and the lock. False with errno, ESTALE
+/// when it is not that file any more.
+bool lock_named(int fd, const std::string& path) {
+  if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    return false;
+  }
+  struct stat opened {};
+  struct stat named {};
+  if (::fstat(fd, &opened) != 0) {
+    return false;
+  }
+  if (::lstat(path.c_str(), &named) != 0 || opened.st_dev != named.st_dev ||
+      opened.st_ino != named.st_ino) {
+    errno = ESTALE;
+    return false;
+  }
+  return true;
 }
 
 /// A file descriptor that closes itself.
@@ -107,25 +128,31 @@ bool StopRecord::open(const std::string& path, std::string& error) {
   }
   is_busy_ = false;
   constexpr int kFlags = O_RDWR | O_CLOEXEC | O_NOFOLLOW;
-  fd_ = ::open(path.c_str(), kFlags);
-  was_missing_ = fd_ < 0 && errno == ENOENT;
-  if (was_missing_) {
-    fd_ = ::open(path.c_str(), kFlags | O_CREAT, S_IRUSR | S_IWUSR);
-  }
-  if (fd_ < 0) {
-    return fail("cannot open");
-  }
-  struct stat st {};
-  if (::fstat(fd_, &st) != 0) {
-    return fail("cannot stat");
-  }
-  if (!S_ISREG(st.st_mode)) {
-    errno = EINVAL;
-    return fail("not a regular file:");
-  }
-  if (::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
+  for (int tries_left = kOpenTries;;) {
+    fd_ = ::open(path.c_str(), kFlags);
+    was_missing_ = fd_ < 0 && errno == ENOENT;
+    if (was_missing_) {
+      fd_ = ::open(path.c_str(), kFlags | O_CREAT, S_IRUSR | S_IWUSR);
+    }
+    if (fd_ < 0) {
+      return fail("cannot open");
+    }
+    struct stat st {};
+    if (::fstat(fd_, &st) != 0) {
+      return fail("cannot stat");
+    }
+    if (!S_ISREG(st.st_mode)) {
+      errno = EINVAL;
+      return fail("not a regular file:");
+    }
+    if (lock_named(fd_, path)) {
+      break;
+    }
     is_busy_ = errno == EWOULDBLOCK;
-    return fail("cannot lock");
+    if (errno != ESTALE || --tries_left == 0) {
+      return fail("cannot lock");
+    }
+    ::close(fd_);  // deleted or replaced meanwhile: open what has the name now
   }
   std::string text;
   if (!read_record(fd_, text)) {
@@ -179,10 +206,10 @@ std::vector<std::string> records_not_clear(const std::string& pattern) {
 
 bool forget_record(const std::string& path) {
   const Fd record(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-  if (record.get() < 0) {
+  if (record.get() < 0 || !lock_named(record.get(), path)) {
     return errno == ENOENT;
   }
-  return ::flock(record.get(), LOCK_EX | LOCK_NB) == 0 && ::unlink(path.c_str()) == 0;
+  return ::unlink(path.c_str()) == 0;
 }
 
 }  // namespace openral_safety_kernel
