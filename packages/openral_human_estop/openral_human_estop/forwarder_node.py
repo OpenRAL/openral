@@ -25,9 +25,9 @@ from openral_safety_watchdog.transition_guard import refuse_unavailable_transiti
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
-__all__ = ["LAST_LOOK_S", "HumanEstopForwarderNode", "main"]
+__all__ = ["HumanEstopForwarderNode", "main"]
 
-LAST_LOOK_S: Final[float] = 0.15
+_LAST_LOOK_S: Final[float] = 0.15
 """How long a forwarder that is ending waits for a press still on its way."""
 
 
@@ -135,7 +135,7 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
 
         DDS still delivers on a closed ROS context, and the message can still be taken.
         """
-        until = time.monotonic() + LAST_LOOK_S
+        until = time.monotonic() + _LAST_LOOK_S
         while self._human_sub is not None:
             sub = self._human_sub
             with sub.handle:

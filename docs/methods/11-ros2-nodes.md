@@ -244,7 +244,7 @@ _C++ ros2_control plugin (`openral_hal_unitree/GuardedInferenceController`, issu
 ### `packages/openral_human_estop/openral_human_estop/forwarder_node.py`
 
 - `class HumanEstopForwarderNode(LifecycleNode)` (L34) — Subscribes `/openral/human_estop` and republishes onto `/openral/estop` plus a `FailureTrigger` on `/openral/failure/safety`. No in-repo node currently publishes `/openral/human_estop` — the dashboard stop button publishes `/openral/estop` directly.
-  - `HumanEstopForwarderNode.last_look() -> str` (forwarder_node.py L133) — For `finish_stop`: takes a press that had arrived, or arrives within `LAST_LOOK_S` (0.15 s), after a signal closed the ROS context.
+  - `HumanEstopForwarderNode.last_look() -> str` (forwarder_node.py L133) — For `finish_stop`: takes a press that had arrived, or arrives within 0.15 s, after a signal closed the ROS context.
   - `on_configure(state) -> TransitionCallbackReturn` (L55) — Opens the estop publisher, the `FailureTrigger` publisher, and the `/openral/human_estop` subscription.
   - `on_activate(state) -> TransitionCallbackReturn` (L81) — No additional resources to start.
   - `on_deactivate(state) -> TransitionCallbackReturn` (L86) — No additional resources to stop.
