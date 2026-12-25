@@ -123,7 +123,7 @@ activation would E-stop and latch on every boot, so the node has an explicit gat
 | `result_only_topic` | `/openral/result_only_goal` | `openral_msgs/ResultOnlyGoal` from the rskill runner: a goal that publishes no chunks (a wrapped result-only rSkill, Nav2), with the runner's own wall bound. Gated mode only; empty disables it, so every goal keeps the first-chunk window. |
 | `result_only_grace_s` | `30.0` | Added to an announced bound: the runner's goal-accept wait (up to 15 s, not stoppable) and its cancel of the wrapped goal (up to 5 s + 5 s) can run past its budget. Must be finite and > 0, else configure fails. |
 | `result_only_max_s` | `1800.0` | Ceiling on a result-only window, whatever bound the runner announces; a capped bound is logged as a warning. Must be finite and > 0, else configure fails. |
-| `safety_status_topic` | `/openral/safety_status` | Latched `SafetyStatus`. The post-estop latch is released on a `latched=True` → `latched=False` **transition** observed after this node latched, or when the kernel still reports `latched=False` 2 s after the last stop message (see below); a sample older than `SAFETY_STATUS_LIVENESS_S` (3 s, HZ-0096-1) is ignored as unknown. Empty makes the node one-shot per activation. |
+| `safety_status_topic` | `/openral/safety_status` | Latched `SafetyStatus`. The post-estop latch is released on a `latched=True` → `latched=False` **transition** observed after this node latched, or on a `latched=False` that shows a stop and its reset were missed (see below); a sample older than `SAFETY_STATUS_LIVENESS_S` (3 s, HZ-0096-1) is ignored as unknown. Empty makes the node one-shot per activation. |
 
 A `ResultOnlyGoal` with `ends_at_next_chunk` covers one blocking step of a goal, not the whole goal: the runner sends it before each MoveIt plan it makes (the moves home, the approach to a starting pose), with the plan's own bound. The step is held to that bound plus `result_only_grace_s`, and the goal's next chunk ends the window, so the stream deadline applies again (openral-pro#109: planning past 8 s on a loaded host e-stopped a healthy runner). A chunk received within 0.5 s of the announcement (or of a `warming` reopen) was in flight before it and ends neither.
 
@@ -201,9 +201,12 @@ refresh landing between this node's estop reaching the wire and the kernel's
 own estop callback would otherwise release the latch before the stop was even
 registered. A node that was frozen or not connected through the whole stop never sees
 that `latched=True`, and used to watch no goal again, without a word. So a `latched=False`
-also releases the latch 2 s after the last `/openral/estop` it heard, unless its own stop is
-still unconfirmed, with the warning `safety.deadman_missed_a_stop`: a stop the kernel has not
-taken yet is repeated every 0.2 s. Without any release the node would be one-shot: the first estop of a
+also releases the latch, with the warning `safety.deadman_missed_a_stop`, when its `stop_epoch`
+is higher than before the stop: the kernel was stopped and reset since, or is a new one. With
+no such count to compare (the node read the new status before the old stop message, or never
+one before; a kernel restarted with an earlier clock; a publisher without the field) it does so
+2 s after the last `/openral/estop` it heard: a stop the kernel has not taken yet is repeated
+every 0.2 s. Neither applies while its own stop is unconfirmed. Without any release the node would be one-shot: the first estop of a
 deploy, from any source including the dashboard stop button, would silence it
 for the life of the process, unnoticed.
 

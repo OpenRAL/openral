@@ -588,27 +588,38 @@ def test_a_liveness_refresh_cannot_release_the_latch_before_the_kernel_confirms_
         harness.close()
 
 
-@pytest.mark.parametrize("repeated", [False, True])
+@pytest.mark.parametrize(
+    ("epoch_before", "repeated", "fires_within_s"),
+    [(6, False, 1.7), (7, False, 4.0), (None, False, 4.0), (None, True, None)],
+)
 def test_a_deadman_that_missed_a_stop_and_its_reset_watches_the_next_goal(
-    ros_context: None, repeated: bool
+    ros_context: None, epoch_before: int | None, repeated: bool, fires_within_s: float | None
 ) -> None:
     """It hears the stop, but the status that said "latched" was replaced before it could read
-    it (depth 1). It then waited for that status for ever, and no later goal was watched. While
+    it (depth 1). It then waited for that status for ever, and no later goal was watched.
+
+    A higher stop count than before proves a stop and its reset. Without one (it read the new
+    status first, or never one before) it waits until no stop message has come for 2 s. While
     the stop is still repeated, the kernel has not taken it yet: then it goes on waiting."""
     node = _gated_node("deadman_missed_latch", first_chunk_deadline_s=0.5)
     harness = _Harness(node, "deadman_missed_latch")
     try:
         harness.activate()
         foreign = harness.foreign_stop_source()
+        if epoch_before is not None:
+            status = _safety_status(harness.helper, latched=False, epoch=epoch_before)
+            harness.status_pub.publish(status)
+            harness.idle(0.2)
         foreign.publish(Empty())
+        harness.idle(0.2)
         harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
-        until = time.monotonic() + 4.0
+        until = time.monotonic() + (fires_within_s or 4.0)
         while time.monotonic() < until and not _timeout_failures(harness.failures):
             if repeated:
                 foreign.publish(Empty())
             harness.status_pub.publish(_safety_status(harness.helper, latched=False, epoch=7))
             harness.idle(0.2)
-        assert bool(_timeout_failures(harness.failures)) is not repeated
+        assert bool(_timeout_failures(harness.failures)) is (fires_within_s is not None)
     finally:
         harness.close()
 

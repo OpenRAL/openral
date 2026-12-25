@@ -262,6 +262,9 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         # while triggered). Only then does a latched=False mean "reset".
         self._kernel_latched_seen: bool = False
         self._stop_heard_ns: int = 0
+        # The kernel's stop count: the last one heard, and that from before the stop.
+        self._stop_epoch: int | None = None
+        self._epoch_before_stop: int | None = None
 
     # -- Lifecycle -----------------------------------------------------------
 
@@ -639,6 +642,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         if not self._triggered:
             self._triggered = True
             self._kernel_latched_seen = False
+            self._epoch_before_stop = self._stop_epoch
 
     def _on_external_estop(self, _msg: object) -> None:
         """Latch behind an estop from any source, to avoid double publishes."""
@@ -656,18 +660,21 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         means a release is always the operator's reset, never a refresh.
 
         A node that was frozen or not connected through the whole stop never gets that ``True``
-        (depth 1), and would watch no goal again. ``_MISSED_LATCH_S`` after the last stop
-        message a ``False`` is enough, unless this node's own stop is still unconfirmed.
+        (depth 1), and would watch no goal again. A ``False`` with a higher ``stop_epoch`` than
+        before the stop proves that the kernel was stopped and reset, or is a new one. Where
+        there is none to compare, a ``False`` is enough ``_MISSED_LATCH_S`` after the last stop
+        message. Neither counts while this node's own stop is unconfirmed.
 
         Per HZ-0096-1 a sample older than ``SAFETY_STATUS_LIVENESS_S`` is
         UNKNOWN and is ignored — it can neither confirm nor release.
         """
-        if not self._triggered:
-            return
         from rclpy.time import Time
 
         age_s = (self.get_clock().now() - Time.from_msg(msg.header.stamp)).nanoseconds / 1e9
         if age_s > SAFETY_STATUS_LIVENESS_S:
+            return
+        self._stop_epoch = int(msg.stop_epoch)
+        if not self._triggered:
             return
         if msg.latched:
             self._kernel_latched_seen = True
@@ -675,7 +682,10 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         now = time.monotonic_ns()
         if not self._kernel_latched_seen:
             unconfirmed = self._stop is not None and self._stop.pending
-            if unconfirmed or now - self._stop_heard_ns < int(_MISSED_LATCH_S * 1e9):
+            before = self._epoch_before_stop
+            proven = before is not None and self._stop_epoch > before
+            quiet = now - self._stop_heard_ns >= int(_MISSED_LATCH_S * 1e9)
+            if unconfirmed or not (proven or quiet):
                 return
             self.get_logger().warning(
                 "safety.deadman_missed_a_stop: the kernel was stopped and reset without this "
