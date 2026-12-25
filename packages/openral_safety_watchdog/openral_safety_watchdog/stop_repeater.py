@@ -290,6 +290,7 @@ class _EvidenceReport:
         self._missing = dict(knew)  # not found yet
         self._readers: dict[bytes, str] = {}  # there now
         self._served: dict[bytes, str] | None = None  # there when it was sent
+        self._unmatched = 0  # so many of these DDS had not connected to the publisher
         self._delivered = False
         node.get_logger().error(press.why)
         try:
@@ -317,6 +318,9 @@ class _EvidenceReport:
                 if not (self._found_all(confirmed) or last_chance) or not self._matched():
                     return False
                 self._served = self._readers  # once, also when it fails
+                # Not waited for: a healthy reader is connected when it is listed (within 0.03 ms,
+                # measured), one with another type or QoS never is, and the others would wait too.
+                self._unmatched = len(self._served) - self._matched()
                 self._publisher.publish(self._evidence)
             wait = Duration(seconds=_LAST_ACK_S if last_chance else _ACK_POLL_S)
             self._delivered = bool(self._publisher.wait_for_all_acked(wait))  # no: the time is up
@@ -325,8 +329,8 @@ class _EvidenceReport:
             return True
         return self._delivered
 
-    def _matched(self) -> bool:
-        return bool(self._publisher.get_subscription_count())
+    def _matched(self) -> int:
+        return int(self._publisher.get_subscription_count())
 
     def _found_all(self, confirmed: bool) -> bool:
         now = time.monotonic()
@@ -357,6 +361,9 @@ class _EvidenceReport:
             self._lost("nobody listens")
             return
         why = [] if delivered else ["not acknowledged"]
+        if self._unmatched > 0:
+            names = ", ".join(sorted(self._served.values()))
+            why.append(f"{self._unmatched} of its readers not connected: among {names}")
         late = dict(self._missing)
         self._look(time.monotonic())
         late |= {gid: who for gid, who in self._readers.items() if gid not in self._served}

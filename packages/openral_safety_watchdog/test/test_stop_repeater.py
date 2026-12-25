@@ -205,6 +205,26 @@ def test_a_reader_found_at_the_last_moment_still_gets_the_evidence(rig: _Rig) ->
     assert rig.spin(lambda: len(heard) == 1, 5.0)
 
 
+def test_a_reader_that_is_listed_but_never_connected_is_named(
+    rig: _Rig, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """It asks for another QoS, so DDS gives it nothing. It does not hold up the others either."""
+    heard = _listen(rig)
+    deaf = rclpy.create_node("deaf_reader")
+    latched = status_qos()  # what a volatile publisher does not offer
+    deaf.create_subscription(FailureTrigger, "/openral/failure/safety", lambda _: None, latched)
+    there = rig.source.count_subscribers
+    assert rig.spin(lambda: there("/openral/failure/safety") == 2, 20.0)
+    report = _EvidenceReport(rig.source, LastPress("pressed", FailureTrigger), {})
+    assert rig.spin(report.delivered, 1.5), "0.5 s without a new reader, then it is sent"
+    report.close()
+    assert rig.spin(lambda: len(heard) == 1, 5.0)
+    deaf.destroy_node()
+    names = f"/deaf_reader, /{rig.kernel.get_name()}"
+    said = capfd.readouterr().err
+    assert f"evidence_lost error=1 of its readers not connected: among {names}" in said
+
+
 def _listen(rig: _Rig) -> list[FailureTrigger]:
     """A reader on a node of its own; it is there when this returns."""
     heard: list[FailureTrigger] = []
