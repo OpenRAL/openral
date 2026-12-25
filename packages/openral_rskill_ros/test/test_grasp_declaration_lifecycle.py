@@ -92,6 +92,8 @@ def _harness(
         [
             rclpy.parameter.Parameter("grasp_declaration_json", value=grasp_declaration_json),
             rclpy.parameter.Parameter("joint_state_staleness_limit_s", value=0.5),
+            # No safety kernel in this graph: only "sim" may run without one.
+            rclpy.parameter.Parameter("hal_mode", value="sim"),
             rclpy.parameter.Parameter("grasp_approach_enabled", value=approach),
             *(rclpy.parameter.Parameter(k, value=v) for k, v in (params or {}).items()),
         ]

@@ -34,6 +34,9 @@ TARGETS=(
     tests/integration/test_reasoner_operator_hold_live.py
     # A real robot never acts on its start prompt without a fresh word: every kind and order.
     tests/integration/test_startup_prompt_live.py
+    # A real robot's runner refuses every goal until a live, unstopped kernel is heard.
+    tests/integration/test_runner_needs_kernel_live.py
+    tests/integration/test_parameters_fixed_after_configure_live.py
     tests/integration/test_reasoner_vram_pair_refusal.py
     tests/integration/test_reasoner_vram_eviction.py
     tests/integration/test_reasoner_palette_primes_vram_gate.py
@@ -84,6 +87,8 @@ TARGETS=(
     tests/integration/test_safety_kernel_openamrobot_v2_body.py
     # A 16-D OpenArm slot tick on OpenAMRobot reaches the reasoner palette's state subset.
     tests/integration/test_reasoner_palette_slot_state_subset.py
+    # No navigation tool on a real base whose twist skips the kernel.
+    tests/integration/test_reasoner_palette_base_motion.py
     # #499 / hazard-log Entry 077: the Metal manifests' folded poses stop the real kernel.
     tests/integration/test_safety_kernel_makermods_metal.py
     # Issue #373: the real kernel's external-torque observer on the MuJoCo OpenArm
@@ -281,6 +286,7 @@ ISOLATED_TARGETS=(
     # #793: a scene carrier on a robot modelled from its MJCF. Composes the real
     # launch and configures the real kernel node on the composed parameters.
     packages/openral_rskill_ros/test/test_deploy_e2e_carrier_mjcf_model.py
+    packages/openral_rskill_ros/test/test_deploy_e2e_base_motion.py
     packages/openral_rskill_ros/test/test_deploy_e2e_clock_domain.py
     packages/openral_rskill_ros/test/test_deploy_e2e_detector_available.py
     packages/openral_rskill_ros/test/test_deploy_e2e_estop_sources.py
@@ -380,6 +386,7 @@ ISOLATED_TARGETS=(
     # The kernel's own launch tests: under this script a missing dependency fails them.
     cpp/openral_safety_kernel/test/launch/test_e2e_otel.py
     cpp/openral_safety_kernel/test/launch/test_e2e_passthrough.py
+    cpp/openral_safety_kernel/test/launch/test_e2e_stop_record.py
     cpp/openral_safety_kernel/test/launch/test_e2e_violation.py
     tests/sim/safety/test_kernel_graded_scaling_approach.py
     tests/sim/safety/test_kernel_h1_self_collision.py

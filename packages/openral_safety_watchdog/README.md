@@ -29,7 +29,7 @@ sent once.
 
 - **A reset holds.** Repeats end for good at that confirmation. Before it the kernel refuses a
   reset, because each stop it receives restarts `estop_reset_cooldown_s` (0.5 s by default;
-  keep it above 0.2 s). A release of a newer stop on `/openral/estop_cleared` ends them too, for a
+  it refuses one below 0.2 s). A release of a newer stop on `/openral/estop_cleared` ends them too, for a
   node that was held up and missed the latch.
 - **The kernel may miss copies** the HAL and the runner count (it was held up, or not there yet).
   They tell it their count on `/openral/stop_held`, so one reset still frees all of them.
@@ -37,8 +37,8 @@ sent once.
   with a lower count becomes the one to compare with; the next repeat it counts confirms the stop.
 - **A full or read-only disk** does not keep a stop back: ROS refuses to start without a log
   folder, so each node first picks one that works (`openral_core.ros_log_dir`).
-- **A kernel that never answers** keeps being sent the stop while the node is configured, also
-  after a deactivate. `safety.stop_unconfirmed` is logged at ERROR after 2 s and then every 10 s,
+- **A kernel that never answers** keeps being sent the stop while the node exists, also after a
+  deactivate or a cleanup. `safety.stop_unconfirmed` is logged at ERROR after 2 s and then every 10 s,
   with the number of subscribers and kernel statuses. A kernel that comes back is latched by the
   first repeat it receives.
 - **A signal that ends the node** (Ctrl+C, the launch going down, a closed terminal) does not end
@@ -240,7 +240,7 @@ other E-stop sources.
   active poll.
 * `test/test_stop_repeater.py` — the repeat ends only at a latched, newer epoch; a restarted
   kernel does not end it; a source that was held up does not undo a reset.
-* `tests/integration/test_estop_repeats_until_confirmed_live.py` — all three sources stop before
+* `tests/integration/test_estop_repeats_until_confirmed_live.py` — all four sources stop before
   the real kernel runs; it latches when it comes up, and a reset then holds (both RMWs). The same with
   the source ended by Ctrl+C or a closed terminal before the kernel can hear it; with no kernel, it
   ends in time.

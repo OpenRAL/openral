@@ -104,7 +104,11 @@ class _Graph:
 
         name = f"safety_kernel_startup_{uuid.uuid4().hex[:8]}"
         log = self._record.with_name("kernel.log")
-        self._kernel = start_kernel(_KERNEL_PARAMS, name, self._domain, log_path=log)
+        # Its last run ended clean, not stopped: what a deploy's `go` needs of the kernel too.
+        clear = self._record.with_name("kernel.stop")
+        clear.write_text(f"{'openral-stop-record 1 clear':<62} c")
+        params = _KERNEL_PARAMS | {"stop_record_file": str(clear)}
+        self._kernel = start_kernel(params, name, self._domain, log_path=log)
         self._executor.remove_node(self._helper)
         assert activate_kernel_node(
             name, self._helper, service_timeout_s=30.0, transition_timeout_s=30.0
@@ -249,8 +253,13 @@ def _begin(record: Path, *, typed: bool) -> None:
         return
     pid, fd = pty.fork()
     if pid == 0:
-        os.execvpe("bash", ["bash", "-i"], {**os.environ, "HOME": str(record.parent)})
-    os.write(fd, f"{shlex.join(argv)}\nexit\n".encode())
+        env = {**os.environ, "HOME": str(record.parent), "PS1": "ready> "}
+        os.execvpe("bash", ["bash", "--norc", "-i"], env)
+    # One line, once the shell asks: an "exit" typed ahead was lost once, and the test hung.
+    shown = b""
+    while b"ready> " not in shown:
+        shown += os.read(fd, 4096)
+    os.write(fd, f"{shlex.join(argv)}; exit\n".encode())
     while True:
         try:
             if not os.read(fd, 4096):

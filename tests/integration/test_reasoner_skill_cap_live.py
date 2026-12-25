@@ -76,6 +76,8 @@ def test_capped_node_offers_top_k_skills_on_a_real_tick(
             "-p",
             f"robot_yaml:={_ROBOT_YAML}",
             "-p",
+            "hal_mode:=sim",  # the LIBERO policies need the sim controller
+            "-p",
             "grasp_target_voxel_m:=0.05",
             "-p",
             f"rskill_search_paths:=[{_RSKILLS}]",

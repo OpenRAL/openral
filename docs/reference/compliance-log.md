@@ -141,8 +141,8 @@ with `legitimate: null`. Announced `param_set` changes are still recorded as `pa
 interventions; the dashboard no longer makes free-form parameter writes.
 
 **A machine that cannot keep its safety evidence does not move.** If a record cannot be
-written to the log (full disk, read-only filesystem), the recorder publishes `/openral/estop`
-and a `FailureTrigger(KIND_CONTROLLER, SEVERITY_ABORT)` with
+written to the log (full disk, read-only filesystem), the recorder sends `/openral/estop`
+until the safety kernel confirms it, and a `FailureTrigger(KIND_CONTROLLER, SEVERITY_ABORT)` with
 `ControllerEvidence(state="log_write_failed")`; a reset while the log still fails cannot be
 recorded and latches again. The recorder warns in its log while the filesystem has under 20 %
 free. On `deploy run` the recorder is required: a deploy whose recorder cannot start or exits

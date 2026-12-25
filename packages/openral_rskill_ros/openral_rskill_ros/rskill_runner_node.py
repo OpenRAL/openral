@@ -62,7 +62,7 @@ from openral_core import (
 from openral_core.exceptions import ROSConfigError, ROSError, ROSSafetyViolation
 from openral_core.kinematics import hand_half_width_m
 from openral_core.licensing import commercial_deployment_from_env
-from openral_core.schemas import ControlMode, JointType
+from openral_core.schemas import BASE_MOTION_NOT_STATED, ControlMode, JointType
 from openral_core.success import SuccessJudge
 from openral_observability.failure_bus import drop_reason_label
 from openral_rskill.execution_budget import (
@@ -573,6 +573,9 @@ _SAFETY_EVIDENCE_WAIT_S = 1.0
 # it only arms once a status has actually been seen, so a graph with no
 # SafetyStatus publisher at all behaves exactly as it did before ADR-0096.
 _SAFETY_STATUS_LIVENESS_S = 3.0
+# How long after the first status the second one of a live kernel has come: its 1 s period plus
+# half of one.
+_SAFETY_STATUS_SECOND_S = 1.5
 
 
 def _drop_exception_type(
@@ -782,11 +785,18 @@ if _ROS2_AVAILABLE:
         ) -> None:
             """Store references; opens no ROS resources until ``on_configure``."""
             super().__init__(node_name)
-            from openral_observability import refuse_unavailable_transitions
+            from openral_observability import (
+                install_parameter_guard,
+                refuse_unavailable_transitions,
+            )
 
             # A change_state the current state lacks (a repeated deactivate) is refused,
             # not raised out of the executor (rclpy kills the node on an unknown id).
             refuse_unavailable_transitions(self)
+            # Fixed from the first configure on: each configure reads the gates again
+            # (hal_mode, base_motion_refusal), and goals read their limits live.
+            self._parameters_fixed = False
+            install_parameter_guard(self, lambda: self._parameters_fixed)
             # 0 = the manifest's `action_spec.control_freq_hz` (issue #303: the
             # HAL derives every trajectory deadline from that field, so the
             # runner must tick at the same value), else 30 Hz.
@@ -805,6 +815,10 @@ if _ROS2_AVAILABLE:
             # No default: the launch declares it with its rationale, and configure
             # refuses an unset value rather than guessing a staleness window.
             self.declare_parameter("joint_state_staleness_limit_s", 0.0)
+            # "real" (also when a launch leaves it unset) refuses every goal without a live
+            # safety kernel (`_require_kernel`); only "sim" runs without one. Read once, at
+            # configure, so setting it later cannot lift the refusal.
+            self.declare_parameter("hal_mode", "real")
             # Speed (rad/s) and arrival tolerance (rad) of the kernel-checked move from
             # the live pose to an rSkill's starting_pose, for NON-prismatic joints only.
             # 0 = the manifest's safety.starting_pose_max_joint_speed_rad_s /
@@ -896,6 +910,10 @@ if _ROS2_AVAILABLE:
             # destination.
             # A prompt naming none keeps "surface" (no zone armed). Empty = no zones.
             self.declare_parameter("place_zones_json", "")
+            # Why this deploy refuses a wrapped server that drives the base itself
+            # (openral_hal.mobile_base_bridge.base_motion_refusal); "" = it may run. Read at
+            # configure; never set, it refuses on a real robot.
+            self.declare_parameter("base_motion_refusal", BASE_MOTION_NOT_STATED)
             # Issue #418: the deploy's DeployRuntime.object_tracking (off | tracking |
             # on). Not "off": the declarations armed per goal also carry the standing
             # `object_queries_json` (a JSON list of core.ObjectQuery — TARGET/CONTEXT ones
@@ -993,6 +1011,8 @@ if _ROS2_AVAILABLE:
             self._safety_status_sub: Any = None
             self._safety_status: Any = None
             self._safety_status_recv_monotonic: float = 0.0
+            # When the kernel last sent one newer than the one before it, None until then.
+            self._kernel_alive_monotonic: float | None = None
             # Newest NON-latching kernel drop (DROP_* + detail) and when it arrived.
             # (receipt monotonic, label, exception type) of the newest kernel drop.
             self._last_drop: tuple[float, str, type[Exception] | None, str] | None = None
@@ -1010,6 +1030,8 @@ if _ROS2_AVAILABLE:
             self._safety_evidence: dict[int, tuple[float, str]] = {}
             self._safety_evidence_cv = threading.Condition()
             self._goal_evidence: tuple[int, str] | None = None
+            self._needs_kernel = True  # `hal_mode`, read at configure
+            self._base_motion_refusal = BASE_MOTION_NOT_STATED  # the parameter, likewise
             # ROSRskillGoalSatisfied text of the current goal -> Result.outcome_summary.
             self._goal_outcome_summary = ""
             self._goal_started_monotonic = 0.0
@@ -1153,6 +1175,7 @@ if _ROS2_AVAILABLE:
         ) -> TransitionCallbackReturn:
             """Open the action server, /openral/estop sub, and heartbeat."""
             del state
+            self._parameters_fixed = True
             from openral_core.exceptions import ROSConfigError
             from openral_msgs.action import ExecuteRskill
             from openral_msgs.msg import Episode
@@ -1169,6 +1192,10 @@ if _ROS2_AVAILABLE:
                     "(use compose_so100_runtime)."
                 )
                 return TransitionCallbackReturn.FAILURE
+            self._needs_kernel = self.get_parameter("hal_mode").value != "sim"
+            self._base_motion_refusal = str(self.get_parameter("base_motion_refusal").value)
+            if not self._needs_kernel and self._base_motion_refusal == BASE_MOTION_NOT_STATED:
+                self._base_motion_refusal = ""
             tracking = (
                 self.get_parameter("object_tracking").get_parameter_value().string_value or "off"
             )
@@ -1813,6 +1840,7 @@ if _ROS2_AVAILABLE:
                 self._safety_status_sub = None
                 self._safety_status = None
                 self._safety_status_recv_monotonic = 0.0
+                self._kernel_alive_monotonic = None
             if self._scene_grade_sub is not None:
                 self.destroy_subscription(self._scene_grade_sub)
                 self._scene_grade_sub = None
@@ -2130,6 +2158,7 @@ if _ROS2_AVAILABLE:
                 result.trace_id = propagation.current_traceparent() or ""
 
                 try:
+                    self._require_kernel()
                     # A NaN deadline would never lapse (every comparison is
                     # false); refuse it like any other unusable goal.
                     if not math.isfinite(deadline_s):
@@ -2633,6 +2662,12 @@ if _ROS2_AVAILABLE:
                 commercial_deployment=commercial_deployment_from_env(),
                 scene_gripper_convention=scene_convention or None,
             )
+            refusal = self._base_motion_refusal
+            ros = manifest.ros_integration
+            if refusal and ros is not None and ros.moves_base_itself:
+                from openral_core.exceptions import ROSCapabilityMismatch
+
+                raise ROSCapabilityMismatch(f"rSkill {manifest.name!r} refused: {refusal}")
 
         def _check_resolved_skill(self, rskill_id: str, skill: Any, *, gated: bool) -> None:
             """Post-build checks: the rSkillBase contract, the gates if not yet run, ACTIVE state.
@@ -5780,23 +5815,41 @@ if _ROS2_AVAILABLE:
             receipt time is recorded on the monotonic clock alongside the
             message's own ``header.stamp`` so liveness survives a node whose
             ROS clock is sim-time.
+
+            Once a kernel was heard, the Python pass-through's statuses no longer replace its
+            own: its "clear" would cover a latched kernel, and a kernel between two of them
+            would never count as alive. A latched one still stops this runner.
             """
+            from openral_core.stop_epoch import PASSTHROUGH_FRAME_ID
+
+            passthrough = msg.header.frame_id == PASSTHROUGH_FRAME_ID  # type: ignore[attr-defined]  # reason: untyped ROS message
             with self._safety_evidence_cv:
-                self._safety_status = msg
-                self._safety_status_recv_monotonic = time.monotonic()
-                self._safety_evidence_cv.notify_all()
-            self._note_station_epoch(msg)
-            if bool(getattr(msg, "latched", False)):
+                before = self._safety_status
+                kernel_heard = before is not None and before.header.frame_id != PASSTHROUGH_FRAME_ID
+                beside_kernel = passthrough and kernel_heard
+                if not beside_kernel:
+                    self._safety_status = msg
+                    self._safety_status_recv_monotonic = time.monotonic()
+                    if kernel_heard and before.header.stamp != msg.header.stamp:  # type: ignore[attr-defined]  # reason: untyped ROS message
+                        self._kernel_alive_monotonic = self._safety_status_recv_monotonic
+                    self._safety_evidence_cv.notify_all()
+            latched = bool(getattr(msg, "latched", False))
+            if beside_kernel and not latched:
+                return
+            if not beside_kernel:
+                self._note_station_epoch(msg)
+            if latched:
                 self._forget_commands("kernel latched")
             # ADR-0140: a latched status names a stop a release must cover, and latches
             # this runner for a stop whose /openral/estop never reached it.
             if self._stop_gate.note_status(
-                latched=bool(getattr(msg, "latched", False)),
-                stop_epoch=int(getattr(msg, "stop_epoch", 0)),
+                latched=latched, stop_epoch=int(getattr(msg, "stop_epoch", 0))
             ):
                 self._latch_for_stop()
+            if beside_kernel:
+                return
             code = int(getattr(msg, "drop_reason", 0))
-            key = (code, bool(getattr(msg, "latched", False)))
+            key = (code, latched)
             # The kernel republishes the standing status every second (its diagnostics
             # tick): a repeat is no new drop, and re-stamping it would let an apply-wait
             # that began after the drop end on it while its own tick is accepted.
@@ -5811,7 +5864,7 @@ if _ROS2_AVAILABLE:
                 and code != int(getattr(type(msg), "DROP_NONE", 255))
                 # A hold is an accepted (held) chunk, not a drop.
                 and code != int(getattr(type(msg), "HOLD_WORKSPACE", -1))
-                and not bool(getattr(msg, "latched", False))
+                and not latched
             ):  # SafetyStatus DROP_*
                 detail = str(getattr(msg, "detail", "") or "")
                 label = drop_reason_label(code, type(msg))
@@ -6124,6 +6177,59 @@ if _ROS2_AVAILABLE:
                 return result
             result.evidence_json = payload
             return result
+
+        def _require_kernel(self) -> None:
+            """Refuse a goal on a real robot unless a live, unstopped safety kernel is heard.
+
+            Before anything is loaded or moved. An arm's action would only wait for a kernel
+            that never answers, or move the robot when one comes up later; a wrapped goal
+            whose server drives the robot itself (Nav2) would move it unchecked at once.
+            Heard means a ``SafetyStatus`` within ``_SAFETY_STATUS_LIVENESS_S`` that is newer
+            than the one before it: the kernel publishes one every second while active. The
+            first one a new runner gets proves nothing, because DDS keeps it for late readers
+            also after the kernel was deactivated; a goal that comes that early waits for the
+            next. Its stamp is only ever compared with the kernel's own, so the clocks of two
+            computers may differ. The Python pass-through, which checks less, does not count
+            (``PASSTHROUGH_FRAME_ID``). A latched one refuses the goal in ``_goal_cb`` already.
+
+            Raises:
+                ROSEStopRequested: The kernel is latched (it stopped after the goal was
+                    accepted).
+                ROSRuntimeError: No kernel, or none lately. Retryable, never a config error:
+                    that would retire a usable skill from the reasoner's palette.
+            """
+            from openral_core import ControllerEvidence
+            from openral_core.exceptions import ROSEStopRequested, ROSRuntimeError
+            from openral_msgs.action import ExecuteRskill
+
+            if not self._needs_kernel:
+                return
+            with self._safety_evidence_cv:
+                if self._safety_status is not None and self._kernel_alive_monotonic is None:
+                    since_s = time.monotonic() - self._safety_status_recv_monotonic
+                    self._safety_evidence_cv.wait_for(
+                        lambda: self._kernel_alive_monotonic is not None,
+                        timeout=max(0.0, _SAFETY_STATUS_SECOND_S - since_s),
+                    )
+                status, alive = self._safety_status, self._kernel_alive_monotonic
+            if status is not None and bool(status.latched):
+                raise ROSEStopRequested("the safety kernel is latched")
+            age_s = time.monotonic() - (alive or 0.0)
+            if alive is not None and age_s <= _SAFETY_STATUS_LIVENESS_S:
+                return
+            heard = "was not heard alive" if alive is None else f"was last heard {age_s:.1f} s ago"
+            detail = (
+                f"the safety kernel {heard} on {_SAFETY_STATUS_TOPIC}; a real robot does not "
+                "move without it. Start it (`openral deploy run` does; it must reach ACTIVE: "
+                "`ros2 lifecycle get /openral_safety_kernel`), then send the goal again"
+            )
+            self._goal_evidence = (
+                int(ExecuteRskill.Result.FAILURE_RUNTIME_ERROR),
+                ControllerEvidence(
+                    controller_name="safety_kernel", state="safety_kernel_absent", detail=detail
+                ).model_dump_json(),
+            )
+            raise ROSRuntimeError(detail)
 
         def _goal_stopped(self) -> bool:
             """Whether a stop is latched, or was since the running goal was accepted.

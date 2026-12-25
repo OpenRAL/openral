@@ -76,11 +76,14 @@ Two independent world models run side by side. Neither covers for the other.
 | Checks | the **base footprint**, one 2-D polygon | the **arm's link capsules and attached payload primitives**, in 3-D |
 | Against | the 2-D costmap | `/openral/world_voxels`, a 3-D occupancy grid |
 | Fed by | `/openral/nav2/scan` (lidar) or `/map` (visual) | `openral_octomap_bridge`, from `octomap_server`'s octree |
-| Acts by | refusing a path or trajectory, then `/cmd_vel` | vetoing `/openral/candidate_action` into `/openral/safe_action`, or E-stopping |
+| Acts by | refusing a path or trajectory, then `/cmd_vel` | on a real base, bounding the relayed `/cmd_vel`; vetoing `/openral/candidate_action` into `/openral/safe_action`, or E-stopping |
 | Blind to | anything not in the 2-D grid: overhangs, table tops, the arm's reach | anything outside the local voxel box, and the base's path |
 
-**`/cmd_vel` does not pass through the kernel** (ADR-0040, re-affirmed by
-ADR-0099). Nav2 publishes `geometry_msgs/Twist`;
+**On a real robot every navigation twist passes through the kernel, or the
+navigation goal is refused** ("Real bases" below).
+
+**In simulation `/cmd_vel` does not pass through the kernel** (ADR-0040,
+re-affirmed by ADR-0099). Nav2 publishes `geometry_msgs/Twist`;
 `openral_hal.mobile_base_bridge.MobileBaseBridge` maps it to a `BODY_TWIST`
 `Action` inside the HAL node, never touching `/openral/candidate_action`. Base
 collision avoidance relies entirely on Nav2's costmap, and speed caps on this
@@ -148,23 +151,65 @@ the goal-angle critic turns it 0.5 m out) stopped 7-13 cm and 2.5 deg off; the
 shim with a 3 cm / 0.02 rad checker (#774) 1.3-6.3 cm and 1.1-3.5 deg, the
 base accepted while still turning at 0.4 rad/s and then coasting 4-5 deg.
 
-**Opt-in supervised relay, for bases without `base_joints`.** A robot that
-advertises `body_twist` but declares no `base_joints` (today `g1`, `r1pro`) gets
-no `MobileBaseBridge`, so nothing in-tree consumes its `/cmd_vel`.
-`nav2.launch.py cmd_vel_relay:=true robot_yaml:=<manifest>` starts
-`twist_to_action_relay_node.py`, which republishes each `Twist` as a horizon-1
-`BODY_TWIST` chunk on `/openral/candidate_action`. The kernel bounds `‖v‖` and
-`‖ω‖` by the manifest's `max_base_*_speed` (veto and E-stop) and forwards on
-`/openral/safe_action`. After `cmd_vel_timeout_s` of silence following motion
-the relay publishes one zero twist. It refuses a manifest with `base_joints`
-(that path is the bridge above) and a manifest missing either `max_base_*_speed`
-bound (the kernel skips an unset bound). It adds a speed bound and the E-stop
-latch, not path checking: Nav2's costmap is still the base's only collision
-avoidance. It is off by default and `deploy_e2e.launch.py` does not enable it.
+**Real bases: the relay.** `twist_to_action_relay_node.py` republishes each
+`Twist` as a horizon-1 `BODY_TWIST` chunk on `/openral/candidate_action`. The
+kernel bounds `‖v‖` and `‖ω‖` by the manifest's `max_base_*_speed` (veto and
+E-stop) and forwards on `/openral/safe_action` to the HAL. It adds a speed bound
+and the E-stop latch, not path checking: Nav2's costmap is still the base's only
+collision avoidance. After `cmd_vel_timeout_s` of silence following motion the
+relay publishes one zero twist. It refuses a manifest missing either
+`max_base_*_speed` bound (the kernel skips an unset bound). It added 1.7 ms
+(p50) and 6.4 ms (p99) from twist to `/openral/safe_action` on a loaded 4-core
+host, against Nav2's 50 ms controller period.
+
+On `openral deploy run` a server that drives the base (`nav2_msgs`,
+`opennav_docking_msgs`) is offered and accepted only in these two cases:
+
+| Robot | Whose Nav2 | How the twist gets to the kernel |
+|---|---|---|
+| no `base_joints` (`g1`, `h2`) | OpenRAL's (`enable_nav2`) | the deploy always sets `cmd_vel_relay:=true` |
+| `base_joints`, base part with `nav_twist_topic` and `cmd_vel_topic` | the platform's | the deploy starts the relay on `nav_twist_topic`; `PlatformBaseHAL` publishes the accepted twist on `cmd_vel_topic` |
+
+In every other case the reasoner does not see the skill, the runner refuses the
+goal with `FAILURE_CAPABILITY_MISMATCH`, and the deploy says so at start.
+**Refused today: `openamrobot_v2`**, the only manifest with a real mobile base.
+Its platform publishes the final `/cmd_vel` itself and defines no input for a
+checked twist. `g1` and `h2` are refused when OpenRAL's own Nav2 is off.
+
+To route a platform, change its launch so that:
+
+1. everything in its navigation stack that commands the base (controller,
+   recovery behaviours, docking server) publishes on one topic of its own, the
+   `nav_twist_topic`, as `geometry_msgs/Twist`;
+2. that topic reaches nothing but OpenRAL's relay;
+3. `cmd_vel_topic` is an input of its arbitration (for example a `twist_mux`
+   input) that only OpenRAL publishes on, and that times out by itself: if the
+   HAL process dies nothing sends a zero. `PlatformBaseHAL` refuses to move, and
+   sends one zero twist, while it sees another publisher there. SROS2 does not
+   protect `cmd_vel_topic`: any program allowed in the graph can publish there,
+   past the kernel. OpenRAL then stops only its own commands. The platform's
+   arbitration must accept OpenRAL alone;
+4. its Nav2 speed limits do not exceed the manifest's `max_base_*_speed`, or the
+   kernel E-stops the robot;
+5. it starts no motion on its own (automatic docking, for example). OpenRAL cannot see
+   a stream that is not on `nav_twist_topic`.
+
+Both topics belong in the base part of `robot.yaml`. The deploy refuses `--hal`
+or a scene's `hal.defaults` when they add, change or drop them: its relay reads the manifest.
+
+Before the first drive, with the wheels off the ground, check points 2 and 3 with
+`ros2 topic info -v` on both topics, then kill the HAL process while the wheels
+turn and time how long they take to stop.
+
+**In simulation** the relay is opt-in (`cmd_vel_relay:=true
+robot_yaml:=<manifest>`) for a robot without `base_joints` (`g1`, `h2`, `r1pro`).
+It refuses one with `base_joints` there, because the bridge above already
+consumes `/cmd_vel`.
 
 | Relay parameter | Default |
 |---|---|
 | `robot_yaml` | `""` (required) |
+| `hal_mode` | `sim` (`real` accepts a manifest with `base_joints`) |
 | `cmd_vel_topic` | `/cmd_vel` |
 | `candidate_action_topic` | `/openral/candidate_action` |
 | `cmd_vel_timeout_s` | `0.5` (wall clock; must be positive) |

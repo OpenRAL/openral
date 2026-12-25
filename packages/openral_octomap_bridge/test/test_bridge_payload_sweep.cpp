@@ -512,8 +512,11 @@ TEST_F(BridgeTrackedClearOff, ABoundTrackClearsNothingAndTheRevisionIsStillCerti
   EXPECT_EQ(last_grid_revision(), 11U);
 }
 
-TEST_F(BridgeTrackedClearOff, TheGateCannotBeFlippedAtRuntime) {
+TEST_F(BridgeTrackedClearOff, TheGatesCannotBeChangedAtRuntime) {
   // Read once at startup: a runtime set would report a value the gate never sees.
   EXPECT_FALSE(bridge_->set_parameter(rclcpp::Parameter("tracked_clear_enabled", true)).successful);
   EXPECT_FALSE(bridge_->get_parameter("tracked_clear_enabled").as_bool());
+  for (const char* age : {"max_odom_transform_age_s", "max_map_transform_age_s"}) {
+    EXPECT_FALSE(bridge_->set_parameter(rclcpp::Parameter(age, 60.0)).successful) << age;
+  }
 }

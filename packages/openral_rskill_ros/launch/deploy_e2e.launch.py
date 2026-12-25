@@ -99,6 +99,7 @@ from openral_core import (
 )
 from openral_core.depth_extrinsic import DEFAULT_ESTIMATED_DEPTH_RSKILL
 from openral_core.ros_security import HAL_ENCLAVE, KERNEL_ENCLAVE, OPERATOR_ENCLAVE
+from openral_core.start_record import other_stop_records, stop_record_path
 from openral_core.tracking_thresholds import DeployModeThresholds, load_tracking_thresholds
 from openral_foxglove_bringup.topics import (
     ASSET_URI_ALLOWLIST,
@@ -224,6 +225,21 @@ def _run_resource_attrs(hal_mode: str, identity: UnitIdentity) -> str:
         if value is not None:
             attrs[key] = value
     return ",".join(f"{k}={v}" for k, v in attrs.items())
+
+
+def _stop_record_file(hal_mode: str, robot: str, serial: str | None) -> str:
+    """Where the safety kernel of this unit remembers a stop across a restart (``""``: off).
+
+    A real robot only: ``$XDG_STATE_HOME/openral/safety/<robot>[@<serial>].stop``
+    (``~/.local/state`` by default). A new kernel comes up latched unless this file says the
+    last one exited cleanly and unlatched. Every ``deploy sim`` starts a new world, so there
+    only a restart of the node inside its process keeps the stop.
+
+    Example:
+        >>> _stop_record_file("sim", "so100_follower", None)
+        ''
+    """
+    return str(stop_record_path(robot, serial)) if hal_mode == "real" else ""
 
 
 _DEPLOY = load_tracking_thresholds().deploy
@@ -3649,9 +3665,16 @@ def _build_real_bringup_include(real_bringup: str | None) -> IncludeLaunchDescri
 
 
 def _build_nav2_include(
-    robot_yaml: str, *, use_sim_time: bool, slam_backend: str = "lidar"
+    robot_yaml: str,
+    *,
+    use_sim_time: bool,
+    slam_backend: str = "lidar",
+    hal_mode: str = "sim",
 ) -> object:
     """Construct the IncludeLaunchDescription for upstream Nav2.
+
+    On a real robot (``hal_mode="real"``) Nav2's ``/cmd_vel`` always goes through the relay
+    and the safety kernel.
 
     Pulled out of ``compose_runtime_graph`` for line-count hygiene. Nav2 is always-on
     (unlike slam_toolbox, which idles until activate): its in-stack
@@ -3686,7 +3709,21 @@ def _build_nav2_include(
             # visual robots get the `/map`-consuming costmap profile
             # (nav2_visual.yaml); lidar robots keep the `/scan` base config.
             "slam_backend": slam_backend,
+            "cmd_vel_relay": "true" if hal_mode == "real" else "false",
         }.items(),
+    )
+
+
+def _platform_nav_relay(robot_yaml: str, nav_twist_topic: str) -> Node:
+    """The relay that puts a real platform's own navigation twist under the safety kernel."""
+    return Node(
+        package="openral_nav2_bringup",
+        executable="twist_to_action_relay_node.py",
+        name="openral_nav2_twist_to_action_relay",
+        output="screen",
+        parameters=[
+            {"robot_yaml": robot_yaml, "hal_mode": "real", "cmd_vel_topic": nav_twist_topic}
+        ],
     )
 
 
@@ -4621,6 +4658,19 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     kernel_params["tracked_release_timeout_s"] = tracked_release_timeout_s
     # The kernel refuses sim-only rules (workspace contact, #349) on anything but sim.
     kernel_params["hal_mode"] = hal_mode
+    kernel_params["stop_record_file"] = _stop_record_file(
+        hal_mode, description.name, unit_identity.serial
+    )
+    # Started with its serial once and without it now (or the other way round): two records.
+    kernel_params["other_stop_records"] = (
+        str(other_stop_records(description.name, unit_identity.serial))
+        if hal_mode == "real"
+        else ""
+    )
+    # Measurement only: each joint-position row's step against the joint's velocity limit
+    # (/diagnostics `step_ratio_*`). A robot without a declared rate is not measured.
+    if description.control_rate_hz:
+        kernel_params["step_row_period_s"] = 1.0 / float(description.control_rate_hz)
     # Actuated joint order (length n_dof) so the kernel maps /joint_states (named) into q_meas
     # in the action's dof index space — same order as the per-joint envelope arrays +
     # collision_dof_index. `collision_seed_dt_s` is the velocity-integration look-ahead step;
@@ -5125,12 +5175,19 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # passing it unconditionally crashed the whole launch before any node
     # started. The reasoner declares its own ``[]`` default, so omitting the
     # param is equivalent to "no peers".
+    from openral_hal.mobile_base_bridge import base_motion_refusal
+
+    # A real base moves only on a twist the safety kernel checked.
+    base_motion_refused = base_motion_refusal(
+        description, hal_mode=hal_mode, enable_nav2=enable_nav2
+    )
     reasoner_params: dict[str, object] = {
         "robot_yaml": robot_yaml,
         "rskill_search_paths": [_RSKILLS_DIR],
         # Tell the reasoner which deploy path it is on so its
         # action-mode palette gate matches the HAL this launch brings up.
         "hal_mode": hal_mode,
+        "base_motion_refusal": base_motion_refused,
         # A grounded grasp object's / place surface's search box is padded by one cell of the
         # map the producer searches: this launch's octree resolution, the same value
         # octomap_server gets.
@@ -5473,6 +5530,8 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                     hal_mode=hal_mode,
                     estimated_camera=estimated_depth_camera,
                 ),
+                # The runner refuses every goal on "real" until it hears a live kernel.
+                "hal_mode": hal_mode,
                 # Opt-in object-memory persistence (issue #636); "" = off.
                 "object_memory_path": LaunchConfiguration("object_memory_path").perform(context),
                 # 512 px RoboCasa renders can arrive at ~0.6 Hz wall time while
@@ -5556,6 +5615,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 # ... and the arms go to the manifest's arms_down_pose (if any) as each manipulation
                 # goal ends, and are checked there before each drive.
                 "home_arms": station,
+                "base_motion_refusal": base_motion_refused,
                 # Issue #418 step 1.4: the runner waits for its TARGET queries to ground
                 # and, under grounding_required, refuses the goal. Checked present above
                 # (`_object_tracking`) whenever tracking is on.
@@ -6300,7 +6360,10 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             extra_nodes.append(slam_autostart)
 
     from openral_core.exceptions import ROSConfigError
-    from openral_hal.mobile_base_bridge import platform_owns_navigation
+    from openral_hal.mobile_base_bridge import (
+        platform_nav_twist_topic,
+        platform_owns_navigation,
+    )
 
     platform_owned_nav = platform_owns_navigation(description, hal_mode=hal_mode)
     if platform_owned_nav and (enable_nav2 or enable_slam):
@@ -6329,7 +6392,10 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             _after_hal_active(
                 hal_autostart,
                 _build_nav2_include(
-                    robot_yaml, use_sim_time=use_sim_time, slam_backend=slam_backend
+                    robot_yaml,
+                    use_sim_time=use_sim_time,
+                    slam_backend=slam_backend,
+                    hal_mode=hal_mode,
                 ),
             )
         )
@@ -6344,11 +6410,14 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         extra_nodes.append(
             ExecuteProcess(cmd=_palette_reseed_cmd(lifecycle_node="/bt_navigator"), output="log")
         )
-    elif platform_owned_nav:
-        # ADR-0127 Decision 1: on `deploy run` the platform's own Nav2 serves
-        # /navigate_to_pose. Same reseed, so the Nav2 rSkill reaches the palette once that
-        # server is advertised; the platform's node names are not ours to assume, so the
-        # helper waits on the action alone.
+    elif (nav_twist_topic := platform_nav_twist_topic(description)) and platform_owned_nav:
+        extra_nodes.append(
+            _after_hal_active(hal_autostart, _platform_nav_relay(robot_yaml, nav_twist_topic))
+        )
+        # The platform's own Nav2 serves /navigate_to_pose here. Same reseed as above,
+        # so the Nav2 rSkill reaches the palette once that server is advertised; the
+        # platform's node names are not ours to assume, so the helper waits on the
+        # action alone.
         extra_nodes.append(
             ExecuteProcess(
                 cmd=_palette_reseed_cmd(lifecycle_node="", timeout_s=600.0), output="log"
