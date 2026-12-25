@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,7 @@ def test_navigation_is_offered_only_when_the_deploy_allows_it(
     opened_later: bool,
     offered: bool,
     found_in: str,
+    capfd: pytest.CaptureFixture[str],
 ) -> None:
     rclpy = pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
@@ -55,6 +57,7 @@ def test_navigation_is_offered_only_when_the_deploy_allows_it(
     skill = _REPO_ROOT / "rskills" / "rskill-nav2-navigate-to-pose"
     registry = tmp_path / "rskills.json"
     monkeypatch.setattr(loader, "DEFAULT_REGISTRY_PATH", registry)
+    monkeypatch.setenv("OPENRAL_RSKILLS", _NAV2)
     if found_in == "search paths":
         (tmp_path / "nav2").symlink_to(skill)
         params["rskill_search_paths"] = f"[{tmp_path}]"
@@ -85,7 +88,11 @@ def test_navigation_is_offered_only_when_the_deploy_allows_it(
             client=FakeToolUseClient(responses=[]),
             robot_capabilities=RobotDescription.from_yaml(str(robot_yaml)).capabilities,
         )
-        rclpy.spin_once(reasoner, timeout_sec=1.0)
+        advertised = "/navigate_to_pose/_action/feedback"
+        deadline = time.monotonic() + 20.0
+        while advertised not in dict(reasoner.get_topic_names_and_types()):
+            assert time.monotonic() < deadline, "the reasoner does not see the Nav2 topic"
+            rclpy.spin_once(reasoner, timeout_sec=0.05)
         reasoner.trigger_configure()
         if opened_later:
             reasoner.set_parameters([rclpy.parameter.Parameter("base_motion_refusal", value="")])
@@ -98,3 +105,5 @@ def test_navigation_is_offered_only_when_the_deploy_allows_it(
     finally:
         rclpy.shutdown()
     assert (_NAV2 in ids) is offered
+    logged = "".join(capfd.readouterr())
+    assert ("refused" in logged or not refusal) and "is not installed" not in logged

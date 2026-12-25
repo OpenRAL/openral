@@ -3289,10 +3289,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 self.get_logger().warning(
                     f"skipping unloadable rSkill {entry.repo_id!r}: {exc}",
                 )
-        manifests = self._without_refused_base_motion(manifests)
         assert self._robot_capabilities is not None  # caller-guarded
         palette = build_tool_palette(
-            installed_skills=manifests,
+            installed_skills=self._without_refused_base_motion(manifests),
             robot_capabilities=self._robot_capabilities,
             sensor_ids=self._palette.sensor_ids,
             node_ids=self._palette.node_ids,
