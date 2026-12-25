@@ -127,7 +127,7 @@ lowered from the manifest by the launch and not listed):
 | `gripper_ee_names`, `gripper_command_min/max` | empty | Per-end-effector gripper command range |
 | `estop_reset_cooldown_s` | `0.5` | Minimum time since the last estop before reset is accepted. At least 0.2: a stop source repeats every 0.2 s until the kernel has its stop, and a shorter cooldown would accept a reset between two repeats |
 | `stop_record_file` | `""` | Where a latched stop outlives the process; see [Fault latch and recovery](#fault-latch-and-recovery) |
-| `start_stopped_reason` | `""` | Not empty: come up latched with this reason although `stop_record_file` says `clear`. It can only add a stop, and is read only with a `stop_record_file` |
+| `other_stop_records` | `""` | Path of the records this robot may have under another name; `*` in the file name stands for any text. One that does not say `clear` starts the kernel latched, and the reset deletes it. It can only add a stop, and is read only with a `stop_record_file` |
 | `step_row_period_s` | `0.0` (off) | How long the HAL plays one joint-position row (the launch passes 1 / `control_freq_hz`); measures steps, refuses nothing, see [the bounds](#per-control-mode-magnitude-bounds) |
 | `jog_enabled` | `false` | Operator jog out of a stop (#847); see [Operator jog](#operator-jog-847--default-off) |
 | `jog_max_step_rad`, `jog_max_speed_rad_s` | `0.02`, `0.1` | One step's largest joint travel and its ramp speed; configure refuses above `0.05` / `0.25`, or a full step whose last row is due after 0.95 s (headroom inside the 1 s cap) (`ceil(step / (speed * period)) * period`) |
@@ -220,7 +220,8 @@ An external `/openral/estop` runs only steps 4–5 (`DROP_EXTERNAL_ESTOP`). Reco
 **A restart does not clear a stop.** Inside one process the latch survives
 deactivate/cleanup/configure. Across processes `stop_record_file` carries it: a 64-byte file that
 says `running` while a kernel is configured and `clear` only after a clean, unlatched exit (SIGINT,
-SIGTERM or cleanup). A kernel that finds anything else comes up latched, with the full cooldown, and
+SIGTERM or cleanup). Its last byte names the state once more, so a write that a full disk cuts short
+does not read as `clear`. A kernel that finds anything else comes up latched, with the full cooldown, and
 the reason in `SafetyStatus.detail`:
 
 | What the last kernel left | Next kernel |
@@ -238,9 +239,14 @@ user on the same computer. Their own first start comes up latched, like any firs
 one follows their own record only.
 
 The robot's serial is part of the name too. For the same arm started once with its serial and once
-without, `deploy_e2e.launch.py` compares the two records: when the other one is newer and does not
-say `clear`, it passes `start_stopped_reason` and the kernel comes up latched. A mistyped serial is
-a robot of its own. So is another `XDG_STATE_HOME`.
+without, `deploy_e2e.launch.py` passes the other name as `other_stop_records`: with a serial the
+record without one, without a serial every record of that model with one. The kernel reads them at
+configure and comes up latched while one of them does not say `clear`, whichever is newer: a clock
+can be set back. Its reset deletes them, so under that name the next start is a first one, latched
+too. A record that a running kernel holds is left alone and counts again at the next start. Two arms
+of one model on one computer, one of them without a serial, therefore start stopped after each
+other: give each its serial. A mistyped serial is a robot of its own. So is another
+`XDG_STATE_HOME`.
 
 A stop that reaches the kernel while it already shuts down (a few milliseconds after Ctrl-C) is not
 recorded: the next kernel starts free if this one was not stopped before.
@@ -253,10 +259,11 @@ can survive in the file (logged as an error); that run never left its stop. A re
 running kernel has locked refuses configure: two kernels for one robot, or two robots of one model
 without a serial on one computer.
 
-The record is written only at configure, at cleanup, and by the reset or jog start that ends a stop
-this kernel started with, never while chunks run. Until that reset it also keeps the reason, so a
-crash in between does not lose it. No write is needed for a stop, because the file does not say `clear`
-until the exit. `deploy_e2e.launch.py` sets
+The record is written only at configure, by every reset and jog start, and at the end of a cleanup
+once nothing can fail any more, never while chunks run. For a stop that the kernel started with it
+also keeps the reason until the reset, so a crash in between does not lose it. No write is needed for
+a new stop, because the file does not say `clear` until the exit; after a crash the next kernel comes
+up latched, but does not know why the last one had stopped. `deploy_e2e.launch.py` sets
 `$XDG_STATE_HOME/openral/safety/<robot>-<serial>.stop` for `hal_mode: real` and none for sim, where
 each deploy is a new world. A node started with the parameter empty and `hal_mode` not `sim` logs a
 warning and never says `never_stopped`, so a start prompt waits for a person.

@@ -816,19 +816,19 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
 _Whether a real deploy may act on its start prompt or must wait for a person: a one-word file written by `openral deploy run` around the launch and by the reasoner in between. The safety kernel keeps a record of its own (`stop_record_file`), which voids the go too._
 
 - `start_record_path(robot: str, serial: str | None) -> Path` (L46) — `$XDG_STATE_HOME/openral/deploy/<robot>[-<serial>].start`.
-- `started_by_a_person() -> bool` (L121) — Whether this process was typed at an interactive shell: stdin is a terminal, this process group is in its foreground, and it is not the session leader's group (a supervised command, or one from a shell's start-up file, is).
+- `started_by_a_person() -> bool` (L109) — Whether this process was typed at an interactive shell: stdin is a terminal, this process group is in its foreground, and it is not the session leader's group (a supervised command, or one from a shell's start-up file, is).
 - `kernel_ended_stopped(robot, serial) -> bool` (L58) — Whether the next safety kernel of this unit starts latched, by its stop record (`openral/safety/<manifest name>[-<serial>].stop`) or one under this robot's other name; `True` when there is none.
-- `stop_record_path(robot: str, serial: str | None) -> Path` (L72) — That file.
-- `stopped_under_another_name(robot: str, serial: str | None) -> str` (L83) — Why a stop under this robot's other name (with its serial, or without) counts: that record is newer than this one and does not say clear; `""` when none does. The launch passes it to the kernel as `start_stopped_reason`.
-- `class StartRecord(path)` (L137) — Words `go` / `wait` / `running` / `ended` / `clear`; anything unreadable counts as `running`.
-  - `begin(self, *, by_person, kernel_stopped=False) -> str | None` (L165) — Before the launch: writes `go` and returns `None` only for a person after `clear` whose kernel does not start latched, else writes `wait` and returns why.
-  - `take_go(self) -> bool` (L185) — Use up the go, once.
-  - `revoke(self) -> None` (L195) — The robot was stopped: the go no longer counts, on disk too.
-  - `reopen(self) -> None` (L207) — A reasoner starts again: an earlier `ended` no longer counts.
-  - `ended(self) -> None` (L212) — The reasoner ends normally on a robot that is not stopped.
-  - `stopping(self) -> None` (L217) — The run is asked to end.
-  - `finish(self) -> None` (L221) — `clear` when the run was asked to end and the reasoner then ended.
-  - `is_stale(self) -> bool` (L226) — Whether an old word is still on a disk that takes no new one. Any word that cannot be written deletes the record, so the next start asks; on a read-only disk a mark in `/dev/shm` voids it until the computer restarts, and `openral deploy run` tells the operator to delete it.
+- `stop_record_path(robot: str, serial: str | None) -> Path` (L73) — That file.
+- `other_stop_records(robot: str, serial: str | None) -> Path` (L84) — The kernel's records of this robot under its other name: without its serial, or `<robot>-*.stop` with any. One that does not say clear counts, whichever is newer. The launch passes it to the kernel as `other_stop_records`.
+- `class StartRecord(path)` (L125) — Words `go` / `wait` / `running` / `ended` / `clear`; anything unreadable counts as `running`.
+  - `begin(self, *, by_person, kernel_stopped=False) -> str | None` (L153) — Before the launch: writes `go` and returns `None` only for a person after `clear` whose kernel does not start latched, else writes `wait` and returns why.
+  - `take_go(self) -> bool` (L173) — Use up the go, once.
+  - `revoke(self) -> None` (L183) — The robot was stopped: the go no longer counts, on disk too.
+  - `reopen(self) -> None` (L195) — A reasoner starts again: an earlier `ended` no longer counts.
+  - `ended(self) -> None` (L200) — The reasoner ends normally on a robot that is not stopped.
+  - `stopping(self) -> None` (L205) — The run is asked to end.
+  - `finish(self) -> None` (L209) — `clear` when the run was asked to end and the reasoner then ended.
+  - `is_stale(self) -> bool` (L214) — Whether an old word is still on a disk that takes no new one. Any word that cannot be written deletes the record, so the next start asks; on a read-only disk a mark in `/dev/shm` voids it until the computer restarts, and `openral deploy run` tells the operator to delete it.
 
 ### `python/core/src/openral_core/can.py`
 _Robot-agnostic SocketCAN transport discovery — a CAN-bus robot is invisible to USB/serial discovery, so this is the one place that reads the kernel's view of CAN links. Linux-only, dependency-free, needs no root, and never perturbs a running robot._

@@ -32,15 +32,15 @@ from urllib.parse import quote
 __all__ = [
     "StartRecord",
     "kernel_ended_stopped",
+    "other_stop_records",
     "start_record_path",
     "started_by_a_person",
     "stop_record_path",
-    "stopped_under_another_name",
 ]
 
-# What the safety kernel's own stop record (``stop_record.cpp``) says when its last run ended
-# cleanly and unlatched, padded with spaces.
-_KERNEL_CLEAR = "openral-stop-record 1 clear"
+# The safety kernel's own stop record (``record_for`` in ``stop_record.cpp``), byte for byte, when
+# its last run ended cleanly and unlatched. Anything else counts as stopped, there and here.
+_KERNEL_CLEAR = f"{'openral-stop-record 1 clear':<62} c".encode()
 
 
 def start_record_path(robot: str, serial: str | None) -> Path:
@@ -62,10 +62,11 @@ def kernel_ended_stopped(robot: str, serial: str | None) -> bool:
     launch. No record counts as stopped, as it does for the kernel: a first start, or a lost
     file. It is ``$XDG_STATE_HOME/openral/safety/<robot>[-<serial>].stop``, by the manifest's
     name (``stop_record_file`` in ``deploy_e2e.launch.py``). A stop under this robot's other
-    name counts too (``stopped_under_another_name``).
+    name counts too (``other_stop_records``).
     """
-    return not _says_clear(stop_record_path(robot, serial)) or bool(
-        stopped_under_another_name(robot, serial)
+    others = other_stop_records(robot, serial)
+    return not _says_clear(stop_record_path(robot, serial)) or not all(
+        _says_clear(record) for record in others.parent.glob(others.name)
     )
 
 
@@ -80,41 +81,28 @@ def stop_record_path(robot: str, serial: str | None) -> Path:
     return path.parent.parent / "safety" / f"{path.stem}.stop"
 
 
-def stopped_under_another_name(robot: str, serial: str | None) -> str:
-    """Why this unit may have been stopped although its own record does not say so (``""``: no).
+def other_stop_records(robot: str, serial: str | None) -> Path:
+    """This unit's stop records under its other name; a ``*`` in the file name stands for any text.
 
-    The same arm may be started once with its serial and once without, which makes two records.
-    So a start without a serial also looks at every record of this model with one, and a start
-    with a serial at the record without. One that says anything but clear counts when it was
-    written after this unit's own: a kernel that started since came up stopped for it, and a
-    person has looked. Two units with different serials never count for each other.
+    The same arm may be started once with its serial and once without, which makes two records. So
+    a start without a serial also looks at every record of this model with one, and a start with a
+    serial at the record without. One that does not say clear starts the kernel stopped, whichever
+    is newer: clocks are set back. A reset deletes it (``other_stop_records`` of the kernel), and
+    under that name the next start is a first one, stopped too. Two units with different serials
+    never count for each other.
+
+    Example:
+        >>> other_stop_records("so101", "A1").name, other_stop_records("so101", None).name
+        ('so101.stop', 'so101-*.stop')
     """
-    own = stop_record_path(robot, serial)
-    others = [stop_record_path(robot, None)] if serial else own.parent.glob("*.stop")
-    prefix = f"{own.stem}-"
-    for other in sorted(others):
-        if not serial and not other.name.startswith(prefix):
-            continue
-        try:
-            since = own.stat().st_mtime_ns
-        except OSError:
-            return ""  # no record of its own: the kernel starts stopped anyway, and says why
-        try:
-            is_newer = other.stat().st_mtime_ns >= since
-        except FileNotFoundError:
-            continue
-        if is_newer and not _says_clear(other):
-            return (
-                f"this robot may have been stopped when it last ran as {other.stem}: "
-                f"{other.name} does not say that it ended clean"
-            )
-    return ""
+    own = stop_record_path(robot, None)
+    return own if serial else own.with_name(f"{own.stem}-*.stop")
 
 
 def _says_clear(record: Path) -> bool:
     try:
-        return record.read_text(encoding="utf-8").strip() == _KERNEL_CLEAR
-    except (OSError, UnicodeDecodeError):
+        return record.read_bytes() == _KERNEL_CLEAR
+    except OSError:
         return False
 
 

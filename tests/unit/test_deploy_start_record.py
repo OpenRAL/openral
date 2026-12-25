@@ -199,9 +199,11 @@ def test_deploy_run_hands_the_launch_its_record(
 @pytest.mark.parametrize(
     ("kernel", "go"),
     [
-        ("openral-stop-record 1 clear", True),
-        ("openral-stop-record 1 stopped external_estop", False),
-        ("openral-stop-record 1 running", False),  # it was killed
+        (f"{'openral-stop-record 1 clear':<62} c", True),
+        (f"{'openral-stop-record 1 clear':<62} ", False),  # its last byte is lost
+        (f"{'openral-stop-record 1 clear':<62} r", False),  # the disk cut a clear short
+        (f"{'openral-stop-record 1 stopped external_estop':<62} s", False),
+        (f"{'openral-stop-record 1 running':<62} r", False),  # it was killed
         ("", False),
         (None, False),  # a first start, or a lost file: the kernel comes up latched
     ],
@@ -233,13 +235,14 @@ def test_no_go_when_the_safety_kernel_comes_up_stopped(
     if kernel is not None:
         stop = tmp_path / "openral" / "safety" / "so100_v2-unit-7.stop"
         stop.parent.mkdir()
-        stop.write_text(f"{kernel:<63}\n")
+        stop.write_text(kernel)
     assert deploy_sim._begin_start_record(invocation) is not None
     assert StartRecord(path).take_go() is go
 
 
 _CLEAR, _RUNNING, _STOPPED = (
-    f"openral-stop-record 1 {word:<41}\n" for word in ("clear", "running", "stopped external_estop")
+    f"openral-stop-record 1 {word:<40} {word[0]}"
+    for word in ("clear", "running", "stopped external_estop")
 )
 
 
@@ -250,6 +253,7 @@ _CLEAR, _RUNNING, _STOPPED = (
         (None, "so101", "so101-A1", _STOPPED, True),
         ("A1", "so101-A1", "so101", _STOPPED, True),  # and the other way round
         (None, "so101", "so101-A1", _CLEAR, False),
+        (None, "so101", "so101-A1", _CLEAR[:-1], True),  # damaged
         (None, "so101", "so101_bench-A1", _STOPPED, False),  # another model
         ("A1", "so101-A1", "so101-B2", _STOPPED, False),  # another arm of this model
     ],
@@ -270,13 +274,10 @@ def test_a_stop_under_the_robots_other_name_counts(
     mine, theirs = folder / f"{own}.stop", folder / f"{other}.stop"
     mine.write_text(_CLEAR)
     theirs.write_text(other_text)
-    os.utime(mine, (1000, 1000))
+    os.utime(mine, (3000, 3000))  # newer says nothing: the clock may have been set back
     os.utime(theirs, (2000, 2000))
-    why = start_record.stopped_under_another_name("so101", serial)
-    assert (other in why) is is_stopped
     assert start_record.kernel_ended_stopped("so101", serial) is is_stopped
-    # A kernel started since then, and was reset by a person before its clean end.
-    os.utime(mine, (3000, 3000))
+    theirs.unlink()  # what the kernel does with it when a person resets the robot
     assert not start_record.kernel_ended_stopped("so101", serial)
     mine.unlink()  # no record of its own: stopped anyway
     assert start_record.kernel_ended_stopped("so101", serial)

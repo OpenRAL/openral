@@ -11,6 +11,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace openral_safety_kernel {
 
@@ -45,7 +46,7 @@ public:
 
   /// Each writes the whole record and waits for the disk. False when it could not: the
   /// caller must stay stopped after a failed `mark_running` (an old "clear" may survive);
-  /// a failed `mark_clear` leaves "running", which starts the next kernel latched. `reason`:
+  /// a write of "clear" cut short reads as damaged, which starts the next kernel latched. `reason`:
   /// what stopped the robot, cut to the record's fixed size; `mark_running` takes the stop
   /// this kernel starts with, so that a crash before the reset does not lose it.
   bool mark_running(const std::string& reason) noexcept;
@@ -63,5 +64,14 @@ private:
   bool is_busy_{false};
   std::string reason_;
 };
+
+/// The records that match `pattern` (`*` only in the file name) and do not say "clear": this
+/// robot's under its other name. One that cannot be read is among them; a missing one is not.
+std::vector<std::string> records_not_clear(const std::string& pattern);
+
+/// Delete the record at `path`, for a person who reset the robot. Its own next kernel then finds
+/// no record and starts latched, so this never hides a stop from it. False when that failed, or
+/// when a running kernel holds the record.
+bool forget_record(const std::string& path);
 
 }  // namespace openral_safety_kernel
