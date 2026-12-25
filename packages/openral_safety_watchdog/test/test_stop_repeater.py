@@ -6,6 +6,10 @@ messages it sends arrive in the orders that are hard to provoke with it.
 
 from __future__ import annotations
 
+import os
+import signal
+import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterator
 
@@ -14,12 +18,13 @@ import pytest
 rclpy = pytest.importorskip("rclpy")
 pytest.importorskip("openral_msgs")
 
-from openral_msgs.msg import EstopCleared, SafetyStatus
-from openral_safety_watchdog._qos import estop_qos, status_qos
+from openral_msgs.msg import EstopCleared, FailureTrigger, SafetyStatus
+from openral_safety_watchdog._qos import estop_qos, failure_qos, status_qos
 from openral_safety_watchdog.stop_repeater import (
     REPEAT_PERIOD_S,
     LastPress,
     StopRepeater,
+    _EvidenceReport,
     finish_stop,
 )
 from rclpy.executors import SingleThreadedExecutor
@@ -146,3 +151,55 @@ def test_a_press_whose_evidence_cannot_be_built_still_stops_the_robot(rig: _Rig)
 
     finish_stop(rig.repeater, last_look=lambda: LastPress("pressed while ending", evidence))
     assert rig.spin(lambda: len(rig.stops) > 1, 5.0), "the stop went out, and was repeated"
+
+
+_READER = """
+import rclpy
+from openral_msgs.msg import FailureTrigger
+from openral_safety_watchdog._qos import failure_qos
+rclpy.init(); node = rclpy.create_node("evidence_reader")
+node.create_subscription(FailureTrigger, "/openral/failure/safety",
+    lambda m: print("HEARD " + m.evidence_json, flush=True), failure_qos())
+rclpy.spin(node)
+"""
+
+
+@pytest.mark.parametrize("comes_back", [True, False])
+def test_evidence_is_not_done_until_its_reader_has_it(
+    rig: _Rig, comes_back: bool, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """A reader that is held up for a moment: DDS's own wait for it ends with ``False``."""
+    press = LastPress("pressed", lambda: FailureTrigger(evidence_json="who"))
+    report = _EvidenceReport(rig.source, press)
+    reader = subprocess.Popen(
+        [sys.executable, "-c", _READER], stdout=subprocess.PIPE, text=True, env=dict(os.environ)
+    )
+    try:
+        found = report._publisher.get_subscription_count
+        assert rig.spin(lambda: found() == 1, 20.0)
+        reader.send_signal(signal.SIGSTOP)
+        for _ in range(20):  # twice as long as it waits for further readers
+            assert not report.delivered(), "nobody can have it yet"
+            rig.spin(lambda: False, 0.05)
+        if comes_back:
+            reader.send_signal(signal.SIGCONT)
+            assert rig.spin(report.delivered, 10.0)
+        report.give_up()
+        assert ("safety.stop_evidence_lost" in capfd.readouterr().err) != comes_back
+        rig.spin(lambda: False, 0.5)
+    finally:
+        reader.kill()
+    assert reader.communicate()[0].count("HEARD who") == comes_back  # once, not again
+
+
+def test_a_reader_found_at_the_last_moment_still_gets_the_evidence(rig: _Rig) -> None:
+    """Fast DDS found one after up to 3.5 s of the 4 s (measured, loaded machine)."""
+    report = _EvidenceReport(rig.source, LastPress("pressed", FailureTrigger))
+    assert not report.delivered(), "nobody is there"
+    heard: list[FailureTrigger] = []
+    rig.kernel.create_subscription(
+        FailureTrigger, "/openral/failure/safety", heard.append, failure_qos()
+    )
+    assert rig.spin(lambda: report._publisher.get_subscription_count() == 1, 20.0)
+    report.give_up()
+    assert rig.spin(lambda: len(heard) == 1, 5.0)

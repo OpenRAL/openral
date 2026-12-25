@@ -52,8 +52,10 @@ LOG_PERIOD_S: Final[float] = 10.0
 FINISH_S: Final[float] = 4.0
 #: No further reader of the evidence was found for this long: then all have been.
 _READERS_SETTLE_S: Final[float] = 0.5
-#: To hand the evidence over before the finisher's publisher goes away.
-_EVIDENCE_ACK_S: Final[float] = 0.2
+#: Longest wait for the readers' acknowledgement between two repeats of the stop, and after the
+#: last one. Fast DDS took up to 0.63 s for it, and found a reader after up to 2.6 s (measured).
+_ACK_POLL_S: Final[float] = 0.02
+_LAST_ACK_S: Final[float] = 0.8
 
 
 class LastPress(NamedTuple):
@@ -237,13 +239,13 @@ def _finish_stop(status_topic: str, args: list[str] | None, press: LastPress | N
         report = None if press is None else _EvidenceReport(node, press)
         deadline = time.monotonic() + FINISH_S
         while time.monotonic() < deadline:
-            if report is not None and report.sent():
+            if report is not None and report.delivered():
                 report = None
             if report is None and not repeater.pending:
                 break
             executor.spin_once(timeout_sec=0.05)
         if report is not None:
-            report.sent(anyway=True)
+            report.give_up()
         repeater.close()  # says so when the kernel never confirmed it
         node.destroy_node()
     finally:
@@ -258,6 +260,7 @@ class _EvidenceReport:
         self._evidence: Any = None
         self._publisher: Any = None
         self._readers, self._since = 0, time.monotonic()
+        self._published = False
         node.get_logger().error(press.why)
         try:
             from openral_msgs.msg import FailureTrigger
@@ -269,26 +272,41 @@ class _EvidenceReport:
                 FailureTrigger, "/openral/failure/safety", failure_qos()
             )
         except Exception as exc:  # reason: the repeats of the stop must go on
-            self._failed(exc)
+            self._failed(repr(exc))
 
-    def sent(self, *, anyway: bool = False) -> bool:
-        """Send it once the publisher has found its readers, or now if ``anyway``."""
+    def delivered(self, *, last_chance: bool = False) -> bool:
+        """Send it once the publisher has found its readers; whether they all have it, or it failed.
+
+        Asked again and again between the repeats of the stop, so it never waits long. On the
+        ``last_chance`` it waits for no further reader, but longer for the acknowledgement.
+        """
         from rclpy.duration import Duration
 
         if self._publisher is None:
             return True
         try:
-            readers, now = self._publisher.get_subscription_count(), time.monotonic()
-            if readers != self._readers:
-                self._readers, self._since = readers, now
-            if not anyway and (readers == 0 or now - self._since < _READERS_SETTLE_S):
-                return False
-            self._publisher.publish(self._evidence)
-            self._publisher.wait_for_all_acked(Duration(seconds=_EVIDENCE_ACK_S))
+            if not self._published:
+                readers, now = self._publisher.get_subscription_count(), time.monotonic()
+                if readers != self._readers:
+                    self._readers, self._since = readers, now
+                settled = last_chance or now - self._since >= _READERS_SETTLE_S
+                if readers == 0 or not settled:
+                    return False
+                self._published = True  # once, also when it fails
+                self._publisher.publish(self._evidence)
+            wait = Duration(seconds=_LAST_ACK_S if last_chance else _ACK_POLL_S)
+            return bool(self._publisher.wait_for_all_acked(wait))  # False: the time is up
         except Exception as exc:  # reason: the repeats of the stop must go on
-            self._failed(exc)
+            self._failed(repr(exc))
         return True
 
-    def _failed(self, exc: Exception) -> None:
+    def give_up(self) -> None:
+        """The time is up: send it to whoever is there, and say so if a reader may lack it."""
+        if self._publisher is None:
+            return
+        if not self.delivered(last_chance=True):
+            self._failed("not acknowledged" if self._published else "nobody listens")
+
+    def _failed(self, why: str) -> None:
         self._publisher = None
-        self._node.get_logger().error(f"safety.stop_evidence_lost error={exc!r}")
+        self._node.get_logger().error(f"safety.stop_evidence_lost error={why}")
