@@ -40,6 +40,7 @@ import importlib.metadata
 import importlib.util
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -2837,7 +2838,7 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
         try:
             domain_hold = _reap_orphans_with_log(invocation.hal_mode, invocation.robot_id)
         except ROSConfigError as exc:
-            _console.print(f"[red]refusing to launch:[/red] {exc}")
+            _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
             raise typer.Exit(code=1) from exc
 
         _preflight_palette_deps(
@@ -2881,13 +2882,13 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
                 hal_mode=invocation.hal_mode, robot_id=invocation.robot_id
             )
         except ROSConfigError as exc:
-            _console.print(f"[red]refusing to launch:[/red] {exc}")
+            _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
             raise typer.Exit(code=1) from exc
         if invocation.hal_mode == "real":
             try:
                 _refuse_second_graph_of_robot(invocation.robot_id, invocation.unit_serial)
             except ROSConfigError as exc:
-                _console.print(f"[red]refusing to launch:[/red] {exc}")
+                _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
                 raise typer.Exit(code=1) from exc
         _print_ros_scope(venv_env, hal_mode=invocation.hal_mode, robot_id=invocation.robot_id)
         # Both directions, one rule: a sim must not start beside a robot and a
@@ -3013,7 +3014,7 @@ def _assert_graph_unoccupied_or_exit(env: dict[str, str], *, hal_mode: str) -> N
     try:
         assert_graph_unoccupied(env, hal_mode=hal_mode)
     except ROSConfigError as exc:
-        _console.print(f"[red]refusing to launch:[/red] {exc}")
+        _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
 
@@ -3106,13 +3107,29 @@ def _ros_domain(env: Mapping[str, str]) -> str:
         return text
 
 
+#: Whoever ends a graph ends its driver, which then lets go of the robot.
+_SUPPORT_FIRST: Final = "support the arm and its load first (they may drop)"
+
+
+def _or_kill(pid: int, uid: int | None = None) -> str:
+    """``", or `kill -INT <pid>`"`` where ``pid`` certainly is an ``openral deploy``, else ``""``.
+
+    ``uid``: whose graph names it. A process can say anything of its owner; a deploy and its
+    graph have one user.
+    """
+    try:
+        ours = pid > 0 and uid in (None, os.stat(f"/proc/{pid}").st_uid)
+    except OSError:
+        return ""
+    return f", or `kill -INT {pid}`" if ours and _is_deploy_command(pid) else ""
+
+
 def _way_out(pid: int) -> str:
     """Ends a refusal because of deploy ``pid`` (0: not one that can be signalled from here)."""
-    kill = f", or `kill -INT {pid}`" if pid else ""
     return (
-        "Nothing was stopped. If it is this robot's, end that deploy first (Ctrl-C where it "
-        f"runs{kill}). To run a second robot on this computer, give it a ROS domain of its own: "
-        "set another ROS_DOMAIN_ID in its terminal, at least 2 away."
+        f"Nothing was stopped. If it is this robot's, end that deploy first: {_SUPPORT_FIRST}, "
+        f"then Ctrl-C where it runs{_or_kill(pid)}. To run a second robot on this computer, give "
+        "it a ROS domain of its own: set another ROS_DOMAIN_ID in its terminal, at least 2 away."
     )
 
 
@@ -3485,39 +3502,179 @@ def _graph_members(env: Mapping[str, str] | None = None) -> list[_GraphMember]:
     return members
 
 
-@dataclass
-class _RunningGraph:
-    """One process group of a deploy graph on this computer, whoever runs it on any domain."""
+#: The robot in a command line: the launch's argument, or the HAL's own node name.
+_HAL_NODE_ARG: Final = re.compile(r"(?:hal_node_name|__node):=(openral_hal_\w+)")
 
+#: OpenRAL's programs that drive or stop a robot, as ``<folder>/<file>``; a HAL is any program
+#: in an ``openral_hal_*`` folder.
+_STOP_PROGRAMS: Final = (
+    "openral_safety_kernel/safety_kernel_node",
+    "openral_safety_watchdog/deadman_watchdog_node.py",
+    "openral_safety_watchdog/hardware_estop_node.py",
+    "openral_human_estop/forwarder_node.py",
+)
+
+
+def _printable(text: str) -> str:
+    """``text`` of another process, without what would steer the terminal."""
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def _program(argv: Sequence[str]) -> list[str]:
+    """The program ``argv`` runs and its arguments: a Python script without its interpreter.
+
+    Example:
+        >>> _program(["/usr/bin/python3", "-u", "/x/node.py", "--ros-args"])
+        ['/x/node.py', '--ros-args']
+        >>> _program(["python3", "-c", "print()", "/x/node.py"])
+        []
+    """
+    args = list(argv)
+    if not args or not re.fullmatch(r"python[\d.]*", Path(args[0]).name):
+        return args
+    at = 1
+    while at < len(args) and args[at].startswith("-"):
+        if args[at] in ("-c", "-m"):
+            return []
+        at += 2 if args[at] in ("-W", "-X") else 1
+    return args[at:]
+
+
+@dataclass(frozen=True)
+class _GraphProcess:
+    """A process that may be of a deploy graph, by the program it runs."""
+
+    pid: int
     pgid: int
-    pids: list[int]
+    uid: int
+    name: str
+    robot: str  # the HAL's node name in its arguments, or ""
+    launch: bool
+    stops: bool  # one of _STOP_PROGRAMS
+    hal: bool
+    sim: bool
+    env: Mapping[str, str] | None  # None: another user's, not readable
+
+    @property
+    def tagged(self) -> bool:
+        return self.env is not None and GRAPH_ROOT_ENV in self.env
+
+    @property
+    def text(self) -> str:
+        user = "" if self.uid == os.getuid() else f", user {_user(self.uid)}"
+        return f"pid {self.pid} ({_printable(self.name)}{user})"
+
+
+def _user(uid: int) -> str:
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return str(uid)
+
+
+def _environ(pid: int) -> dict[str, str] | None:
+    """The environment ``pid`` was started with; ``None`` where it cannot be read."""
+    try:
+        raw = Path(f"/proc/{pid}/environ").read_bytes().decode(errors="replace")
+    except OSError:
+        return None
+    return dict(kv.split("=", 1) for kv in raw.split("\x00") if "=" in kv)
+
+
+def _attrs(env: Mapping[str, str] | None) -> dict[str, str]:
+    """What the launch file says of the run to each node (``OTEL_RESOURCE_ATTRIBUTES``)."""
+    pairs = (env or {}).get("OTEL_RESOURCE_ATTRIBUTES", "").split(",")
+    return dict(kv.split("=", 1) for kv in pairs if "=" in kv)
+
+
+def _graph_process(pid: int) -> _GraphProcess | None:
+    """What ``pid`` is of a deploy graph, or ``None``.
+
+    It is told by the program that runs, not by words in the command line: an editor, a ``grep``
+    or a shell whose script names a node is none.
+    """
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace")
+        uid, pgid = os.stat(f"/proc/{pid}").st_uid, os.getpgid(pid)
+    except OSError:
+        return None  # gone
+    args = _program(raw.rstrip("\x00").split("\x00"))
+    if not args or not args[0]:
+        return None
+    path = Path(args[0])
+    launch = path.name == "ros2" and any(Path(a).name == "deploy_e2e.launch.py" for a in args)
+    robot = next((m[1] for a in args if (m := _HAL_NODE_ARG.fullmatch(a))), "")
+    hal = path.parent.name.startswith("openral_hal_") or bool(robot and "--ros-args" in args)
+    stops = f"{path.parent.name}/{path.name}" in _STOP_PROGRAMS
+    dashboard = path.name == "openral" and args[1:2] == ["dashboard"]
+    names = [a for a in args[1:] if a.startswith("__node:=")]
+    if not (launch or hal or stops or dashboard) and not _cmdline_is_openral_graph_process(
+        " ".join([args[0], *names])
+    ):
+        return None
+    env = _environ(pid)
+    mode = (env or {}).get(DEPLOY_ROBOT_ENV, "").partition(":")[0]
+    return _GraphProcess(
+        pid=pid,
+        pgid=pgid,
+        uid=uid,
+        name="ros2 launch deploy_e2e.launch.py" if launch else path.name,
+        robot=robot,
+        launch=launch,
+        stops=stops,
+        hal=hal,
+        sim=(launch and "hal_mode:=sim" in args)
+        or "sim" in (mode, _attrs(env).get("openral.run.mode")),
+        env=env,
+    )
+
+
+@dataclass(frozen=True)
+class _RunningGraph:
+    """The processes of one deploy graph on this computer, whoever runs it on any domain."""
+
+    processes: tuple[_GraphProcess, ...]
     robot: str = ""  # its HAL's node name (``_dds_scope.hal_node_name``); "" if nothing says it
     serial: str = ""
-    sim: bool = False
-    deployed: bool = False  # started by an ``openral deploy``, so the group is the graph's alone
     domain: str = ""  # "" if not readable
     owner: str = ""  # the live ``openral deploy`` it belongs to, or ""
 
     @property
+    def sim(self) -> bool:
+        return any(p.sim for p in self.processes)
+
+    @property
     def text(self) -> str:
+        first = self.processes[0]
         said = [self.robot or "its robot is not known"]
         said += [f"serial {self.serial}"] if self.serial else []
         said += [f"ROS_DOMAIN_ID={self.domain}"] if self.domain else []
-        return f"process group {self.pgid} ({', '.join(said)})"
+        said += [f"user {_user(first.uid)}"] if first.uid != os.getuid() else []
+        return f"process group {first.pgid} ({', '.join(said)})"
+
+    @property
+    def target(self) -> str:
+        """What to ``kill`` to end the graph and nothing else; ``""`` if there is no such thing.
+
+        The whole group where a deploy started it, which puts its launch in a group of its own.
+        Else the launch and the HAL alone. Never process 1, whose end ends its container before
+        the HAL can let go, and never a group 0 or 1: ``kill -INT -1`` is every process there is.
+        """
+        pgid = self.processes[0].pgid
+        leader = _environ(pgid) if Path(f"/proc/{pgid}").exists() else {GRAPH_ROOT_ENV: ""}
+        if pgid > 1 and GRAPH_ROOT_ENV in (leader or {}) and all(p.tagged for p in self.processes):
+            return f"-{pgid}"
+        return " ".join(str(p.pid) for p in self.processes if p.robot and p.pid > 1)
 
 
-#: The robot in a command line: the launch's argument, or the HAL's own node name.
-_HAL_NODE_ARG: Final = re.compile(r"(?:hal_node_name|__node):=(openral_hal_\S+)")
+def _running_graphs() -> tuple[list[_RunningGraph], list[_GraphProcess]]:
+    """Every deploy graph on this computer, and what may move a robot but does not say which.
 
-
-def _running_graphs() -> list[_RunningGraph]:
-    """Every deploy graph on this computer: any ROS domain, checkout and user.
-
-    What a graph says of itself is spread over its processes: the launch and the HAL name the
-    robot in their arguments, the launch the mode; each node has the serial and the mode in its
-    environment (the launch file's ``OTEL_RESOURCE_ATTRIBUTES``). The environment of another
-    user's process cannot be read. A process that neither carries a deploy's tag nor names a
-    robot is no deploy's.
+    Any ROS domain, checkout and user. What a graph says of itself is spread over its processes:
+    the launch and the HAL name the robot in their arguments, the launch the mode; each node has
+    the serial and the mode in its environment. A process counts when it names a robot or carries
+    a deploy's tag. Another user's environment cannot be read; there OpenRAL's own launch and stop
+    nodes count, and a node that others run too (Nav2, ``robot_state_publisher``) does not.
     """
     from openral_core import UNIT_SERIAL_ENV  # reason: deferred
 
@@ -3525,51 +3682,42 @@ def _running_graphs() -> list[_RunningGraph]:
 
     proc_root = Path("/proc")
     if not proc_root.is_dir():
-        return []
-    graphs: dict[int, _RunningGraph] = {}
-    for entry in proc_root.iterdir():
-        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+        return [], []
+    pids = (int(e.name) for e in proc_root.iterdir() if e.name.isdigit())
+    groups: dict[int, list[_GraphProcess]] = {}
+    unsure: list[_GraphProcess] = []
+    for pid in sorted(pids):
+        if pid == os.getpid() or (p := _graph_process(pid)) is None:
             continue
-        pid = int(entry.name)
-        try:
-            cmdline = (
-                (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode(errors="replace")
-            )
-            if not _cmdline_is_openral_graph_process(cmdline):
+        hidden = p.env is None
+        if p.robot or p.tagged or (hidden and (p.launch or p.stops)):
+            groups.setdefault(p.pgid, []).append(p)
+        elif (hidden or p.launch or p.stops or p.hal) and not p.sim:
+            unsure.append(p)
+    graphs = []
+    for members in groups.values():
+        named = sorted({p.robot for p in members if p.robot})
+        if len(named) <= 1:
+            split = {"".join(named): members}
+        else:  # robots started from one script share its group: each is a graph of its own
+            split = {name: [p for p in members if p.robot == name] for name in [*named, ""]}
+        for name, of_it in split.items():
+            if not of_it:
                 continue
-            pgid = os.getpgid(pid)
-        except OSError:
-            continue  # gone
-        env: dict[str, str] | None = None
-        with contextlib.suppress(OSError):
-            raw = (entry / "environ").read_bytes().decode(errors="replace")
-            env = dict(kv.split("=", 1) for kv in raw.split("\x00") if "=" in kv)
-        named = _HAL_NODE_ARG.search(cmdline)
-        launch = "deploy_e2e.launch.py" in cmdline and named is not None
-        if not (named or env is None or GRAPH_ROOT_ENV in env):
-            continue
-        graph = graphs.setdefault(pgid, _RunningGraph(pgid, []))
-        graph.pids.append(pid)
-        env = {} if env is None else env
-        attrs = dict(
-            kv.split("=", 1)
-            for kv in env.get("OTEL_RESOURCE_ATTRIBUTES", "").split(",")
-            if "=" in kv
-        )
-        mode, _, robot_id = env.get(DEPLOY_ROBOT_ENV, "").partition(":")
-        if named:
-            graph.robot = named[1]
-        elif robot_id and not graph.robot:
-            graph.robot = hal_node_name(robot_id)
-        graph.serial = (
-            graph.serial or attrs.get("openral.unit.serial", "") or env.get(UNIT_SERIAL_ENV, "")
-        )
-        sim_launch = launch and "hal_mode:=sim" in cmdline
-        graph.sim |= sim_launch or "sim" in (mode, attrs.get("openral.run.mode"))
-        graph.deployed |= launch or GRAPH_ROOT_ENV in env
-        graph.domain = graph.domain or (_ros_domain(env) if env else "")
-        graph.owner = graph.owner or _live_owner(entry) or _deploy_above(pid)
-    return list(graphs.values())
+            envs = [p.env for p in of_it if p.env is not None]
+            ids = (e.get(DEPLOY_ROBOT_ENV, "").partition(":")[2] for e in envs)
+            serials = (_attrs(e).get("openral.unit.serial") or e.get(UNIT_SERIAL_ENV) for e in envs)
+            owners = (_live_owner(Path(f"/proc/{p.pid}")) or _deploy_above(p.pid) for p in of_it)
+            graphs.append(
+                _RunningGraph(
+                    processes=tuple(of_it),
+                    robot=name or next((hal_node_name(_printable(i)) for i in ids if i), ""),
+                    serial=_printable(next(filter(None, serials), "")),
+                    domain=_printable(_ros_domain(envs[0])) if envs else "",
+                    owner=next(filter(None, owners), ""),
+                )
+            )
+    return graphs, [p for p in unsure if p.pgid not in groups]
 
 
 def _refuse_second_graph_of_robot(robot_id: str, serial: str | None) -> None:
@@ -3582,6 +3730,10 @@ def _refuse_second_graph_of_robot(robot_id: str, serial: str | None) -> None:
     another robot id or, for two of one model, when both serials are known and differ. Each
     such graph is printed. One that does not say whose it is counts as this robot's: it has
     neither launch nor HAL, so it is a leftover and no robot at work. Simulations are left out.
+    A program that may move this robot, but that nothing ties to a deploy, is printed only.
+
+    A command to end something is given only for what certainly is this robot's; for the rest
+    the message says what to look at.
 
     Raises:
         ROSConfigError: Such a graph runs; its process groups are named, and what to do.
@@ -3589,42 +3741,64 @@ def _refuse_second_graph_of_robot(robot_id: str, serial: str | None) -> None:
     from openral_cli._dds_scope import hal_node_name  # reason: deferred
 
     robot = hal_node_name(robot_id)
+    graphs, unsure = _running_graphs()
+    if unsure:
+        _console.print(
+            "[yellow]these run on this computer too, and nothing says for which robot:[/yellow] "
+            + escape(", ".join(p.text for p in unsure))
+            + f". If one of them drives this robot ({robot}), stop now: two must not."
+        )
     same: list[_RunningGraph] = []
-    for graph in _running_graphs():
+    for graph in graphs:
         if graph.sim:
             continue
         other_serial = bool(graph.serial and serial and graph.serial != serial)
         if other_serial or (graph.robot and graph.robot != robot):
             _console.print(
-                f"[yellow]another robot's graph runs on this computer:[/yellow] {graph.text}. "
-                f"This is {robot}, serial {serial}. If both are one machine, stop now."
+                "[yellow]another robot's graph runs on this computer:[/yellow] "
+                + escape(
+                    f"{graph.text}. This is {robot}, serial {serial}. If both are one machine, "
+                    "stop now."
+                )
             )
         else:
             same.append(graph)
-    if not same:
-        return
-    steps = []
-    for graph in same:
-        if graph.owner:
-            pid = graph.owner.removeprefix("pid ") if graph.owner.startswith("pid ") else ""
-            kill = f", or `kill -INT {pid}`" if pid else ""
-            steps.append(
-                f"{graph.text}: its `openral deploy` still runs ({graph.owner}). End that one: "
-                f"Ctrl-C where it runs{kill}."
-            )
-        else:
-            target = f"-{graph.pgid}" if graph.deployed else " ".join(map(str, graph.pids))
-            steps.append(
-                f"{graph.text}: no `openral deploy` stops it any more. Support the arm and its "
-                f"load first (they may drop), then: kill -INT {target}. Type it now: later, or "
-                "after a restart, the numbers may be another program's. If a part is still there "
-                "after 15 s, use the robot's hardware stop first, then the same with -KILL."
-            )
-    raise ROSConfigError(
-        f"a graph of this robot ({robot}, serial {serial}) may still be driving it, and two must "
-        f"not. Nothing was stopped. {' '.join(steps)} Then start again. If it is a second robot "
-        "of the same model, give each its own serial (OPENRAL_UNIT_SERIAL, or `serial:` in its "
-        "robots/<robot>/units/<unit>.yaml) and restart the one without."
+    if same:
+        steps = " ".join(_how_to_end(g, robot, serial) for g in same)
+        raise ROSConfigError(
+            f"a graph of this robot ({robot}, serial {serial}) may still be driving it, and two "
+            f"must not. Nothing was stopped. {steps} Then start again. If it is a second "
+            "robot of the same model, give each its own serial "
+            "(OPENRAL_UNIT_SERIAL, or `serial:` in its robots/<robot>/units/<unit>.yaml) and "
+            "restart the one without."
+        )
+
+
+def _how_to_end(graph: _RunningGraph, robot: str, serial: str | None) -> str:
+    """What a person does about a ``graph`` that may be ``robot``'s."""
+    uid = graph.processes[0].uid
+    certain = graph.robot == robot or bool(serial and graph.serial == serial)
+    parts = ", ".join(p.text for p in graph.processes)
+    if graph.owner:
+        pid = int(graph.owner[4:]) if graph.owner.startswith("pid ") else 0
+        whose = "" if certain else "It does not say its robot; if it is this one: "
+        return (
+            f"{graph.text}: its `openral deploy` still runs ({graph.owner}). {whose}"
+            f"{_SUPPORT_FIRST}, then end that one: Ctrl-C where it runs{_or_kill(pid, uid)}."
+        )
+    by = "" if uid == os.getuid() or os.getuid() == 0 else f" (as {_user(uid)}, or with sudo)"
+    if not certain or not graph.target:
+        pids = ",".join(str(p.pid) for p in graph.processes)
+        return (
+            f"{graph.text}: {parts}. It cannot be told from here whose it is or how to end it "
+            f"alone. Look at it first: `ps -o pid,user,lstart,args -p {pids}`. If it is this "
+            f"robot's, {_SUPPORT_FIRST}, then end it, or the container it runs in{by}."
+        )
+    return (
+        f"{graph.text}: no `openral deploy` stops it any more. If it is this robot and not "
+        f"another of its model, {_SUPPORT_FIRST}, then: kill -INT {graph.target}{by}. Type it "
+        "now: later, or after a restart, the numbers may be another program's. If a part is "
+        "still there after 15 s, use the robot's hardware stop first, then the same with -KILL."
     )
 
 
@@ -5238,7 +5412,7 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
     try:
         domain_hold = _reap_orphans_with_log()
     except ROSConfigError as exc:
-        _console.print(f"[red]refusing to launch:[/red] {exc}")
+        _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     # Probe the in-tree rSkill registry against this robot's
@@ -5314,7 +5488,7 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
                 hal_mode=invocation.hal_mode, robot_id=invocation.robot_id
             )
         except ROSConfigError as exc:
-            _console.print(f"[red]refusing to launch:[/red] {exc}")
+            _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
             raise typer.Exit(code=1) from exc
         _print_ros_scope(venv_env, hal_mode=invocation.hal_mode, robot_id=invocation.robot_id)
         # Both directions, one rule — see the twin call in
