@@ -309,11 +309,17 @@ rclpy.spin(node)
 """
 
 
+class _Heard(list[str]):
+    """The lines, and the witness that hears them."""
+
+    process: subprocess.Popen[str]
+
+
 @contextmanager
-def _evidence(rmw: str) -> Iterator[list[str]]:
+def _evidence(rmw: str) -> Iterator[_Heard]:
     """What a witness heard on ``/openral/failure/safety``: complete when the block has ended."""
-    heard: list[str] = []
-    witness = _start([sys.executable, "-c", _WITNESS], 0, rmw)
+    heard = _Heard()
+    witness = heard.process = _start([sys.executable, "-c", _WITNESS], 0, rmw)
     with _killed_after([witness], 120.0):
         ready = _read_until(witness, "WITNESS READY")
         assert "WITNESS READY" in ready, ready
@@ -414,6 +420,47 @@ def test_a_press_that_had_arrived_when_the_signal_came_still_stops(source: str, 
     assert len(heard) == 1 and heard[0].startswith("EVIDENCE True"), (heard, pressed)
     who = json.loads(heard[0].removeprefix("EVIDENCE True "))
     assert who == _WHO_PRESSED[source]
+
+
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+@pytest.mark.parametrize("source", sorted(_WHO_PRESSED))
+def test_who_pressed_reaches_a_reader_that_is_found_after_the_others(source: str, rmw: str) -> None:
+    """A deploy has several readers, and DDS finds one of them later: the finisher sent to those
+    it had. Here that one is held up as the source ends, for longer than the others take.
+
+    Only Fast DDS lost it: Cyclone has one domain per process, so its finisher knows at once whom
+    the ended node knew."""
+    _skip_without(rmw)
+    set_up = (
+        _PRESSED_AT_THE_END[source]
+        .format(pressed=True)
+        .replace(
+            "def end():",
+            """
+known = []
+def end():
+    if node._failure_pub.get_subscription_count() == 3: known.append(True)
+    if len(known) < 3: return
+    print("SOURCE ENDS", flush=True); time.sleep(0.3)""",
+        )
+    )
+    others = [_start([sys.executable, "-c", _WITNESS], 0, rmw) for _ in range(2)]
+    with _killed_after(others, 120.0):
+        for other in others:
+            _read_until(other, "WITNESS READY")
+        with _evidence(rmw) as heard:
+            late = heard.process
+            child = _start(_source_command(source, set_up=set_up), 0, rmw)
+            with _killed_after([child], 90.0):
+                said = _read_until(child, "SOURCE ENDS")
+                assert "SOURCE ENDS" in said, said
+                late.send_signal(signal.SIGSTOP)
+                said += _read_until(child, "while ending")
+                time.sleep(0.8)
+                late.send_signal(signal.SIGCONT)
+                said += _read_until(child, _MAIN_ENDED)
+    assert "while ending" in said and "safety.stop_evidence_lost" not in said, said
+    assert [json.loads(line.split(maxsplit=2)[2]) for line in heard] == [_WHO_PRESSED[source]], said
 
 
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])

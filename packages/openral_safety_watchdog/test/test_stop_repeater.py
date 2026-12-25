@@ -170,7 +170,7 @@ def test_evidence_is_not_done_until_its_reader_has_it(
 ) -> None:
     """A reader that is held up for a moment: DDS's own wait for it ends with ``False``."""
     press = LastPress("pressed", lambda: FailureTrigger(evidence_json="who"))
-    report = _EvidenceReport(rig.source, press)
+    report = _EvidenceReport(rig.source, press, {})
     reader = subprocess.Popen(
         [sys.executable, "-c", _READER], stdout=subprocess.PIPE, text=True, env=dict(os.environ)
     )
@@ -184,7 +184,7 @@ def test_evidence_is_not_done_until_its_reader_has_it(
         if comes_back:
             reader.send_signal(signal.SIGCONT)
             assert rig.spin(report.delivered, 10.0)
-        report.give_up()
+        report.close()
         assert ("safety.stop_evidence_lost" in capfd.readouterr().err) != comes_back
         rig.spin(lambda: False, 0.5)
     finally:
@@ -194,12 +194,61 @@ def test_evidence_is_not_done_until_its_reader_has_it(
 
 def test_a_reader_found_at_the_last_moment_still_gets_the_evidence(rig: _Rig) -> None:
     """Fast DDS found one after up to 3.5 s of the 4 s (measured, loaded machine)."""
-    report = _EvidenceReport(rig.source, LastPress("pressed", FailureTrigger))
+    report = _EvidenceReport(rig.source, LastPress("pressed", FailureTrigger), {})
     assert not report.delivered(), "nobody is there"
     heard: list[FailureTrigger] = []
     rig.kernel.create_subscription(
         FailureTrigger, "/openral/failure/safety", heard.append, failure_qos()
     )
     assert rig.spin(lambda: report._publisher.get_subscription_count() == 1, 20.0)
-    report.give_up()
+    report.close()
     assert rig.spin(lambda: len(heard) == 1, 5.0)
+
+
+def _listen(rig: _Rig) -> list[FailureTrigger]:
+    """A reader on a node of its own; it is there when this returns."""
+    heard: list[FailureTrigger] = []
+    before = rig.source.count_subscribers("/openral/failure/safety")
+    rig.kernel.create_subscription(
+        FailureTrigger, "/openral/failure/safety", heard.append, failure_qos()
+    )
+    there = rig.source.count_subscribers
+    assert rig.spin(lambda: there("/openral/failure/safety") > before, 20.0)
+    return heard
+
+
+def test_the_evidence_waits_for_a_reader_that_the_ended_node_knew(
+    rig: _Rig, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Told apart by endpoint, not by number: a reader left over does not stand in for it."""
+    _listen(rig)  # a leftover, there from the start
+    press = LastPress("pressed", FailureTrigger)
+    report = _EvidenceReport(rig.source, press, {b"dead": "/recorder"})
+    assert not rig.spin(report.delivered, 2.0), "nothing is latched yet that it could explain"
+    started = time.monotonic()
+    assert rig.spin(lambda: report.delivered(confirmed=True), 10.0)
+    waited = time.monotonic() - started
+    # The recorder gives a latch 2 s to be explained: a dead reader must not use them up.
+    assert 1.4 < waited < 2.0, waited
+    report.close()
+    said = capfd.readouterr().err
+    assert "safety.stop_evidence_lost error=sent before it was found by /recorder" in said
+
+
+def test_a_reader_that_comes_after_the_evidence_is_named(
+    rig: _Rig, capfd: pytest.CaptureFixture[str]
+) -> None:
+    heard = _listen(rig)
+    report = _EvidenceReport(rig.source, LastPress("pressed", FailureTrigger), {})
+    assert rig.spin(report.delivered, 10.0)
+    late = _listen(rig)
+    report.close()
+    rig.spin(lambda: False, 0.5)
+    assert (len(heard), len(late)) == (1, 0), "one press is reported once"
+    assert "error=sent before it was found by /" in capfd.readouterr().err
+
+
+def test_a_source_notes_who_reads_the_evidence_while_no_stop_is_pending(rig: _Rig) -> None:
+    _listen(rig)
+    there = [f"/{rig.kernel.get_name()}"]
+    assert rig.spin(lambda: list(rig.repeater._evidence_readers.values()) == there, 5.0)

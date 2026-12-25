@@ -25,6 +25,7 @@ is the safe side: what the ended node knew cannot tell its own stop from another
 
 from __future__ import annotations
 
+import contextlib
 import time
 from collections.abc import Callable
 from typing import Any, Final, NamedTuple
@@ -50,10 +51,18 @@ LOG_PERIOD_S: Final[float] = 10.0
 #: With the set-up around it, about the 5 s after which ``ros2 launch`` and ``openral deploy``
 #: follow their SIGINT with a SIGTERM (ignored here), and well before the SIGKILL at 10 s.
 FINISH_S: Final[float] = 4.0
-#: No further reader of the evidence was found for this long: then all have been.
+#: Who stopped the robot: the recorder, the reasoner and the skill runner read it.
+_EVIDENCE_TOPIC: Final[str] = "/openral/failure/safety"
+#: No further reader of the evidence was found for this long: then all have been, unless the
+#: ended node knew one that is still missing.
 _READERS_SETTLE_S: Final[float] = 0.5
+#: So long after the kernel has confirmed the stop a missing reader is still waited for. It may be
+#: dead: DDS drops one that ended without a word only when its lease is over. The compliance
+#: recorder gives a latch 2 s to be explained (``STOP_EXPLAIN_WINDOW_S``), so this leaves 0.5 s for
+#: the evidence to arrive. Before the kernel confirms there is no latch to explain.
+_MISSING_READER_S: Final[float] = 1.5
 #: Longest wait for the readers' acknowledgement between two repeats of the stop, and after the
-#: last one. Fast DDS took up to 0.63 s for it, and found a reader after up to 2.6 s (measured).
+#: last one. Fast DDS took up to 0.63 s for it (measured).
 _ACK_POLL_S: Final[float] = 0.02
 _LAST_ACK_S: Final[float] = 0.8
 
@@ -92,6 +101,9 @@ class StopRepeater:
         self._sent = 0
         self._skipped = False
         self._since = self._last_tick = self._next_log = 0.0
+        #: Readers of the evidence by endpoint id, noted while no stop is pending: a signal closes
+        #: the node's context, and then they cannot be asked for.
+        self._evidence_readers: dict[bytes, str] = {}
         self._publisher = node.create_publisher(Empty, "/openral/estop", estop_qos())
         self._subscriptions = [
             node.create_subscription(SafetyStatus, status_topic, self._on_status, status_qos()),
@@ -138,6 +150,8 @@ class StopRepeater:
 
     def _tick(self) -> None:
         if self._pending is None:
+            with contextlib.suppress(Exception):  # reason: a stop source must not die of this look
+                self._evidence_readers = _evidence_readers(self._node)
             return
         now = time.monotonic()
         late = now - self._last_tick > 2 * REPEAT_PERIOD_S
@@ -208,7 +222,7 @@ def finish_stop(
     def finish() -> None:
         nonlocal begun
         begun = True  # signals are held from here on
-        _finish_stop(repeater._status_topic, args, press)
+        _finish_stop(repeater, args, press)
 
     while not begun:
         try:
@@ -223,7 +237,15 @@ def finish_stop(
                 look = look_interrupted if press is None else None
 
 
-def _finish_stop(status_topic: str, args: list[str] | None, press: LastPress | None) -> None:
+def _evidence_readers(node: Any) -> dict[bytes, str]:
+    """Who reads ``_EVIDENCE_TOPIC``: the node's name by endpoint id, the same for every asker."""
+    return {
+        bytes(reader.endpoint_gid): f"{reader.node_namespace.rstrip('/')}/{reader.node_name}"
+        for reader in node.get_subscriptions_info_by_topic(_EVIDENCE_TOPIC)
+    }
+
+
+def _finish_stop(ended: StopRepeater, args: list[str] | None, press: LastPress | None) -> None:
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
 
@@ -232,20 +254,19 @@ def _finish_stop(status_topic: str, args: list[str] | None, press: LastPress | N
     context.init(args=args, initialize_logging=False)
     try:
         node = rclpy.create_node("openral_stop_finisher", context=context)
-        repeater = StopRepeater(node, status_topic=status_topic)
+        repeater = StopRepeater(node, status_topic=ended._status_topic)
         executor = SingleThreadedExecutor(context=context)
         executor.add_node(node)
         repeater.stop()
-        report = None if press is None else _EvidenceReport(node, press)
+        report = None if press is None else _EvidenceReport(node, press, ended._evidence_readers)
         deadline = time.monotonic() + FINISH_S
         while time.monotonic() < deadline:
-            if report is not None and report.delivered():
-                report = None
-            if report is None and not repeater.pending:
+            confirmed = not repeater.pending
+            if (report is None or report.delivered(confirmed=confirmed)) and confirmed:
                 break
             executor.spin_once(timeout_sec=0.05)
         if report is not None:
-            report.give_up()
+            report.close()
         repeater.close()  # says so when the kernel never confirmed it
         node.destroy_node()
     finally:
@@ -253,14 +274,22 @@ def _finish_stop(status_topic: str, args: list[str] | None, press: LastPress | N
 
 
 class _EvidenceReport:
-    """Who pressed, sent once from the finisher. It never raises: the stop matters more."""
+    """Who pressed, sent once from the finisher. It never raises: the stop matters more.
 
-    def __init__(self, node: Any, press: LastPress) -> None:
+    Once, because the recorder and the reasoner take a second one for a second stop. Whoever is
+    found after that gets nothing, so it waits for the readers that the ended node ``knew``.
+    """
+
+    def __init__(self, node: Any, press: LastPress, knew: dict[bytes, str]) -> None:
         self._node = node
         self._evidence: Any = None
         self._publisher: Any = None
-        self._readers, self._since = 0, time.monotonic()
-        self._published = False
+        self._since = time.monotonic()
+        self._confirmed_at: float | None = None  # the stop, by the kernel
+        self._missing = dict(knew)  # not found yet
+        self._readers: dict[bytes, str] = {}  # there now
+        self._served: dict[bytes, str] | None = None  # there when it was sent
+        self._delivered = False
         node.get_logger().error(press.why)
         try:
             from openral_msgs.msg import FailureTrigger
@@ -268,45 +297,73 @@ class _EvidenceReport:
             from openral_safety_watchdog._qos import failure_qos
 
             self._evidence = press.evidence()
-            self._publisher = node.create_publisher(
-                FailureTrigger, "/openral/failure/safety", failure_qos()
-            )
+            self._publisher = node.create_publisher(FailureTrigger, _EVIDENCE_TOPIC, failure_qos())
         except Exception as exc:  # reason: the repeats of the stop must go on
-            self._failed(repr(exc))
+            self._lost(repr(exc))
 
-    def delivered(self, *, last_chance: bool = False) -> bool:
-        """Send it once the publisher has found its readers; whether they all have it, or it failed.
+    def delivered(self, *, confirmed: bool = False, last_chance: bool = False) -> bool:
+        """Send it once the readers are found; whether they all have it, or it failed.
 
         Asked again and again between the repeats of the stop, so it never waits long. On the
         ``last_chance`` it waits for no further reader, but longer for the acknowledgement.
         """
         from rclpy.duration import Duration
 
-        if self._publisher is None:
+        if self._publisher is None or self._delivered:
             return True
         try:
-            if not self._published:
-                readers, now = self._publisher.get_subscription_count(), time.monotonic()
-                if readers != self._readers:
-                    self._readers, self._since = readers, now
-                settled = last_chance or now - self._since >= _READERS_SETTLE_S
-                if readers == 0 or not settled:
+            if self._served is None:
+                if not (self._found_all(confirmed) or last_chance) or not self._matched():
                     return False
-                self._published = True  # once, also when it fails
+                self._served = self._readers  # once, also when it fails
                 self._publisher.publish(self._evidence)
             wait = Duration(seconds=_LAST_ACK_S if last_chance else _ACK_POLL_S)
-            return bool(self._publisher.wait_for_all_acked(wait))  # False: the time is up
+            self._delivered = bool(self._publisher.wait_for_all_acked(wait))  # no: the time is up
         except Exception as exc:  # reason: the repeats of the stop must go on
-            self._failed(repr(exc))
-        return True
+            self._lost(repr(exc))
+            return True
+        return self._delivered
 
-    def give_up(self) -> None:
-        """The time is up: send it to whoever is there, and say so if a reader may lack it."""
+    def _matched(self) -> bool:
+        return bool(self._publisher.get_subscription_count())
+
+    def _found_all(self, confirmed: bool) -> bool:
+        now = time.monotonic()
+        self._look(now)
+        if confirmed and self._confirmed_at is None:
+            self._confirmed_at = now
+        if now - self._since < _READERS_SETTLE_S:
+            return False
+        too_late = self._confirmed_at is not None and now - self._confirmed_at >= _MISSING_READER_S
+        return not self._missing or too_late
+
+    def _look(self, now: float) -> None:
+        readers = self._readers
+        with contextlib.suppress(Exception):  # reason: without the list it goes by time alone
+            readers = _evidence_readers(self._node)
+        if readers.keys() != self._readers.keys():
+            self._since = now
+        self._readers = readers  # also for the names, which DDS learns later than the ids
+        for gid in readers:
+            self._missing.pop(gid, None)
+
+    def close(self) -> None:
+        """The time is up or the stop confirmed: say so if a reader may lack it."""
+        delivered = self.delivered(last_chance=True)
         if self._publisher is None:
             return
-        if not self.delivered(last_chance=True):
-            self._failed("not acknowledged" if self._published else "nobody listens")
+        if self._served is None:
+            self._lost("nobody listens")
+            return
+        why = [] if delivered else ["not acknowledged"]
+        late = dict(self._missing)
+        self._look(time.monotonic())
+        late |= {gid: who for gid, who in self._readers.items() if gid not in self._served}
+        if late:
+            why.append(f"sent before it was found by {', '.join(sorted(late.values()))}")
+        if why:
+            self._lost("; ".join(why))
 
-    def _failed(self, why: str) -> None:
+    def _lost(self, why: str) -> None:
         self._publisher = None
         self._node.get_logger().error(f"safety.stop_evidence_lost error={why}")
