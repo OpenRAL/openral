@@ -256,6 +256,43 @@ def test_a_running_sidecar_is_used_only_with_the_weights_that_were_checked(
         rep.close(linger=0)
 
 
+def test_no_frame_follows_a_ping_that_could_not_be_read() -> None:
+    """The first ping failed on its decoding, not on a timeout, and the socket was kept.
+
+    The next frame and prompt went out on it, to whatever answered on the port.
+    """
+    msgpack = pytest.importorskip("msgpack")
+    zmq = pytest.importorskip("zmq")
+    from openral_runner.backends.gstreamer.detector_factory import build_manifest_detector
+
+    det, _ = build_manifest_detector(RSkillManifest.from_yaml(str(_MANIFEST)))
+    rep = zmq.Context.instance().socket(zmq.REP)
+    det._port = rep.bind_to_random_port("tcp://127.0.0.1")
+    det._auto_spawn = False
+    det._weights_checked = True  # the check itself has its own tests
+    other = {"ok": True, "identity": {"model": "another", "subfolder": "", "base": ""}}
+    replies = [b"\xc1", msgpack.packb(other, use_bin_type=True)]  # 0xc1 is never msgpack
+    asked: list[object] = []
+
+    def serve() -> None:
+        while rep.poll(2000):  # ends by itself once nobody asks
+            asked.append(msgpack.unpackb(rep.recv(), raw=False)["op"])
+            rep.send(replies[min(len(asked), len(replies)) - 1])
+
+    worker = threading.Thread(target=serve, daemon=True)
+    worker.start()
+    try:
+        with pytest.raises(msgpack.exceptions.FormatError):
+            det.detect_with_query(b"\0" * 12, 2, 2, "wrist", "the cup")
+        with pytest.raises(ROSConfigError, match="another"):
+            det.detect_with_query(b"\0" * 12, 2, 2, "wrist", "the cup")
+    finally:
+        det.close()
+        worker.join(timeout=5)
+        rep.close(linger=0)
+    assert asked == ["ping", "ping"]
+
+
 @pytest.mark.parametrize("ref", ["FunAILab/ovb", "FunAILab/ovb@main", "FunAILab/ovb@be5da66"])
 def test_sidecar_server_refuses_a_movable_revision(ref: str) -> None:
     """The server must load exactly the pinned weights; only a commit sha pins them.
