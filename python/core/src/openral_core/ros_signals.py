@@ -9,13 +9,14 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from types import FrameType
-from typing import Final
+from typing import Any, Final
 
 __all__ = [
     "SIGNAL_BURST_S",
     "hangup_as_terminate",
     "let_callbacks_finish",
     "one_interrupt_per_burst",
+    "spin_until_signal",
     "stop_through_signals",
 ]
 
@@ -27,6 +28,8 @@ _Handler = Callable[[int, FrameType | None], object] | int | signal.Handlers
 _HELD: Final = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 #: A node still there this long after its first signal hangs: then a signal interrupts it.
 _HUNG_S: Final[float] = 10.0
+#: How long a signal can go unnoticed, see ``spin_until_signal``.
+_LOOK_AGAIN_S: Final[float] = 0.2
 
 
 @contextmanager
@@ -119,6 +122,40 @@ def one_interrupt_per_burst() -> Iterator[Callable[[], None]]:
 
     with _handled_by(interrupt) as give_back:
         yield give_back
+
+
+def spin_until_signal(node: Any) -> None:  # noqa: ANN401  # reason: rclpy ships no stubs
+    """``rclpy.spin(node)`` that always ends after a signal, whatever the node is doing.
+
+    On a signal rclpy wakes its executors first and closes the context after that. An executor
+    that looks in between finds the context open and waits again, for ever if the node has no
+    timer: 1 of 10 nodes on a loaded machine needed a second signal. This one looks again every
+    ``_LOOK_AGAIN_S``. Use it with ``let_callbacks_finish``.
+
+    Args:
+        node: The ``rclpy`` node, on an initialised context.
+
+    Example:
+        >>> spin_until_signal(node)  # doctest: +SKIP
+    """
+    from rclpy.executors import (  # noqa: PLC0415  # reason: core stays importable without ROS
+        SingleThreadedExecutor,
+    )
+    from rclpy.impl.implementation_singleton import (  # noqa: PLC0415  # reason: as above
+        rclpy_implementation,
+    )
+
+    executor = SingleThreadedExecutor(context=node.context)
+    executor.add_node(node)
+    try:
+        while node.context.ok():
+            try:
+                executor.spin_once(timeout_sec=_LOOK_AGAIN_S)
+            except rclpy_implementation.RCLError:  # it closed while the wait was set up
+                if node.context.ok():
+                    raise
+    finally:
+        executor.remove_node(node)
 
 
 def hangup_as_terminate() -> None:

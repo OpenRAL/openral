@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import signal
+import threading
 import time
 from collections.abc import Iterator
 
@@ -69,3 +71,41 @@ def test_a_second_signal_right_behind_does_not_interrupt_the_stop_of_a_node_that
             signal.raise_signal(signal.SIGTERM)  # a wrapper passing Ctrl+C on
         except KeyboardInterrupt:  # uncaught, it would end pytest
             pytest.fail("the second signal interrupted again")
+
+
+@pytest.mark.parametrize("closes", ["while it waits", "while it sets up the wait"])
+def test_a_node_without_timers_ends_when_its_context_closes(closes: str) -> None:
+    """On a signal rclpy wakes the executor first and closes the context after that. One that
+    was quick to wait again was never woken: 31 of 240 nodes on a loaded machine."""
+    rclpy = pytest.importorskip("rclpy")
+
+    class Context(rclpy.Context):  # type: ignore[misc]  # reason: rclpy ships no stubs
+        """Closes, as on a signal, without waking anybody: after ``ok`` said yes, if asked."""
+
+        close_next = False
+
+        def ok(self) -> bool:
+            answer: bool = super().ok()
+            if answer and self.close_next:
+                self.handle.shutdown()
+            return answer
+
+    context = Context()
+    context.init(domain_id=50 + os.getpid() % 50)
+    node = rclpy.create_node("no_timers", context=context)
+    returned = threading.Event()
+
+    def spin() -> None:
+        ros_signals.spin_until_signal(node)
+        returned.set()
+
+    spinning = threading.Thread(target=spin, daemon=True)
+    context.close_next = closes == "while it sets up the wait"
+    spinning.start()
+    if not context.close_next:
+        time.sleep(0.5)
+        assert spinning.is_alive()
+        context.handle.shutdown()
+    assert returned.wait(10.0), "it goes on waiting, or raised"
+    spinning.join()
+    node.destroy_node()

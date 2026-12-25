@@ -19,7 +19,7 @@ from typing import Any, Final
 
 import rclpy
 from openral_core.ros_log_dir import writable_ros_log_dir
-from openral_core.ros_signals import hangup_as_terminate, let_callbacks_finish
+from openral_core.ros_signals import hangup_as_terminate, let_callbacks_finish, spin_until_signal
 from openral_safety_watchdog.stop_repeater import LastPress, StopRepeater, finish_stop
 from openral_safety_watchdog.transition_guard import refuse_unavailable_transitions
 from rclpy.executors import ExternalShutdownException
@@ -167,7 +167,7 @@ def main(args: list[str] | None = None) -> int:
         try:
             node = HumanEstopForwarderNode()
             try:
-                rclpy.spin(node)
+                spin_until_signal(node)
             except (KeyboardInterrupt, ExternalShutdownException):
                 pass  # context already shut down by the SIGINT handler
             finally:

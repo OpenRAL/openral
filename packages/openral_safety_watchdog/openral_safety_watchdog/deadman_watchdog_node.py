@@ -47,7 +47,7 @@ from typing import Any
 
 import rclpy
 from openral_core.ros_log_dir import writable_ros_log_dir
-from openral_core.ros_signals import hangup_as_terminate, let_callbacks_finish
+from openral_core.ros_signals import hangup_as_terminate, let_callbacks_finish, spin_until_signal
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
@@ -653,7 +653,7 @@ def main(args: list[str] | None = None) -> int:
         try:
             node = DeadmanWatchdogNode()
             try:
-                rclpy.spin(node)
+                spin_until_signal(node)
             except (KeyboardInterrupt, ExternalShutdownException):
                 pass  # context already shut down by the SIGINT handler
             finally:
