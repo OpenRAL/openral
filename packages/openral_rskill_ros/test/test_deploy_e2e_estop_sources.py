@@ -273,17 +273,57 @@ def test_a_deploy_ends_when_something_that_can_stop_the_robot_does_not_start(
 
 
 @pytest.mark.parametrize("hal_mode", ["sim", "real"])
+def test_a_deploy_ends_when_one_that_was_up_dies_before_the_driver_starts(hal_mode: str) -> None:
+    entities, names = _gate_of(hal_mode)
+    _handle(entities, _exited(_autostart(entities, names[0]), 0))
+    with pytest.raises(RuntimeError, match=rf"^FATAL: .*{names[0]}"):
+        _handle(entities, _exited(_lifecycle_nodes(entities)[names[0].lstrip("/")], -9))
+
+
+@pytest.mark.parametrize("returncode", [0, -9])
+@pytest.mark.parametrize("name", ["openral_human_estop_forwarder", "openral_hardware_estop"])
+@pytest.mark.parametrize("hal_mode", ["sim", "real"])
+def test_the_deadman_is_told_at_once_when_a_stop_source_exits(
+    hal_mode: str, name: str, returncode: int
+) -> None:
+    """DDS would show it the dead process only 10 to 20 s later."""
+    import signal
+
+    from launch import LaunchContext
+    from launch.actions import EmitEvent
+    from launch.events.process import SignalProcess
+
+    entities, names = _gate_of(hal_mode)
+    for gated in names:
+        _handle(entities, _exited(_autostart(entities, gated), 0))
+    nodes = _lifecycle_nodes(entities)
+    event = _exited(nodes[name], returncode)
+    (told,) = [a.event for a in _handle(entities, event) if isinstance(a, EmitEvent)]
+    assert isinstance(told, SignalProcess)
+    assert told.signal == signal.SIGUSR1
+    assert [n for n, node in nodes.items() if told.process_matcher(node)] == [
+        "openral_deadman_watchdog"
+    ]
+
+    stopping = LaunchContext()
+    stopping._set_is_shutdown(True)
+    assert _handle(entities, event, stopping) == []
+
+
+@pytest.mark.parametrize("hal_mode", ["sim", "real"])
 def test_a_deploy_does_not_end_when_the_kernel_or_a_stop_source_dies_later(
     hal_mode: str,
 ) -> None:
     """Ending it could drop an arm. The deadman stops the robot when a stop source dies."""
+    from launch.actions import Shutdown
+
     entities, names = _gate_of(hal_mode)
     for name in names:
         _handle(entities, _exited(_autostart(entities, name), 0))
     for name in names:
         if name != "/openral_deadman_watchdog":  # its own rule, below
             node = _lifecycle_nodes(entities)[name.lstrip("/")]
-            assert _handle(entities, _exited(node, -9)) == []
+            assert not any(isinstance(a, Shutdown) for a in _handle(entities, _exited(node, -9)))
     deadman = _params(_lifecycle_nodes(entities)["openral_deadman_watchdog"])
     assert deadman["stop_sources"] == "openral_human_estop_forwarder,openral_hardware_estop"
 
@@ -300,9 +340,10 @@ def test_the_graph_does_not_outlive_its_deadman(hal_mode: str, returncode: int) 
     from launch import LaunchContext
     from launch.actions import Shutdown
 
-    entities = _compose(hal_mode)
+    entities, names = _gate_of(hal_mode)
     event = _exited(_lifecycle_nodes(entities)["openral_deadman_watchdog"], returncode)
-    _handle(entities, _exited(_autostart(entities, "/openral_deadman_watchdog"), 0))
+    for name in names:
+        _handle(entities, _exited(_autostart(entities, name), 0))
     assert any(isinstance(a, Shutdown) for a in _handle(entities, event)), (
         f"the deadman exited {returncode} and the graph kept running"
     )

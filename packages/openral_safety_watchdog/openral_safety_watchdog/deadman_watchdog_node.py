@@ -39,7 +39,8 @@ when the result-only goal ends (the runner executes one goal at a time).
 
 It also watches its neighbours (``_look_around``), because the launch cannot send a stop. A stop
 source of ``stop_sources`` (a declared pendant, the human forwarder) that was there and is gone
-stops the robot, and again after each reset until the deploy is restarted. A silent safety kernel
+stops the robot, and again after each reset until the deploy is restarted; the launch's SIGUSR1
+says so at once when it sees such a process exit (``note_source_ended``). A silent safety kernel
 is said at ERROR every ``KERNEL_SILENT_REPORT_S``; no command passes without it.
 
 A signal that ends this node while a goal runs (Ctrl+C, SIGTERM, a closed terminal) sends the
@@ -51,6 +52,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
 import time
 from dataclasses import dataclass
@@ -269,6 +271,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._timer: Any = None
         self._look_timer: Any = None
         self._stop_sources: tuple[str, ...] = ()
+        self._source_ended = False  # the launch saw one exit; true until this process ends
         # Stop source -> when it was last seen (monotonic); only those seen at least once.
         self._source_seen_ns: dict[str, int] = {}
         self._status_heard_ns: int | None = None  # monotonic, of any status
@@ -743,6 +746,23 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._window_opened_ns = now
         self.get_logger().info("safety.deadman_rearmed after /openral/safety_status recovery")
 
+    def note_source_ended(self, *_: object) -> None:
+        """SIGUSR1 handler: the launch saw the process of a stop source exit.
+
+        The next deadline check stops the robot. Without it the stop waits until DDS drops the
+        dead process (``_look_around``), which stays the net for a source on another computer.
+        """
+        self._source_ended = True
+
+    def _stop_for_lost_source(self, name: str, gone_s: float = 0.0, limit_s: float = 0.0) -> None:
+        self._fire_estop(
+            gone_s,
+            limit_s,
+            "stop_source_gone",
+            hint=f": the stop source {name!r} died, so a press on it would do nothing. It is "
+            "stopped again after a reset; restart the deploy",
+        )
+
     def _look_around(self) -> None:
         """Timer callback: stop when a stop source is gone, report a silent kernel."""
         if not self._armed:
@@ -755,13 +775,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             elif name in self._source_seen_ns and not self._triggered:
                 gone_s = (now - self._source_seen_ns[name]) / 1e9
                 if gone_s > _SOURCE_GONE_S:
-                    self._fire_estop(
-                        gone_s,
-                        _SOURCE_GONE_S,
-                        "stop_source_gone",
-                        hint=f": the stop source {name!r} died, so a press on it would do nothing. "
-                        "It is stopped again after a reset; restart the deploy",
-                    )
+                    self._stop_for_lost_source(name, gone_s, _SOURCE_GONE_S)
         heard = self._status_heard_ns
         if heard is None or now - heard <= int(SAFETY_STATUS_LIVENESS_S * 1e9):
             return
@@ -779,6 +793,9 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         live = [g for g in self._live_goal_ids if g in self._result_only]
         silent_s = self._silent_s(live, now)
         self._checked_ns = now
+        if self._source_ended and self._armed and not self._triggered:
+            name = " or ".join(self._stop_sources)
+            self._stop_for_lost_source(name)
         if not self._armed or self._triggered or not self._window_open:
             return
         if live:
@@ -879,6 +896,7 @@ def main(args: list[str] | None = None) -> int:
         rclpy_handles_signals()
         try:
             node = DeadmanWatchdogNode()
+            signal.signal(signal.SIGUSR1, node.note_source_ended)
             try:
                 spin_until_signal(node)
             except (KeyboardInterrupt, ExternalShutdownException):

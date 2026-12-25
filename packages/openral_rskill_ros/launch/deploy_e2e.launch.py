@@ -29,6 +29,7 @@ import math
 import os
 import pathlib
 import re
+import signal
 import site
 import subprocess
 import sys
@@ -65,6 +66,8 @@ from launch.actions import (
     TimerAction,
 )
 from launch.event_handlers import OnProcessExit, OnProcessIO, OnProcessStart
+from launch.events import matches_action
+from launch.events.process import SignalProcess
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import LifecycleNode, Node
 from launch_ros.event_handlers import OnStateTransition
@@ -2365,13 +2368,44 @@ class _StartGate:
     """Holds the robot's driver back until every node that must be able to stop it is ACTIVE.
 
     A node that does not get there ends the graph, with exit code 1 and one FATAL line that names
-    it and repeats its own last error. Once ACTIVE it is no longer this gate's matter: ending the
-    graph then could drop an arm that holds its pose.
+    it and repeats its own last error. So does one that dies before the driver is started. After
+    that nothing here ends the graph: it could drop an arm that holds its pose.
     """
 
     def __init__(self, then: LaunchDescriptionEntity) -> None:
         self._then = then
         self._waits_for: set[str] = set()
+
+    @property
+    def is_open(self) -> bool:
+        """The robot's driver was started: everything waited for is ACTIVE."""
+        return not self._waits_for
+
+    def stop_source(
+        self, process: LifecycleNode, name: str, deadman: LifecycleNode
+    ) -> RegisterEventHandler:
+        """Have ``deadman`` stop the robot when ``process``, a stop source, exits.
+
+        A signal, because the launch cannot send a stop, and DDS shows the deadman a dead process
+        only 10 to 20 s later. The deadman is ACTIVE once the gate is open, so it takes it.
+        """
+
+        def died(event: Any, context: LaunchContext) -> list[LaunchDescriptionEntity]:
+            if context.is_shutdown or not self.is_open:
+                return []
+            return [
+                LogInfo(
+                    msg=f"ERROR: the stop source /{name} exited {event.returncode} while the "
+                    "robot runs. The deadman watchdog stops the robot. Restart the deploy."
+                ),
+                EmitEvent(
+                    event=SignalProcess(
+                        signal_number=signal.SIGUSR1, process_matcher=matches_action(deadman)
+                    )
+                ),
+            ]
+
+        return RegisterEventHandler(OnProcessExit(target_action=process, on_exit=died))
 
     def node(
         self, process: LifecycleNode, name: str, what: str, *, transition_timeout_s: float
@@ -2387,7 +2421,7 @@ class _StartGate:
                     errors[event.action] = line.strip()
 
         def ended(event: Any, context: LaunchContext) -> list[LaunchDescriptionEntity]:
-            if context.is_shutdown or name not in self._waits_for:
+            if context.is_shutdown or self.is_open:
                 return []
             if event.action is autostart and event.returncode == 0:
                 self._waits_for.discard(name)
@@ -5875,6 +5909,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         )
     )
     # The human forwarder. While the deploy runs the deadman stops the robot when it dies.
+    autostart.append(
+        gate.stop_source(human_estop_forwarder, "openral_human_estop_forwarder", deadman_watchdog)
+    )
     if hal_mode == "real":
         autostart += gate.node(
             human_estop_forwarder,
@@ -5956,6 +5993,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             "openral_hardware_estop",
             "the declared hardware E-stop",
             transition_timeout_s=30.0,
+        )
+        autostart.append(
+            gate.stop_source(hardware_estop, "openral_hardware_estop", deadman_watchdog)
         )
 
     # Reasoner AND prompt_router both use the robust script-based autostart

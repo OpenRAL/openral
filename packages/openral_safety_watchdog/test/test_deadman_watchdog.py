@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import gc
 import json
+import os
+import signal
 import time
 from typing import Any
 
@@ -1320,6 +1322,38 @@ def test_a_stop_source_that_dies_stops_the_robot_and_again_after_a_reset(
         harness.status_pub.publish(_safety_status(harness.helper, latched=False, epoch=1))
         assert _spin_until(harness.executor, lambda: bool(harness.estop), timeout_s=10.0)
     finally:
+        harness.close()
+
+
+def test_the_launchs_word_that_a_stop_source_died_stops_the_robot_at_once(
+    ros_context: None,
+) -> None:
+    """A real SIGUSR1; the dead source is still on the graph, as with DDS for 10 to 20 s."""
+    node = _with_stop_sources(_gated_node("deadman_source_word"), "a_dead_pendant")
+    harness = _Harness(node, "deadman_source_word")
+    dead = rclpy.create_node("a_dead_pendant")
+    dead.create_publisher(Empty, "/openral/estop", 10)
+    before = signal.signal(signal.SIGUSR1, node.note_source_ended)
+    try:
+        harness.activate()
+        harness.status_pub.publish(_safety_status(harness.helper, latched=False))
+        harness.idle(1.0)
+        assert harness.estop == []
+
+        os.kill(os.getpid(), signal.SIGUSR1)
+        assert _spin_until(harness.executor, lambda: bool(harness.estop), timeout_s=1.0)
+        assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
+        evidence = json.loads(_timeout_failures(harness.failures)[0].evidence_json)
+        assert evidence["operation"] == "stop_source_gone"
+
+        harness.kernel_latches(epoch=1)
+        harness.idle(0.5)  # repeats sent before the kernel's answer
+        harness.estop.clear()
+        harness.status_pub.publish(_safety_status(harness.helper, latched=False, epoch=1))
+        assert _spin_until(harness.executor, lambda: bool(harness.estop)), "a reset frees it"
+    finally:
+        signal.signal(signal.SIGUSR1, before)
+        dead.destroy_node()
         harness.close()
 
 

@@ -111,8 +111,9 @@ would miss its stop.
 | the pendant bridge or the human forwarder | the deadman stops the robot (`operation=stop_source_gone`), and again after every reset, until the deploy is restarted |
 | the safety kernel | no command passes any more. The deadman logs `safety.kernel_silent` at ERROR every 5 s. The deploy stays up, because ending it could drop an arm. Nothing restarts the kernel by itself |
 
-The deadman notices a killed source only when DDS drops it: after about 10 s on Cyclone DDS and 20 s
-on Fast DDS. It does not notice one that hangs. The parameter `stop_sources` names the nodes; a node
+The launch tells the deadman at once when the process of a source exits (SIGUSR1). For a source the
+launch did not start, or one on another computer, the deadman waits until DDS drops it: about 10 s on
+Cyclone DDS and 20 s on Fast DDS. It does not notice one that hangs. The parameter `stop_sources` names the nodes; a node
 that never appeared does not stop anything.
 
 The pendant is only started when `hardware_estop_device` is set. Without a device its configure
