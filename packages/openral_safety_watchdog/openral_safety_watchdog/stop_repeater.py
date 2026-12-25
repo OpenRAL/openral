@@ -101,6 +101,9 @@ class StopRepeater:
         self._empty = Empty
         self._status = KernelStatus(0, False, 0)
         self._pending: StopAcknowledgement | None = None
+        #: The kernel's status when the last stop went out, and whether it released since.
+        self._before = self._status
+        self._released = False
         #: The press behind the pending stop, while its evidence has not gone out.
         self._untold: LastPress | None = None
         self._sent = 0
@@ -126,16 +129,27 @@ class StopRepeater:
         """Whether a stop was sent that the kernel has not confirmed yet."""
         return self._pending is not None
 
+    @property
+    def released(self) -> bool:
+        """Whether the kernel released the robot since the last ``stop``, as far as heard here.
+
+        In doubt it says yes: a first status, or a release that was granted before that stop.
+        """
+        return self._released
+
     def stop(self, press: LastPress | None = None, to: Any = None) -> None:
         """Send a stop now, and again until the kernel confirms this one.
 
         Args:
-            press: Why. Its evidence is published once, after the stop.
+            press: Why. Its evidence is published once, after the stop. ``None`` for a repeat of
+                a press that has been reported.
             to: The node's ``FailureTrigger`` publisher, for ``press``. When a signal has closed
                 the ROS context by then, neither goes out and this raises; ``finish_stop`` then
                 sends both.
         """
-        self._untold = press
+        if press is not None:
+            self._untold = press
+        self._before, self._released = self._status, False
         now = time.monotonic()
         if self._pending is None:
             self._since, self._sent, self._next_log = now, 0, now + FIRST_LOG_S
@@ -191,10 +205,15 @@ class StopRepeater:
         self._status = KernelStatus(
             self._status.received + 1, bool(msg.latched), int(msg.stop_epoch)
         )
+        # An unlatched status like the one before the stop only says that the kernel has not
+        # heard it yet.
+        if not self._status.latched and self._status[1:] != self._before[1:]:
+            self._released = True
         if self._pending is not None and self._pending.by(self._status):
             self._settle("confirmed")
 
     def _on_cleared(self, msg: Any) -> None:
+        self._released = True
         if self._pending is not None and self._pending.by_release(int(msg.stop_epoch), msg.reason):
             self._settle("released")
 

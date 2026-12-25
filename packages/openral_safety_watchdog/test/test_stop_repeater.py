@@ -120,6 +120,24 @@ def test_a_restarted_kernel_has_not_counted_the_stop(rig: _Rig) -> None:
     assert rig.repeater.pending
 
 
+def test_it_knows_when_the_kernel_released_the_robot_since_the_stop(rig: _Rig) -> None:
+    repeater = rig.repeater
+    rig.known(100)
+    repeater.stop()
+    rig.status(latched=False, epoch=100)  # sent before the kernel heard the stop
+    rig.spin(lambda: False, 0.3)
+    assert not repeater.released
+    rig.known(101, latched=True)
+    assert not repeater.released
+    rig.status(latched=False, epoch=101)
+    assert rig.spin(lambda: repeater.released, 5.0)
+
+    repeater.stop()  # the next one counts anew; its release is heard on the other topic only
+    assert not repeater.released
+    rig.cleared(102)
+    assert rig.spin(lambda: repeater.released, 5.0)
+
+
 def test_a_source_that_was_held_up_does_not_undo_a_reset(rig: _Rig) -> None:
     """The latch and the reset both happened while the node did not run: no repeat on waking."""
     rig.known(100)

@@ -108,6 +108,8 @@ TARGETS=(
     tests/integration/test_estop_watchdog_graph_live.py
     # ADR-0140: a stop sent before the kernel runs is repeated until it latches, on both RMWs.
     tests/integration/test_estop_repeats_until_confirmed_live.py
+    # The stop adapter printed in openral_human_estop's README, two of its messages lost.
+    tests/integration/test_human_estop_adapter_live.py
     # A deadman that a signal ends while a goal runs stops the robot first.
     tests/integration/test_deadman_ends_during_a_goal_live.py
     # A navigation goal whose runner dies or hangs is stopped within seconds.

@@ -4,14 +4,17 @@
 Subscribes to ``/openral/human_estop`` (where UI / Slack / voice
 adapters publish), and republishes onto ``/openral/estop``, repeated until the
 safety kernel confirms the stop (``stop_repeater``), plus emits one
-``FailureTrigger(KIND_HUMAN, HumanEvidence(channel=...))`` on
-``/openral/failure/safety``. The C++ safety kernel + HAL both subscribe
-to ``/openral/estop`` independently (defense in depth, CLAUDE.md §1.1).
+``FailureTrigger(KIND_HUMAN, HumanEvidence(channel=...))`` per press on
+``/openral/failure/safety``. An adapter repeats its press until the kernel confirms
+it (see the README): every message stops the robot, the repeats are one press.
+The C++ safety kernel + HAL both subscribe to ``/openral/estop`` independently
+(defense in depth, CLAUDE.md §1.1).
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import time
@@ -25,10 +28,13 @@ from openral_safety_watchdog.transition_guard import refuse_unavailable_transiti
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
-__all__ = ["HumanEstopForwarderNode", "main"]
+__all__ = ["SAME_PRESS_S", "HumanEstopForwarderNode", "main"]
 
 _LAST_LOOK_S: Final[float] = 0.15
 """How long a forwarder that is ending waits for a press still on its way."""
+
+SAME_PRESS_S: Final[float] = 1.0
+"""A message that comes later than this after the one before it is a new press."""
 
 
 class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untyped
@@ -49,6 +55,7 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
         self.declare_parameter("channel_label", "unknown_human_channel")
 
         self._human_sub: Any = None
+        self._heard_at = -math.inf  # the last message, whichever press it belongs to
         self._stop: StopRepeater | None = None
         self._failure_pub: Any = None
 
@@ -69,6 +76,7 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
             durability=QoSDurabilityPolicy.VOLATILE,
             depth=50,
         )
+        self._heard_at = -math.inf
         self._stop = StopRepeater(self)
         self._failure_pub = self.create_publisher(
             FailureTrigger, "/openral/failure/safety", failure_qos
@@ -127,8 +135,18 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
         return trigger
 
     def _on_human_estop(self, _msg: object) -> None:
-        """Stop, repeated until the kernel confirms it, + one HumanEvidence FailureTrigger."""
+        """Stop, repeated until the kernel confirms it, + one HumanEvidence per press.
+
+        Every message stops the robot in full. One that follows another within ``SAME_PRESS_S``,
+        with no release by the kernel in between, repeats that press and is not reported again.
+        """
         assert self._stop is not None and self._failure_pub is not None
+        now = time.monotonic()
+        repeats = now - self._heard_at <= SAME_PRESS_S and not self._stop.released
+        self._heard_at = now
+        if repeats:
+            self._stop.stop()
+            return
         why = "safety.human_estop_forwarded while ending"
         self._stop.stop(LastPress(why, self._evidence), self._failure_pub)
         self.get_logger().warning(f"safety.human_estop_forwarded channel={self._channel()!r}")

@@ -25,7 +25,7 @@ lost (matching took up to 4 s on Fast DDS). Both nodes here and the human forwar
 stop through `stop_repeater.StopRepeater`: at once, then every 0.2 s until
 `/openral/safety_status`, received after the stop, says latched with a higher `stop_epoch`
 (`openral_core.stop_epoch.StopAcknowledgement`, the dashboard's rule). The `FailureTrigger` is
-sent once.
+sent once per press.
 
 - **A reset holds.** Repeats end for good at that confirmation. Before it the kernel refuses a
   reset, because each stop it receives restarts `estop_reset_cooldown_s` (0.5 s by default;

@@ -18,10 +18,11 @@ rclpy = pytest.importorskip("rclpy")
 pytest.importorskip("openral_msgs")
 
 from openral_core import HumanEvidence
-from openral_human_estop.forwarder_node import HumanEstopForwarderNode
-from openral_msgs.msg import FailureTrigger
+from openral_human_estop.forwarder_node import SAME_PRESS_S, HumanEstopForwarderNode
+from openral_msgs.msg import FailureTrigger, SafetyStatus
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.lifecycle import TransitionCallbackReturn
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Empty
 
 
@@ -132,6 +133,78 @@ def test_forwarder_uses_default_channel_label_when_unset(ros_context: None) -> N
         evidence = json.loads(ft.evidence_json)
         assert evidence["actor"] == "unknown_human_channel"
         assert HumanEvidence.model_validate(evidence).actor == "unknown_human_channel"
+    finally:
+        executor.remove_node(node)
+        executor.remove_node(helper)
+        node.destroy_node()
+        helper.destroy_node()
+
+
+def test_repeats_of_one_press_all_stop_the_robot_and_are_reported_once(ros_context: None) -> None:
+    """A release by the kernel, or a pause, makes the next message a press of its own."""
+    node = HumanEstopForwarderNode(node_name="human_estop_repeats")
+    helper = rclpy.create_node("human_estop_repeats_helper")
+    human_pub = helper.create_publisher(Empty, "/openral/human_estop", 10)
+    durable = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    kernel = helper.create_publisher(SafetyStatus, "/openral/safety_status", durable)
+    reports: list[FailureTrigger] = []
+    helper.create_subscription(FailureTrigger, "/openral/failure/safety", reports.append, 50)
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    executor.add_node(helper)
+
+    def humans() -> int:
+        return sum(ft.kind == FailureTrigger.KIND_HUMAN for ft in reports)
+
+    def press() -> None:
+        """One message; it stops the robot at once, whichever press it belongs to."""
+        assert node._stop is not None
+        sent = node._stop._sent if node._stop.pending else 0
+        heard_at = node._heard_at
+        human_pub.publish(Empty())
+        assert _spin_until(executor, lambda: node._heard_at > heard_at, timeout_s=0.5)
+        assert node._stop.pending
+        assert node._stop._sent > sent
+
+    def status(*, latched: bool, epoch: int) -> None:
+        kernel.publish(SafetyStatus(latched=latched, stop_epoch=epoch))
+        assert _spin_until(
+            executor,
+            lambda: node._stop is not None and node._stop._status[1:] == (latched, epoch),
+        )
+
+    try:
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        assert _spin_until(
+            executor,
+            lambda: (
+                human_pub.get_subscription_count() >= 1
+                and kernel.get_subscription_count() >= 1
+                and helper.count_publishers("/openral/failure/safety") >= 1
+            ),
+            timeout_s=10.0,
+        )
+        _spin_until(executor, lambda: False, timeout_s=1.0)  # both sides of each have matched
+        status(latched=False, epoch=100)
+        for _ in range(4):
+            press()
+        status(latched=True, epoch=104)  # confirmed; the adapter has not heard it yet
+        assert not node._stop.pending
+        press()
+        assert _spin_until(executor, lambda: humans() == 1)
+
+        status(latched=True, epoch=105)
+        status(latched=False, epoch=105)  # a person reset the robot
+        press()
+        assert _spin_until(executor, lambda: humans() == 2)
+
+        _spin_until(executor, lambda: False, timeout_s=SAME_PRESS_S + 0.2)
+        press()
+        press()
+        assert _spin_until(executor, lambda: humans() == 3)
+        _spin_until(executor, lambda: False, timeout_s=0.3)
+        assert humans() == 3
     finally:
         executor.remove_node(node)
         executor.remove_node(helper)
