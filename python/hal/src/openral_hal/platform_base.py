@@ -71,6 +71,8 @@ _HOLD_ZEROS = 5
 #: The last zero before the HAL ends waits this long to be confirmed. With its repeats within the
 #: HAL process's own limit at exit (``lifecycle._REAL_DISCONNECT_LIMIT_S``).
 _STOP_ACK_LIMIT_S = 1.0
+#: How long the graph may take to show this part's own publisher.
+_ENDPOINT_LIMIT_S = 2.0
 
 
 class PlatformBaseHAL:
@@ -146,6 +148,25 @@ class PlatformBaseHAL:
         )
         if self._cmd_vel_topic is not None:
             self._pub = node.create_publisher(Twist, self._cmd_vel_topic, 1)
+            self._await_own_publisher(node)
+
+    def _await_own_publisher(self, node: Any) -> None:  # noqa: ANN401  # reason: rclpy node
+        """Return once the graph shows this part's publisher, some milliseconds after creation.
+
+        ``check_action`` takes it off the count of publishers. Uncounted, it would hide another.
+        """
+        own = (node.get_name(), node.get_namespace())
+        deadline = time.monotonic() + _ENDPOINT_LIMIT_S
+        while own not in [
+            (p.node_name, p.node_namespace)
+            for p in node.get_publishers_info_by_topic(self._cmd_vel_topic)
+        ]:
+            if time.monotonic() > deadline:
+                raise ROSRuntimeError(
+                    f"PlatformBaseHAL: its own publisher on {self._cmd_vel_topic!r} does not "
+                    "appear on the ROS graph, so it cannot tell whether another one drives."
+                )
+            time.sleep(0.002)
 
     def _on_odom(self, msg: Any) -> None:  # noqa: ANN401  # reason: nav_msgs/Odometry
         p, q, t = msg.pose.pose.position, msg.pose.pose.orientation, msg.twist.twist

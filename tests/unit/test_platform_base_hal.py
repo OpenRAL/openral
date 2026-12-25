@@ -349,11 +349,12 @@ def test_disconnect_releases_the_ros_endpoints(
 ) -> None:
     """The lifecycle node outlives the HAL; a kept subscription would feed a dead one."""
     node, hal, _, _ = rig
-    assert node.count_publishers("/test_platform/cmd_vel") == 1
-    subs = node.count_subscribers("/test_platform/odom")
+    # The graph shows an endpoint of this process some milliseconds after it was created.
+    _spin_until(node, lambda: node.count_subscribers("/test_platform/odom") == 1)
+    assert node.count_publishers("/test_platform/cmd_vel") == 1  # attach waited for this one
     hal.disconnect()
-    assert node.count_publishers("/test_platform/cmd_vel") == 0
-    assert node.count_subscribers("/test_platform/odom") == subs - 1
+    _spin_until(node, lambda: node.count_publishers("/test_platform/cmd_vel") == 0)
+    _spin_until(node, lambda: node.count_subscribers("/test_platform/odom") == 0)
     hal.disconnect()  # idempotent
 
 
@@ -379,4 +380,20 @@ def test_without_a_command_topic_the_base_is_odometry_only(ros_init: None) -> No
             hal.estop()
     finally:
         hal.disconnect()
+        node.destroy_node()
+
+
+def test_attach_returns_once_its_own_publisher_counts(ros_init: None) -> None:
+    """``check_action`` takes this part's publisher off the count: uncounted, it hides another."""
+    node = rclpy.create_node("platform_base_own_publisher_test")
+    parts = []
+    try:
+        for i in range(100):  # Cyclone DDS shows some of them late
+            hal = PlatformBaseHAL(description=_base_description(), cmd_vel_topic=f"/own_{i}/twist")
+            hal.attach_ros_node(node)
+            parts.append(hal)
+            assert node.count_publishers(f"/own_{i}/twist") == 1, i
+    finally:
+        for hal in parts:
+            hal.disconnect()
         node.destroy_node()
