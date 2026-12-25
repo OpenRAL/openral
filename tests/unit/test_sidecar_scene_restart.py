@@ -376,6 +376,46 @@ def test_an_adapter_says_that_its_sidecar_was_not_reset(name: str, silent: bool)
         client.shutdown()
 
 
+#: The upstream RLDX server's protocol (``rldx/policy/server_client.py``) without a model.
+_RLDX_SERVER = """
+import sys, msgpack, zmq
+sock = zmq.Context().socket(zmq.REP)
+sock.bind(f"tcp://127.0.0.1:{sys.argv[1]}")
+print("serving", flush=True)
+while True:
+    endpoint = msgpack.unpackb(sock.recv())["endpoint"]
+    sock.send(msgpack.packb({"cleared_sessions": []} if endpoint == "reset" else {"status": "ok"}))
+"""
+
+
+def test_an_rldx_skill_goes_on_once_its_sidecar_answers_again() -> None:
+    """One unanswered reset and every later goal of the loaded skill failed at once."""
+    import zmq
+
+    port = _free_port()
+    server = subprocess.Popen(
+        [sys.executable, "-c", _RLDX_SERVER, str(port)], stdout=subprocess.PIPE, text=True
+    )
+    assert server.stdout is not None and server.stdout.readline() == "serving\n"
+    try:
+        adapter = _adapter("rldx", _second_run(port))
+        adapter.reset()
+        adapter.timeout_ms = 500
+        adapter._init_socket()
+        os.kill(server.pid, signal.SIGSTOP)
+        for _ in range(2):
+            with pytest.raises(ROSRuntimeError, match=r"did not answer 'reset' \(Again"):
+                adapter.reset()
+        adapter._socket.setsockopt(zmq.RCVTIMEO, 30_000)  # a busy machine may be slow to answer
+        os.kill(server.pid, signal.SIGCONT)
+        adapter.reset()
+        adapter.close()
+    finally:
+        server.kill()
+        server.wait(timeout=10)
+        server.stdout.close()
+
+
 def _lingbot_skill(client: SidecarClient) -> Any:
     """The skill as the runner builds and activates it."""
     from openral_rskill.loader import load_rskill_manifest

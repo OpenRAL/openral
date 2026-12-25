@@ -51,10 +51,10 @@ not is refused.
 
 **When to restart a sidecar skill.** Three cases are not repaired without the operator:
 
-- A GR00T or RLDX skill that runs in a sidecar refuses every request after one timed out.
-  Restart the run. These two use the upstream server, which does not name what it loaded in
-  every reply, so a sidecar that was replaced while no request was running is not noticed
-  either. Do not start another sidecar on the port of a running skill; if you did, restart
+- A GR00T or RLDX skill that runs in a sidecar uses the upstream server, which does not name
+  what it loaded in its replies. OpenRAL compares the record of the program that started it,
+  when the skill starts and after a request that timed out. A sidecar that was replaced while
+  no request was running is not noticed. Do not start another sidecar on the port of a running skill; if you did, restart
   the run.
 - A request that timed out is still carried out when the sidecar was only slow. In simulation
   the scene can then be a step ahead of the policy. Restart the episode if that matters.

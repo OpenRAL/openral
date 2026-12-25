@@ -600,6 +600,8 @@ class _Gr00tFamilySidecarAdapter:
     _video_keys: tuple[str, ...] = ()
     _ctx: Any = None
     _socket: Any = None
+    # The last request was not answered: another sidecar may have the port by now.
+    _unanswered: bool = False
     # PID we forked; None if we connected to a pre-existing sidecar.
     # close() only tears down what we spawned ourselves.
     _child: subprocess.Popen[bytes] | None = None
@@ -1081,12 +1083,28 @@ class _Gr00tFamilySidecarAdapter:
         )
 
     def _call(self, endpoint: str, data: dict[str, Any]) -> Any:
-        """Issue one REQ/REP round trip; raise on transport / server error."""
-        import msgpack  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in rldx group
+        """Issue one REQ/REP round trip; raise on transport / server error.
 
+        A request that is not answered in time reopens the REQ socket, which else refuses every
+        later one (EFSM); the late reply goes to the closed socket. The upstream server does not
+        say in its replies what it loaded, so before the next request the record of its launcher
+        is compared again.
+        """
+        import msgpack  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in rldx group
+        import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in rldx group
+
+        polling = endpoint == "ping"  # at boot: nobody has answered yet
+        if self._unanswered and not polling:
+            self._verify_existing_identity(f"tcp://{self.host}:{self.port}")
         msg = {"endpoint": endpoint, "data": data, "api_token": None}
-        self._socket.send(msgpack.packb(msg, default=_encode_ndarray, use_bin_type=True))
-        raw = self._socket.recv()
+        try:
+            self._socket.send(msgpack.packb(msg, default=_encode_ndarray, use_bin_type=True))
+            raw = self._socket.recv()
+        except zmq.ZMQError:
+            self._init_socket()
+            self._unanswered = not polling
+            raise
+        self._unanswered = False
         return msgpack.unpackb(raw, object_hook=_decode_ndarray, raw=False)
 
     def _refill_chunk(self, observation: Observation, instruction: str) -> None:

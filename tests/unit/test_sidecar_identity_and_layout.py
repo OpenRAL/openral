@@ -437,22 +437,38 @@ def test_a_child_that_loaded_something_else_is_refused_and_ended() -> None:
         assert probe.connect_ex(("127.0.0.1", port)) != 0
 
 
-def test_the_gr00t_family_client_refuses_to_go_on_after_a_timeout() -> None:
-    """It has a client of its own, which keeps the socket: nothing is sent or read any more."""
+def test_the_gr00t_family_client_goes_on_after_a_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It kept the socket, which refuses every later request: the skill was lost for good.
+
+    Its server does not name itself in a reply, so the launcher's record says who has the port.
+    """
     import zmq
+    from openral_sim._sidecar_common import write_sidecar_identity
     from openral_sim.policies.rldx import _Gr00tFamilySidecarAdapter
 
-    with _slow_sidecar(["asked"]) as (port, asked):
+    monkeypatch.setattr("openral_sim._sidecar_common._SIDECAR_REGISTRY_DIR", tmp_path)
+    record = {"family": "rldx", "embodiment_tag": "GENERAL_EMBODIMENT", "quantization": "nf4"}
+    with _slow_sidecar(["asked"] * 3) as (port, asked):
+        write_sidecar_identity(port=port, model="org/asked", **record)
         adapter = _Gr00tFamilySidecarAdapter.__new__(_Gr00tFamilySidecarAdapter)
         adapter._ctx, adapter._socket = zmq.Context.instance(), None
         adapter.host, adapter.port, adapter.timeout_ms = "127.0.0.1", port, 400
+        adapter.model_id = "org/asked"
         adapter._init_socket()
         try:
             with pytest.raises(zmq.Again):
                 adapter._call("slow", {})
-            time.sleep(0.4)
-            with pytest.raises(zmq.ZMQError, match="current state"):
+            adapter._socket.setsockopt(zmq.RCVTIMEO, 10_000)
+            # Not the late reply to the first one.
+            assert adapter._call("get_action", {})["answer_to"] == "get_action"
+            adapter._socket.setsockopt(zmq.RCVTIMEO, 400)
+            with pytest.raises(zmq.Again):
+                adapter._call("slow", {})
+            write_sidecar_identity(port=port, model="org/another", **record)
+            with pytest.raises(ROSConfigError, match="org/another"):
                 adapter._call("get_action", {})
         finally:
             adapter._socket.close(linger=0)
-    assert asked == ["slow"]
+    assert asked == ["slow", "get_action", "slow"]
