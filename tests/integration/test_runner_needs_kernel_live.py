@@ -20,6 +20,7 @@ import signal
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -307,28 +308,60 @@ def test_no_kernel_refuses_every_goal(rig: Callable[..., _Rig], hal_mode: str | 
     assert (r.loads, r.reached_robot, r.drives) == ([], [], [])
 
 
-def test_the_python_pass_through_is_no_kernel(rig: Callable[..., _Rig]) -> None:
-    """It answers on the kernel's topics, and lets through what the kernel would stop."""
+@contextmanager
+def _pass_through(r: _Rig) -> Iterator[Any]:
+    """The Python pass-through beside whatever runs, for two of its 1 Hz statuses and more."""
     pytest.importorskip("openral_safety")
     from openral_safety.supervisor_node import SafetyPassthroughNode
     from rclpy.lifecycle import TransitionCallbackReturn
 
-    r = rig()
     safety = SafetyPassthroughNode(node_name="runner_needs_kernel_passthrough")
     try:
         r._executor.add_node(safety)
         assert safety.trigger_configure() == TransitionCallbackReturn.SUCCESS
         assert safety.trigger_activate() == TransitionCallbackReturn.SUCCESS
-        r.spin(2.5)  # two of its 1 Hz statuses and more
-        assert r.runner._safety_status is not None
-        for skill in r.skills:
-            _assert_refused_for_no_kernel(r.run(skill))
-        assert (r.loads, r.reached_robot, r.drives) == ([], [], [])
+        r.spin(2.5)
+        yield safety
     finally:
         r._executor.remove_node(safety)
         safety.trigger_deactivate()
         safety.trigger_cleanup()
         safety.destroy_node()
+
+
+def test_the_python_pass_through_is_no_kernel(rig: Callable[..., _Rig]) -> None:
+    """It answers on the kernel's topics, and lets through what the kernel would stop."""
+    r = rig()
+    with _pass_through(r):
+        assert r.runner._safety_status is not None
+        for skill in r.skills:
+            _assert_refused_for_no_kernel(r.run(skill))
+        assert (r.loads, r.reached_robot, r.drives) == ([], [], [])
+
+
+def test_the_pass_through_does_not_hide_a_running_kernel(rig: Callable[..., _Rig]) -> None:
+    """Both publish the status in turn, so no two of the kernel's follow each other."""
+    r = rig()
+    r.start_kernel()
+    r.reset()
+    r.restart_runner()  # it has to find the kernel alive with the pass-through there
+    with _pass_through(r):
+        r.run(_ARM_SKILL)
+    assert r.reached_robot
+
+
+def test_the_pass_through_does_not_cover_the_kernels_latch(rig: Callable[..., _Rig]) -> None:
+    """Its "clear" and its release are not the kernel's: nothing runs until that is reset."""
+    r = rig()
+    r.start_kernel()  # latched
+    with _pass_through(r) as safety:
+        safety._publish_estop_cleared("not_latched")  # what it answers to a reset
+        r.spin_until(lambda: not r.runner._estop_latched)
+        for skill in r.skills:
+            result = r.run(skill)
+            assert not result.success
+            assert "the safety kernel is latched" in result.failure_reason
+        assert (r.loads, r.reached_robot, r.drives) == ([], [], [])
 
 
 def test_a_late_kernel_never_moves_an_earlier_goal(rig: Callable[..., _Rig]) -> None:

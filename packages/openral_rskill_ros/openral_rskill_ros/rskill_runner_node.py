@@ -5815,31 +5815,41 @@ if _ROS2_AVAILABLE:
             receipt time is recorded on the monotonic clock alongside the
             message's own ``header.stamp`` so liveness survives a node whose
             ROS clock is sim-time.
+
+            Once a kernel was heard, the Python pass-through's statuses no longer replace its
+            own: its "clear" would cover a latched kernel, and a kernel between two of them
+            would never count as alive. A latched one still stops this runner.
             """
             from openral_core.stop_epoch import PASSTHROUGH_FRAME_ID
 
+            passthrough = msg.header.frame_id == PASSTHROUGH_FRAME_ID  # type: ignore[attr-defined]  # reason: untyped ROS message
             with self._safety_evidence_cv:
-                before, self._safety_status = self._safety_status, msg
-                self._safety_status_recv_monotonic = time.monotonic()
-                if (
-                    before is not None
-                    and before.header.stamp != msg.header.stamp  # type: ignore[attr-defined]  # reason: untyped ROS message
-                    and PASSTHROUGH_FRAME_ID not in (before.header.frame_id, msg.header.frame_id)  # type: ignore[attr-defined]  # reason: untyped ROS message
-                ):
-                    self._kernel_alive_monotonic = self._safety_status_recv_monotonic
-                self._safety_evidence_cv.notify_all()
-            self._note_station_epoch(msg)
-            if bool(getattr(msg, "latched", False)):
+                before = self._safety_status
+                kernel_heard = before is not None and before.header.frame_id != PASSTHROUGH_FRAME_ID
+                beside_kernel = passthrough and kernel_heard
+                if not beside_kernel:
+                    self._safety_status = msg
+                    self._safety_status_recv_monotonic = time.monotonic()
+                    if kernel_heard and before.header.stamp != msg.header.stamp:  # type: ignore[attr-defined]  # reason: untyped ROS message
+                        self._kernel_alive_monotonic = self._safety_status_recv_monotonic
+                    self._safety_evidence_cv.notify_all()
+            latched = bool(getattr(msg, "latched", False))
+            if beside_kernel and not latched:
+                return
+            if not beside_kernel:
+                self._note_station_epoch(msg)
+            if latched:
                 self._forget_commands("kernel latched")
             # ADR-0140: a latched status names a stop a release must cover, and latches
             # this runner for a stop whose /openral/estop never reached it.
             if self._stop_gate.note_status(
-                latched=bool(getattr(msg, "latched", False)),
-                stop_epoch=int(getattr(msg, "stop_epoch", 0)),
+                latched=latched, stop_epoch=int(getattr(msg, "stop_epoch", 0))
             ):
                 self._latch_for_stop()
+            if beside_kernel:
+                return
             code = int(getattr(msg, "drop_reason", 0))
-            key = (code, bool(getattr(msg, "latched", False)))
+            key = (code, latched)
             # The kernel republishes the standing status every second (its diagnostics
             # tick): a repeat is no new drop, and re-stamping it would let an apply-wait
             # that began after the drop end on it while its own tick is accepted.
@@ -5854,7 +5864,7 @@ if _ROS2_AVAILABLE:
                 and code != int(getattr(type(msg), "DROP_NONE", 255))
                 # A hold is an accepted (held) chunk, not a drop.
                 and code != int(getattr(type(msg), "HOLD_WORKSPACE", -1))
-                and not bool(getattr(msg, "latched", False))
+                and not latched
             ):  # SafetyStatus DROP_*
                 detail = str(getattr(msg, "detail", "") or "")
                 label = drop_reason_label(code, type(msg))
