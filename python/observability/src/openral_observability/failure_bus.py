@@ -44,7 +44,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from openral_observability import propagation as _propagation  # noqa: F401
 
 __all__ = [
+    "CLOCK_SLACK_NS",
     "DEFAULT_RATE_LIMIT_HZ",
     "DEFAULT_SUMMARY_PERIOD_S",
     "KIND_COLLISION",
@@ -77,7 +78,10 @@ __all__ = [
     "TOPIC_PREFIX",
     "FailureBusPublisher",
     "FailureSource",
+    "SendTimes",
+    "clock_ahead_ns",
     "drop_reason_label",
+    "sent_at_ns",
     "topic_for",
 ]
 
@@ -192,6 +196,141 @@ def topic_for(source: FailureSource) -> str:
         Full topic name (e.g. ``"/openral/failure/safety"``).
     """
     return f"{TOPIC_PREFIX}/{source.value}"
+
+
+CLOCK_SLACK_NS: int = 1_000_000_000
+"""A message can be this long on its way, so a clock behind by less is not noticed."""
+
+
+def clock_ahead_ns(info: Mapping[str, Any] | None, held_up_ns: int = 0) -> int:
+    """How far the clock of a message's sender is ahead of the receiver's; negative is behind.
+
+    Args:
+        info: What ``rclpy`` gives a callback that takes the message info: DDS stamps when the
+            sender sent and when the receiver got it. ``None`` counts as no difference.
+        held_up_ns: How long the message may have waited for the receiver (``SendTimes``).
+
+    Returns:
+        A clock behind looks the same as a message that was long on its way: ``0`` when 1 s, or
+        1 s more than the receiver was held up, explains it.
+
+    Example:
+        >>> clock_ahead_ns({"source_timestamp": 5_000_000_000, "received_timestamp": 9_000_000_000})
+        -4000000000
+        >>> clock_ahead_ns({"source_timestamp": 5_000_000_000, "received_timestamp": 5_200_000_000})
+        0
+        >>> clock_ahead_ns({"source_timestamp": 5_200_000_000, "received_timestamp": 5_000_000_000})
+        200000000
+    """
+    if not info or not info.get("source_timestamp") or not info.get("received_timestamp"):
+        return 0
+    ahead_ns = int(info["source_timestamp"]) - int(info["received_timestamp"])
+    return 0 if -CLOCK_SLACK_NS - held_up_ns <= ahead_ns < 0 else ahead_ns
+
+
+#: A stamp further from the receiver's clock than this is no send time. A stop source that is
+#: ending sends its trigger up to about 5 s after its stop.
+_STAMP_MAX_AGE_NS = 10_000_000_000
+
+
+def sent_at_ns(
+    stamp: Any,  # reason: ROS message class is untyped
+    now_ns: int,
+    ahead_ns: int = 0,
+) -> int | None:
+    """When a message was sent, by its ``header.stamp``, or ``None`` if the stamp cannot say.
+
+    Unset, more than 10 s old or more than 1 s in the future: the publisher sets no stamp, or
+    takes it from another clock than DDS does. The caller then has only the time of arrival.
+
+    Args:
+        stamp: The ``builtin_interfaces/Time``.
+        now_ns: The receiver's ROS clock at arrival.
+        ahead_ns: The sender's ``clock_ahead_ns``, unless both run on simulated time.
+
+    Returns:
+        ROS nanoseconds on the receiver's clock.
+
+    Example:
+        >>> class _Stamp:
+        ...     sec, nanosec = 100, 5
+        >>> sent_at_ns(_Stamp, 103_000_000_000)
+        100000000005
+        >>> sent_at_ns(_Stamp, 3_700_000_000_000) is None
+        True
+    """
+    sent_ns = int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
+    if sent_ns and -CLOCK_SLACK_NS <= now_ns - (sent_ns - ahead_ns) <= _STAMP_MAX_AGE_NS:
+        return sent_ns - ahead_ns
+    return None
+
+
+class SendTimes:
+    """When the messages that a node gets were sent, on the node's own clock.
+
+    The sender can run on a computer with another clock. DDS says when it sent and when the node
+    got the message, and the difference is taken out. But Cyclone's second time is when the node
+    *took* the message: a node that was held up, by a slow disk say, gets every message late. A
+    steady timer notices that, and a message late by no more than that keeps its stamp.
+
+    Args:
+        node: The receiving ``rclpy`` node.
+        callback_group: The subscription's, so that the timer waits for the same things.
+    """
+
+    _TICK_S = 0.2
+    _LATE_S = 0.3  # a turn of the timer later than this: the node was held up
+    _STILL_S = 1.0  # so long after that, messages from the hold-up can still be in the queue
+
+    def __init__(self, node: Any, callback_group: Any = None) -> None:
+        """Start the timer."""
+        from rclpy.clock import Clock, ClockType
+
+        self._node = node
+        self._last_turn = time.monotonic()
+        self._held_from = self._held_to = float("-inf")
+        self._timer = node.create_timer(
+            self._TICK_S,
+            self._turn,
+            callback_group=callback_group,
+            clock=Clock(clock_type=ClockType.STEADY_TIME),
+        )
+
+    def close(self) -> None:
+        """Release the timer."""
+        self._node.destroy_timer(self._timer)
+
+    def _turn(self) -> None:
+        self._held_up_s()
+        self._last_turn = time.monotonic()
+
+    def _held_up_s(self) -> float:
+        """How long a message that is taken now may have waited for the node."""
+        now = time.monotonic()
+        if now - self._last_turn > self._LATE_S:
+            if self._last_turn - self._held_to > self._STILL_S:
+                self._held_from = self._last_turn
+            self._held_to = now
+        return now - self._held_from if now - self._held_to <= self._STILL_S else 0.0
+
+    def of(self, msg: Any, info: Mapping[str, Any] | None) -> tuple[int, int]:
+        """When ``msg`` was sent, and how far its sender's clock is ahead (``clock_ahead_ns``).
+
+        Args:
+            msg: A message with a ``header``.
+            info: What ``rclpy`` gives a callback that takes the message info.
+
+        Returns:
+            Both in nanoseconds. Now, when the stamp cannot say (``sent_at_ns``). On simulated
+            time every node reads the one ``/clock``, and no clock is ahead.
+        """
+        clock = self._node.get_clock()
+        now_ns = int(clock.now().nanoseconds)
+        ahead_ns = 0
+        if not clock.ros_time_is_active:
+            ahead_ns = clock_ahead_ns(info, int(self._held_up_s() * 1e9))
+        sent_ns = sent_at_ns(msg.header.stamp, now_ns, ahead_ns)
+        return (now_ns if sent_ns is None else sent_ns), ahead_ns
 
 
 # ─── Rate-limit defaults ─────────────────────────────────────────────────

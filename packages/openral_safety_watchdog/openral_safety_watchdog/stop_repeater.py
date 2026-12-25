@@ -59,9 +59,9 @@ _EVIDENCE_TOPIC: Final[str] = "/openral/failure/safety"
 _READERS_SETTLE_S: Final[float] = 0.5
 #: So long after the kernel has confirmed the stop a missing reader is still waited for. It may be
 #: dead: DDS drops one that ended without a word only when its lease is over. The compliance
-#: recorder gives a latch 2 s to be explained (``STOP_EXPLAIN_WINDOW_S``). That is not always kept:
-#: the confirmation came up to 2.9 s after the latch on Fast DDS, and with one dead reader 7 of 14
-#: triggers were too late (measured). The recorder then has the stop and the person unconnected.
+#: recorder gives a latch 5 s to be explained (``ESTOP_EXPLAIN_WINDOW_S``). The confirmation came
+#: up to 2.9 s after the latch on Fast DDS, and with one dead reader the trigger up to 3.9 s after
+#: it (measured). A later one would leave the stop and the person unconnected in the record.
 _MISSING_READER_S: Final[float] = 1.5
 #: Longest wait for the readers' acknowledgement between two repeats of the stop, and after the
 #: last one. Fast DDS took up to 0.63 s for it (measured).

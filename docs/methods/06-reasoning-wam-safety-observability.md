@@ -1216,40 +1216,46 @@ _The on-robot compliance log: append-only, hash-chained JSONL per writer and ret
 ### `python/observability/src/openral_observability/failure_bus.py`
 _Publisher helper + IDL-mirror constants for the namespaced `/openral/failure/{...}` bus._
 
-- `class FailureSource(str, Enum)` (L119) — `HAL | SENSOR | SKILL | SAFETY | WAM | CRITIC | WORLD_STATE`; the string value is the topic suffix (`WORLD_STATE`: issue #418, the object tracker's query escalations on `/openral/failure/world_state`).
-- `topic_for(source: FailureSource) -> str` (L185) — Pure helper: `FailureSource → /openral/failure/<suffix>`.
-- `drop_reason_label(code: int, status_cls: Any, prefixes: tuple[str, ...] = ("KIND_", "DROP_")) -> str` — Name a `SafetyStatus.drop_reason` by reverse-mapping it against the generated message class's own `KIND_*` / `DROP_*` constants (lower-cased; when unknown, `drop_reason_<code>` for the default prefixes, else the first prefix plus the code, e.g. `severity_<code>`); `prefixes` also names a `FailureTrigger` `kind` / `severity`. The one implementation the dashboard, the skill runner and the reasoner share. (L138)
+- `class FailureSource(str, Enum)` (L123) — `HAL | SENSOR | SKILL | SAFETY | WAM | CRITIC | WORLD_STATE`; the string value is the topic suffix (`WORLD_STATE`: issue #418, the object tracker's query escalations on `/openral/failure/world_state`).
+- `topic_for(source: FailureSource) -> str` (L189) — Pure helper: `FailureSource → /openral/failure/<suffix>`.
+- `drop_reason_label(code: int, status_cls: Any, prefixes: tuple[str, ...] = ("KIND_", "DROP_")) -> str` — Name a `SafetyStatus.drop_reason` by reverse-mapping it against the generated message class's own `KIND_*` / `DROP_*` constants (lower-cased; when unknown, `drop_reason_<code>` for the default prefixes, else the first prefix plus the code, e.g. `severity_<code>`); `prefixes` also names a `FailureTrigger` `kind` / `severity`. The one implementation the dashboard, the skill runner and the reasoner share. (L142)
+- `CLOCK_SLACK_NS: int = 1_000_000_000` (L201) — 1 s: a clock behind by less is not noticed, because a message can be that long on its way.
+- `clock_ahead_ns(info, held_up_ns=0) -> int` (L205) — How far the clock of a message's sender is ahead of the receiver's (negative: behind), from the `rclpy` message info; `0` when 1 s more than the receiver was held up explains a clock behind.
+- `sent_at_ns(stamp, now_ns, ahead_ns=0) -> int | None` (L236) — When a message was sent, by its `header.stamp`, on the receiver's clock; `None` if that is unset, more than 10 s old or more than 1 s in the future.
+- `class SendTimes(node, callback_group=None)` (L268) — When the messages a node gets were sent, on its own clock. A steady timer notices when the node was held up: Cyclone's received time is when the node took the message, so that delay is not a clock. The compliance recorder and the skill runner match a stop report with it.
+  - `SendTimes.of(msg, info) -> tuple[int, int]` (L316) — Its send time, or now when the stamp cannot say, and its sender's `clock_ahead_ns`; on simulated time no clock is ahead.
+  - `SendTimes.close() -> None` (L299) — Releases the timer.
 - `KIND_*` / `SEVERITY_*` `int` module constants (L96–L114) — Mirror `openral_msgs/msg/FailureTrigger` (incl. `KIND_COLLISION = 10`, stamped by the safety kernel on every collision stop); bump both when the IDL changes. A test pins the two sides name-for-name and value-for-value against the generated constants.
-- `KIND_TIMEOUT: int = 0` (L96)
-- `KIND_FORCE: int = 1` (L97)
-- `KIND_WORKSPACE: int = 2` (L98)
-- `KIND_PERCEPTION: int = 3` (L99)
-- `KIND_CRITIC: int = 4` (L100)
-- `KIND_CONTROLLER: int = 5` (L101)
-- `KIND_SELFVERIFY: int = 6` (L102)
-- `KIND_HUMAN: int = 7` (L103)
-- `KIND_WAM: int = 8` (L104)
-- `KIND_REASONER_TIMEOUT: int = 9` (L105)
-- `KIND_COLLISION: int = 10` (L106)
-- `KIND_OBJECT_QUERY: int = 11` (L107) — Issue #418: `ObjectQueryEvidence`; bus-only (not in `SafetyStatus`).
-- `KIND_GRASP_OUTCOME: int = 12` (L108) — Issue #353: `GraspOutcomeEvidence` from the HAL vision attachment bridge on `/openral/failure/hal`; bus-only (not in `SafetyStatus`).
-- `KIND_SUPPRESSED_SUMMARY: int = 254` (L109)
-- `SEVERITY_INFO: int = 0` (L111)
-- `SEVERITY_WARN: int = 1` (L112)
-- `SEVERITY_FAIL: int = 2` (L113)
-- `SEVERITY_ABORT: int = 3` (L114)
-- `TOPIC_PREFIX: str = "/openral/failure"` (L116)
-- `DEFAULT_RATE_LIMIT_HZ: dict[int, float | None]` (L203) — Per-severity defaults (INFO/WARN → 10/s, FAIL/ABORT → unlimited).
-- `DEFAULT_SUMMARY_PERIOD_S: float = 1.0` (L210)
-- `class _TokenBucket` (L213) — Private, lock-protected. `__init__(rate_hz, *, capacity=1.0, clock=time.monotonic)`; `try_consume() -> bool`.
-- `class FailureBusPublisher` (L262) — `__init__(node, source, *, rate_limit_hz=None, summary_period_s=1.0, clock=None)`. Configure the publisher; does not open the ROS publisher.
-  - `topic(self) -> str` (L325) — The full topic this publisher writes to.
-  - `source(self) -> FailureSource` (L330) — The source layer this publisher represents.
-  - `create_publisher(self) -> None` (L334) — Open the ROS 2 publisher with the bus QoS profile.
-  - `start(self) -> None` (L356) — Start the 1 Hz `KIND_SUPPRESSED_SUMMARY` roll-up timer.
-  - `stop(self) -> None` (L369) — Cancel the suppressed-summary timer (`on_deactivate`).
-  - `destroy(self) -> None` (L375) — Tear down the publisher + timer (`on_cleanup`).
-  - `publish(self, *, kind, severity, evidence, rskill_id='', trace_id=None) -> bool` (L386) — Emit one `FailureTrigger`, subject to rate-limiting (`False` when rate-limited).
+- `KIND_TIMEOUT: int = 0` (L100)
+- `KIND_FORCE: int = 1` (L101)
+- `KIND_WORKSPACE: int = 2` (L102)
+- `KIND_PERCEPTION: int = 3` (L103)
+- `KIND_CRITIC: int = 4` (L104)
+- `KIND_CONTROLLER: int = 5` (L105)
+- `KIND_SELFVERIFY: int = 6` (L106)
+- `KIND_HUMAN: int = 7` (L107)
+- `KIND_WAM: int = 8` (L108)
+- `KIND_REASONER_TIMEOUT: int = 9` (L109)
+- `KIND_COLLISION: int = 10` (L110)
+- `KIND_OBJECT_QUERY: int = 11` (L111) — Issue #418: `ObjectQueryEvidence`; bus-only (not in `SafetyStatus`).
+- `KIND_GRASP_OUTCOME: int = 12` (L112) — Issue #353: `GraspOutcomeEvidence` from the HAL vision attachment bridge on `/openral/failure/hal`; bus-only (not in `SafetyStatus`).
+- `KIND_SUPPRESSED_SUMMARY: int = 254` (L113)
+- `SEVERITY_INFO: int = 0` (L115)
+- `SEVERITY_WARN: int = 1` (L116)
+- `SEVERITY_FAIL: int = 2` (L117)
+- `SEVERITY_ABORT: int = 3` (L118)
+- `TOPIC_PREFIX: str = "/openral/failure"` (L120)
+- `DEFAULT_RATE_LIMIT_HZ: dict[int, float | None]` (L342) — Per-severity defaults (INFO/WARN → 10/s, FAIL/ABORT → unlimited).
+- `DEFAULT_SUMMARY_PERIOD_S: float = 1.0` (L349)
+- `class _TokenBucket` (L352) — Private, lock-protected. `__init__(rate_hz, *, capacity=1.0, clock=time.monotonic)`; `try_consume() -> bool`.
+- `class FailureBusPublisher` (L401) — `__init__(node, source, *, rate_limit_hz=None, summary_period_s=1.0, clock=None)`. Configure the publisher; does not open the ROS publisher.
+  - `topic(self) -> str` (L464) — The full topic this publisher writes to.
+  - `source(self) -> FailureSource` (L469) — The source layer this publisher represents.
+  - `create_publisher(self) -> None` (L473) — Open the ROS 2 publisher with the bus QoS profile.
+  - `start(self) -> None` (L495) — Start the 1 Hz `KIND_SUPPRESSED_SUMMARY` roll-up timer.
+  - `stop(self) -> None` (L508) — Cancel the suppressed-summary timer (`on_deactivate`).
+  - `destroy(self) -> None` (L514) — Tear down the publisher + timer (`on_cleanup`).
+  - `publish(self, *, kind, severity, evidence, rskill_id='', trace_id=None) -> bool` (L525) — Emit one `FailureTrigger`, subject to rate-limiting (`False` when rate-limited).
 
 ### `python/observability/src/openral_observability/logging.py`
 - `trace_context_processor(_logger, _method_name, event_dict)` — structlog processor that stamps `trace_id` / `span_id` on every log event. (L61)

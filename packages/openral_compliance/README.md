@@ -31,17 +31,42 @@ the on-robot, hash-chained log as writer `recorder`, and every activation record
 `SoftwareInventoryRecord` (`docs/reference/compliance-log.md`). Each latch clearing is recorded as an `estop_reset` intervention, attributed by an
 `OperatorAction` on `/openral/operator_action` (published by `openral estop reset` and the
 dashboard) or recorded as unattributed. When a record cannot be written to the log, or the
-disk runs low, the recorder sends `/openral/estop` until the safety kernel confirms it, and for up to 4 s after a
-signal (Ctrl+C, a closed terminal) has ended the recorder, also when the signal arrives in the
-callback that stops. Its `FailureTrigger` is then lost; the reason is in the node's own log
-(`compliance.estop_published`)
+disk runs low, the recorder sends `/openral/estop` until the safety kernel confirms it
 ([`StopRepeater`](../openral_safety_watchdog/README.md#a-stop-is-repeated-until-the-kernel-has-it),
-hazard-log Entry 070); a low disk only logs a warning; on `deploy run`
-it is a required node.
+hazard-log Entry 070), and for up to 4 s after a signal (Ctrl+C, a closed terminal) has ended the
+recorder, also when the signal arrives in the callback that stops. Its `FailureTrigger` is then
+lost; the reason is in the node's own log (`compliance.estop_published`). A low disk only logs a
+warning. On `deploy run` it is a required node.
 
 A disk that fails only at the session's end, after a signal, stops nothing: ROS is closed by then
 and the recorder ends with the robot. The log says `compliance.log_write_failed`, and the next start
 stops the robot if the disk still takes no record.
+
+## Which failure explains a stop
+
+A stop is linked to the safety `FailureTrigger` of the matching kind that was *sent* (its
+`header.stamp`) after the last reset and near the latch. It may arrive up to 5 s after an external
+stop (a source that is ending waits for its readers), 2 s after one of the kernel's own. A trigger
+that arrives after a reset, or during the next stop, therefore still names its own stop. A stop
+nobody explains is recorded without a cause, and the trigger as a failure of its own.
+
+A stop that nobody explains is written when that time is over: a power cut before then loses it. One
+whose cause is known is written at once.
+
+**Another computer's clock.** A stop program on a laptop without time synchronisation stamps with its
+own clock. DDS also says when that computer sent the message, so the difference is known and taken
+out. A clock behind looks the same as a message that came late. When the recorder itself was held
+up, by a slow disk say, it notices that and trusts the stamp. What is left:
+- A clock *behind by up to 1 s* is not corrected: a stop that soon after a reset can be recorded
+  without a cause, or a late trigger can name it wrongly.
+- A message that came more than 1 s late for another reason, a slow network or many short delays in
+  the recorder that add up, counts from its arrival and can name the wrong stop.
+
+Above 1 s the recorder warns once per sender (`compliance.clock_differs`): who it was, how many
+seconds, the nodes that publish there, and what to do if one is on another computer.
+
+The skill runner takes a stop report for a goal's result only if it was sent after the goal began,
+and corrects the clock in the same way. The recorder is the one that warns.
 
 ## Parameters
 

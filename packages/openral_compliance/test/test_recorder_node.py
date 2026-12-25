@@ -196,11 +196,15 @@ class _Graph:
 
     def publish_status(self, *, latched: bool, drop_reason: int = SafetyStatus.DROP_NONE) -> None:
         msg = SafetyStatus()
+        msg.header.stamp = self.now().to_msg()  # as the kernel does
         msg.latched = latched
         msg.drop_reason = drop_reason
         self.status.publish(msg)
         for _ in range(4):  # the repeated stop's timer can take a turn of its own
             self.executor.spin_once(timeout_sec=0.1)
+
+    def now(self) -> Any:
+        return self.helper.get_clock().now()
 
     def start_kernel(self, estops: list[Any]) -> None:
         """From now on report every stop heard, as the kernel does: latched, with its count."""
@@ -218,8 +222,10 @@ class _Graph:
         report()
         self.reports = self.helper.create_timer(0.1, report)
 
-    def publish_failure(self, kind: int, evidence_json: str = "") -> None:
+    def publish_failure(self, kind: int, evidence_json: str = "", *, sent: Any = None) -> None:
         msg = FailureTrigger()
+        if sent is not None:
+            msg.header.stamp = sent.to_msg()
         msg.kind = kind
         msg.severity = FailureTrigger.SEVERITY_ABORT
         msg.evidence_json = evidence_json
@@ -256,6 +262,165 @@ def test_estop_latch_before_its_trigger_still_names_the_human(ros_context: None)
         assert stop.ts_ns < human.ts_ns  # stamped when the latch arrived
     finally:
         g.close()
+
+
+_HUMAN = '{"kind": "human", "actor": "pendant", "reason": "x"}'
+
+
+def test_a_late_trigger_explains_its_own_stop_and_not_a_newer_one(ros_context: None) -> None:
+    """HZ-0122-11: press as the source ends, reset, a second stop, then the press's trigger.
+
+    The person belongs to the first stop. The second is the deadman's."""
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_late_trigger")
+    try:
+        g.bring_up()
+        g.publish_status(latched=False)
+        pressed = g.now()
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        g.publish_status(latched=False)
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        g.publish_failure(FailureTrigger.KIND_HUMAN, _HUMAN, sent=pressed)
+        assert _spin_until(g.executor, lambda: len(_stops()) >= 1)
+        g.publish_failure(FailureTrigger.KIND_TIMEOUT, sent=g.now())
+        assert _spin_until(g.executor, lambda: len(_stops()) == 2)
+        assert [s.trigger_source for s in sorted(_stops(), key=lambda s: s.ts_ns)] == [
+            "human",
+            "deadman",
+        ]
+        failures = [r for r in _records() if isinstance(r, FailureRecord)]
+        assert {s.parent_record_id for s in _stops()} == {f.record_id for f in failures}
+    finally:
+        g.close()
+
+
+def test_a_trigger_from_before_the_last_reset_names_nobody_for_a_newer_stop(
+    ros_context: None,
+) -> None:
+    """The first stop has its cause already; an old trigger still leaves the second without."""
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_old_trigger")
+    try:
+        g.bring_up()
+        g.publish_status(latched=False)
+        old = g.now()
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        g.publish_failure(FailureTrigger.KIND_TIMEOUT, sent=g.now())
+        assert _spin_until(g.executor, lambda: len(_stops()) == 1)
+        g.publish_status(latched=False)
+        g.publish_failure(FailureTrigger.KIND_HUMAN, _HUMAN, sent=old)  # before the latch
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        g.publish_failure(FailureTrigger.KIND_HUMAN, _HUMAN, sent=old)  # and after it
+        assert _spin_until(g.executor, lambda: len(_stops()) == 2, timeout_s=8.0)
+        first, second = sorted(_stops(), key=lambda s: s.ts_ns)
+        assert first.trigger_source == "deadman"
+        assert (second.trigger_source, second.parent_record_id) == ("kernel", None)
+    finally:
+        g.close()
+
+
+def test_a_trigger_that_arrives_seconds_late_still_names_the_person(ros_context: None) -> None:
+    """The finisher of an ending source sends it up to about 5 s after the stop."""
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_seconds_late")
+    try:
+        g.bring_up()
+        g.publish_status(latched=False)
+        pressed = g.now()
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        assert not _spin_until(g.executor, lambda: bool(_stops()), timeout_s=3.5)
+        g.publish_failure(FailureTrigger.KIND_HUMAN, _HUMAN, sent=pressed)
+        assert _spin_until(g.executor, lambda: len(_stops()) == 1)
+        assert _stops()[0].trigger_source == "human"
+    finally:
+        g.close()
+
+
+@pytest.mark.parametrize("off_s", [-3600.0, 3600.0])
+def test_a_source_whose_clock_is_far_off_is_matched_by_arrival(
+    ros_context: None, off_s: float
+) -> None:
+    """Its stamps say nothing here, and the person must not be lost for it."""
+    from rclpy.duration import Duration
+
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_other_clock")
+    try:
+        g.bring_up()
+        g.publish_status(latched=False)
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        g.publish_failure(FailureTrigger.KIND_HUMAN, _HUMAN, sent=g.now() + Duration(seconds=off_s))
+        assert _spin_until(g.executor, lambda: len(_stops()) == 1)
+        assert _stops()[0].trigger_source == "human"
+    finally:
+        g.close()
+
+
+@pytest.mark.parametrize(
+    ("off_s", "said"),
+    [(-4.0, "4.0 s late, or"), (0.9, None), (3600.0, "3600.0 s ahead")],
+)
+def test_a_source_with_another_clock_still_explains_its_own_stop(
+    ros_context: None, capfd: pytest.CaptureFixture[str], off_s: float, said: str | None
+) -> None:
+    """A stop program on a laptop without time sync. DDS adds when the laptop sent it."""
+    from rclpy.duration import Duration
+
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_unsynced")
+    off = Duration(seconds=off_s)
+    try:
+        g.bring_up()
+        g.publish_status(latched=False)
+        pressed = g.now() + off
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        g.publish_status(latched=False)
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        msg = FailureTrigger(kind=FailureTrigger.KIND_HUMAN, evidence_json=_HUMAN)
+        msg.header.stamp = pressed.to_msg()
+        info = {
+            "source_timestamp": (g.now() + off).nanoseconds,
+            "received_timestamp": g.now().nanoseconds,
+        }
+        g.node._on_failure("safety", msg, info)
+        assert len(_stops()) == 1
+        g.publish_failure(FailureTrigger.KIND_TIMEOUT, sent=g.now())
+        assert _spin_until(g.executor, lambda: len(_stops()) == 2)
+        ordered = sorted(_stops(), key=lambda s: s.ts_ns)
+        assert [s.trigger_source for s in ordered] == ["human", "deadman"]
+    finally:
+        g.close()
+    log = capfd.readouterr().err
+    assert log.count("compliance.clock_differs") == (said is not None), log
+    assert said is None or (said in log and "pendant" in log), log
+
+
+def test_a_recorder_that_was_held_up_does_not_take_that_for_another_clock(
+    ros_context: None, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Each record of a stop waits for the disk. Cyclone's time of arrival is when the recorder
+    takes a message, so after that wait every message looks as if its sender's clock were behind."""
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_held_up")
+    try:
+        g.bring_up()
+        g.publish_status(latched=False)
+        pressed = g.now()
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        g.publish_status(latched=False)
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        late = FailureTrigger(kind=FailureTrigger.KIND_HUMAN, evidence_json=_HUMAN)
+        late.header.stamp = pressed.to_msg()
+        g.bus.publish(late)
+        time.sleep(1.5)
+        assert _spin_until(g.executor, lambda: len(_stops()) >= 1)
+        g.publish_failure(FailureTrigger.KIND_TIMEOUT, sent=g.now())
+        assert _spin_until(g.executor, lambda: len(_stops()) == 2)
+        ordered = sorted(_stops(), key=lambda s: s.ts_ns)
+        assert [s.trigger_source for s in ordered] == ["human", "deadman"]
+    finally:
+        g.close()
+    assert "compliance.clock_differs" not in capfd.readouterr().err
 
 
 def test_an_unrelated_recent_failure_is_not_the_cause(ros_context: None) -> None:

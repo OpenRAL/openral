@@ -64,7 +64,7 @@ from openral_core.kinematics import hand_half_width_m
 from openral_core.licensing import commercial_deployment_from_env
 from openral_core.schemas import BASE_MOTION_NOT_STATED, ControlMode, JointType
 from openral_core.success import SuccessJudge
-from openral_observability.failure_bus import drop_reason_label
+from openral_observability.failure_bus import SendTimes, drop_reason_label
 from openral_rskill.execution_budget import (
     DEFAULT_CLOCK_STALL_S,
     DEFAULT_WALL_CAP_FACTOR,
@@ -1018,19 +1018,20 @@ if _ROS2_AVAILABLE:
             # (``_safety_drop_reason``): a non-stale drop's ControllerEvidence.
             self._explained_drop: tuple[str, str] | None = None
             # Evidence for ExecuteRskill.Result.evidence_json: the newest
-            # /openral/failure/safety report per FailureTrigger kind (receipt monotonic,
-            # json), signalled on _safety_evidence_cv; and the evidence this goal's own
+            # /openral/failure/safety report per FailureTrigger kind (when it was sent, ROS
+            # ns, json), signalled on _safety_evidence_cv; and the evidence this goal's own
             # failure path recorded, keyed by the failure_kind it explains
             # (TimeoutEvidence: deadline; ObjectQueryEvidence: not found).
-            self._safety_evidence: dict[int, tuple[float, str]] = {}
+            self._safety_evidence: dict[int, tuple[int, str]] = {}
             self._safety_evidence_cv = threading.Condition()
             self._goal_evidence: tuple[int, str] | None = None
             self._needs_kernel = True  # `hal_mode`, read at configure
             self._base_motion_refusal = BASE_MOTION_NOT_STATED  # the parameter, likewise
             # ROSRskillGoalSatisfied text of the current goal -> Result.outcome_summary.
             self._goal_outcome_summary = ""
-            self._goal_started_monotonic = 0.0
+            self._goal_started_ns = 0
             self._safety_failure_sub: Any = None
+            self._send_times: SendTimes | None = None
             self._episode_pub: Any = None
             # Announces a goal that publishes no chunks (a wrapped result-only skill) to the
             # deadman watchdog, with the runner's own wall bound on it (ADR-0127 D5).
@@ -1412,16 +1413,19 @@ if _ROS2_AVAILABLE:
             # /openral/estop and safety_status callbacks of the very stop it explains.
             from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 
+            safety_failure_group = MutuallyExclusiveCallbackGroup()
+            self._send_times = SendTimes(self, safety_failure_group)
             self._safety_failure_sub = self.create_subscription(
                 _SafetyFailureMsg,
                 _SAFETY_FAILURE_TOPIC,
-                self._on_safety_failure,
+                # rclpy gives the info only to a callback that needs it.
+                lambda msg, info: self._on_safety_failure(msg, info),  # noqa: PLW0108
                 QoSProfile(
                     reliability=QoSReliabilityPolicy.RELIABLE,
                     durability=QoSDurabilityPolicy.VOLATILE,
                     depth=10,
                 ),
-                callback_group=MutuallyExclusiveCallbackGroup(),
+                callback_group=safety_failure_group,
             )
 
             # Episode boundary markers on the bus. A dataset
@@ -1847,6 +1851,9 @@ if _ROS2_AVAILABLE:
                 self._safety_failure_sub = None
                 with self._safety_evidence_cv:
                     self._safety_evidence.clear()
+            if self._send_times is not None:
+                self._send_times.close()
+                self._send_times = None
             if self._episode_pub is not None:
                 self.destroy_publisher(self._episode_pub)
                 self._episode_pub = None
@@ -2137,7 +2144,7 @@ if _ROS2_AVAILABLE:
                 self._goal_scene_grade = goal_scene_grade(self._scene_grade, self._goal_prompt)
                 self._goal_grade_frozen = False
                 self._grasp_hand_note = ""
-                self._goal_started_monotonic = time.monotonic()
+                self._note_goal_start()
             # Reward-gate signal: this instruction is now executing.
             self._publish_active_task(req.prompt)
 
@@ -5977,19 +5984,35 @@ if _ROS2_AVAILABLE:
                 self._explained_drop = (drop[3], drop[1])
             return drop[1], drop[2]
 
-        def _on_safety_failure(self, msg: Any) -> None:  # reason: ROS message untyped
+        def _on_safety_failure(
+            self,
+            msg: Any,  # reason: ROS message untyped
+            info: dict[str, Any] | None = None,
+        ) -> None:
             """Cache the newest ``/openral/failure/safety`` evidence per kind (store-only).
 
             Not only the kernel publishes there: the operator / hardware e-stop
             (``HumanEvidence``) and the deadman watchdog (``TimeoutEvidence``) do too, so a
-            stop's evidence names who stopped it.
+            stop's evidence names who stopped it. Newest by ``header.stamp``: a source that is
+            ending sends its report seconds after its stop, perhaps during the next goal. A
+            stamp that cannot say counts as now; another computer's clock is corrected for
+            (``SendTimes``).
             """
+            send_times = self._send_times
+            if send_times is None:  # cleaned up meanwhile
+                return
+            sent_ns, _ = send_times.of(msg, info)
+            now_ns = int(self.get_clock().now().nanoseconds)
             with self._safety_evidence_cv:
-                self._safety_evidence[int(msg.kind)] = (
-                    time.monotonic(),
-                    str(msg.evidence_json or ""),
-                )
+                known = self._safety_evidence.get(int(msg.kind))
+                # One from the future: the clock was set back since.
+                if known is None or known[0] <= sent_ns or known[0] > now_ns:
+                    self._safety_evidence[int(msg.kind)] = (sent_ns, str(msg.evidence_json or ""))
                 self._safety_evidence_cv.notify_all()
+
+        def _note_goal_start(self) -> None:
+            """A stop report sent before now is of an earlier goal."""
+            self._goal_started_ns = int(self.get_clock().now().nanoseconds)
 
         def _name_stop_cause(self, result: Any, wait_s: float) -> None:  # reason: ROS message
             """Add the latched ``SafetyStatus`` cause to a stop's ``failure_reason``.
@@ -6013,7 +6036,7 @@ if _ROS2_AVAILABLE:
         def _stop_evidence(self, wait_s: float) -> str | None:
             """The ``/openral/failure/safety`` report that explains this goal's safety stop.
 
-            Received during this goal and not a perception drop. When the latched
+            Sent during this goal and not a perception drop. When the latched
             ``SafetyStatus`` names a ``FailureTrigger`` kind (its ``drop_reason`` below the
             ``DROP_*`` range), the report of that kind; otherwise, or when none of that
             kind arrives within ``wait_s``, the newest stop report. Waits up to ``wait_s``
@@ -6025,11 +6048,11 @@ if _ROS2_AVAILABLE:
             code = int(getattr(status, "drop_reason", 255))
             want = code if status is not None and bool(status.latched) and code < 100 else None
 
-            def stops() -> list[tuple[float, int, str]]:
+            def stops() -> list[tuple[int, int, str]]:
                 return sorted(
                     (stamp, kind, payload)
                     for kind, (stamp, payload) in self._safety_evidence.items()
-                    if stamp >= self._goal_started_monotonic
+                    if stamp >= self._goal_started_ns
                     and kind != int(FailureTrigger.KIND_PERCEPTION)
                 )
 
@@ -6115,7 +6138,7 @@ if _ROS2_AVAILABLE:
             ``FAILURE_DEADLINE_MISSED``, ``ObjectQueryEvidence`` a
             ``FAILURE_OBJECT_NOT_FOUND``). A safety stop carries the report that explains
             it (``_stop_evidence``: ``CollisionEvidence`` & co., waiting briefly for it); a
-            stale-perception failure the newest ``PerceptionStaleEvidence`` received during
+            stale-perception failure the newest ``PerceptionStaleEvidence`` sent during
             this goal. Anything else (a cancel, a config or runtime fault) carries none:
             ``failure_reason`` already says it all.
             """
@@ -6140,7 +6163,7 @@ if _ROS2_AVAILABLE:
             elif kind == int(ExecuteRskill.Result.FAILURE_PERCEPTION_STALE):
                 with self._safety_evidence_cv:
                     stale = self._safety_evidence.get(int(FailureTrigger.KIND_PERCEPTION))
-                if stale is not None and stale[0] >= self._goal_started_monotonic:
+                if stale is not None and stale[0] >= self._goal_started_ns:
                     payload = stale[1]
             if not payload:
                 return result
