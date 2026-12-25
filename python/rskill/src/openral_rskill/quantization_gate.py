@@ -531,7 +531,7 @@ def _hub_refusal(source: str, exc: Exception) -> ROSConfigError:
     )
 
 
-def _at_commit(source: str) -> str | None:
+def checkpoint_at_commit(source: str) -> str | None:
     """``source`` with a branch, a tag or no revision replaced by the commit it names now.
 
     The check and the load ask the Hub at different times, and a branch can move in between.
@@ -577,7 +577,7 @@ def _at_commit(source: str) -> str | None:
 def _hub_tensors(source: str, subfolder: str, *, loader: Loader) -> tuple[dict[str, Any], bool]:
     """The header entries of a Hub checkpoint, and whether every file could be looked up.
 
-    ``source`` names a commit (:func:`_at_commit`). One known to be whole in the cache is
+    ``source`` names a commit (:func:`checkpoint_at_commit`). One known to be whole in the cache is
     read there. Otherwise only the headers are fetched, a range request per file. A Hub that
     answers with an error may still serve the download that follows, so that is refused
     unless the cache can load.
@@ -729,7 +729,7 @@ def require_pro_for_checkpoint(
     if local.suffix == ".onnx" and local.is_file():
         require_pro_for_onnx(local, what=what)
         return CheckedCheckpoint(source, finished=True)
-    commit = _at_commit(source)
+    commit = checkpoint_at_commit(source)
     if commit is None:  # logged; the load that follows cannot reach the Hub either
         return CheckedCheckpoint(source, finished=False)
     config, config_read = _checkpoint_config(commit, subfolder)

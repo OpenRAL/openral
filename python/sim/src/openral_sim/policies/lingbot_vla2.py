@@ -131,15 +131,17 @@ def _opt_int(value: object, default: int) -> int:
         return default
 
 
-def _policy_default_port(model_id: str, robo_name: str, variant: str = "v2") -> int:
-    """Deterministically map (variant, model, embodiment) to a default sidecar port.
+def _policy_default_port(model_id: str, robo_name: str, variant: str, quantization: str) -> int:
+    """Deterministically map (variant, model, embodiment, precision) to a default sidecar port.
 
-    Two runs of the same checkpoint + embodiment share one sidecar; distinct
-    checkpoints (and variants) land on distinct ports so they never adopt each
-    other's server. See ``sidecar_port_for_key`` for the shared derivation.
+    Two runs of the same checkpoint + embodiment + precision share one sidecar;
+    distinct ones land on distinct ports so they never meet each other's server.
+    See ``sidecar_port_for_key`` for the shared derivation.
     """
     return sidecar_port_for_key(
-        f"lingbot_{variant}|{model_id}|{robo_name}", port_min=_PORT_MIN, port_max=_PORT_MAX
+        f"lingbot_{variant}|{model_id}|{robo_name}|{quantization}",
+        port_min=_PORT_MIN,
+        port_max=_PORT_MAX,
     )
 
 
@@ -395,7 +397,9 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
     port = (
         int(port_env)
         if port_env
-        else _opt_int(extra.get("port"), _policy_default_port(model_id, robo_name, variant))
+        else _opt_int(
+            extra.get("port"), _policy_default_port(model_id, robo_name, variant, quantization)
+        )
     )
     auto_spawn = os.environ.get(f"{env_prefix}_AUTO_SPAWN", "1") != "0"
 

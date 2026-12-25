@@ -40,11 +40,15 @@ def test_rlbench_port_matches_original_implementation() -> None:
     assert _scene_default_port("reach_target", 0) == 21361
 
 
-def test_lingbot_vla2_port_matches_original_implementation() -> None:
+def test_lingbot_default_ports_differ_with_what_is_served() -> None:
     from openral_sim.policies.lingbot_vla2 import _policy_default_port
 
-    assert _policy_default_port("lingbot/model-v2", "franka", "v2") == 34593
-    assert _policy_default_port("lingbot/model-v1", "franka", "v1") == 37582
+    v2 = _policy_default_port("lingbot/model-v2", "franka", "v2", "nf4")
+    v1 = _policy_default_port("lingbot/model-v1", "franka", "v1", "nf4")
+    # The same model at bf16 beside it: one port for both refused the second run.
+    bf16 = _policy_default_port("lingbot/model-v2", "franka", "v2", "none")
+    assert len({v2, v1, bf16}) == 3
+    assert v2 == _policy_default_port("lingbot/model-v2", "franka", "v2", "nf4")
 
 
 def test_rldx_port_matches_original_implementation() -> None:

@@ -133,6 +133,21 @@ def test_the_checkpoint_override_is_the_one_checked(
         POLICIES.get(policy)(_env(policy, str(good)))
 
 
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def _wait_for(port: int) -> None:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                return
+        time.sleep(0.05)
+
+
 def _env(policy: str, model_id: str) -> SimEnvironment:
     return SimEnvironment(
         robot_id="aloha_agilex",
@@ -170,9 +185,7 @@ def test_a_running_sidecar_is_used_only_with_the_checkpoint_it_opened(
     # The model runs in the sidecar's own venv; a ping does not reach it.
     for name in ("_LingBotPolicy", "_LingBotV1Policy"):
         monkeypatch.setattr(_MODULE, name, lambda args, ckpt_dir: None)
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = _free_port()
     settings = {"_PORT": str(port), "_AUTO_SPAWN": "0", "_TIMEOUT_MS": "5000"}
     for name, value in {**settings, "_CKPT": str(other)}.items():
         monkeypatch.setenv(prefix + name, value)
@@ -181,12 +194,7 @@ def test_a_running_sidecar_is_used_only_with_the_checkpoint_it_opened(
     argv += ["--variant", variant, "--quantization", "none"]
     sidecar = threading.Thread(target=_MODULE.main, args=(argv,), daemon=True)
     sidecar.start()
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        with socket.socket() as probe:
-            if probe.connect_ex(("127.0.0.1", port)) == 0:
-                break
-        time.sleep(0.05)
+    _wait_for(port)
 
     monkeypatch.delenv(f"{prefix}_CKPT")
     try:
@@ -197,6 +205,41 @@ def test_a_running_sidecar_is_used_only_with_the_checkpoint_it_opened(
         adapter: Any = POLICIES.get(policy)(_env(policy, str(wanted)))
         adapter._client.call("close")
         sidecar.join(timeout=10)
+
+
+@pytest.mark.parametrize("asked", ["org/lingbot", "hf://org/lingbot@main"])
+def test_with_pro_a_checkpoint_without_a_commit_starts_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: str
+) -> None:
+    """The server names the commit it opened. With OpenRAL Pro the client asked for the branch."""
+    pytest.importorskip("zmq")
+    pytest.importorskip("msgpack")
+    from openral_sim.registry import POLICIES
+
+    from tests.unit.fakes.fake_hub import fake_hub, use_hub
+
+    _checkpoint(tmp_path / "files", "single")
+    files = {p.name: p.read_bytes() for p in (tmp_path / "files").iterdir()}
+    monkeypatch.setattr("openral_rskill.quantization_gate.pro_quantization_installed", lambda: True)
+    monkeypatch.setattr(_MODULE, "_LingBotPolicy", lambda args, ckpt_dir: None)
+    port = _free_port()
+    settings = {"_PORT": str(port), "_AUTO_SPAWN": "0", "_TIMEOUT_MS": "5000"}
+    for name, value in settings.items():
+        monkeypatch.setenv(f"OPENRAL_LINGBOT_VLA2{name}", value)
+    monkeypatch.delenv("OPENRAL_LINGBOT_VLA2_CKPT", raising=False)
+    monkeypatch.setenv("OPENRAL_QUANTIZATION_DTYPE", "bf16")
+    with fake_hub("org/lingbot", _SHA, files) as served:
+        use_hub(served.url, tmp_path / "hub", monkeypatch)
+        argv = ["--model", asked, "--quantization", "none", "--port", str(port)]
+        sidecar = threading.Thread(target=_MODULE.main, args=(argv,), daemon=True)
+        sidecar.start()
+        _wait_for(port)
+        adapter: Any = POLICIES.get("lingbot_vla2")(_env("lingbot_vla2", asked))
+        launch = adapter._client.launch_argv
+        assert launch[launch.index("--model") + 1].endswith(f"org/lingbot@{_SHA}")
+        adapter._client.call("close")
+        sidecar.join(timeout=10)
+    assert not sidecar.is_alive()
 
 
 def test_the_server_names_the_commit_it_opened(
@@ -216,9 +259,7 @@ def test_the_server_names_the_commit_it_opened(
     monkeypatch.delenv("OPENRAL_LINGBOT_VLA2_CKPT", raising=False)
     opened: list[str] = []
     monkeypatch.setattr(_MODULE, "_LingBotPolicy", lambda args, ckpt_dir: opened.append(ckpt_dir))
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = _free_port()
     argv = ["--model", "hf://org/lingbot@main", "--quantization", "none", "--port", str(port)]
     sidecar = threading.Thread(target=_MODULE.main, args=(argv,), daemon=True)
     sidecar.start()

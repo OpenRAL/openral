@@ -34,6 +34,7 @@ from openral_rskill.loader import bundled_weights_dir
 from openral_rskill.quantization_gate import (
     _cached_snapshot,
     _opened_weights_present,
+    checkpoint_at_commit,
     manifest_checkpoints,
     pro_quantization_installed,
     require_finished_check,
@@ -998,7 +999,8 @@ def finish_sidecar_check(plan: QuantPlan, *, what: str) -> QuantPlan:
     A sidecar opens the checkpoint in a venv of its own, which cannot import the check, and it
     may reach the Hub after the check here did not. So an unfinished check is finished before
     the sidecar is started or asked: the Hub answers now, or the cache holds every weight
-    file. The sidecar is then told the commit in ``weights``, whose files cannot change.
+    file. The sidecar is then told the commit in ``weights``, whose files cannot change; with
+    OpenRAL Pro, which checks nothing, too: the sidecar names the commit it opened.
 
     Args:
         plan: What :func:`resolve_quant_plan` returned.
@@ -1007,8 +1009,10 @@ def finish_sidecar_check(plan: QuantPlan, *, what: str) -> QuantPlan:
     Raises:
         ROSConfigError: As :func:`openral_rskill.quantization_gate.require_finished_check`.
     """
-    if plan.finished or plan.weights is None:
+    if plan.weights is None:
         return plan
+    if plan.finished:
+        return plan._replace(weights=checkpoint_at_commit(plan.weights) or plan.weights)
     if plan.base_weights is not None:
         raise ROSConfigError(f"{what}: no sidecar loads an adapter on top of a base model")
     weights = require_finished_check(plan.weights, what=what, loader=plan.loader)
