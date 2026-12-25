@@ -504,6 +504,8 @@ hal:
           joints: ["base_x", "base_y", "base_yaw"]
           # No cmd_vel_topic: odometry-only until upstream defines a reviewed, arbitrated
           # twist input (priority, timeout, stale-message rejection, stop behaviour).
+          # Until it has cmd_vel_topic and nav_twist_topic, deploy run refuses
+          # navigate_to_pose: the platform's twist would skip the safety kernel.
           params:
             # The platform's own /odom: on deploy run it owns navigation (ADR-0127).
             odom_topic: "/odom"

@@ -110,10 +110,10 @@ _Lint guard for the Apache-2.0 / OpenRAL Pro boundary: fails when any tracked `.
 _Refuses a new dependency between OpenRAL packages: `ALLOWED` freezes today's `python/*` and `packages/*` -> `openral_*` edges, lazy and `TYPE_CHECKING` imports included, test code excluded. A new edge fails until the decision is recorded and the edge added; an edge that disappeared must be deleted. Run by `just lint`; `--print` lists today's edges._
 
 - const `ALLOWED: dict[str, frozenset[str]]` — source directory -> the `openral_*` modules it may import. (L29)
-- `openral_imports(source: str, filename: str = "<string>") -> list[tuple[int, str]]` — `(line, top-level module)` of every `openral_*` import in *source*, by AST. (L160)
-- `find_edges(repo: Path) -> dict[str, dict[str, str]]` — source directory -> imported module -> first `file:line`. (L185)
-- `problems(edges) -> list[str]` — every difference from `ALLOWED`. (L204)
-- `main(argv: list[str] | None = None) -> int` — check this repository; 1 on any difference. (L221)
+- `openral_imports(source: str, filename: str = "<string>") -> list[tuple[int, str]]` — `(line, top-level module)` of every `openral_*` import in *source*, by AST. (L162)
+- `find_edges(repo: Path) -> dict[str, dict[str, str]]` — source directory -> imported module -> first `file:line`. (L187)
+- `problems(edges) -> list[str]` — every difference from `ALLOWED`. (L206)
+- `main(argv: list[str] | None = None) -> int` — check this repository; 1 on any difference. (L223)
 
 ### `tools/check_wheel_imports.py`
 _Imports every module of every installed `openral-*` wheel, run by the interpreter of a venv that holds only the wheels: `<venv>/bin/python tools/check_wheel_imports.py [package ...]`. Fails on a repository file read at import or an undeclared dependency; modules that need an absent extra, vendor SDK or ROS 2 (`_OPTIONAL`) are counted, not refused; an installed one that lost a name fails. Also imports `lerobot.policies`, which our modules load only with a policy. Standard library only._

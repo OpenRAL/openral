@@ -12,6 +12,7 @@ skips with a typed reason.
 
 from __future__ import annotations
 
+import gc
 import json
 import time
 from typing import Any
@@ -51,6 +52,7 @@ def ros_context() -> Any:
         yield
     finally:
         rclpy.shutdown()
+        gc.collect()  # frees the DDS nodes now: up to 4 s, else in the middle of a later test
 
 
 def _spin_until(executor: Any, predicate: Any, *, timeout_s: float = 3.0) -> bool:

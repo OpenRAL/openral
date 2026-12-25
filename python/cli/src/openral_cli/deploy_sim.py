@@ -1673,10 +1673,15 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # flag wins.
     # ADR-0127 Decision 1: on `deploy run` a mobile base's own platform owns navigation,
     # localization, odometry, TF and the final /cmd_vel. OpenRAL launches neither SLAM nor
-    # Nav2 and sends navigate_to_pose goals to the platform's server. There is no setting:
+    # Nav2, and sends the platform's server a navigate_to_pose goal only when its twist goes
+    # through the safety kernel (base_motion_refusal, said here). There is no setting:
     # the deploy command decides, and a scene asking for OpenRAL's SLAM or Nav2 here is
     # refused rather than overridden.
-    from openral_hal.mobile_base_bridge import platform_owns_navigation
+    from openral_hal.mobile_base_bridge import (
+        base_motion_refusal,
+        platform_nav_routes,
+        platform_owns_navigation,
+    )
 
     if platform_owns_navigation(description, hal_mode=hal_mode):
         asked = [
@@ -1696,6 +1701,8 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
             "platform (navigate_to_pose, /odom, odom TF and /cmd_vel are the platform's); "
             "OpenRAL launches no SLAM or Nav2."
         )
+        if refusal := base_motion_refusal(description, hal_mode=hal_mode, enable_nav2=False):
+            _console.print(f"[yellow]navigation goals are refused: {refusal}[/yellow]")
     slam_defaulted = enable_slam is None
     if enable_slam is None:
         enable_slam = bool(
@@ -2048,6 +2055,19 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # Snapshot before the node-level knobs below are added: these are the HAL
     # constructor kwargs forwarded verbatim as `hal_transport_json`.
     hal_ctor_params = {k: v for k, v in hal_params.items() if v is not None}
+    # The relay to the safety kernel, and whether navigation is offered at all, go by the
+    # manifest (platform_nav_twist_topic). A HAL told otherwise, also by a `parts` that leaves
+    # the route out, would not drive on what the kernel checked. Merged as build_hal does.
+    manifest_params = description.hal.parameters.defaults
+    if platform_nav_routes({**manifest_params, **hal_ctor_params}) != platform_nav_routes(
+        manifest_params
+    ):
+        raise ROSConfigError(
+            "nav_twist_topic cannot be set with --hal or the scene's hal.defaults, nor can its "
+            "base part or its cmd_vel_topic be changed there: the relay to the safety kernel "
+            "goes by the robot manifest. Set both topics in the params of the base part "
+            "(hal.parameters.defaults.parts) of robot.yaml."
+        )
 
     # derive the /scan envelope from robot.yaml's lidar_2d
     # sensor (single source of truth) instead of hardcoding it in the

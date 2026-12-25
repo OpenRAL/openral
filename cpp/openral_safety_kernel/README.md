@@ -125,7 +125,10 @@ lowered from the manifest by the launch and not listed):
 | `workspace_box_min_xyz` / `_max_xyz` | empty | Cartesian workspace box |
 | `max_ee_speed_m_s`, `max_ee_angular_speed_rad_s`, `max_ee_accel_m_s2`, `max_force_n`, `max_torque_nm`, `contact_force_threshold_n`, `max_base_linear_speed_m_s`, `max_base_angular_speed_rad_s`, `max_cartesian_step_m`, `max_cartesian_step_rad` | `+inf` (no-op) | Scalar bounds; `+inf` = undeclared |
 | `gripper_ee_names`, `gripper_command_min/max` | empty | Per-end-effector gripper command range |
-| `estop_reset_cooldown_s` | `0.5` | Minimum time since the last estop before reset is accepted |
+| `estop_reset_cooldown_s` | `0.5` | Minimum time since the last estop before reset is accepted. At least 0.2: a stop source repeats every 0.2 s until the kernel has its stop, and a shorter cooldown would accept a reset between two repeats |
+| `stop_record_file` | `""` | Where a latched stop outlives the process; see [Fault latch and recovery](#fault-latch-and-recovery) |
+| `other_stop_records` | `""` | Path of the records this robot may have under another name; `*` in the file name stands for any text. One that does not say `clear` starts the kernel latched, and the reset deletes it. It can only add a stop, and is read only with a `stop_record_file` |
+| `step_row_period_s` | `0.0` (off) | How long the HAL plays one joint-position row (the launch passes 1 / `control_freq_hz`); measures steps, refuses nothing, see [the bounds](#per-control-mode-magnitude-bounds) |
 | `jog_enabled` | `false` | Operator jog out of a stop (#847); see [Operator jog](#operator-jog-847--default-off) |
 | `jog_max_step_rad`, `jog_max_speed_rad_s` | `0.02`, `0.1` | One step's largest joint travel and its ramp speed; configure refuses above `0.05` / `0.25`, or a full step whose last row is due after 0.95 s (headroom inside the 1 s cap) (`ceil(step / (speed * period)) * period`) |
 | `jog_control_period_s` | `0.0` | Row period of a jog ramp (the launch passes 1 / `control_freq_hz`); required in (0, 1] when enabled |
@@ -160,7 +163,7 @@ lowered from the manifest by the launch and not listed):
 **Configure refuses a limit it could not enforce** (`on_configure` returns FAILURE): a NaN or
 negative bound, a joint or workspace range with min above max, one workspace corner without the
 other, a non-finite or negative margin (`self_collision_margin_m` alone may be negative), a
-non-finite deadline or one that is not positive, an `estop_reset_cooldown_s` outside [0, 86400], a
+non-finite deadline or one that is not positive, an `estop_reset_cooldown_s` outside [0.2, 86400], a
 non-finite primitive or joint origin, a collision link whose parent does not come before it, and a
 `collision_dof_index` past `n_dof`. `+inf` means "no bound declared" and stays legal on a bound.
 The manifest schema and `envelope_loader` refuse the same values earlier.
@@ -195,7 +198,8 @@ ros2 launch openral_safety_kernel kernel_only.launch.py \
 - **activate**: activates managed publishers so messages flow.
 - **deactivate**: stops outbound publication; subscribers keep receiving (the fault latch still
   trips on external estop).
-- **cleanup**: releases resources; clears the fault latch and counters.
+- **cleanup**: releases resources; clears the counters. A latched stop stays latched, with its
+  reason and its cooldown: a restart is not a reset.
 
 ## Fault latch and recovery
 
@@ -212,6 +216,58 @@ On an envelope or collision violation:
 An external `/openral/estop` runs only steps 4–5 (`DROP_EXTERNAL_ESTOP`). Recovery is manual:
 `ros2 service call /openral/estop_reset std_srvs/srv/Trigger`. The service refuses until
 `estop_reset_cooldown_s` has passed since the last estop received (a repeated stop while latched restarts it; the kernel's own latch publication does not).
+
+**A restart does not clear a stop.** Inside one process the latch survives
+deactivate/cleanup/configure. Across processes `stop_record_file` carries it: a 64-byte file that
+says `running` while a kernel is configured and `clear` only after a clean, unlatched exit (SIGINT,
+SIGTERM or cleanup). Its last byte names the state once more, so a write that a full disk cuts short
+does not read as `clear`. A kernel that finds anything else comes up latched, with the full cooldown, and
+the reason in `SafetyStatus.detail`:
+
+| What the last kernel left | Next kernel |
+| --- | --- |
+| Clean exit, not latched | unlatched |
+| Clean exit, latched | latched, with the reason of the first stop, through any number of restarts |
+| Crash, SIGKILL or power cut, latched or not | latched |
+| No file (first start, lost file, a container without a persistent volume), or a damaged one | latched |
+
+So the first start on a machine needs one `openral estop reset`, and so does every start after a
+crash. The record is one file per robot **per user on one computer**: it is in that user's home
+directory. Another user, `sudo`, a container without the volume and a second computer each have
+their own, so a stop is not carried from one to the other. Start a real robot always as the same
+user on the same computer. Their own first start comes up latched, like any first start; a later
+one follows their own record only.
+
+The robot's serial is part of the name too. For the same arm started once with its serial and once
+without, `deploy_e2e.launch.py` passes the other name as `other_stop_records`: with a serial the
+record without one, without a serial every record of that model with one. The kernel reads them at
+configure and comes up latched while one of them does not say `clear`, whichever is newer: a clock
+can be set back. Its reset deletes them, so under that name the next start is a first one, latched
+too. A record that a running kernel holds is left alone and counts again at the next start. A
+kernel whose record is deleted in the moment it opens it makes a new one and comes up latched. Two
+arms of one model on one computer, one of them without a serial, therefore start stopped after each
+other: give each its serial. A mistyped serial is a robot of its own. So is another
+`XDG_STATE_HOME`.
+
+A stop that reaches the kernel while it already shuts down (a few milliseconds after Ctrl-C) is not
+recorded: the next kernel starts free if this one was not stopped before.
+
+A record that cannot be created or written (a full or read-only disk) also starts the kernel
+latched. The reason is in `SafetyStatus.detail`, and every reset and jog start is refused with it
+until the record can be written: an unlatched kernel always has `running` on disk. Repair the disk
+and reset again; no restart is needed. If the disk stays broken until the exit, an older `clear`
+can survive in the file (logged as an error); that run never left its stop. A record that another
+running kernel has locked refuses configure: two kernels for one robot, or two robots of one model
+without a serial on one computer.
+
+The record is written only at configure, by every reset and jog start, and at the end of a cleanup
+once nothing can fail any more, never while chunks run. For a stop that the kernel started with it
+also keeps the reason until the reset, so a crash in between does not lose it. No write is needed for
+a new stop, because the file does not say `clear` until the exit; after a crash the next kernel comes
+up latched, but does not know why the last one had stopped. `deploy_e2e.launch.py` sets
+`$XDG_STATE_HOME/openral/safety/<robot>@<serial>.stop` for `hal_mode: real` and none for sim, where
+each deploy is a new world. A node started with the parameter empty and `hal_mode` not `sim` logs a
+warning and never says `never_stopped`, so a start prompt waits for a person.
 
 **Release (ADR-0140).** The kernel counts every `/openral/estop` message on the wire: the one it
 publishes when it latches, and every one another node publishes (its own copy, heard back, is not
@@ -331,6 +387,24 @@ cross itself or an obstacle to reach a clear row is not stopped by the geometric
 arm moves to the target is up to the policy, the HAL and the robot's own controller. Set the
 controller's speed and torque limits for the cell; do not rely on this kernel for them. The jog
 path and the sim-only workspace-contact check have step bounds of their own.
+
+The kernel does measure those steps, so that a limit can be decided on evidence. With
+`step_row_period_s` set, every published row is compared with the previous one, and the first row of
+a chunk with the measured joints. The number is a ratio: `|step| / (joint_velocity_max · period)`,
+so 1.0 is the joint's speed limit and 3.0 is a target three times too far for one period. Nothing
+is refused or changed. `/diagnostics` (1 Hz, since configure) carries:
+
+| Key | Meaning |
+| --- | --- |
+| `step_ratio_max`, `steps_over_limit` | Largest row-to-row ratio, and how many joint steps were over 1.0 |
+| `step_ratio_by_joint` | The largest ratio of each joint; a gripper that closes in one row is often the largest |
+| `step_start_ratio_max`, `step_starts_over_limit`, `step_start_ratio_by_joint` | The same for a chunk's first row against the measured joints. An arm always trails its target a little, so read this one apart. 0 while no geometric check or jog is on: only those subscribe to `/joint_states` |
+
+Each `safety.check` span carries its own chunk's `safety.step_ratio` and `safety.step_start_ratio`.
+A chunk in another control mode that can move the arm, and a reset, clear the previous row; a
+gripper chunk does not, so a policy that alternates arm and gripper chunks is measured. A policy
+that alternates joint rows with another arm or base mode reads 0. Operator jog rows are not
+measured: they have a bound of their own.
 
 The norms are Euclidean, so a controller with a per-axis output limit `a` needs a bound of at
 least `a·√3`. Gripper bounds are per end effector, in its own encoding (`[0,1]` fraction,
@@ -744,7 +818,7 @@ Three tiers, all driving the real `safety_kernel_node` (no mocks):
   `LifecycleKernelTest` sets `ROS_AUTOMATIC_DISCOVERY_RANGE=OFF` so no outside participant (another
   run, a live `openral deploy sim`) can assert `/openral/estop` into the node under test; keep it.
 - **Launch** (`test/launch/`): `test_e2e_passthrough.py`, `test_e2e_violation.py`,
-  `test_e2e_otel.py`. CI runs them in `scripts/ros_live_tests.sh` (`docker-build`), where a missing
+  `test_e2e_otel.py`, `test_e2e_stop_record.py`. CI runs them in `scripts/ros_live_tests.sh` (`docker-build`), where a missing
   dependency fails them instead of skipping.
 - **Sim** (`tests/sim/safety/`): the kernel subprocess gated against a MuJoCo oracle (envelope in
   `test_kernel_with_*_twin.py`, collision in `test_kernel_*_collision*.py`).

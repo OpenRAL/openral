@@ -81,18 +81,19 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   in good order right after one), with no stop sent since. A kernel that is ending exits without
   reading a stop that has just arrived, so the reasoner listens to `/openral/estop` itself until
   its own node closes. **Not covered:** a stop sent after that, while the rest of the launch still
-  ends (measured: from about 0.6 s after Ctrl-C). The kernel is gone by then too, and the next
-  start does not know of it. Silence is no proof. Any other start (systemd, a docker restart policy,
+  ends (measured: from about 0.6 s after Ctrl-C). The kernel is gone by then too and its
+  record already says it ended clean, so the next start does not know of it. Silence is no proof. Any other start (systemd, a docker restart policy,
   cron, a bare `ros2 launch`, an automatic login, the first start on a computer, the start
   after a crash, a kill, a power cut or a stop that was never reset) sets the goal as the
   mission but holds it as above: the reasoner asks, and "continue" starts it. A stop before the
   prompt arrives does the same, reset or not: the task was typed before it. That includes a stop
   the reasoner started too late to hear (`SafetyStatus.never_stopped`), so the goal is kept until
-  the safety kernel is heard, and nothing moves without a kernel. The safety kernel itself does
-  not remember a stop across its own restart: it starts free, and only the start record below
-  knows how the last run ended. The go counts
+  the safety kernel is heard, and nothing moves without a kernel. The safety kernel remembers
+  a stop too: its own record, `$XDG_STATE_HOME/openral/safety/<robot>@<serial>.stop`, makes it
+  start latched unless its last run ended clean and not stopped (a first start, a crash and a lost
+  file count as stopped). It then needs a reset, and a start prompt waits for the operator. The go counts
   once, so a reasoner or prompt router that restarts alone asks too. How the last run ended
-  is one word in `$XDG_STATE_HOME/openral/deploy/<robot>-<serial>.start`
+  is one word in `$XDG_STATE_HOME/openral/deploy/<robot>@<serial>.start`
   (`openral_core.start_record`); a missing file means asking. A word that cannot be written (a
   full disk) deletes the file. On a read-only disk the file stays: it is ignored until the
   computer restarts, and `openral deploy run` tells you to delete it before that. `deploy sim` always acts on its
@@ -386,7 +387,7 @@ source install/setup.bash
 export OPENRAL_REASONER_MODEL=claude-opus-4-8
 export OPENRAL_REASONER_API_KEY=sk-ant-...
 
-ros2 run openral_reasoner_ros reasoner_node
+ros2 run openral_reasoner_ros reasoner_node   # simulation: --ros-args -p hal_mode:=sim
 ros2 lifecycle set /openral_reasoner configure
 ros2 lifecycle set /openral_reasoner activate
 ```

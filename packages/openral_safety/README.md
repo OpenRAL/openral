@@ -13,6 +13,8 @@ this package is the Python seam around it.
   violation (n_dof + per-joint position), and serves
   `/openral/estop_reset` with a cooldown. Subscribes to
   `/openral/estop` itself (defense in depth; safety-first, CLAUDE.md §1.1).
+  No deploy starts it, and on a real robot the skill runner refuses every goal while only
+  this node, and not the C++ kernel, is heard.
 * **`SafetySupervisorNode`** — back-compat alias for
   `SafetyPassthroughNode`.
 * **`envelope_loader`** (`openral_safety/envelope_loader.py`) — pure
@@ -20,8 +22,9 @@ this package is the Python seam around it.
   `DeployScene.safety` and returns the ROS parameters the C++ safety
   kernel reads at `on_configure()`. Rejects loosening with
   `ROSConfigError`. It can also intersect an `RSkillManifest.envelope`,
-  but no deploy path passes one: a skill's `envelope` is **not enforced**
-  today, and the skill runs at the robot and deploy-scene ceiling.
+  but no deploy path passes one: the kernel does **not enforce** a skill's
+  `envelope`, so a skill that sets it is refused at dispatch. Use
+  `DeployScene.safety` to tighten a deployment.
 * **`kernel_predicates`** (`openral_safety/kernel_predicates.py`) — the
   Python mirror of the C++ kernel's narrow phase
   (`cpp/openral_safety_kernel/src/collision.cpp`): the 15-axis SAT

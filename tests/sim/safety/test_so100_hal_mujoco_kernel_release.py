@@ -77,7 +77,7 @@ def test_the_kernel_releases_a_sim_hal_by_stop_number() -> None:
         RobotDescription.from_yaml(str(_SO100_YAML)),
         name,
         isolated_domain_id(),
-        estop_reset_cooldown_s=0.1,
+        estop_reset_cooldown_s=0.2,
         log_path=log_path,
     )
     rclpy.init()
@@ -128,7 +128,7 @@ def test_the_kernel_releases_a_sim_hal_by_stop_number() -> None:
         spin.start()
 
         def call_reset() -> bool:
-            time.sleep(0.25)  # past the kernel's 0.1 s cooldown
+            time.sleep(0.35)  # past the kernel's 0.2 s cooldown
             fut = reset.call_async(Trigger.Request())
             assert _until(fut.done, 5.0), "the kernel never answered estop_reset"
             return bool(fut.result().success)

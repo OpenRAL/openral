@@ -20,8 +20,14 @@ its final ``/cmd_vel`` would bypass that chain.
 On ``deploy run`` the platform owns navigation (ADR-0127 Decision 1): it publishes
 ``/odom`` and ``odom -> base`` itself, OpenRAL attaches no ``MobileBaseBridge`` and runs no
 Nav2 of its own, so the part reads the platform's ``/odom`` directly (the default
-``odom_topic``) and base motion reaches the robot as ``navigate_to_pose`` goals to the
-platform's Nav2, not through this part.
+``odom_topic``).
+
+The platform's Nav2 drives the base only through this part. With ``nav_twist_topic`` set, the
+deploy relays the twist the platform's navigation publishes there to the safety kernel, and
+the part publishes the accepted one on ``cmd_vel_topic``. Without it a ``navigate_to_pose``
+goal is refused (``openral_hal.mobile_base_bridge.base_motion_refusal``). The part refuses a
+non-zero twist while anything else publishes on ``cmd_vel_topic``: that would be a second
+path to the motors, around the kernel.
 
 The part's joints are the robot's three planar base joints; their positions are the
 odometry pose (x, y, yaw).
@@ -61,10 +67,13 @@ class PlatformBaseHAL:
         odom_topic: The platform's ``nav_msgs/Odometry``.
         cmd_vel_topic: An arbitrated ``geometry_msgs/Twist`` input the platform
             defines for OpenRAL; ``None`` (default) leaves the part odometry-only.
+        nav_twist_topic: Where the platform's navigation publishes its twist for OpenRAL to
+            check (read by the deploy, not here). Needs ``cmd_vel_topic``.
         staleness_limit_s: Odometry older than this fails ``read_state``.
 
     Raises:
-        ROSConfigError: The description does not declare three base joints.
+        ROSConfigError: The description does not declare three base joints, or
+            ``nav_twist_topic`` is set without a different ``cmd_vel_topic``.
     """
 
     def __init__(
@@ -73,12 +82,20 @@ class PlatformBaseHAL:
         description: RobotDescription,
         odom_topic: str = "/odom",
         cmd_vel_topic: str | None = None,
+        nav_twist_topic: str | None = None,
         staleness_limit_s: float = 0.5,
     ) -> None:
         """Store the wiring; ROS resources are created at ``attach_ros_node``."""
         if not description.base_joints or len(description.base_joints) != _PLANAR_BASE_DOF:
             raise ROSConfigError(
                 f"PlatformBaseHAL needs base_joints [x, y, yaw]; got {description.base_joints}"
+            )
+        if nav_twist_topic is not None and (
+            cmd_vel_topic is None or nav_twist_topic.lstrip("/") == cmd_vel_topic.lstrip("/")
+        ):
+            raise ROSConfigError(
+                f"PlatformBaseHAL: nav_twist_topic {nav_twist_topic!r} needs a different "
+                f"cmd_vel_topic for the checked twist; got {cmd_vel_topic!r}."
             )
         self.description = description
         self._odom_topic = odom_topic
@@ -222,14 +239,22 @@ class PlatformBaseHAL:
                 f"PlatformBaseHAL ({self.description.base_kinematics} base) cannot actuate "
                 f"{(vx, vy, vz, wx, wy, wz)}."
             )
-        if self._cmd_vel_topic is None and any(
-            abs(v) > _UNACTUATED_TWIST_EPS for v in (vx, vy, vz, wx, wy, wz)
-        ):
+        moving = any(abs(v) > _UNACTUATED_TWIST_EPS for v in (vx, vy, vz, wx, wy, wz))
+        if self._cmd_vel_topic is None and moving:
             raise ROSCapabilityMismatch(
                 f"PlatformBaseHAL on '{self.description.name}' is odometry-only: no "
                 "cmd_vel_topic is configured, so OpenRAL has no arbitrated input to drive "
                 "the base through. Base motion goes through the platform's own navigation."
             )
+        if self._pub is not None and moving:
+            others = self._node.count_publishers(self._pub.topic_name) - 1
+            if others > 0:
+                self._pub.publish(self._twist_type())  # do not leave the last twist standing
+                raise ROSCapabilityMismatch(
+                    f"PlatformBaseHAL on '{self.description.name}': {others} other publisher(s) "
+                    f"on {self._cmd_vel_topic!r} can drive the base around the safety kernel. "
+                    "Only this node may publish there."
+                )
         return (vx, vy, vz, wx, wy, wz)
 
     def estop(self) -> None:

@@ -305,6 +305,18 @@ chunk near an obstacle is republished with its rate columns scaled:
 | `safety.collision_scaled` | kernel log, transition-gated | scale, slack, band, control mode, `rskill_id`; emitted when the scale moves by >= 0.1 or the band clears |
 | `scaled` | `/diagnostics` key-value, 1 Hz | count of chunks republished slower (a subset of `passed`) |
 
+### Joint-position steps
+
+The safety kernel measures how far each published `JOINT_POSITION` /
+`JOINT_TRAJECTORY` row moves a joint in one control period, as a ratio of
+`joint_velocity_max` (1.0 = the limit). It refuses nothing on it.
+
+| Signal | Where | Carries |
+|---|---|---|
+| `safety.step_ratio` | `safety.check` span attribute | this chunk's largest row-to-row ratio (0 for the first row after a chunk in another mode, except a gripper's) |
+| `safety.step_start_ratio` | `safety.check` span attribute | its first row against the measured joints |
+| `step_ratio_max`, `steps_over_limit`, `step_ratio_by_joint`, `step_start_*` | `/diagnostics` key-values, 1 Hz | the same since the kernel was configured |
+
 ### The RoboCasa scene composition
 
 `robocasa_scene_composition` (structlog, info, once per `reset`, from

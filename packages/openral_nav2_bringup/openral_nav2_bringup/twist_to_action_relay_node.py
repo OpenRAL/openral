@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 """Relay Nav2's ``/cmd_vel`` onto ``/openral/candidate_action`` so the safety kernel checks it.
 
-Opt-in (``nav2.launch.py cmd_vel_relay:=true``; default off). The supervised alternative to the
-direct path ``openral_hal.mobile_base_bridge.MobileBaseBridge`` gives a manifest that declares
-``base_joints`` — that bypass is a recorded decision (ADR-0040, re-affirmed by ADR-0099) and this
-node does not touch it.
+On a real robot it is the only way a navigation twist reaches a base: ``deploy_e2e.launch.py``
+starts it with OpenRAL's own Nav2 (``nav2.launch.py cmd_vel_relay:=true``) and with a platform
+whose base part declares ``nav_twist_topic`` (then ``cmd_vel_topic`` is that topic).
 
-The gap it closes: a robot that advertises ``body_twist`` but declares no ``base_joints``
-(today ``g1`` and ``r1pro``) gets no ``MobileBaseBridge``, so nothing in-tree consumes the
-``/cmd_vel`` Nav2 publishes for it — the base either never moves or is driven by an external
-base driver subscribing ``/cmd_vel`` directly, outside the kernel.
+In simulation it is opt-in, for a robot that advertises ``body_twist`` but declares no
+``base_joints`` (today ``g1``, ``h2`` and ``r1pro``). A simulated robot with ``base_joints``
+keeps the direct path ``openral_hal.mobile_base_bridge.MobileBaseBridge`` (ADR-0040, ADR-0099).
 
 Each ``geometry_msgs/Twist`` becomes a horizon-1 ``BODY_TWIST`` ``Action``
 (``[linear.x, linear.y, 0, 0, 0, angular.z]`` in the manifest's ``base_frame`` — the same mapping
@@ -24,7 +22,8 @@ watchdog, not sim time) after a non-zero command, the relay publishes ONE zero t
 so a dead Nav2 cannot leave a latching base HAL driving on its last command.
 
 Refuses to start (``ROSConfigError``, process exits) when the manifest declares ``base_joints``
-(``MobileBaseBridge`` already consumes ``/cmd_vel``; both would double-actuate), omits
+and ``hal_mode`` is not ``real`` (``MobileBaseBridge``, attached in sim only, already consumes
+``/cmd_vel``; both would double-actuate), omits
 ``body_twist`` (the kernel would reject every chunk), or leaves either ``max_base_*`` bound
 unset (the kernel skips an unset bound, so the relay would add no speed limit).
 
@@ -61,6 +60,7 @@ def main(args: Any = None) -> None:
     from geometry_msgs.msg import Twist
     from openral_core.exceptions import ROSConfigError
     from openral_core.schemas import Action, ControlMode, RobotDescription
+    from openral_hal.mobile_base_bridge import twist_relay_refusal
     from openral_runner.ros_publishing_hal import ROSPublishingHAL
     from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
@@ -74,6 +74,7 @@ def main(args: Any = None) -> None:
         def __init__(self) -> None:
             super().__init__("openral_nav2_twist_to_action_relay")
             self.declare_parameter("robot_yaml", "")
+            self.declare_parameter("hal_mode", "sim")
             self.declare_parameter("cmd_vel_topic", "/cmd_vel")
             self.declare_parameter("candidate_action_topic", "/openral/candidate_action")
             self.declare_parameter("cmd_vel_timeout_s", 0.5)
@@ -88,28 +89,9 @@ def main(args: Any = None) -> None:
             if not robot_yaml:
                 raise ROSConfigError("twist_to_action_relay: `robot_yaml` parameter is required")
             description = RobotDescription.from_yaml(robot_yaml)
-            if description.base_joints:
-                raise ROSConfigError(
-                    f"twist_to_action_relay: {description.name!r} declares base_joints, so "
-                    "MobileBaseBridge already consumes /cmd_vel (ADR-0040/0099); relaying too "
-                    "would double-actuate every command"
-                )
-            if ControlMode.BODY_TWIST not in description.capabilities.supported_control_modes:
-                raise ROSConfigError(
-                    f"twist_to_action_relay: {description.name!r} does not support body_twist"
-                )
-            safety = description.safety
-            if (
-                safety.max_base_linear_speed_m_s is None
-                or safety.max_base_angular_speed_rad_s is None
-            ):
-                # The kernel skips an unset bound, so the relay would add no speed limit at all
-                # (hazard-log Entry 060 Amendment 1, ruling 1).
-                raise ROSConfigError(
-                    f"twist_to_action_relay: {description.name!r} does not declare both "
-                    "safety.max_base_linear_speed_m_s and safety.max_base_angular_speed_rad_s; "
-                    "the kernel would not bound the relayed twist"
-                )
+            hal_mode = gp("hal_mode").get_parameter_value().string_value
+            if refusal := twist_relay_refusal(description, hal_mode=hal_mode):
+                raise ROSConfigError(f"twist_to_action_relay: {refusal}")
 
             self._base_frame = description.base_frame
             self._hal = ROSPublishingHAL(

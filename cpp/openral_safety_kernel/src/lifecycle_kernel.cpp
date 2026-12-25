@@ -92,7 +92,11 @@ double log_distance(double value) noexcept {
   return std::isfinite(value) ? value : std::numeric_limits<double>::quiet_NaN();
 }
 
-/// Longest `estop_reset_cooldown_s` configure accepts: a day.
+/// Shortest `estop_reset_cooldown_s` configure accepts: the period at which the E-stop sources
+/// repeat an unconfirmed stop (`stop_repeater.REPEAT_PERIOD_S`). Below it a reset is accepted
+/// between two repeats, and the next one stops the robot again.
+constexpr double kMinEstopResetCooldownS = 0.2;
+/// Longest: a day.
 constexpr double kMaxEstopResetCooldownS = 86400.0;
 
 bool collision_scalars_usable(const rclcpp_lifecycle::LifecycleNode& node, std::string& error) {
@@ -403,6 +407,13 @@ SafetyKernelLifecycleNode::SafetyKernelLifecycleNode(const std::string& node_nam
   // CLAUDE.md §1.4: declare parameters at construction; don't depend on
   // launch-file presence.
   this->declare_parameter<double>("estop_reset_cooldown_s", kDefaultEstopResetCooldownSec);
+  // Where a stop outlives this process (stop_record.hpp). Empty: only a restart of the node
+  // inside this process keeps it. The launch names a file on real hardware.
+  this->declare_parameter<std::string>("stop_record_file", "");
+  // The same robot's records under its other name (with its serial, or without): a path, `*`
+  // allowed in the file name. One that does not say "clear" starts this process latched too,
+  // until a reset. Read only with a `stop_record_file`.
+  this->declare_parameter<std::string>("other_stop_records", "");
   // #847 operator jog: a person moves one joint at a time out of a latched stop,
   // every step through every open check, a refused step dropped without a latch.
   // Off by default; sim and real. `jog_control_period_s` is the HAL's row period
@@ -411,6 +422,10 @@ SafetyKernelLifecycleNode::SafetyKernelLifecycleNode(const std::string& node_nam
   this->declare_parameter<double>("jog_max_step_rad", 0.02);
   this->declare_parameter<double>("jog_max_speed_rad_s", 0.1);
   this->declare_parameter<double>("jog_control_period_s", 0.0);
+  // How long one joint-position row lasts at the HAL (the launch passes 1 /
+  // `control_freq_hz`). Only measures each row's step against `joint_velocity_max`
+  // (`measure_steps`); no row is refused or changed. 0 = off.
+  this->declare_parameter<double>("step_row_period_s", 0.0);
   this->declare_parameter<double>("jog_idle_timeout_s", 60.0);
   // Joints a jog row holds within their last published command's rows, not at measured:
   // the grippers (the launch passes every `role: gripper` joint). A jaw closed on an object
@@ -805,14 +820,133 @@ SafetyKernelLifecycleNode::on_configure(const rclcpp_lifecycle::State& state) {
   return result;
 }
 
+bool SafetyKernelLifecycleNode::mark_record_running(const std::string& stopped_by,
+                                                    std::string& why) {
+  const std::string path = this->get_parameter("stop_record_file").as_string();
+  std::string error;
+  if (!path.empty() && !stop_record_.is_open() && !stop_record_.open(path, error)) {
+    why = "the stop record cannot be kept: " + error;
+    return false;
+  }
+  if (!path.empty() && !stop_record_.mark_running(stopped_by)) {
+    why = "the stop record cannot be written: '" + path + "': " + std::strerror(errno);
+    return false;
+  }
+  return true;
+}
+
+bool SafetyKernelLifecycleNode::restore_stop() {
+  const std::string path = this->get_parameter("stop_record_file").as_string();
+  if (path.empty()) {
+    if (this->get_parameter("hal_mode").as_string() != "sim") {
+      RCLCPP_WARN(this->get_logger(), "safety.stop_record off: `stop_record_file` is empty, so a "
+                                      "kernel that is restarted forgets a latched stop");
+      ever_stopped_ = true;  // the last kernel may have been: `never_stopped` would be a guess
+    }
+    return true;
+  }
+  const bool first = !stop_record_.is_open();  // from then on the latch itself knows
+  std::string error;
+  const bool opened = !first || stop_record_.open(path, error);
+  if (!opened && stop_record_.is_busy()) {
+    RCLCPP_ERROR(this->get_logger(),
+                 "safety.stop_record: %s. Another safety kernel of this robot is running. For a "
+                 "second robot of the same model, give each its serial",
+                 error.c_str());
+    return false;
+  }
+  // Why this process starts stopped, for the operator (`why`) and, short, for the record of the
+  // next one (`by`): the first reason stays through any number of restarts without a reset.
+  std::string why;
+  std::string by;
+  if (first && opened && stop_record_.was_stopped()) {
+    by = stop_record_.reason();
+    if (stop_record_.was_missing()) {
+      why = "no stop record (a first start on this machine, or the file was lost)";
+      by = "first start";
+    } else if (stop_record_.was_damaged()) {
+      why = "the stop record is damaged";
+      by = "damaged record";
+    } else if (!stop_record_.was_running()) {
+      why = "the last safety kernel exited stopped: " + by;
+    } else if (by.empty()) {
+      why = "the last safety kernel did not exit cleanly";
+      by = "unclean exit";
+    } else {
+      why = "the last safety kernel did not exit cleanly, and had started stopped: " + by;
+    }
+  }
+  if (latched_by_.empty()) {
+    latched_by_ = by;
+  }
+  // Never opened again here: a record that opens only now would go unread.
+  std::string unwritable = "the stop record cannot be kept: " + error;
+  if (!opened || !mark_record_running(latched_by_, unwritable)) {
+    why = unwritable + " (no reset is accepted until it can)" + (why.empty() ? "" : "; " + why);
+    if (latched_by_.empty()) {
+      latched_by_ = "unwritable record";
+    }
+  }
+  // Looked at here, not at the launch, and only now that this record says "running": of two
+  // kernels that start or end at the same time under two names, one sees the other.
+  const std::string others = this->get_parameter("other_stop_records").as_string();
+  other_stops_ = others.empty() ? std::vector<std::string>{} : records_not_clear(others);
+  if (!other_stops_.empty() && !fault_latch_ && why.empty()) {
+    why = "this robot may have been stopped when it last ran under another name: '" +
+          other_stops_.front() + "' does not say that it ended clean";
+    latched_by_ = "another record";
+    std::string ignored;  // written a moment ago, and "running" starts the next kernel latched
+    mark_record_running(latched_by_, ignored);
+  }
+  if (why.empty()) {
+    return true;
+  }
+  fault_latch_ = true;
+  last_estop_at_ = std::chrono::steady_clock::now();
+  last_drop_reason_ = "restart";
+  restored_detail_ = "latched at start: " + why + "; check the robot, then reset";
+  RCLCPP_WARN(this->get_logger(),
+              "safety.stop_restored %s with `openral estop reset` or /openral/estop_reset",
+              restored_detail_.c_str());
+  return true;
+}
+
+void SafetyKernelLifecycleNode::record_stop_at_exit() {
+  const std::string path = this->get_parameter("stop_record_file").as_string();
+  if (path.empty()) {
+    return;
+  }
+  std::string error;
+  if (!stop_record_.is_open() && (!fault_latch_ || !stop_record_.open(path, error))) {
+    if (fault_latch_) {
+      RCLCPP_ERROR(this->get_logger(),
+                   "safety.stop_record: %s. The next start may not know that this one was stopped",
+                   error.c_str());
+    }
+    return;
+  }
+  const bool written =
+      fault_latch_
+          ? stop_record_.mark_stopped(latched_by_.empty() ? last_drop_reason_ : latched_by_)
+          : stop_record_.mark_clear();
+  if (!written) {
+    RCLCPP_ERROR(this->get_logger(), "safety.stop_record: cannot write '%s': %s", path.c_str(),
+                 std::strerror(errno));
+  }
+}
+
 SafetyKernelLifecycleNode::CallbackReturn
 SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& /*state*/) {
   estop_reset_cooldown_s_ = this->get_parameter("estop_reset_cooldown_s").as_double();
   // NaN, a negative or a value past the clock's nanosecond range makes the cooldown read as
   // already elapsed.
-  if (!(estop_reset_cooldown_s_ >= 0.0 && estop_reset_cooldown_s_ <= kMaxEstopResetCooldownS)) {
-    RCLCPP_ERROR(this->get_logger(), "estop_reset_cooldown_s=%g is outside [0, %g]",
-                 estop_reset_cooldown_s_, kMaxEstopResetCooldownS);
+  if (!(estop_reset_cooldown_s_ >= kMinEstopResetCooldownS &&
+        estop_reset_cooldown_s_ <= kMaxEstopResetCooldownS)) {
+    RCLCPP_ERROR(this->get_logger(), "estop_reset_cooldown_s=%g is outside [%g, %g]",
+                 estop_reset_cooldown_s_, kMinEstopResetCooldownS, kMaxEstopResetCooldownS);
+    return CallbackReturn::FAILURE;
+  }
+  if (!restore_stop()) {
     return CallbackReturn::FAILURE;
   }
 
@@ -1375,9 +1509,12 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
                                                                         safety_status_qos());
   estop_cleared_pub_ = this->create_publisher<openral_msgs::msg::EstopCleared>(
       "/openral/estop_cleared", estop_qos());
-  stop_epoch_ = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-                                               std::chrono::system_clock::now().time_since_epoch())
-                                               .count());
+  // max: a kept latch's count must not go back when the wall clock did.
+  stop_epoch_ =
+      std::max(stop_epoch_,
+               static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                              std::chrono::system_clock::now().time_since_epoch())
+                                              .count()));
   diagnostics_pub_ = this->create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
       "/diagnostics", rclcpp::QoS(rclcpp::KeepLast(1)));
 
@@ -1474,6 +1611,16 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
   jog_enabled_ = this->get_parameter("jog_enabled").as_bool();
   jog_max_step_rad_ = this->get_parameter("jog_max_step_rad").as_double();
   jog_max_speed_rad_s_ = this->get_parameter("jog_max_speed_rad_s").as_double();
+  step_row_period_s_ = this->get_parameter("step_row_period_s").as_double();
+  if (!(step_row_period_s_ > 0.0) || !std::isfinite(step_row_period_s_)) {
+    step_row_period_s_ = 0.0;
+  }
+  step_prev_.assign(envelope_.n_dof, 0.0);
+  step_prev_set_.assign(envelope_.n_dof, std::uint8_t{0});
+  step_ratio_by_joint_.assign(envelope_.n_dof, 0.0);
+  step_start_by_joint_.assign(envelope_.n_dof, 0.0);
+  steps_over_limit_ = 0;
+  step_starts_over_limit_ = 0;
   jog_control_period_s_ = this->get_parameter("jog_control_period_s").as_double();
   jog_idle_timeout_s_ = this->get_parameter("jog_idle_timeout_s").as_double();
   jog_active_ = false;
@@ -1567,6 +1714,10 @@ SafetyKernelLifecycleNode::CallbackReturn
 SafetyKernelLifecycleNode::on_activate(const rclcpp_lifecycle::State& state) {
   // rclcpp_lifecycle::LifecycleNode::on_activate() default activates all
   // registered managed publishers; we still call it via the base.
+  if (!safe_pub_) {  // not configured: only a direct call gets here, ROS refuses it
+    RCLCPP_ERROR(this->get_logger(), "safety.activate_refused: the kernel is not configured");
+    return CallbackReturn::FAILURE;
+  }
   clear_workspace_commands(ResetReason::kActivate);
   activated_stamp_ = this->now();
   safe_pub_->on_activate();
@@ -1589,6 +1740,11 @@ SafetyKernelLifecycleNode::on_activate(const rclcpp_lifecycle::State& state) {
     status_msg_.detail = "kernel activated";
     status_msg_.rskill_id.clear();
     status_msg_.trace_id.clear();
+  } else if (!restored_detail_.empty()) {
+    // The stop of an earlier process: what latched it is in the detail, not a code this
+    // kernel saw.
+    status_msg_.drop_reason = openral_msgs::msg::SafetyStatus::DROP_EXTERNAL_ESTOP;
+    status_msg_.detail = restored_detail_;
   }
   publish_safety_status_now();
   return rclcpp_lifecycle::LifecycleNode::on_activate(state);
@@ -1596,6 +1752,9 @@ SafetyKernelLifecycleNode::on_activate(const rclcpp_lifecycle::State& state) {
 
 SafetyKernelLifecycleNode::CallbackReturn
 SafetyKernelLifecycleNode::on_deactivate(const rclcpp_lifecycle::State& state) {
+  if (!safe_pub_) {  // as in on_activate
+    return CallbackReturn::FAILURE;
+  }
   // #847: an open jog session ends latched, while the estop and status publishers can still
   // tell the HAL; an inactive kernel publishes nothing a jog step could move.
   end_jog("deactivated", true);
@@ -1611,6 +1770,13 @@ SafetyKernelLifecycleNode::on_deactivate(const rclcpp_lifecycle::State& state) {
 SafetyKernelLifecycleNode::CallbackReturn
 SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) {
   params_locked_ = true;
+  // A restart is not a reset: the latch, its time and its reason stay. A jog session still
+  // open here (shutdown skips deactivate) began from a stop, so it ends stopped.
+  if (jog_active_ && !fault_latch_) {
+    fault_latch_ = true;
+    last_estop_at_ = std::chrono::steady_clock::now();
+    last_drop_reason_ = "jog_idle";
+  }
   diagnostics_timer_.reset();
   voxel_grid_.provider_gate = ProviderGate{};
   provider_replaces_region_ = false;
@@ -1646,7 +1812,6 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
   attachment_applied_pub_.reset();
   diagnostics_pub_.reset();
   envelope_loaded_ = false;
-  fault_latch_ = false;
   chunks_passed_ = 0;
   chunks_dropped_ = 0;
   // Must reset with the other two: `scaled` is documented as a subset of
@@ -1654,7 +1819,9 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
   // `scaled > passed` reachable on /diagnostics.
   chunks_scaled_ = 0;
   last_logged_scale_ = 1.0;
-  last_drop_reason_.clear();
+  if (!fault_latch_) {
+    last_drop_reason_.clear();
+  }
   grasp_allowance_enabled_ = false;
   grasp_allowlist_.reset();
   grasp_region_ = GraspTargetRegion{};
@@ -1699,8 +1866,22 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
   workspace_pairs_total_ = 0;
   clear_workspace_commands(ResetReason::kCleanup);
   // Drop the remembered status so the next activation's publish is never
-  // suppressed by the transition gate (HZ-0096-1 mitigation 1).
-  status_msg_ = openral_msgs::msg::SafetyStatus{};
+  // suppressed by the transition gate (HZ-0096-1 mitigation 1). A stop that is kept
+  // keeps its reason.
+  openral_msgs::msg::SafetyStatus next;
+  if (fault_latch_) {
+    next.latched = true;
+    next.drop_reason = status_msg_.latched ? status_msg_.drop_reason
+                                           : openral_msgs::msg::SafetyStatus::DROP_EXTERNAL_ESTOP;
+    next.detail = status_msg_.latched ? status_msg_.detail : last_drop_reason_;
+    next.rskill_id = status_msg_.rskill_id;
+    next.trace_id = status_msg_.trace_id;
+  }
+  status_msg_ = std::move(next);
+  // Last, so that a kernel that dies in the middle of the above has not said "clear" yet. Only
+  // the telemetry comes after it: a dead collector holds that up for seconds, and the kernel
+  // that is killed for it has nothing to hide from the next one.
+  record_stop_at_exit();
   // Drain the BatchSpanProcessor before we release the node — anything
   // emitted during the final tick must reach the collector or the
   // dashboard's Safety ledger will show stale state on the next launch.
@@ -1808,6 +1989,12 @@ void SafetyKernelLifecycleNode::on_candidate_action(
   view.ee_name = msg->ee_name.data();
   view.ee_name_size = msg->ee_name.size();
 
+  const auto annotate_steps = [&] {  // after a publish: what `measure_steps` found
+    if (step_ratio_ > 0.0 || step_start_ratio_ > 0.0) {
+      span->SetAttribute("safety.step_ratio", step_ratio_);
+      span->SetAttribute("safety.step_start_ratio", step_start_ratio_);
+    }
+  };
   const auto result = validate(view, jog_in_flight_ ? jog_envelope_ : envelope_);
   if (result) {
     // Geometric collision over the chunk horizon (self + world).
@@ -3285,6 +3472,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
               }
             }
             publish_safe(scaled_chunk_);
+            annotate_steps();
             ++workspace_brakes_;
             // A brake is an accept of the scaled chunk: the status says so, and the
             // tick's later slots are checked against what this slot now commits
@@ -3607,6 +3795,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         RCLCPP_INFO(this->get_logger(), "safety.collision_scaled scale=1 (cleared the band)");
       }
       publish_safe(*msg);
+      annotate_steps();
     }
     // #847: a gripper-mode command is in the HAL's gripper units, not the joint's: the
     // kernel no longer knows the jaw's command in joint units, and measured would loosen a
@@ -4318,11 +4507,21 @@ void SafetyKernelLifecycleNode::on_estop_reset(
     return;
   }
   std::string why;
-  if (!reset_cooldown_elapsed(why)) {
+  if (!reset_cooldown_elapsed(why) || !mark_record_running("", why)) {
     response->success = false;
     response->message = why;
     return;
   }
+  // The person has looked at the robot: a stop under its other name is reset with this one.
+  for (const std::string& path : other_stops_) {
+    if (!forget_record(path)) {
+      RCLCPP_ERROR(this->get_logger(),
+                   "safety.stop_record: '%s' still counts at the next start: a running kernel "
+                   "holds it, or it cannot be deleted (%s)",
+                   path.c_str(), std::strerror(errno));
+    }
+  }
+  other_stops_.clear();
   clear_latch();
   // ADR-0096 clear transition — the durable value must follow recovery, or a
   // late-joining consumer would read a cleared kernel as still latched.
@@ -4361,6 +4560,10 @@ void SafetyKernelLifecycleNode::publish_estop_cleared(const char* reason) {
 
 void SafetyKernelLifecycleNode::clear_latch() {
   fault_latch_ = false;
+  // The arm may have been moved while it was stopped: the next row has no previous one.
+  std::fill(step_prev_set_.begin(), step_prev_set_.end(), std::uint8_t{0});
+  restored_detail_.clear();
+  latched_by_.clear();
   last_drop_reason_.clear();
   clear_workspace_commands(ResetReason::kEstopReset);
   // #373: start the external-torque estimate from scratch. A contact that is
@@ -4391,7 +4594,7 @@ void SafetyKernelLifecycleNode::on_jog_start(
     return;
   }
   std::string why;
-  if (!reset_cooldown_elapsed(why)) {
+  if (!reset_cooldown_elapsed(why) || !mark_record_running("", why)) {
     response->success = false;
     response->message = why;
     return;
@@ -4470,6 +4673,7 @@ void SafetyKernelLifecycleNode::publish_safe(const openral_msgs::msg::ActionChun
     safe_pub_->publish(chunk);
     if (safe_pub_->is_activated()) {  // an inactive lifecycle publisher sends nothing
       record_jog_hold(chunk);
+      measure_steps(chunk);
     }
     return;
   }
@@ -4483,6 +4687,66 @@ void SafetyKernelLifecycleNode::publish_safe(const openral_msgs::msg::ActionChun
   jog_playing_ = true;
   jog_play_admitted_at_ = std::chrono::steady_clock::now();
   play_jog_row();
+}
+
+void SafetyKernelLifecycleNode::measure_steps(
+    const openral_msgs::msg::ActionChunk& chunk) noexcept {
+  step_ratio_ = 0.0;
+  step_start_ratio_ = 0.0;
+  if (step_row_period_s_ <= 0.0) {
+    return;
+  }
+  const auto mode = static_cast<ControlMode>(chunk.control_mode);
+  if (mode == ControlMode::kGripperBinary || mode == ControlMode::kGripperPosition) {
+    return;  // moves no arm joint: the arm's previous row still stands
+  }
+  const std::size_t n_dof = envelope_.n_dof;
+  if ((mode != ControlMode::kJointPosition && mode != ControlMode::kJointTrajectory) ||
+      chunk.n_dof != n_dof || chunk.horizon == 0 || chunk.flat.size() < chunk.horizon * n_dof) {
+    // Another mode may move the arm: the last commanded row no longer says where it is.
+    std::fill(step_prev_set_.begin(), step_prev_set_.end(), std::uint8_t{0});
+    return;
+  }
+  const std::int64_t now_ns = this->now().nanoseconds();
+  const auto measure = [&](std::size_t d) {
+    const double per_row = envelope_.joint_velocity_max[d] * step_row_period_s_;
+    if (!(per_row > 0.0) || !std::isfinite(per_row)) {
+      return;  // no limit to compare with
+    }
+    const double first = chunk.flat[d];
+    if (d < q_meas_seen_.size() && q_meas_seen_[d] && d < dq_meas_stamp_ns_.size()) {
+      const std::int64_t age_ns = now_ns - dq_meas_stamp_ns_[d];
+      if (age_ns >= 0 && static_cast<double>(age_ns) <= collision_state_deadline_s_ * 1e9) {
+        const double ratio = std::abs(first - q_meas_[d]) / per_row;
+        step_start_ratio_ = std::max(step_start_ratio_, ratio);
+        step_start_by_joint_[d] = std::max(step_start_by_joint_[d], ratio);
+        step_starts_over_limit_ += ratio > 1.0 + 1e-9 ? 1 : 0;
+      }
+    }
+    double prev = step_prev_set_[d] != 0 ? step_prev_[d] : first;
+    for (std::size_t s = 0; s < chunk.horizon; ++s) {
+      const double target = chunk.flat[s * n_dof + d];
+      const double ratio = std::abs(target - prev) / per_row;
+      step_ratio_ = std::max(step_ratio_, ratio);
+      step_ratio_by_joint_[d] = std::max(step_ratio_by_joint_[d], ratio);
+      steps_over_limit_ += ratio > 1.0 + 1e-9 ? 1 : 0;
+      prev = target;
+    }
+    step_prev_[d] = prev;
+    step_prev_set_[d] = 1;
+  };
+  if (chunk.joint_names.empty()) {
+    for (std::size_t d = 0; d < n_dof; ++d) {
+      measure(d);
+    }
+    return;
+  }
+  for (const auto& name : chunk.joint_names) {  // a slot row is zero-padded at the others
+    const auto it = joint_name_to_dof_.find(name);
+    if (it != joint_name_to_dof_.end() && static_cast<std::size_t>(it->second) < n_dof) {
+      measure(static_cast<std::size_t>(it->second));
+    }
+  }
 }
 
 void SafetyKernelLifecycleNode::play_jog_row() {
@@ -4966,6 +5230,30 @@ void SafetyKernelLifecycleNode::publish_diagnostics() {
   add_kv("n_dof", std::to_string(envelope_.n_dof));
   add_kv("exemption_provider", provider_status_);
   add_kv("exemption_provider_pairs", std::to_string(provider_pairs_total_));
+  if (step_row_period_s_ > 0.0) {
+    // Measured only (`measure_steps`): how close the joint-position targets sent since
+    // configure come to `joint_velocity_max`. Per joint, because a gripper closing in one
+    // row would otherwise hide the arm.
+    const auto per_joint = [this](const std::vector<double>& ratios) {
+      std::ostringstream out;
+      out << std::fixed << std::setprecision(2);
+      for (std::size_t d = 0; d < ratios.size(); ++d) {
+        out << (d == 0 ? "" : " ")
+            << (d < collision_joint_names_.size() ? collision_joint_names_[d] : std::to_string(d))
+            << "=" << ratios[d];
+      }
+      return out.str();
+    };
+    const auto largest = [](const std::vector<double>& ratios) {
+      return ratios.empty() ? 0.0 : *std::max_element(ratios.begin(), ratios.end());
+    };
+    add_kv("step_ratio_max", std::to_string(largest(step_ratio_by_joint_)));
+    add_kv("steps_over_limit", std::to_string(steps_over_limit_));
+    add_kv("step_ratio_by_joint", per_joint(step_ratio_by_joint_));
+    add_kv("step_start_ratio_max", std::to_string(largest(step_start_by_joint_)));
+    add_kv("step_starts_over_limit", std::to_string(step_starts_over_limit_));
+    add_kv("step_start_ratio_by_joint", per_joint(step_start_by_joint_));
+  }
   if (jog_enabled_) {
     add_kv("jog", jog_active_ ? "active" : "idle");
     add_kv("jog_admitted", std::to_string(jog_steps_admitted_));
@@ -5015,6 +5303,9 @@ void SafetyKernelLifecycleNode::set_safety_status(bool latched, std::uint8_t dro
                                                   const char* detail, const std::string& rskill_id,
                                                   const std::string& trace_id) {
   ever_stopped_ = ever_stopped_ || latched || fault_latch_;  // an inactive kernel latches too
+  if (latched && latched_by_.empty()) {
+    latched_by_ = last_drop_reason_;  // every chunk dropped from here on overwrites that one
+  }
   if (status_msg_.latched == latched && status_msg_.drop_reason == drop_reason) {
     return;  // not a transition — see the header comment for why this gates
   }

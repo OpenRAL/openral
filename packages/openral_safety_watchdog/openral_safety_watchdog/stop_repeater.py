@@ -11,9 +11,9 @@ belongs to the epoch the stop started from. Until then the kernel refuses a rese
 stop it receives restarts its reset cooldown and the period is shorter than that cooldown. A
 release of a newer stop ends it as well, for a node that was held up and missed the latch.
 
-**A kernel that never answers** is sent the stop for as long as the node is configured, with an
-ERROR after ``FIRST_LOG_S`` and then every ``LOG_PERIOD_S``. A kernel that comes back is
-therefore latched by the first repeat it receives.
+**A kernel that never answers** is sent the stop for as long as the node exists, also after its
+cleanup (``after_cleanup``), with an ERROR after ``FIRST_LOG_S`` and then every ``LOG_PERIOD_S``.
+A kernel that comes back is therefore latched by the first repeat it receives.
 
 **A signal that ends the node** does not end a stop that is still unconfirmed: ``finish_stop``
 goes on with it for up to ``FINISH_S``, and the node exits that much later. SIGHUP (a closed
@@ -43,7 +43,8 @@ __all__ = [
     "finish_stop",
 ]
 
-#: Shorter than the kernel's default ``estop_reset_cooldown_s`` (0.5 s), see the module text.
+#: The kernel refuses an ``estop_reset_cooldown_s`` (0.5 s by default) below this, see the module
+#: text; ``kMinEstopResetCooldownS`` in lifecycle_kernel.cpp must not be shorter.
 REPEAT_PERIOD_S: Final[float] = 0.2
 #: An already latched kernel answers with its next 1 Hz status, so not sooner than that.
 FIRST_LOG_S: Final[float] = 2.0
@@ -78,8 +79,8 @@ class LastPress(NamedTuple):
 class StopRepeater:
     """Publishes a stop on ``/openral/estop`` until the kernel confirms it.
 
-    Owned by a node from configure to cleanup, on the node's own executor. Deactivating the
-    node does not end a stop that it already sent.
+    Owned by a node from its first configure, on the node's own executor. Neither a deactivate nor
+    a cleanup ends a stop that the node already sent.
 
     Args:
         node: The E-stop source.
@@ -130,6 +131,16 @@ class StopRepeater:
         self._last_tick = now
         self._pending = StopAcknowledgement(self._status)
         self._publish()
+
+    def after_cleanup(self) -> StopRepeater | None:
+        """What a node keeps when it is cleaned up: this one until its stop is confirmed.
+
+        The next configure takes it over, and so does ``finish_stop`` when the process ends.
+        """
+        if self.pending:
+            return self
+        self.close()
+        return None
 
     def close(self) -> None:
         """Release everything; a stop still unconfirmed is no longer repeated, and says so."""
@@ -224,6 +235,7 @@ def finish_stop(
         nonlocal begun
         begun = True  # signals are held from here on
         _finish_stop(repeater, args, press)
+        repeater._pending = None  # done: a second call is for a later stop
 
     while not begun:
         try:
