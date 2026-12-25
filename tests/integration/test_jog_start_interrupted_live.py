@@ -161,6 +161,9 @@ def _jog_start(wait_s: float) -> subprocess.Popen[str]:
 
 #: For a command that hangs. How long it may take is asserted where a test is about that.
 _ENDS_S = 60.0
+#: The witness of a request may miss it. Fast DDS drops a peer that is silent for 20 s and may not
+#: find it again, so the kernel is not held until the command gives up.
+_HELD_UNASKED_S = 5.0
 
 
 def _end(process: subprocess.Popen[Any]) -> None:
@@ -174,6 +177,7 @@ class _Kernel:
     def __init__(self, graph: _Graph, log: Path) -> None:
         self._graph = graph
         self._log = log
+        self._asked = False
         with log.open("w") as out:
             self.process = subprocess.Popen(
                 _kernel_command(), env=_env(), stdout=out, stderr=subprocess.STDOUT
@@ -227,27 +231,38 @@ class _Kernel:
     def held_up_by_a_start(self, wait_s: float) -> Iterator[subprocess.Popen[str]]:
         """A ``jog start`` whose request is out while the kernel is stopped, until it ``goes_on``.
 
-        The kernel may have answered before it was held: ``_the_operator_has_the_session``.
+        See ``no_round`` for when that did not come about.
         """
         graph = self._graph
         self.latch()
         time.sleep(1.0)  # the reset cooldown (0.5 s): a start is granted now
         graph.stops.clear()
         with graph.seeing_start_requests():
-            # Just before the request.
-            graph.on_announced = lambda: self.process.send_signal(signal.SIGSTOP)
+            held = threading.Event()
+
+            def hold() -> None:  # just before the request
+                self.process.send_signal(signal.SIGSTOP)
+                held.set()
+
+            graph.on_announced = hold
             command = _jog_start(wait_s)
             guard = threading.Timer(_ENDS_S + wait_s, command.kill)
             guard.start()
             try:
-                while not graph.asked.is_set() and command.poll() is None:
+                while not held.is_set() and command.poll() is None:
                     time.sleep(0.01)
+                self._asked = graph.asked.wait(_HELD_UNASKED_S)
                 yield command
             finally:
                 guard.cancel()
                 graph.on_announced = lambda: None
                 self.goes_on()
                 _end(command)
+
+    def no_round(self, printed: str) -> bool:
+        """The kernel answered before it was held, so the operator has the session and no stop is
+        due (the next round's ends it); or nobody saw the request."""
+        return "OPENRAL_JOG_SESSION=" in printed or not self._asked
 
 
 @pytest.fixture
@@ -264,11 +279,6 @@ def kernel(graph: _Graph, tmp_path: Path) -> Iterator[_Kernel]:
 
 #: More than enough: in nearly every round the kernel is held before it can answer.
 _ROUNDS = 10
-
-
-def _the_operator_has_the_session(printed: str) -> bool:
-    """The kernel answered before it was held, so no stop is due. The next round's ends it."""
-    return "OPENRAL_JOG_SESSION=" in printed
 
 
 @pytest.mark.parametrize("second", _SIGNALS, ids=lambda s: s.name)
@@ -288,9 +298,9 @@ def test_two_signals_a_millisecond_apart_do_not_lose_the_stop(
                 stopped = bool(graph.stops)  # before the kernel goes on
                 kernel.goes_on()
                 printed, said = command.communicate(timeout=_ENDS_S)
-            if not _the_operator_has_the_session(printed):
+            if not kernel.no_round(printed):
                 return command.returncode, stopped, said
-        raise AssertionError(f"the kernel answered {_ROUNDS} starts before it was held")
+        raise AssertionError(f"no start in {_ROUNDS} reached the kernel while it was held")
 
     lost = []
     for gap_s in (0.0003, 0.0007, 0.001, 0.002):
@@ -323,7 +333,7 @@ def test_a_long_wait_does_not_lengthen_the_time_without_ctrl_c(kernel: _Kernel) 
             command.send_signal(signal.SIGINT)
             printed, _ = command.communicate(timeout=_ENDS_S)
             ended_after = time.monotonic() - interrupted_at
-        if _the_operator_has_the_session(printed):
+        if kernel.no_round(printed):
             continue
         assert line, "it says at once that it is stopping the robot"
         assert spoke_after < 2.0
@@ -332,7 +342,7 @@ def test_a_long_wait_does_not_lengthen_the_time_without_ctrl_c(kernel: _Kernel) 
         assert "NOT confirmed, press the independent E-STOP" in said
         assert command.returncode != 0
         return
-    raise AssertionError(f"the kernel answered {_ROUNDS} starts before it was held")
+    raise AssertionError(f"no start in {_ROUNDS} reached the kernel while it was held")
 
 
 def test_a_closed_terminal_does_not_shorten_the_stop(graph: _Graph, kernel: _Kernel) -> None:
@@ -344,11 +354,11 @@ def test_a_closed_terminal_does_not_shorten_the_stop(graph: _Graph, kernel: _Ker
             command.stderr.close()
             command.send_signal(signal.SIGHUP)
             command.wait(_ENDS_S)
-            if _the_operator_has_the_session(command.stdout.read()):
+            if kernel.no_round(command.stdout.read()):
                 continue
             assert graph.stops[-1] - graph.stops[0] > 2.0
             return
-    raise AssertionError(f"the kernel answered {_ROUNDS} starts before it was held")
+    raise AssertionError(f"no start in {_ROUNDS} reached the kernel while it was held")
 
 
 def test_the_real_kernel_is_latched_after_an_interrupted_start(
@@ -377,7 +387,6 @@ def _interrupted_start_opened_a_session(graph: _Graph, kernel: _Kernel) -> bool:
 
     opened_before = kernel.sessions_opened()
     with kernel.held_up_by_a_start(20.0) as command:
-        asked = graph.asked.is_set()
         command.send_signal(signal.SIGINT)
         time.sleep(0.001)
         command.send_signal(signal.SIGTERM)
@@ -385,7 +394,7 @@ def _interrupted_start_opened_a_session(graph: _Graph, kernel: _Kernel) -> bool:
         stopped = bool(graph.stops)  # before the kernel goes on
         kernel.goes_on()
         printed, said = command.communicate(timeout=_ENDS_S)
-    if _the_operator_has_the_session(printed) or not asked:
+    if kernel.no_round(printed):
         print("not the round this is about:", printed, said)
         return False  # the next round's stop ends that session
     assert stopped, "the stop went out"
