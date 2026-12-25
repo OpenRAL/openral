@@ -110,7 +110,7 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
         label = self.get_parameter("channel_label").get_parameter_value().string_value
         return label or "unknown_human_channel"
 
-    def _evidence(self) -> Any:
+    def _evidence(self, reason: str = "human_estop") -> Any:
         """The ``FailureTrigger(KIND_HUMAN)`` for one press."""
         from openral_msgs.msg import FailureTrigger
 
@@ -120,7 +120,7 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
         trigger.severity = FailureTrigger.SEVERITY_ABORT
         # openral_core.HumanEvidence — actor is REQUIRED and the model forbids
         # extra keys, so the channel belongs in `actor`, not a `channel` key.
-        evidence = {"kind": "human", "actor": self._channel(), "reason": "human_estop"}
+        evidence = {"kind": "human", "actor": self._channel(), "reason": reason}
         trigger.evidence_json = json.dumps(evidence)
         trigger.rskill_id = ""
         trigger.trace_id = ""
@@ -143,17 +143,21 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
             sub = self._human_sub
             with sub.handle:
                 if sub.handle.take_message(sub.msg_type, sub.raw) is not None:
-                    return self.last_press()
+                    return LastPress("safety.human_estop_forwarded while ending", self._evidence)
             if time.monotonic() >= until:
                 break
             time.sleep(0.005)
         return None
 
-    def last_press(self) -> LastPress | None:
-        """What ``last_look`` found; or may have taken, when a signal cut it off."""
+    def look_interrupted(self) -> LastPress | None:
+        """In place of ``last_look`` when a signal cut it off: it may have taken a press.
+
+        Nobody saw one, so the evidence says ``read_interrupted``, not ``human_estop``.
+        """
         if self._human_sub is None:
             return None
-        return LastPress("safety.human_estop_forwarded while ending", self._evidence)
+        why = "safety.human_estop_forwarded reason='read_interrupted' while ending"
+        return LastPress(why, lambda: self._evidence("read_interrupted"))
 
 
 def main(args: list[str] | None = None) -> int:
@@ -173,7 +177,10 @@ def main(args: list[str] | None = None) -> int:
             finally:
                 # The kernel may not have the last stop yet, nor this node the last press.
                 finish_stop(
-                    node._stop, args, last_look=node.last_look, look_interrupted=node.last_press
+                    node._stop,
+                    args,
+                    last_look=node.last_look,
+                    look_interrupted=node.look_interrupted,
                 )
                 node.destroy_node()
         finally:

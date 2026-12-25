@@ -54,10 +54,12 @@ sent once.
   callback (`openral_core.ros_signals.let_callbacks_finish`), and the pendant bridge and the human
   forwarder look once more for a press whose callback had not started: the bridge reads its device
   again, the forwarder waits 0.15 s for a message on its way. The finisher sends the
-  `FailureTrigger` for such a stop too, once it finds the topic's readers. A driver that hangs in a
+  `FailureTrigger` for such a stop too, once it finds the topic's readers, and logs
+  `safety.stop_evidence_lost` when they may not have it after about 5 s. A driver that hangs in a
   read, this last one included, holds up the end of the node. A signal more than 10 s after the
   first interrupts it, and the bridge then sends a stop without reading again
-  (`reason='read_hung'`, at ERROR): the hung read may hide a press. `ros2 launch` sends SIGKILL
+  (`reason='read_hung'`, at ERROR): the hung read may hide a press. The forwarder does the same with
+  `reason='read_interrupted'` when a signal cuts off its last look. `ros2 launch` sends SIGKILL
   after 10 s, and then no stop goes out.
 - **A source that ends with no stop pending** ends at once and sends none. Closing the terminal of a
   deadman started by hand therefore ends its watch, also while a goal runs: the arm goes on and

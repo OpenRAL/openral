@@ -417,6 +417,26 @@ def test_a_press_that_had_arrived_when_the_signal_came_still_stops(source: str, 
 
 
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+def test_a_forwarder_whose_last_look_is_cut_off_does_not_claim_a_press(rmw: str) -> None:
+    """Ctrl+C lands in the last look's wait. It may have taken a press, so the robot stops, but
+    nobody saw one."""
+    _skip_without(rmw)
+    cut_off = """
+from types import SimpleNamespace
+def ctrl_c(_): raise KeyboardInterrupt
+source.time = SimpleNamespace(monotonic=time.monotonic, sleep=ctrl_c)
+"""
+    source = "human e-stop forwarder"
+    set_up = _PRESSED_AT_THE_END[source].format(pressed=False) + cut_off
+    with _evidence(rmw) as heard:
+        said = _say([_source_command(source, set_up=set_up)], rmw)[0]
+    assert "safety.stop_abandoned" in said, said
+    assert len(heard) == 1, (heard, said)
+    who = json.loads(heard[0].removeprefix("EVIDENCE True "))
+    assert who == {**_WHO_PRESSED[source], "reason": "read_interrupted"}
+
+
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
 @pytest.mark.parametrize("source", sorted(_SOURCES))
 def test_a_signal_during_the_start_ends_a_source(source: str, rmw: str) -> None:
     """Before rclpy handles signals, and before ``spin``: it ends by itself, or ``_say`` fails."""
