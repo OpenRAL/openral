@@ -403,10 +403,16 @@ def make():
         assert "openral_stop_finisher" not in output, output
 
 
-def test_a_pendant_whose_driver_hangs_in_a_read_can_still_be_ended() -> None:
-    """By a signal 10 s (here 1 s) after the first: no last look at a driver that hangs."""
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+def test_ending_a_pendant_whose_driver_hangs_in_a_read_stops_the_robot(rmw: str) -> None:
+    """A signal 10 s (here 1 s) after the first ends it: a hung read may hide a press.
+
+    So it stops, as for a read that raises, and does not read the driver again.
+    """
     pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
+    if rmw != "rmw_cyclonedds_cpp" and not ros_pkg_available(rmw):
+        pytest.skip(f"{rmw} is not installed")
     hangs = """
 def read():
     print("READING", flush=True)
@@ -415,9 +421,7 @@ node._read_pressed = read
 """
     set_up = _PRESSED_AT_THE_END["hardware pendant"].format(pressed=False) + hangs
     before_main = "import time\nfrom openral_core import ros_signals\nros_signals._HUNG_S = 1.0"
-    pendant = _start(
-        _source_command("hardware pendant", before_main, set_up), 0, "rmw_cyclonedds_cpp"
-    )
+    pendant = _start(_source_command("hardware pendant", before_main, set_up), 0, rmw)
     with _killed_after([pendant], 30.0):
         said = _read_until(pendant, "READING")
         assert "READING" in said, said
@@ -427,6 +431,8 @@ node._read_pressed = read
         pendant.send_signal(signal.SIGTERM)
         said = _read_until(pendant, _MAIN_ENDED)
     assert _MAIN_ENDED in said, said
+    assert "reason='read_hung'" in said and "safety.stop_abandoned" in said, said
+    assert "READING" not in said, said
 
 
 #: Seconds between the two signals, around the moments at which a stop was lost: most between

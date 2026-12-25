@@ -204,7 +204,7 @@ def _finish_stop(status_topic: str, args: list[str] | None, why: str) -> None:
         executor.add_node(node)
         repeater.stop()
         if why:
-            node.get_logger().warning(why)
+            node.get_logger().error(why)
         deadline = time.monotonic() + FINISH_S
         while repeater.pending and time.monotonic() < deadline:
             executor.spin_once(timeout_sec=0.05)
