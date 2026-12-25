@@ -185,7 +185,10 @@ To route a platform, change its launch so that:
 3. `cmd_vel_topic` is an input of its arbitration (for example a `twist_mux`
    input) that only OpenRAL publishes on, and that times out by itself: if the
    HAL process dies nothing sends a zero. `PlatformBaseHAL` refuses to move, and
-   sends one zero twist, while it sees another publisher there;
+   sends one zero twist, while it sees another publisher there. SROS2 does not
+   protect `cmd_vel_topic`: any program allowed in the graph can publish there,
+   past the kernel. OpenRAL then stops only its own commands. The platform's
+   arbitration must accept OpenRAL alone;
 4. its Nav2 speed limits do not exceed the manifest's `max_base_*_speed`, or the
    kernel E-stops the robot;
 5. it starts no motion on its own (automatic docking, for example). OpenRAL cannot see
