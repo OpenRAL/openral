@@ -27,7 +27,6 @@ Quantization follows the same two-stage pattern as π0.5 and MolmoAct2:
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import math
 import os
@@ -287,8 +286,7 @@ class _XR1Adapter:
         self._queue.clear()
         self._image_history.clear()
         self._state_history.clear()
-        with contextlib.suppress(Exception):
-            self._client.call("reset")
+        self._client.call("reset")
 
     def last_input_frame(self) -> NDArray[np.uint8] | None:
         return None if self._last_input is None else self._last_input.copy()

@@ -20,8 +20,8 @@ of its own ``_init_socket`` that was byte-identical to ``SidecarClient``'s.
 Exception contract (CLAUDE.md §5):
     * connect-time failures (no sidecar, spawn never binds) and, at any time, a reply from
       another sidecar than the expected one → ``ROSConfigError``;
-    * a sidecar-side endpoint fault or a malformed reply at call time →
-      ``ROSRuntimeError`` (a runtime fault, not a misconfiguration).
+    * a sidecar-side endpoint fault, a malformed reply at call time or a ``reset`` that is not
+      answered in time → ``ROSRuntimeError`` (a runtime fault, not a misconfiguration).
 """
 
 from __future__ import annotations
@@ -352,14 +352,25 @@ class SidecarClient:
         goes first, so that a stranger is not even sent the request. That ping waits as long as
         any request: the sidecar may still be busy with one that timed out, which it carries
         out all the same.
+
+        A ``reset`` that is not answered in time raises ``ROSRuntimeError``, any other request
+        the transport's ``zmq.Again``.
         """
         if endpoint == "reset":
+            import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in sidecar group
+
             before, self._instance = self._instance, None
             try:
                 self._ask("ping")
                 return self._ask(endpoint, data)
-            except BaseException:
+            except BaseException as exc:
                 self._instance = before
+                if isinstance(exc, zmq.Again):  # "Resource temporarily unavailable"
+                    raise ROSRuntimeError(
+                        f"{self.name} sidecar on {self.host}:{self.port} did not answer 'reset' "
+                        f"within {self.timeout_ms / 1000:g} s: the episode is not started. It is "
+                        "gone, or busy with another request."
+                    ) from exc
                 raise
         if not self._checked and endpoint != "ping":
             self._ask("ping")

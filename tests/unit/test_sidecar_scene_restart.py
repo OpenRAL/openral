@@ -23,9 +23,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
-from openral_core.exceptions import ROSConfigError
+from openral_core import RobotDescription, VLASpec
+from openral_core.exceptions import ROSConfigError, ROSRuntimeError
 from openral_sim.sidecar import SidecarClient
 
 pytest.importorskip("zmq", reason="sidecar tests require the `sidecar-wire` group")
@@ -295,14 +297,13 @@ def test_a_reset_does_not_go_on_with_a_sidecar_that_loaded_something_else() -> N
 
 
 def test_after_a_reset_that_failed_a_new_sidecar_still_needs_one() -> None:
-    """LingBot and XR-1 go on after a failed reset: the next action came from an unreset one."""
-    zmq = pytest.importorskip("zmq")
+    """Else the next action comes from one that never began the episode."""
     client = _client(_free_port())
     client.timeout_ms = 3000
     client.connect()
     _kill(client)
-    with pytest.raises(zmq.Again):  # nobody is there
-        client.call("reset")
+    with pytest.raises(ROSRuntimeError, match="did not answer 'reset' within 3 s"):
+        client.call("reset")  # nobody is there
     with _run(client.port) as other:
         with pytest.raises(ROSConfigError, match="another process"):
             client.call("get_action", {"observation": {"takes_s": 0.0}})
@@ -310,6 +311,112 @@ def test_after_a_reset_that_failed_a_new_sidecar_still_needs_one() -> None:
         assert client.call("ping")["ok"] is True
         client.shutdown()
         _still_works(other, 0.0)
+
+
+_ROOT = Path(__file__).parents[2]
+_LINGBOT = _ROOT / "rskills" / "lingbot-vla-4b-robotwin"
+#: The same sidecar with a policy whose reset fails.
+_CANNOT_RESET = _SIDECAR.replace(
+    "def reset(self, robo_name=None): ...",
+    "def reset(self, robo_name=None): raise RuntimeError('no memory left')",
+)
+
+
+def _adapter(name: str, client: SidecarClient) -> Any:
+    spec = VLASpec(id=name, weights_uri=str(_LINGBOT))
+    if name == "lingbot_vla":
+        from openral_sim.policies.lingbot_vla2 import _LingBotVla2Adapter
+
+        return _LingBotVla2Adapter(spec, "cpu", client, ("camera1", "camera2", "camera3"))
+    if name == "xr1":
+        from openral_sim.policies.xr1 import _XR1Adapter
+
+        return _XR1Adapter(spec, "cpu", client, "robocasa365", (), 16, 1.0, False, None)
+    from openral_sim._sidecar_common import write_sidecar_identity
+    from openral_sim.policies.rldx import _RLDXSidecarAdapter
+
+    # It has a client of its own and finds a sidecar by its launcher's record.
+    model = {"family": "rldx", "embodiment_tag": "GENERAL_EMBODIMENT", "quantization": "nf4"}
+    write_sidecar_identity(port=client.port, model="org/rldx", **model)
+    return _RLDXSidecarAdapter(
+        spec, client.host, client.port, 8, 256, 30_000, auto_spawn=False, model_id="org/rldx"
+    )
+
+
+@contextmanager
+def _stopped(client: SidecarClient) -> Iterator[None]:
+    """Its sidecar answers nothing meanwhile, as one that is busy past the timeout."""
+    assert client._child is not None
+    os.kill(client._child.pid, signal.SIGSTOP)
+    try:
+        yield
+    finally:
+        os.kill(client._child.pid, signal.SIGCONT)
+
+
+@pytest.mark.parametrize("silent", [False, True])
+@pytest.mark.parametrize("name", ["lingbot_vla", "xr1", "rldx"])
+def test_an_adapter_says_that_its_sidecar_was_not_reset(name: str, silent: bool) -> None:
+    """It went on, and the next actions came from the last episode's state."""
+    client = _client(_free_port(), launch=_CANNOT_RESET)
+    client.connect()
+    try:
+        adapter = _adapter(name, client)
+        if not silent:
+            with pytest.raises(ROSRuntimeError, match="sidecar error on 'reset'"):
+                adapter.reset()
+            return
+        with _stopped(client):
+            asks = adapter if name == "rldx" else client
+            asks.timeout_ms = 500
+            asks._init_socket()
+            with pytest.raises(ROSRuntimeError, match="did not answer 'reset'"):
+                adapter.reset()
+    finally:
+        client.shutdown()
+
+
+def _lingbot_skill(client: SidecarClient) -> Any:
+    """The skill as the runner builds and activates it."""
+    from openral_rskill.loader import load_rskill_manifest
+    from openral_rskill_ros.rskill_runner_node import _make_policy_adapter_skill
+
+    return _make_policy_adapter_skill(
+        manifest=load_rskill_manifest(str(_LINGBOT)),
+        adapter=_adapter("lingbot_vla", client),
+        prompt="first goal",
+        description=RobotDescription.from_yaml(
+            str(_ROOT / "robots" / "aloha_agilex" / "robot.yaml")
+        ),
+    )
+
+
+def test_a_goal_does_not_start_on_a_sidecar_that_was_not_reset() -> None:
+    """The runner aborts a goal whose retarget raises, before anything moves."""
+    client = _client(_free_port())
+    client.connect()
+    try:
+        skill = _lingbot_skill(client)
+        with _stopped(client):
+            client.timeout_ms = 500
+            client._init_socket()
+            with pytest.raises(ROSRuntimeError, match="the episode is not started"):
+                skill.set_goal_prompt("second goal")
+            client.timeout_ms = 30_000
+            client._init_socket()
+        skill.set_goal_prompt("third goal")  # it answers again: no reload needed
+    finally:
+        client.shutdown()
+
+
+def test_a_skill_whose_sidecar_cannot_reset_is_not_activated() -> None:
+    client = _client(_free_port(), launch=_CANNOT_RESET)
+    client.connect()
+    try:
+        with pytest.raises(ROSRuntimeError, match="no memory left"):
+            _lingbot_skill(client)
+    finally:
+        client.shutdown()
 
 
 def test_an_isaac_run_leaves_a_sidecar_that_it_met_at_a_reset() -> None:

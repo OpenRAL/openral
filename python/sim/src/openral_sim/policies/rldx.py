@@ -81,7 +81,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import structlog
 from numpy.typing import NDArray
-from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
+from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRuntimeError
 from openral_observability import inference_span
 from openral_rskill._vla_core import manifest_camera_slots, resolve_camera_keys
 
@@ -698,7 +698,12 @@ class _Gr00tFamilySidecarAdapter:
         return self._last_input_frame
 
     def reset(self) -> None:
-        """Clear the queued chunk + frame history and notify the sidecar."""
+        """Clear the queued chunk + frame history, and the sidecar's session memory.
+
+        Raises:
+            ROSRuntimeError: The sidecar did not carry it out. Its next actions would come
+                from the last episode's memory.
+        """
         self._chunk.clear()
         for buf in self._frame_buffers.values():
             buf.clear()
@@ -707,12 +712,17 @@ class _Gr00tFamilySidecarAdapter:
         self._sticky_gripper_target = 1.0
         self._sticky_gripper_lock = 0
         try:
-            self._call("reset", {"options": None})
-        except Exception as exc:  # pragma: no cover - server-dependent
-            # A reset failure should not kill the whole rollout, but it's
-            # diagnostic gold: server-side memory not flushed between
-            # episodes will quietly degrade success rates.
-            _log.warning("rldx_sidecar_reset_failed", error=str(exc))
+            reply = self._call("reset", {"options": None})
+        except Exception as exc:  # reason: any transport fault means it may not be reset
+            raise ROSRuntimeError(
+                f"{self.family} sidecar on {self.host}:{self.port} did not answer 'reset' "
+                f"({type(exc).__name__}: {exc}): the episode is not started."
+            ) from exc
+        if isinstance(reply, dict) and "error" in reply:
+            raise ROSRuntimeError(
+                f"{self.family} sidecar error on 'reset': {reply['error']!r}: the episode is "
+                "not started."
+            )
 
     def step(self, observation: Observation, instruction: str) -> NDArray[np.float32]:
         if not self._chunk:

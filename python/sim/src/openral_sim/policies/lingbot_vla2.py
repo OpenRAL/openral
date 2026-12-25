@@ -64,7 +64,6 @@ the MoE expert in bf16 (``--quantization nf4``, the default); ``none`` (request
 
 from __future__ import annotations
 
-import contextlib
 import os
 import sys
 from collections import deque
@@ -265,8 +264,7 @@ class _LingBotVla2Adapter:
 
     def reset(self) -> None:
         self._queue.clear()
-        with contextlib.suppress(Exception):
-            self._client.call("reset", {"robo_name": _DEFAULT_ROBO_NAME})
+        self._client.call("reset", {"robo_name": _DEFAULT_ROBO_NAME})
 
     def step(self, observation: Observation, instruction: str) -> NDArray[np.float32]:
         if not self._queue:
