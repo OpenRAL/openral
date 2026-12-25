@@ -142,7 +142,8 @@ try:
     seen["stopped_after"] = [state["latched"], hal._estopped, runner._estop_latched]
 finally:
     if kernel is not None: terminate_kernel(kernel)
-print("STOP_COUNT_RESULT " + json.dumps(seen), flush=True)
+# One write: under PYTHONUNBUFFERED=1 print() makes two, and a DDS log line gets between them.
+sys.stdout.write("STOP_COUNT_RESULT " + json.dumps(seen) + "\\n"); sys.stdout.flush()
 os._exit(0)
 """
 

@@ -23,6 +23,7 @@ boundary to a DDS network) is a substituted seam.
 from __future__ import annotations
 
 import hashlib
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import ClassVar
@@ -571,6 +572,24 @@ class TestScanGraphReadsTheProbeThroughDdsLogs:
             "joint_state_publishers": [],
             "nodes": ["/openral_test_domain_high"],
         }
+
+    def test_the_result_is_one_write_when_python_does_not_buffer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The real probe, as in our images (``PYTHONUNBUFFERED=1``), next to a writer that never
+        pauses. ``rclpy`` is hidden, so that it answers at once."""
+        noisy = (
+            "import atexit, subprocess, sys\n"
+            "sys.modules['rclpy'] = None\n"
+            "log = 'import os\\nwhile True: os.write(1, b\"[log]\")'\n"
+            "noise = subprocess.Popen([sys.executable, '-c', log])\n"
+            "atexit.register(noise.kill)\n"
+            "import time; time.sleep(0.3)\n"
+        )
+        source = noisy + _dds_scope._probe_source()
+        monkeypatch.setattr(_dds_scope, "_probe_source", lambda: source)
+        env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        assert [_dds_scope._scan_graph(env) for _ in range(5)] == [_dds_scope._NO_ROS] * 5
 
     def test_logs_without_a_result_are_an_unreadable_graph(
         self, monkeypatch: pytest.MonkeyPatch

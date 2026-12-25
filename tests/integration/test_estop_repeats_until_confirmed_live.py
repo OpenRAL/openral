@@ -164,7 +164,8 @@ try:
 finally:
     for child in children:
         child.kill(); child.wait()
-print("ESTOP_REPEAT_RESULT " + json.dumps(seen), flush=True)
+# One write: under PYTHONUNBUFFERED=1 print() makes two, and a DDS log line gets between them.
+sys.stdout.write("ESTOP_REPEAT_RESULT " + json.dumps(seen) + "\\n"); sys.stdout.flush()
 """
 
 
