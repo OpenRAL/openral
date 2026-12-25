@@ -46,6 +46,7 @@ import math
 import time
 from typing import Any, Protocol
 
+from openral_core.stop_epoch import PASSTHROUGH_FRAME_ID
 from openral_observability import refuse_unavailable_transitions, safety_span, semconv
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
@@ -67,7 +68,7 @@ __all__ = [
 # ADR-0096 — the latched current-safety-state topic this node publishes
 # alongside (never instead of) ``/openral/estop``. The C++ kernel that
 # replaces this node behind the same topic surface publishes the identical
-# contract, so a consumer cannot tell which implementation is running.
+# contract; only ``PASSTHROUGH_FRAME_ID`` in the header tells the two apart.
 SAFETY_STATUS_TOPIC = "/openral/safety_status"
 
 # Liveness refresh cadence for the latched status. Hazard-log HZ-0096-1
@@ -912,6 +913,7 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
             return
         msg = self._status_msg_cls()
         msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = PASSTHROUGH_FRAME_ID
         msg.latched = self._status_latched
         msg.drop_reason = (
             self._status_msg_cls.DROP_NONE

@@ -68,6 +68,7 @@ from rich.table import Table
 from rich.text import Text
 from typer.models import CommandInfo, TyperInfo
 
+from openral_cli._cyclone import apply_cyclone_config
 from openral_cli.check import check_command
 from openral_cli.collision import collision_app
 from openral_cli.compliance import compliance_app
@@ -426,7 +427,12 @@ def _root(
     chosen by ``openral.run.mode`` (hardware → 10% ratio, others → always-on)
     per the 2026-05-17 sampling-policy amendment. ``OPENRAL_OTEL_SAMPLE_RATIO``
     overrides for ad-hoc debugging.
+
+    Also sets the Cyclone DDS settings for this process and what it starts, so that a command
+    that creates a ROS node (``estop reset``, ``jog``, ``prompt``, ``dashboard``, a deploy's
+    graph probe) still gets one beside a large graph (``openral_cli._cyclone``).
     """
+    apply_cyclone_config(os.environ)
     if ctx.invoked_subcommand is None:
         # Configure tracing with always-on (REPL == bounded session), then
         # drop into the prompt. Each dispatched line re-enters this callback

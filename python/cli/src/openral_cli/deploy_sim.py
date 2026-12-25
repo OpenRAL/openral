@@ -65,6 +65,12 @@ from openral_core.gpu import detect_gpu_vram_gb
 from pydantic import ValidationError
 from rich.console import Console
 
+from openral_cli._cyclone import (
+    CYCLONEDDS_URI_ENV,
+    apply_cyclone_config,
+    missing_cyclone_settings,
+)
+
 if TYPE_CHECKING:
     from openral_core import (
         DeployScene,
@@ -1677,7 +1683,11 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # through the safety kernel (base_motion_refusal, said here). There is no setting:
     # the deploy command decides, and a scene asking for OpenRAL's SLAM or Nav2 here is
     # refused rather than overridden.
-    from openral_hal.mobile_base_bridge import base_motion_refusal, platform_owns_navigation
+    from openral_hal.mobile_base_bridge import (
+        base_motion_refusal,
+        platform_nav_routes,
+        platform_owns_navigation,
+    )
 
     if platform_owns_navigation(description, hal_mode=hal_mode):
         asked = [
@@ -2051,6 +2061,19 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # Snapshot before the node-level knobs below are added: these are the HAL
     # constructor kwargs forwarded verbatim as `hal_transport_json`.
     hal_ctor_params = {k: v for k, v in hal_params.items() if v is not None}
+    # The relay to the safety kernel, and whether navigation is offered at all, go by the
+    # manifest (platform_nav_twist_topic). A HAL told otherwise, also by a `parts` that leaves
+    # the route out, would not drive on what the kernel checked. Merged as build_hal does.
+    manifest_params = description.hal.parameters.defaults
+    if platform_nav_routes({**manifest_params, **hal_ctor_params}) != platform_nav_routes(
+        manifest_params
+    ):
+        raise ROSConfigError(
+            "nav_twist_topic cannot be set with --hal or the scene's hal.defaults, nor can its "
+            "base part or its cmd_vel_topic be changed there: the relay to the safety kernel "
+            "goes by the robot manifest. Set both topics in the params of the base part "
+            "(hal.parameters.defaults.parts) of robot.yaml."
+        )
 
     # derive the /scan envelope from robot.yaml's lidar_2d
     # sensor (single source of truth) instead of hardcoding it in the
@@ -2729,6 +2752,72 @@ def _print_ros_scope(env: Mapping[str, str], *, hal_mode: str = "sim", robot_id:
         _console.print(f"  or pass them --robot {robot_id} instead of exporting")
 
 
+#: Camera images and depth clouds need this much kernel socket buffer under Cyclone, which sends
+#: them in pieces. Ubuntu's own limit is 212992 (``docs/reference/real-robot-middleware.md``).
+_CAMERA_RMEM_MAX: Final = 4_194_304
+
+
+def _warn_about_middleware(
+    env: Mapping[str, str], robot_yaml: Path, *, rmem_max: int | None = None
+) -> None:
+    """Say before a real robot starts what its ROS middleware cannot be trusted with.
+
+    Refuses and changes nothing. ``rmem_max`` is the machine's ``net.core.rmem_max``, read when
+    not given.
+    """
+    from openral_core import RobotDescription, SensorModality
+
+    rmw = env.get("RMW_IMPLEMENTATION", "")
+    fast_dds = not rmw or "fastrtps" in rmw
+    if not fast_dds and "cyclonedds" not in rmw:
+        return
+    warnings = []
+    if fast_dds:
+        warnings.append(
+            "this real robot runs on Fast DDS. A program that is killed at the wrong moment can "
+            "make the others wait for ever, the e-stop programs included. Cyclone DDS does not "
+            "have this fault, but needs some settings: see the page. To switch, install it "
+            "once:\n"
+            "    sudo apt install ros-$ROS_DISTRO-rmw-cyclonedds-cpp\n"
+            "  then in EVERY terminal that talks to the robot, before you start anything:\n"
+            "    export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp"
+        )
+    elif env.get(CYCLONEDDS_URI_ENV, "").strip() and (missing := missing_cyclone_settings(env)):
+        warnings.append(
+            f"your CYCLONEDDS_URI does not set {' and '.join(missing)}. Without "
+            "MaxAutoParticipantIndex only 32 ROS programs fit on this computer, and one of the "
+            "next may be an e-stop program. Without SPDPInterval a stop pressed after a break of "
+            "more than 10 s is heard up to 7 s late. Add to it, inside <Domain>:\n"
+            "    <Discovery><MaxAutoParticipantIndex>99</MaxAutoParticipantIndex>"
+            "<SPDPInterval>1s</SPDPInterval></Discovery>"
+        )
+    if rmem_max is None:
+        with contextlib.suppress(OSError, ValueError):
+            rmem_max = int(Path("/proc/sys/net/core/rmem_max").read_text())
+    cameras = {
+        SensorModality.RGB,
+        SensorModality.DEPTH,
+        SensorModality.STEREO,
+        SensorModality.IR,
+        SensorModality.POINT_CLOUD,
+    }
+    sensors = RobotDescription.from_yaml(str(robot_yaml)).sensors
+    if (rmem_max or _CAMERA_RMEM_MAX) < _CAMERA_RMEM_MAX and any(
+        s.modality in cameras for s in sensors
+    ):
+        warnings.append(
+            ("Cyclone DDS also" if fast_dds else "this robot has cameras, and Cyclone DDS")
+            + f" needs a larger network buffer (net.core.rmem_max is {rmem_max}), or it loses "
+            "most depth clouds and large images, and the safety kernel refuses motion that needs "
+            "them. Until the next reboot:\n"
+            f"    sudo sysctl -w net.core.rmem_max={_CAMERA_RMEM_MAX}"
+        )
+    for warning in warnings:
+        _console.print(f"[yellow]warning:[/yellow] {warning}", soft_wrap=True, highlight=False)
+    if warnings:
+        _console.print("  more: docs/reference/real-robot-middleware.md", highlight=False)
+
+
 def _prepare_launch_env(*, hal_mode: str = "sim", robot_id: str = "") -> dict[str, str]:
     """Build the environment for the ``ros2 launch`` subprocess (deploy sim + deploy run).
 
@@ -2872,6 +2961,8 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
             _console.print(f"[red]refusing to launch:[/red] {exc}")
             raise typer.Exit(code=1) from exc
         _print_ros_scope(venv_env, hal_mode=invocation.hal_mode, robot_id=invocation.robot_id)
+        if invocation.hal_mode == "real":
+            _warn_about_middleware(venv_env, Path(invocation.robot_yaml))
         # Both directions, one rule: a sim must not start beside a robot and a
         # robot must not start beside a sim (#227). Checked against the scope
         # actually about to be used, so a confined sim sees the empty graph it
@@ -3428,9 +3519,10 @@ DDS_TRANSPORT_READY_MARKER: Final[str] = "dds_transport_ready:"
 The orphan reap and the stale ``/dev/shm/fastrtps_*`` purge have run by the
 time this line appears, and ``ros2 launch`` has not been spawned yet. The line
 reads ``dds_transport_ready: rmw=<rmw> shm_purged=<N> shm_kept_live=<M>
-fastdds_profile=<path>`` (``n/a`` for both counts and the profile when Cyclone/Zenoh
-is selected; the profile is ``apply_fastdds_large_data_profile``'s, or the
-operator's own). The purge only
+fastdds_profile=<path> cyclonedds_uri=<openral|operator|n/a>`` (``n/a`` for both counts and
+the profile when Cyclone/Zenoh is selected; the profile is
+``apply_fastdds_large_data_profile``'s, or the operator's own; ``cyclonedds_uri`` says whose
+Cyclone config is used, ``apply_cyclone_config``). The purge only
 unlinks files no live process uses, so a participant that joined earlier keeps
 working; the validation matrix's evidence monitor still waits for this line so
 it attaches to the graph ``ros2 launch`` is about to build, not a leftover one.
@@ -3447,12 +3539,7 @@ def _apply_rmw_default(env: dict[str, str]) -> None:
     bind with ``[RTPS_TRANSPORT_SHM Error] Failed init_port
     fastrtps_port7000: open_and_lock_file failed`` — breaking every
     subsequent ``openral deploy sim`` until the operator manually
-    cleans them. CLAUDE.md §2 names Cyclone as the OpenRAL default,
-    but the launch_ros lifecycle_event_manager in Jazzy has a
-    sharp edge with Cyclone (deserialisation race on the
-    auto-CONFIGURE → ACTIVATE chain) that takes down the
-    prompt_router; until that's resolved we stay on Fast-DDS and
-    clean its stale state (``_clean_stale_fastrtps_shm``).
+    cleans them. So its stale state is cleaned first (``_clean_stale_fastrtps_shm``).
 
     Only files **no live process uses** are unlinked, so a Fast-DDS
     participant already running on this host (a camera driver started
@@ -3468,6 +3555,7 @@ def _apply_rmw_default(env: dict[str, str]) -> None:
     On Fast-DDS it also exports the large-data profile
     (``apply_fastdds_large_data_profile``) and names it on that line, so a run
     whose depth clouds crossed the graph under a different transport says so.
+    On Cyclone it exports ``CYCLONE_CONFIG`` (``openral_cli._cyclone.apply_cyclone_config``).
     """
     rmw = env.get("RMW_IMPLEMENTATION", "")
     opted_out = "rmw_cyclonedds" in rmw or "rmw_zenoh" in rmw
@@ -3477,8 +3565,10 @@ def _apply_rmw_default(env: dict[str, str]) -> None:
         purged, kept = _clean_stale_fastrtps_shm()
         counts = f"shm_purged={purged} shm_kept_live={kept}"
     profile = "n/a" if opted_out else apply_fastdds_large_data_profile(env)
+    cyclone = apply_cyclone_config(env)
     _console.print(
-        f"  {DDS_TRANSPORT_READY_MARKER} rmw={rmw or 'default'} {counts} fastdds_profile={profile}"
+        f"  {DDS_TRANSPORT_READY_MARKER} rmw={rmw or 'default'} {counts} "
+        f"fastdds_profile={profile} cyclonedds_uri={cyclone}"
     )
     # A waiter reads this line out of a redirected stdout, so it must not sit
     # in a block buffer while the graph comes up around it.

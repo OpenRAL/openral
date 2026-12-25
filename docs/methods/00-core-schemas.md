@@ -801,39 +801,41 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
 
 ### `python/core/src/openral_core/stop_epoch.py`
 
-- `STOP_HELD_TOPIC: Final[str]` (L46) — `/openral/stop_held` (`std_msgs/UInt64`): the stop count a latched HAL or runner holds and the kernel has not shown; the kernel latches and takes it.
-- `STOP_HELD_PERIOD_S: Final[float]` (L48) — 0.2 s between reports, below the kernel's reset cooldown.
+- `PASSTHROUGH_FRAME_ID: Final[str]` (L49) — the `header.frame_id` in every `SafetyStatus` of `SafetyPassthroughNode` (the kernel leaves it empty): on a real robot the runner does not take that node for the kernel.
+- `STOP_HELD_TOPIC: Final[str]` (L53) — `/openral/stop_held` (`std_msgs/UInt64`): the stop count a latched HAL or runner holds and the kernel has not shown; the kernel latches and takes it.
+- `STOP_HELD_PERIOD_S: Final[float]` (L55) — 0.2 s between reports, below the kernel's reset cooldown.
 
-- `class StopEpochGate` — ADR-0140: one latching node's view of the kernel's stop count (`SafetyStatus.stop_epoch`), deciding which `/openral/estop_cleared` (`openral_msgs/EstopCleared`) may release it. `note_stop` moves the floor one past everything heard so far; a release whose `stop_epoch` is below that floor (granted before a stop this node holds) is refused. Not thread-safe. (L51)
-  - **(property)** `floor -> int` — the lowest `stop_epoch` a release must carry to be honoured now. (L89)
-  - `unheard_floor(self, *, latched) -> int | None` (L132) — what a latched node publishes on `STOP_HELD_TOPIC`: its floor while the kernel's newest count is below it, else `None`.
-  - `note_stop(self) -> None` — record one `/openral/estop` message (every copy counts). (L93)
-  - `note_status(self, *, latched, stop_epoch) -> bool` — record a kernel status; `True` when a latched status names a stop newer than the last release honoured (the node must latch). An unlatched status moves the base forward only while no received stop is unreleased (a newer stop may overtake it, #881 review). `stop_epoch` 0 changes nothing. (L102)
-  - `accept_release(self, stop_epoch) -> bool` — whether to honour a release; records it when honoured. (L122)
+- `class StopEpochGate` — ADR-0140: one latching node's view of the kernel's stop count (`SafetyStatus.stop_epoch`), deciding which `/openral/estop_cleared` (`openral_msgs/EstopCleared`) may release it. `note_stop` moves the floor one past everything heard so far; a release whose `stop_epoch` is below that floor (granted before a stop this node holds) is refused. Not thread-safe. (L58)
+  - **(property)** `floor -> int` — the lowest `stop_epoch` a release must carry to be honoured now. (L96)
+  - `unheard_floor(self, *, latched) -> int | None` (L139) — what a latched node publishes on `STOP_HELD_TOPIC`: its floor while the kernel's newest count is below it, else `None`.
+  - `note_stop(self) -> None` — record one `/openral/estop` message (every copy counts). (L100)
+  - `note_status(self, *, latched, stop_epoch) -> bool` — record a kernel status; `True` when a latched status names a stop newer than the last release honoured (the node must latch). An unlatched status moves the base forward only while no received stop is unreleased (a newer stop may overtake it, #881 review). `stop_epoch` 0 changes nothing. (L109)
+  - `accept_release(self, stop_epoch) -> bool` — whether to honour a release; records it when honoured. (L129)
 
-- `class KernelStatus(NamedTuple)` (L141) — The newest `/openral/safety_status` as a stop acknowledgement: `received` (how many came), `latched`, `stop_epoch`.
-  - `acknowledges_after(self, before) -> bool` (L148) — Newer than `before`, latched, and the kernel's stop count advanced; a kernel latched before the stop is not enough.
-- `class StopAcknowledgement(before: KernelStatus)` (L166) — Whether the kernel acted on a stop published after it was made. Shared by the dashboard's E-STOP, `openral jog start` stopping again and `StopRepeater`.
-  - `by(self, status) -> bool` (L190) — Asked with the newest status; the first status ever only sets the base (it may be an old durable sample), and so does a status with a lower count (the kernel restarted with an earlier clock).
-  - `by_release(self, stop_epoch, reason) -> bool` (L202) — Whether an `EstopCleared` shows a stop counted since, then released; a `not_latched` grant proves none.
+- `class KernelStatus(NamedTuple)` (L153) — The newest `/openral/safety_status` as a stop acknowledgement: `received` (how many came), `latched`, `stop_epoch`.
+  - `acknowledges_after(self, before) -> bool` (L160) — Newer than `before`, latched, and the kernel's stop count advanced; a kernel latched before the stop is not enough.
+- `reset_took_effect(asked, timed_out, now) -> bool | None` (L178) — What a reset whose answer never came did, by three `KernelStatus`: released, still stopped, or unknown (`None`, treat as released). Shared by `openral estop reset` and the dashboard's `estop_reset`.
+- `class StopAcknowledgement(before: KernelStatus)` (L208) — Whether the kernel acted on a stop published after it was made. Shared by the dashboard's E-STOP, `openral jog start` stopping again and `StopRepeater`.
+  - `by(self, status) -> bool` (L232) — Asked with the newest status; the first status ever only sets the base (it may be an old durable sample), and so does a status with a lower count (the kernel restarted with an earlier clock).
+  - `by_release(self, stop_epoch, reason) -> bool` (L245) — Whether an `EstopCleared` shows a stop counted since, then released; a `not_latched` grant proves none.
 
 ### `python/core/src/openral_core/start_record.py`
 _Whether a real deploy may act on its start prompt or must wait for a person: a one-word file written by `openral deploy run` around the launch and by the reasoner in between. The safety kernel keeps a record of its own (`stop_record_file`), which voids the go too._
 
-- `start_record_path(robot: str, serial: str | None) -> Path` (L46) — `$XDG_STATE_HOME/openral/deploy/<robot>[-<serial>].start`.
-- `started_by_a_person() -> bool` (L121) — Whether this process was typed at an interactive shell: stdin is a terminal, this process group is in its foreground, and it is not the session leader's group (a supervised command, or one from a shell's start-up file, is).
-- `kernel_ended_stopped(robot, serial) -> bool` (L58) — Whether the next safety kernel of this unit starts latched, by its stop record (`openral/safety/<manifest name>[-<serial>].stop`) or one under this robot's other name; `True` when there is none.
-- `stop_record_path(robot: str, serial: str | None) -> Path` (L72) — That file.
-- `stopped_under_another_name(robot: str, serial: str | None) -> str` (L83) — Why a stop under this robot's other name (with its serial, or without) counts: that record is newer than this one and does not say clear; `""` when none does. The launch passes it to the kernel as `start_stopped_reason`.
-- `class StartRecord(path)` (L137) — Words `go` / `wait` / `running` / `ended` / `clear`; anything unreadable counts as `running`.
-  - `begin(self, *, by_person, kernel_stopped=False) -> str | None` (L165) — Before the launch: writes `go` and returns `None` only for a person after `clear` whose kernel does not start latched, else writes `wait` and returns why.
-  - `take_go(self) -> bool` (L185) — Use up the go, once.
-  - `revoke(self) -> None` (L195) — The robot was stopped: the go no longer counts, on disk too.
-  - `reopen(self) -> None` (L207) — A reasoner starts again: an earlier `ended` no longer counts.
-  - `ended(self) -> None` (L212) — The reasoner ends normally on a robot that is not stopped.
-  - `stopping(self) -> None` (L217) — The run is asked to end.
-  - `finish(self) -> None` (L221) — `clear` when the run was asked to end and the reasoner then ended.
-  - `is_stale(self) -> bool` (L226) — Whether an old word is still on a disk that takes no new one. Any word that cannot be written deletes the record, so the next start asks; on a read-only disk a mark in `/dev/shm` voids it until the computer restarts, and `openral deploy run` tells the operator to delete it.
+- `start_record_path(robot: str, serial: str | None) -> Path` (L47) — `$XDG_STATE_HOME/openral/deploy/<robot>[@<serial>].start`; both parts are percent-encoded, so two units never share a file.
+- `started_by_a_person() -> bool` (L118) — Whether this process was typed at an interactive shell: stdin is a terminal, this process group is in its foreground, and it is not the session leader's group (a supervised command, or one from a shell's start-up file, is).
+- `kernel_ended_stopped(robot, serial) -> bool` (L62) — Whether the next safety kernel of this unit starts latched, by its stop record (`openral/safety/<manifest name>[@<serial>].stop`) or one under this robot's other name; `True` when there is none.
+- `stop_record_path(robot: str, serial: str | None) -> Path` (L77) — That file.
+- `other_stop_records(robot: str, serial: str | None) -> Path` (L88) — The kernel's records of this robot under its other name: without its serial, or `<robot>@*.stop` with any. One that does not say clear counts, whichever is newer. The launch passes it to the kernel as `other_stop_records`.
+- `class StartRecord(path)` (L134) — Words `go` / `wait` / `running` / `ended` / `clear`; anything unreadable counts as `running`.
+  - `begin(self, *, by_person, kernel_stopped=False) -> str | None` (L162) — Before the launch: writes `go` and returns `None` only for a person after `clear` whose kernel does not start latched, else writes `wait` and returns why.
+  - `take_go(self) -> bool` (L182) — Use up the go, once.
+  - `revoke(self) -> None` (L192) — The robot was stopped: the go no longer counts, on disk too.
+  - `reopen(self) -> None` (L204) — A reasoner starts again: an earlier `ended` no longer counts.
+  - `ended(self) -> None` (L209) — The reasoner ends normally on a robot that is not stopped.
+  - `stopping(self) -> None` (L214) — The run is asked to end.
+  - `finish(self) -> None` (L218) — `clear` when the run was asked to end and the reasoner then ended.
+  - `is_stale(self) -> bool` (L223) — Whether an old word is still on a disk that takes no new one. Any word that cannot be written deletes the record, so the next start asks; on a read-only disk a mark in `/dev/shm` voids it until the computer restarts, and `openral deploy run` tells the operator to delete it.
 
 ### `python/core/src/openral_core/can.py`
 _Robot-agnostic SocketCAN transport discovery — a CAN-bus robot is invisible to USB/serial discovery, so this is the one place that reads the kernel's view of CAN links. Linux-only, dependency-free, needs no root, and never perturbs a running robot._

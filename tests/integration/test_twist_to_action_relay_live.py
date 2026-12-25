@@ -222,9 +222,11 @@ def test_relay_routes_cmd_vel_through_the_kernel(
         )
         assert not estops
 
-        # Nav2 goes silent: exactly one zero, and it too passes the kernel.
+        # Nav2 goes silent: exactly one zero, and it too passes the kernel. After the last of the
+        # five: a slow machine may have paused between two of them, which brings a zero too.
         spin(_TIMEOUT_S * 5)
-        zeros = [c for c in candidates if not any(c.flat)]
+        last = max(i for i, c in enumerate(candidates) if any(c.flat))
+        zeros = candidates[last + 1 :]
         assert len(zeros) == 1, [list(c.flat) for c in zeros]
         assert list(zeros[0].flat) == [0.0] * 6
         assert list(safe[-1].flat) == [0.0] * 6, "stale zero must reach safe_action"

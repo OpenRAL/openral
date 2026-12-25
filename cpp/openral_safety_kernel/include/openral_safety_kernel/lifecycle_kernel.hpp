@@ -280,13 +280,13 @@ private:
   /// did. Checked before a step, a Done or a played row takes effect, not only at 1 Hz.
   bool end_jog_if_idle();
   /// Open `stop_record_file` and come up latched unless the last kernel exited cleanly and
-  /// unlatched, `start_stopped_reason` is empty and this kernel can write its own record. False
-  /// (configure fails) only when another running kernel holds the record.
+  /// unlatched, none of `other_stop_records` says otherwise and this kernel can write its own
+  /// record. False (configure fails) only when another running kernel holds the record.
   bool restore_stop();
   /// Make the record say "running", and nothing more, which this kernel must have on disk before
-  /// it is unlatched. A kernel that configures stopped notes that stop with it (`stopped_by`);
-  /// the reset or jog start that ends the stop writes it again without. False with the reason in
-  /// `why`: the latch must stay.
+  /// it is unlatched, at every reset: a disk can fail later. A kernel that configures stopped notes
+  /// that stop with it (`stopped_by`); the reset or jog start that ends the stop writes it again
+  /// without. False with the reason in `why`: the latch must stay.
   bool mark_record_running(const std::string& stopped_by, std::string& why);
   /// Leave the record for the next kernel: clear, or stopped with its reason.
   void record_stop_at_exit();
@@ -1356,8 +1356,8 @@ private:
   std::uint64_t steps_over_limit_{0};
   std::uint64_t step_starts_over_limit_{0};
   StopRecord stop_record_;
-  bool record_running_{false};  ///< a bare "running" is on disk, or no record is configured
-  std::string latched_by_;      ///< what latched the present stop first, in any process; "" if none
+  std::vector<std::string> other_stops_;  ///< records of other names, forgotten at the reset
+  std::string latched_by_;  ///< what latched the present stop first, in any process; "" if none
   std::string restored_detail_;  ///< why an earlier process's stop is latched; "" otherwise
   std::chrono::steady_clock::time_point last_estop_at_{};
   // ADR-0140: one count per /openral/estop message on the wire, seeded from the wall clock

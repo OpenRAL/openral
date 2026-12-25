@@ -34,12 +34,19 @@ from __future__ import annotations
 from typing import Final, NamedTuple
 
 __all__ = [
+    "PASSTHROUGH_FRAME_ID",
     "STOP_HELD_PERIOD_S",
     "STOP_HELD_TOPIC",
     "KernelStatus",
     "StopAcknowledgement",
     "StopEpochGate",
+    "reset_took_effect",
 ]
+
+#: The ``header.frame_id`` in every ``SafetyStatus`` of the Python ``SafetyPassthroughNode``; the
+#: kernel leaves it empty. The pass-through checks no joint speed, force or workspace, so a real
+#: robot's runner does not take it for the kernel.
+PASSTHROUGH_FRAME_ID: Final[str] = "safety_passthrough"
 
 #: ``std_msgs/UInt64``, the stop count a latched HAL or runner holds and the kernel has not
 #: shown yet. It can only stop the robot: the kernel latches on it and never releases for it.
@@ -138,6 +145,11 @@ class StopEpochGate:
         return self._floor if latched and self._kernel < self._floor else None
 
 
+#: A kernel's count starts at its wall clock in microseconds and grows by one per stop: one that
+#: is a second's worth further is another kernel's, or the same one's after a new configure.
+_RESTARTED = 1_000_000
+
+
 class KernelStatus(NamedTuple):
     """The part of a ``/openral/safety_status`` that acknowledges an E-STOP."""
 
@@ -161,6 +173,36 @@ class KernelStatus(NamedTuple):
         return (
             self.received > before.received and self.latched and self.stop_epoch > before.stop_epoch
         )
+
+
+def reset_took_effect(
+    asked: KernelStatus, timed_out: KernelStatus, now: KernelStatus
+) -> bool | None:
+    """What a reset did whose answer never came: released (True), still stopped, or unknown (None).
+
+    A kernel can grant the reset while its answer is lost: DDS drops an answer to a client that
+    the kernel's side has not connected to yet. Silence therefore never means "still stopped". Only
+    a status that came after the time ran out says anything; a live kernel sends one a second.
+    Take ``None`` for released: the robot may move.
+
+    Args:
+        asked: The newest status when the reset was sent.
+        timed_out: The newest one when the time for the answer was over.
+        now: The newest one now.
+
+    Example:
+        >>> asked = KernelStatus(4, True, 101)
+        >>> late = KernelStatus(19, False, 101)
+        >>> reset_took_effect(asked, late, late) is None  # nothing new: the kernel may be dead
+        True
+        >>> reset_took_effect(asked, late, KernelStatus(20, False, 101))
+        True
+    """
+    if now.received <= timed_out.received:
+        return None
+    if now.latched:
+        return False
+    return True if now.stop_epoch >= asked.stop_epoch else None
 
 
 class StopAcknowledgement:
@@ -192,9 +234,10 @@ class StopAcknowledgement:
         if self._before.received == 0:  # the first status ever: it may predate the stop
             self._before = status
             return False
-        if status.stop_epoch < self._before.stop_epoch:
-            # A count never goes down while a kernel runs: this one restarted, with an earlier
-            # clock. Its status may predate the stop too, so it is the one to compare with.
+        counted = status.stop_epoch - self._before.stop_epoch
+        if not 0 <= counted < _RESTARTED:
+            # Another kernel, whose count starts at its own clock. It may be latched from its
+            # start and not have this stop, so its status is the one to compare with.
             self._before = status
             return False
         return status.acknowledges_after(self._before)

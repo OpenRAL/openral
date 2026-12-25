@@ -37,8 +37,8 @@ sent once.
   with a lower count becomes the one to compare with; the next repeat it counts confirms the stop.
 - **A full or read-only disk** does not keep a stop back: ROS refuses to start without a log
   folder, so each node first picks one that works (`openral_core.ros_log_dir`).
-- **A kernel that never answers** keeps being sent the stop while the node is configured, also
-  after a deactivate. `safety.stop_unconfirmed` is logged at ERROR after 2 s and then every 10 s,
+- **A kernel that never answers** keeps being sent the stop while the node exists, also after a
+  deactivate or a cleanup. `safety.stop_unconfirmed` is logged at ERROR after 2 s and then every 10 s,
   with the number of subscribers and kernel statuses. A kernel that comes back is latched by the
   first repeat it receives.
 - **A signal that ends the node** (Ctrl+C, the launch going down, a closed terminal) does not end

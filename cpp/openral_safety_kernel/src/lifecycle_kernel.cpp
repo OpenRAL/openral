@@ -410,10 +410,10 @@ SafetyKernelLifecycleNode::SafetyKernelLifecycleNode(const std::string& node_nam
   // Where a stop outlives this process (stop_record.hpp). Empty: only a restart of the node
   // inside this process keeps it. The launch names a file on real hardware.
   this->declare_parameter<std::string>("stop_record_file", "");
-  // Not empty: this process comes up latched whatever its record says, for example because the
-  // same robot's record under another name does not say "clear". It can only add a stop. Read
-  // only with a `stop_record_file`.
-  this->declare_parameter<std::string>("start_stopped_reason", "");
+  // The same robot's records under its other name (with its serial, or without): a path, `*`
+  // allowed in the file name. One that does not say "clear" starts this process latched too,
+  // until a reset. Read only with a `stop_record_file`.
+  this->declare_parameter<std::string>("other_stop_records", "");
   // #847 operator jog: a person moves one joint at a time out of a latched stop,
   // every step through every open check, a refused step dropped without a latch.
   // Off by default; sim and real. `jog_control_period_s` is the HAL's row period
@@ -822,9 +822,6 @@ SafetyKernelLifecycleNode::on_configure(const rclcpp_lifecycle::State& state) {
 
 bool SafetyKernelLifecycleNode::mark_record_running(const std::string& stopped_by,
                                                     std::string& why) {
-  if (record_running_) {
-    return true;
-  }
   const std::string path = this->get_parameter("stop_record_file").as_string();
   std::string error;
   if (!path.empty() && !stop_record_.is_open() && !stop_record_.open(path, error)) {
@@ -835,7 +832,6 @@ bool SafetyKernelLifecycleNode::mark_record_running(const std::string& stopped_b
     why = "the stop record cannot be written: '" + path + "': " + std::strerror(errno);
     return false;
   }
-  record_running_ = stopped_by.empty();
   return true;
 }
 
@@ -847,7 +843,6 @@ bool SafetyKernelLifecycleNode::restore_stop() {
                                       "kernel that is restarted forgets a latched stop");
       ever_stopped_ = true;  // the last kernel may have been: `never_stopped` would be a guess
     }
-    record_running_ = true;
     return true;
   }
   const bool first = !stop_record_.is_open();  // from then on the latch itself knows
@@ -864,7 +859,6 @@ bool SafetyKernelLifecycleNode::restore_stop() {
   // next one (`by`): the first reason stays through any number of restarts without a reset.
   std::string why;
   std::string by;
-  const std::string elsewhere = this->get_parameter("start_stopped_reason").as_string();
   if (first && opened && stop_record_.was_stopped()) {
     by = stop_record_.reason();
     if (stop_record_.was_missing()) {
@@ -881,9 +875,6 @@ bool SafetyKernelLifecycleNode::restore_stop() {
     } else {
       why = "the last safety kernel did not exit cleanly, and had started stopped: " + by;
     }
-  } else if (first && !elsewhere.empty()) {
-    why = elsewhere;
-    by = "another record";
   }
   if (latched_by_.empty()) {
     latched_by_ = by;
@@ -895,6 +886,17 @@ bool SafetyKernelLifecycleNode::restore_stop() {
     if (latched_by_.empty()) {
       latched_by_ = "unwritable record";
     }
+  }
+  // Looked at here, not at the launch, and only now that this record says "running": of two
+  // kernels that start or end at the same time under two names, one sees the other.
+  const std::string others = this->get_parameter("other_stop_records").as_string();
+  other_stops_ = others.empty() ? std::vector<std::string>{} : records_not_clear(others);
+  if (!other_stops_.empty() && !fault_latch_ && why.empty()) {
+    why = "this robot may have been stopped when it last ran under another name: '" +
+          other_stops_.front() + "' does not say that it ended clean";
+    latched_by_ = "another record";
+    std::string ignored;  // written a moment ago, and "running" starts the next kernel latched
+    mark_record_running(latched_by_, ignored);
   }
   if (why.empty()) {
     return true;
@@ -910,7 +912,6 @@ bool SafetyKernelLifecycleNode::restore_stop() {
 }
 
 void SafetyKernelLifecycleNode::record_stop_at_exit() {
-  record_running_ = false;  // a next configure marks it again
   const std::string path = this->get_parameter("stop_record_file").as_string();
   if (path.empty()) {
     return;
@@ -1776,7 +1777,6 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
     last_estop_at_ = std::chrono::steady_clock::now();
     last_drop_reason_ = "jog_idle";
   }
-  record_stop_at_exit();
   diagnostics_timer_.reset();
   voxel_grid_.provider_gate = ProviderGate{};
   provider_replaces_region_ = false;
@@ -1878,6 +1878,10 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
     next.trace_id = status_msg_.trace_id;
   }
   status_msg_ = std::move(next);
+  // Last, so that a kernel that dies in the middle of the above has not said "clear" yet. Only
+  // the telemetry comes after it: a dead collector holds that up for seconds, and the kernel
+  // that is killed for it has nothing to hide from the next one.
+  record_stop_at_exit();
   // Drain the BatchSpanProcessor before we release the node — anything
   // emitted during the final tick must reach the collector or the
   // dashboard's Safety ledger will show stale state on the next launch.
@@ -4508,6 +4512,16 @@ void SafetyKernelLifecycleNode::on_estop_reset(
     response->message = why;
     return;
   }
+  // The person has looked at the robot: a stop under its other name is reset with this one.
+  for (const std::string& path : other_stops_) {
+    if (!forget_record(path)) {
+      RCLCPP_ERROR(this->get_logger(),
+                   "safety.stop_record: '%s' still counts at the next start: a running kernel "
+                   "holds it, or it cannot be deleted (%s)",
+                   path.c_str(), std::strerror(errno));
+    }
+  }
+  other_stops_.clear();
   clear_latch();
   // ADR-0096 clear transition — the durable value must follow recovery, or a
   // late-joining consumer would read a cleared kernel as still latched.

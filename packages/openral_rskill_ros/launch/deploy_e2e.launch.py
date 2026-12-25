@@ -99,7 +99,7 @@ from openral_core import (
 )
 from openral_core.depth_extrinsic import DEFAULT_ESTIMATED_DEPTH_RSKILL
 from openral_core.ros_security import HAL_ENCLAVE, KERNEL_ENCLAVE, OPERATOR_ENCLAVE
-from openral_core.start_record import stop_record_path, stopped_under_another_name
+from openral_core.start_record import other_stop_records, stop_record_path
 from openral_core.tracking_thresholds import DeployModeThresholds, load_tracking_thresholds
 from openral_foxglove_bringup.topics import (
     ASSET_URI_ALLOWLIST,
@@ -230,7 +230,7 @@ def _run_resource_attrs(hal_mode: str, identity: UnitIdentity) -> str:
 def _stop_record_file(hal_mode: str, robot: str, serial: str | None) -> str:
     """Where the safety kernel of this unit remembers a stop across a restart (``""``: off).
 
-    A real robot only: ``$XDG_STATE_HOME/openral/safety/<robot>[-<serial>].stop``
+    A real robot only: ``$XDG_STATE_HOME/openral/safety/<robot>[@<serial>].stop``
     (``~/.local/state`` by default). A new kernel comes up latched unless this file says the
     last one exited cleanly and unlatched. Every ``deploy sim`` starts a new world, so there
     only a restart of the node inside its process keeps the stop.
@@ -4663,8 +4663,8 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         hal_mode, description.name, unit_identity.serial
     )
     # Started with its serial once and without it now (or the other way round): two records.
-    kernel_params["start_stopped_reason"] = (
-        stopped_under_another_name(description.name, unit_identity.serial)
+    kernel_params["other_stop_records"] = (
+        str(other_stop_records(description.name, unit_identity.serial))
         if hal_mode == "real"
         else ""
     )

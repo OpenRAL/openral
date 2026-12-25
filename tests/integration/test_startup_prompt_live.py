@@ -106,7 +106,7 @@ class _Graph:
         log = self._record.with_name("kernel.log")
         # Its last run ended clean, not stopped: what a deploy's `go` needs of the kernel too.
         clear = self._record.with_name("kernel.stop")
-        clear.write_text(f"{'openral-stop-record 1 clear':<63}\n")
+        clear.write_text(f"{'openral-stop-record 1 clear':<62} c")
         params = _KERNEL_PARAMS | {"stop_record_file": str(clear)}
         self._kernel = start_kernel(params, name, self._domain, log_path=log)
         self._executor.remove_node(self._helper)
