@@ -111,7 +111,9 @@ try:
     # could pass for the source below.
     own = 1 if case == "no_kernel" else 2
     def heard(count): return all(sub.get_publisher_count() == count for sub in listeners)
-    assert until(lambda: heard(own), 60.0)
+    assert until(lambda: heard(own), 60.0), [
+        f"{who.node_namespace}{who.node_name}"
+        for who in helper.get_publishers_info_by_topic("/openral/estop")]
     stop = subprocess.Popen(
         [sys.executable, "-c", source], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if case == "stalled":  # the source is found, and stops with the kernel held up
@@ -150,7 +152,9 @@ os._exit(0)
 
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
 @pytest.mark.parametrize("case", sorted(_SOURCES))
-def test_one_reset_frees_kernel_hal_and_runner(case: str, rmw: str, tmp_path: object) -> None:
+def test_one_reset_frees_kernel_hal_and_runner(
+    case: str, rmw: str, tmp_path: object, ros_domain: int
+) -> None:
     pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
     if not ros_pkg_available("openral_safety_kernel"):
@@ -160,8 +164,6 @@ def test_one_reset_frees_kernel_hal_and_runner(case: str, rmw: str, tmp_path: ob
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ROS_SECURITY_", "ROS_STATIC"))}
     env.update(
         RMW_IMPLEMENTATION=rmw,
-        ROS_DOMAIN_ID=str(50 + os.getpid() % 50),
-        ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST",
     )
     done = subprocess.run(
         [sys.executable, "-c", _DRIVER, case, _SOURCES[case], f"{tmp_path}/kernel.log"],

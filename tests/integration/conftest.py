@@ -36,6 +36,10 @@ def moveit_panda_demo_available() -> bool:
     return ros_pkg_available("moveit_resources_panda_moveit_config")
 
 
+#: When ``ros_domain`` last gave a domain out in this run, counted from 1.
+_GIVEN_AT: dict[int, int] = {}
+
+
 def _localhost_domain(domain: int) -> bool:
     """Whether this process can open a node in ``domain`` with the discovery range now set.
 
@@ -58,11 +62,19 @@ def _localhost_domain(domain: int) -> bool:
 
 @pytest.fixture
 def ros_domain(monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
-    """A private DDS domain on localhost for this test's ``move_group`` and node."""
+    """A private DDS domain on localhost for this test's graph.
+
+    The one given out longest ago in this run, if at all: a node that an earlier test left behind
+    in this process is then not in it.
+    """
     monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
     monkeypatch.delenv("ROS_LOCALHOST_ONLY", raising=False)
     start = os.getpid() + int(time.time())
-    domain = next(d for i in range(100) if _localhost_domain(d := 100 + (start + i) % 100))
+    domains = sorted(
+        (100 + (start + i) % 100 for i in range(100)), key=lambda d: _GIVEN_AT.get(d, 0)
+    )
+    domain = next(d for d in domains if _localhost_domain(d))
+    _GIVEN_AT[domain] = max(_GIVEN_AT.values(), default=0) + 1
     monkeypatch.setenv("ROS_DOMAIN_ID", str(domain))
     yield domain
 

@@ -55,7 +55,7 @@ _KERNEL_PARAMS: dict[str, object] = {
 class _Graph:
     """The deploy's kernel, reasoner and prompt router, brought up in the order a test picks."""
 
-    def __init__(self, hal_mode: str, record: Path, ladder: str) -> None:
+    def __init__(self, hal_mode: str, record: Path, ladder: str, domain: int) -> None:
         import rclpy
         from openral_msgs.msg import SafetyStatus
         from rclpy.executors import SingleThreadedExecutor
@@ -67,6 +67,7 @@ class _Graph:
         self._hal_mode = hal_mode
         self._record = record
         self._ladder = ladder
+        self._domain = domain
         self._kernel: Any = None
         self._threads: list[threading.Thread] = []
         self.goals: list[Any] = []
@@ -103,7 +104,7 @@ class _Graph:
 
         name = f"safety_kernel_startup_{uuid.uuid4().hex[:8]}"
         log = self._record.with_name("kernel.log")
-        self._kernel = start_kernel(_KERNEL_PARAMS, name, log_path=log)
+        self._kernel = start_kernel(_KERNEL_PARAMS, name, self._domain, log_path=log)
         self._executor.remove_node(self._helper)
         assert activate_kernel_node(
             name, self._helper, service_timeout_s=30.0, transition_timeout_s=30.0
@@ -218,6 +219,9 @@ class _Graph:
 
         for thread in self._threads:
             thread.join(timeout=35.0)
+        # Its waiting loop holds the nodes: without this they, and the publisher of the stop, live
+        # on in the test process and its domain until Python happens to collect them.
+        self._executor.shutdown()
         for node in (self.reasoner, self.router):
             if node is not None:
                 node.destroy_node()
@@ -308,13 +312,10 @@ _ORDERS = {
 
 
 @pytest.fixture
-def start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., _Graph]]:
+def start(tmp_path: Path, ros_domain: int) -> Iterator[Callable[..., _Graph]]:
     """Begin a run of one kind and bring the graph up in the given order."""
     rclpy = pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
-    from tests.sim.safety._kernel_subprocess import isolated_domain_id
-
-    monkeypatch.setenv("ROS_DOMAIN_ID", str(isolated_domain_id()))
     graphs: list[_Graph] = []
 
     def _run(
@@ -324,7 +325,7 @@ def start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[
         if hal_mode == "real":
             _STARTS[kind](record)
         ladder = str(tmp_path / "ladder.json") if saved_mission else ""
-        graph = _Graph(hal_mode, record, ladder)
+        graph = _Graph(hal_mode, record, ladder, ros_domain)
         graphs.append(graph)
         steps = {
             "kernel": graph.start_kernel,
