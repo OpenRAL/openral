@@ -390,7 +390,7 @@ Then export
 | `estop_clear_refused` in the HAL log after a reset | The HAL holds a stop newer than that release. If the safety kernel missed the stop, the HAL tells it and the kernel stops too: reset once more. If it comes back every time, no kernel is receiving `/openral/stop_held`: check `ros2 lifecycle get /openral_safety_kernel`. |
 | "... starts nothing while I wait" | The robot was stopped. Answer exactly `continue`, or mark the goal: `--new-goal`, or begin with `new goal:`. |
 | Goals rejected after an e-stop | Follow [After an e-stop](#after-an-e-stop). |
-| The reset says it worked but the arm does not move | The HAL may have missed the release: it was frozen, or its connection was lost, for longer than about 10 s. Run `openral estop reset` once more, also when it says there is nothing to reset. If the HAL log has `openral_hal.estop_clear_rejected`, this HAL needs a restart after a stop: restart the deploy. |
+| The reset says it worked but the arm does not move | The HAL may have missed the release: it was frozen, or its connection was lost, for longer than about 10 s. A second `openral estop reset` frees it, also when it says there is nothing to reset. **It also clears a stop that somebody has pressed in between, and the arm can move at once if a task is still running.** So first look at the robot and find out whether anybody has pressed a stop, make sure that no task is running, and only then reset again. If the HAL log has `openral_hal.estop_clear_rejected`, this HAL needs a restart after a stop: restart the deploy. |
 | Reasoner does not plan | `OPENRAL_REASONER_MODEL` is unset; see the reasoner reference. |
 
 ## Next
