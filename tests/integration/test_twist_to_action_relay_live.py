@@ -154,6 +154,15 @@ def test_relay_routes_cmd_vel_through_the_kernel(
 
         # In-bound: Nav2-style 10 Hz stream.
         vx, vy, wz = in_bound
+        # The counts above are this side's. On Fast DDS the relay or the kernel may find us later,
+        # and the first twist is then lost (3 of 28): count once one has come through both.
+        deadline = time.monotonic() + 20.0
+        while not (candidates and safe) and time.monotonic() < deadline:
+            cmd_vel.publish(_twist(vx, vy, wz))
+            spin(0.1)
+        assert candidates and safe, "no twist came through the relay and the kernel"
+        candidates.clear()
+        safe.clear()
         for _ in range(5):
             cmd_vel.publish(_twist(vx, vy, wz))
             spin(0.1)
