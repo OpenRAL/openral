@@ -33,13 +33,17 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+if TYPE_CHECKING:
+    from rclpy.executors import Executor
+    from rclpy.publisher import Publisher
 
 _ROS2_AVAILABLE = bool(os.environ.get("ROS_DISTRO"))
 
@@ -77,6 +81,7 @@ def test_an_installed_copy_composes_from_the_checkouts_manifest(
         [sys.executable, "-c", code],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120, check=False,
     )  # fmt: skip
+    assert done.returncode == 0, done.stdout + done.stderr
     assert str(site) in done.stdout, done.stderr
     assert ("composed so100_follower" if checkout else "OPENRAL_REPO_ROOT") in done.stdout, (
         done.stdout + done.stderr
@@ -276,7 +281,7 @@ def _spin_for(executor: Any, duration_s: float) -> None:
         executor.spin_once(timeout_sec=0.02)
 
 
-def _until_heard(executor: Any, estop_pub: Any) -> None:
+def _until_heard(executor: Executor, estop_pub: Publisher) -> None:
     """Spin until the runner and the safety node both listen to ``estop_pub``."""
     deadline = time.monotonic() + 5.0
     while estop_pub.get_subscription_count() < 2:

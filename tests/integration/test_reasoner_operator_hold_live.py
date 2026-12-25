@@ -943,7 +943,7 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
     reason="this safety kernel keeps no stop record",
 )
 def test_the_go_check_reads_what_the_real_kernel_writes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ros_domain: int
 ) -> None:
     """A kernel that starts latched never meets a go; one that ended reset and clean may."""
     import rclpy
@@ -972,7 +972,7 @@ def test_the_go_check_reads_what_the_real_kernel_writes(
     try:
         for reset in (False, True):  # a first start comes up latched, and so does the next
             name = f"kernel_{uuid.uuid4().hex[:8]}"
-            kernel = start_kernel(params, name)
+            kernel = start_kernel(params, name, ros_domain)
             try:
                 assert activate_kernel_node(name, helper)
                 assert kernel_ended_stopped("ur5e", "unit-7"), "running: a crash now is a stop"

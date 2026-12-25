@@ -8,7 +8,8 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any, Final
+from types import FrameType
+from typing import Final
 
 __all__ = [
     "SIGNAL_BURST_S",
@@ -21,6 +22,8 @@ __all__ = [
 #: Signals this soon after the one that interrupted are the same wish to end: a wrapper passing
 #: Ctrl+C on next to the terminal, or SIGINT followed by SIGTERM.
 SIGNAL_BURST_S: Final[float] = 1.0
+#: What ``signal.getsignal`` returns; ``None`` is a handler that Python did not install.
+_Handler = Callable[[int, FrameType | None], object] | int | signal.Handlers
 _HELD: Final = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 #: A node still there this long after its first signal hangs: then a signal interrupts it.
 _HUNG_S: Final[float] = 10.0
@@ -29,7 +32,7 @@ _HUNG_S: Final[float] = 10.0
 @contextmanager
 def _handled_by(handler: Callable[[int, object], None]) -> Iterator[Callable[[], None]]:
     """Put ``handler`` on the three signals; yields what puts the earlier ones back."""
-    before: dict[signal.Signals, Any] = {}
+    before: dict[signal.Signals, _Handler] = {}
 
     def give_back() -> None:
         while before:
@@ -168,7 +171,7 @@ def stop_through_signals(stop: Callable[[], None]) -> None:
         stopped
     """
     held = _HELD if threading.current_thread() is threading.main_thread() else ()
-    before: dict[signal.Signals, Any] = {}
+    before: dict[signal.Signals, _Handler | None] = {}
     while True:
         try:
             from rclpy.signals import (  # noqa: PLC0415  # reason: core stays importable without ROS

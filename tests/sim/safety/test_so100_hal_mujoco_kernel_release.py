@@ -162,13 +162,14 @@ def test_the_kernel_releases_a_sim_hal_by_stop_number() -> None:
             assert _until(lambda: bool(statuses) and statuses[-1].stop_epoch > 0)
             assert _until(lambda: node._stop_gate.floor == statuses[-1].stop_epoch)
 
-            # 1. A stop latches the kernel and the HAL; physics freezes. Repeated until the
-            # kernel says so, as every real source does: one sent before it has found this
-            # node is lost. Then both must have counted the same stops.
-            deadline = time.monotonic() + 10.0
+            # 1. A stop latches the kernel and the HAL; physics freezes. One sent before the
+            # kernel has found this node is lost, hence the repeats. They are far apart: an
+            # acknowledged stop has reached DDS, not the callback, so of two in quick succession
+            # the second could still be counted after ``first_stop`` is read.
+            deadline = time.monotonic() + 30.0
             while not statuses[-1].latched and time.monotonic() < deadline:
                 estop_pub.publish(Empty())
-                _until(lambda: bool(statuses[-1].latched), 0.2)
+                _until(lambda: bool(statuses[-1].latched), 5.0)
             assert statuses[-1].latched
             assert estop_pub.wait_for_all_acked(Duration(seconds=10)), "a stop is still on its way"
             assert _until(lambda: bool(node._estopped))

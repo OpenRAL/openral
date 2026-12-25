@@ -581,10 +581,11 @@ class TestScanGraphReadsTheProbeThroughDdsLogs:
         noisy = (
             "import atexit, subprocess, sys\n"
             "sys.modules['rclpy'] = None\n"
-            "log = 'import os\\nwhile True: os.write(1, b\"[log]\")'\n"
-            "noise = subprocess.Popen([sys.executable, '-c', log])\n"
+            'log = \'import os\\nos.write(1, b"[log]"); os.write(2, b"!")\\n\'\n'
+            "log += 'while True: os.write(1, b\"[log]\")'\n"
+            "noise = subprocess.Popen([sys.executable, '-c', log], stderr=subprocess.PIPE)\n"
             "atexit.register(noise.kill)\n"
-            "import time; time.sleep(0.3)\n"
+            "noise.stderr.read(1)\n"  # it writes now
         )
         source = noisy + _dds_scope._probe_source()
         monkeypatch.setattr(_dds_scope, "_probe_source", lambda: source)

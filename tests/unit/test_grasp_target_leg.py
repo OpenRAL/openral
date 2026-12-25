@@ -25,6 +25,7 @@ from openral_core import (
     BoxShape,
     DeployScene,
     GraspDeclaration,
+    IntrinsicsPinhole,
     PlaceRegion,
     Pose6D,
     RobotDescription,
@@ -3184,7 +3185,6 @@ def _oblique_capture() -> tuple[
     mask over both boxes (SAM sees the fingers too), and the base-frame points of the
     target's pixels only — what the robot self-filter lets through of this capture.
     """
-    from openral_core import IntrinsicsPinhole
 
     k = IntrinsicsPinhole(width=160, height=120, fx=200.0, fy=200.0, cx=80.0, cy=60.0)
     origin = np.array([0.0, 0.0, 0.50])
@@ -3637,7 +3637,13 @@ def test_a_margin_outside_its_bounds_is_refused_at_construction(margin: float) -
 # ── instances before contact: camera first, map-confirmed (issue #349) ───────────
 
 
-def _props_capture() -> tuple[Any, Any, Any, Any]:
+#: ``(depth, labels, T_base_from_optical, intrinsics)``
+_Capture = tuple[
+    npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.float64], IntrinsicsPinhole
+]
+
+
+def _props_capture() -> _Capture:
     """The head camera's ``(depth, labels, T_base_from_optical, intrinsics)`` of every prop.
 
     Take it before the test publishes its first grid: it reads the whole robot manifest, which
@@ -3651,7 +3657,7 @@ def _props_capture() -> tuple[Any, Any, Any, Any]:
 
 
 def _feed_instances(
-    live: _LiveLeg, capture: tuple[Any, ...], grid: VoxelLattice, *, source_ns: int, stamp_ns: int
+    live: _LiveLeg, capture: _Capture, grid: VoxelLattice, *, source_ns: int, stamp_ns: int
 ) -> None:
     """Pre-measurement replies for every warehouse prop, through the leg's reply path.
 
