@@ -203,8 +203,9 @@ def _compose_harness(
     runtime = compose_so100_runtime(skill_resolver=resolver or _local_skill_resolver)
     # The runner has no staleness window of its own (issue #303): production
     # declares it in deploy_e2e.launch.py; this harness plays the launch's role. A ``None``
-    # leaves the parameter unset.
+    # leaves the parameter unset. A sim: the pass-through is no kernel for a real robot.
     parameters = {
+        "hal_mode": "sim",
         "joint_state_staleness_limit_s": 0.5,
         "base_motion_refusal": "",
         **(runner_parameters or {}),

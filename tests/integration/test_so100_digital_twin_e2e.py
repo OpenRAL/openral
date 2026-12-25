@@ -282,6 +282,7 @@ def _digital_twin_harness(
             rclpy.parameter.Parameter(name, value=value)
             for name, value in {
                 "joint_state_staleness_limit_s": 0.5,
+                "hal_mode": "sim",  # the pass-through is no kernel for a real robot
                 **(runner_parameters or {}),
             }.items()
         ]

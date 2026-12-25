@@ -106,4 +106,4 @@ def test_navigation_is_offered_only_when_the_deploy_allows_it(
         rclpy.shutdown()
     assert (_NAV2 in ids) is offered
     logged = "".join(capfd.readouterr())
-    assert ("refused" in logged or not refusal) and "is not installed" not in logged
+    assert (f"{_NAV2!r}: {refusal}" in logged or not refusal) and "is not installed" not in logged
