@@ -453,8 +453,8 @@ def test_who_pressed_reaches_a_reader_that_is_found_after_the_others(source: str
     it had. Here that one is held up as the source ends, for longer than the others take.
 
     Only Fast DDS lost it: Cyclone has one domain per process, so its finisher knows at once whom
-    the ended node knew. The old code failed the forwarder's case in 8 of 8 runs on Fast DDS, the
-    pendant's in 6 of 8."""
+    the ended node knew. A finisher that does not wait for those sent after 0.65 to 1.5 s, and this
+    test failed in 14 of 16 runs on Fast DDS (a busy machine can delay it past the 2 s)."""
     _skip_without(rmw)
     set_up = _once_known(_PRESSED_AT_THE_END[source].format(pressed=True), witnesses=3)
     others = [_start([sys.executable, "-c", _WITNESS], 0, rmw) for _ in range(2)]
@@ -469,7 +469,7 @@ def test_who_pressed_reaches_a_reader_that_is_found_after_the_others(source: str
                 assert "SOURCE ENDS" in said, said
                 late.send_signal(signal.SIGSTOP)
                 said += _read_until(child, "while ending")
-                time.sleep(0.8)
+                time.sleep(2.0)
                 late.send_signal(signal.SIGCONT)
                 said += _read_until(child, _MAIN_ENDED)
     assert "while ending" in said and "safety.stop_evidence_lost" not in said, said
