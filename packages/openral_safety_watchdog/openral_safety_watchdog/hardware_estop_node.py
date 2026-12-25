@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Callable
 from typing import Any
 
 import rclpy
@@ -296,13 +297,16 @@ def main(args: list[str] | None = None) -> int:
         rclpy_handles_signals()
         try:
             node = HardwareEstopNode()
+            last_look: Callable[[], str] | None = node.last_look
             try:
                 rclpy.spin(node)
-            except (KeyboardInterrupt, ExternalShutdownException):
-                pass  # context already shut down by the SIGINT handler
+            except ExternalShutdownException:
+                pass  # a signal closed the context
+            except KeyboardInterrupt:
+                last_look = None  # the node hung: another read could hang for good
             finally:
                 # The kernel may not have the last stop yet, nor this node the last press.
-                finish_stop(node._stop, args, last_look=node.last_look)
+                finish_stop(node._stop, args, last_look=last_look)
                 node.destroy_node()
         finally:
             rclpy.try_shutdown()  # idempotent — no-op if already shut down

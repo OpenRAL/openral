@@ -403,6 +403,32 @@ def make():
         assert "openral_stop_finisher" not in output, output
 
 
+def test_a_pendant_whose_driver_hangs_in_a_read_can_still_be_ended() -> None:
+    """By a signal 10 s (here 1 s) after the first: no last look at a driver that hangs."""
+    pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    hangs = """
+def read():
+    print("READING", flush=True)
+    time.sleep(600)
+node._read_pressed = read
+"""
+    set_up = _PRESSED_AT_THE_END["hardware pendant"].format(pressed=False) + hangs
+    before_main = "import time\nfrom openral_core import ros_signals\nros_signals._HUNG_S = 1.0"
+    pendant = _start(
+        _source_command("hardware pendant", before_main, set_up), 0, "rmw_cyclonedds_cpp"
+    )
+    with _killed_after([pendant], 30.0):
+        said = _read_until(pendant, "READING")
+        assert "READING" in said, said
+        pendant.send_signal(signal.SIGTERM)
+        time.sleep(2.0)
+        assert pendant.poll() is None
+        pendant.send_signal(signal.SIGTERM)
+        said = _read_until(pendant, _MAIN_ENDED)
+    assert _MAIN_ENDED in said, said
+
+
 #: Seconds between the two signals, around the moments at which a stop was lost: most between
 #: 1.5 and 3 ms, some up to 20 ms (measured on a busy machine).
 _GAPS_S = (0.0005, 0.001, 0.0015, 0.002, 0.0025, 0.003, 0.006, 0.013)
