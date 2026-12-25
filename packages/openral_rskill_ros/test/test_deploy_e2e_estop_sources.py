@@ -399,7 +399,7 @@ def test_only_a_real_deploy_remembers_a_stop_across_a_restart(
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv("OPENRAL_UNIT_SERIAL", "cell-7")
     kernel = _params(_lifecycle_nodes(_compose("real"))["openral_safety_kernel"])
-    assert kernel["stop_record_file"] == str(tmp_path / "openral" / "safety" / "ur5e-cell-7.stop")
+    assert kernel["stop_record_file"] == str(tmp_path / "openral" / "safety" / "ur5e@cell-7.stop")
     # The same arm, stopped when it ran without its serial, is not free under its serial.
     assert kernel["other_stop_records"] == str(tmp_path / "openral" / "safety" / "ur5e.stop")
     sim = _params(_lifecycle_nodes(_compose("sim"))["openral_safety_kernel"])

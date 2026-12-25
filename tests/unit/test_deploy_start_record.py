@@ -190,7 +190,7 @@ def test_deploy_run_hands_the_launch_its_record(
     real, sim = ran
     [record] = [a for a in real if a.startswith("start_record_file:=")]
     path = Path(record.split(":=")[1])
-    assert path == tmp_path / "openral" / "deploy" / "so100_follower-unit-7.start"
+    assert path == tmp_path / "openral" / "deploy" / "so100_follower@unit-7.start"
     assert path.read_text() == "wait\n", "pytest is not a person at a shell"
     assert "waits for an operator" in " ".join(capsys.readouterr().out.split())
     assert not any(a.startswith("start_record_file") for a in sim)
@@ -233,7 +233,7 @@ def test_no_go_when_the_safety_kernel_comes_up_stopped(
     path.parent.mkdir(parents=True)
     _clean(path)
     if kernel is not None:
-        stop = tmp_path / "openral" / "safety" / "so100_v2-unit-7.stop"
+        stop = tmp_path / "openral" / "safety" / "so100_v2@unit-7.stop"
         stop.parent.mkdir()
         stop.write_text(kernel)
     assert deploy_sim._begin_start_record(invocation) is not None
@@ -249,13 +249,15 @@ _CLEAR, _RUNNING, _STOPPED = (
 @pytest.mark.parametrize(
     ("serial", "own", "other", "other_text", "is_stopped"),
     [
-        (None, "so101", "so101-A1", _RUNNING, True),  # stopped or crashed with its serial
-        (None, "so101", "so101-A1", _STOPPED, True),
-        ("A1", "so101-A1", "so101", _STOPPED, True),  # and the other way round
-        (None, "so101", "so101-A1", _CLEAR, False),
-        (None, "so101", "so101-A1", _CLEAR[:-1], True),  # damaged
-        (None, "so101", "so101_bench-A1", _STOPPED, False),  # another model
-        ("A1", "so101-A1", "so101-B2", _STOPPED, False),  # another arm of this model
+        (None, "so101", "so101@A1", _RUNNING, True),  # stopped or crashed with its serial
+        (None, "so101", "so101@A1", _STOPPED, True),
+        ("A1", "so101@A1", "so101", _STOPPED, True),  # and the other way round
+        (None, "so101", "so101@A1", _CLEAR, False),
+        (None, "so101", "so101@A1", _CLEAR[:-1], True),  # damaged
+        (None, "so101", "so101_bench@A1", _STOPPED, False),  # another model
+        ("A1", "so101@A1", "so101@B2", _STOPPED, False),  # another arm of this model
+        (None, "so101", "so101-A1", _STOPPED, False),  # a robot whose name goes on
+        (None, "so101", "so101-A1@B2", _STOPPED, False),
     ],
 )
 def test_a_stop_under_the_robots_other_name_counts(
@@ -267,7 +269,7 @@ def test_a_stop_under_the_robots_other_name_counts(
     other_text: str,
     is_stopped: bool,
 ) -> None:
-    """Stopped as so101-A1, then started without the serial: the old clear is not enough."""
+    """Stopped as so101 A1, then started without the serial: the old clear is not enough."""
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     folder = tmp_path / "openral" / "safety"
     folder.mkdir(parents=True)
@@ -281,6 +283,13 @@ def test_a_stop_under_the_robots_other_name_counts(
     assert not start_record.kernel_ended_stopped("so101", serial)
     mine.unlink()  # no record of its own: stopped anyway
     assert start_record.kernel_ended_stopped("so101", serial)
+
+
+def test_two_units_never_share_a_record() -> None:
+    """A dash is legal in both names, and so is an ``@`` in a robot's."""
+    units = [("so101", "A1-B2"), ("so101-A1", "B2"), ("so101-A1-B2", None), ("so101@A1-B2", None)]
+    for record in (start_record_path, start_record.stop_record_path):
+        assert len({record(robot, serial) for robot, serial in units}) == len(units)
 
 
 _FULL = """

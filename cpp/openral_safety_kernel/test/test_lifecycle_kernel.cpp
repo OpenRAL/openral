@@ -436,8 +436,8 @@ TEST_F(StopRecordTest, TheFirstReasonSurvivesEveryRestartUntilTheReset) {
 // newer says nothing: the clock may have been set back in between.
 TEST_F(StopRecordTest, AStopUnderAnotherNameCountsUntilTheReset) {
   const std::string own = path_;
-  const std::string other = (dir_ / "robot-A1.stop").string();
-  const std::string others = (dir_ / "robot-*.stop").string();
+  const std::string other = (dir_ / "robot@A1.stop").string();
+  const std::string others = (dir_ / "robot@*.stop").string();
   auto node = kernel();
   ASSERT_TRUE(up(*node));
   ASSERT_TRUE(reset(node).success);
@@ -459,7 +459,7 @@ TEST_F(StopRecordTest, AStopUnderAnotherNameCountsUntilTheReset) {
     EXPECT_TRUE(node->fault_latched()) << "not reset since, start " << start;
     EXPECT_FALSE(status_of(node).never_stopped);
     if (start == 0) {
-      EXPECT_NE(status_of(node).detail.find("robot-A1.stop"), std::string::npos)
+      EXPECT_NE(status_of(node).detail.find("robot@A1.stop"), std::string::npos)
           << status_of(node).detail;
       down(*node);
     }
@@ -481,12 +481,12 @@ TEST_F(StopRecordTest, AStopUnderAnotherNameCountsUntilTheReset) {
 // The kernel of the other name is still there when this one starts, and stops only later.
 TEST_F(StopRecordTest, AKernelStillRunningUnderAnotherNameCountsToo) {
   const std::string own = path_;
-  const std::string others = (dir_ / "robot-*.stop").string();
+  const std::string others = (dir_ / "robot@*.stop").string();
   auto node = kernel();
   ASSERT_TRUE(up(*node));
   ASSERT_TRUE(reset(node).success);
   down(*node);
-  path_ = (dir_ / "robot-A1.stop").string();
+  path_ = (dir_ / "robot@A1.stop").string();
   auto other = kernel();
   ASSERT_TRUE(up(*other));
   ASSERT_TRUE(reset(other).success);
@@ -508,7 +508,7 @@ TEST_F(StopRecordTest, AKernelStillRunningUnderAnotherNameCountsToo) {
 // A reset leaves the record of a running kernel alone, or that one's stop would go unrecorded.
 TEST_F(StopRecordTest, AResetKeepsTheRecordOfARunningKernel) {
   const std::string own = path_;
-  path_ = (dir_ / "robot-A1.stop").string();
+  path_ = (dir_ / "robot@A1.stop").string();
   const std::string others = path_;
   {
     osk::StopRecord running;

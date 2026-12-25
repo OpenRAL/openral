@@ -230,7 +230,7 @@ def _run_resource_attrs(hal_mode: str, identity: UnitIdentity) -> str:
 def _stop_record_file(hal_mode: str, robot: str, serial: str | None) -> str:
     """Where the safety kernel of this unit remembers a stop across a restart (``""``: off).
 
-    A real robot only: ``$XDG_STATE_HOME/openral/safety/<robot>[-<serial>].stop``
+    A real robot only: ``$XDG_STATE_HOME/openral/safety/<robot>[@<serial>].stop``
     (``~/.local/state`` by default). A new kernel comes up latched unless this file says the
     last one exited cleanly and unlatched. Every ``deploy sim`` starts a new world, so there
     only a restart of the node inside its process keeps the stop.

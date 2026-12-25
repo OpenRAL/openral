@@ -815,11 +815,11 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
 ### `python/core/src/openral_core/start_record.py`
 _Whether a real deploy may act on its start prompt or must wait for a person: a one-word file written by `openral deploy run` around the launch and by the reasoner in between. The safety kernel keeps a record of its own (`stop_record_file`), which voids the go too._
 
-- `start_record_path(robot: str, serial: str | None) -> Path` (L46) — `$XDG_STATE_HOME/openral/deploy/<robot>[-<serial>].start`.
+- `start_record_path(robot: str, serial: str | None) -> Path` (L46) — `$XDG_STATE_HOME/openral/deploy/<robot>[@<serial>].start`; both parts are percent-encoded, so two units never share a file.
 - `started_by_a_person() -> bool` (L109) — Whether this process was typed at an interactive shell: stdin is a terminal, this process group is in its foreground, and it is not the session leader's group (a supervised command, or one from a shell's start-up file, is).
-- `kernel_ended_stopped(robot, serial) -> bool` (L58) — Whether the next safety kernel of this unit starts latched, by its stop record (`openral/safety/<manifest name>[-<serial>].stop`) or one under this robot's other name; `True` when there is none.
+- `kernel_ended_stopped(robot, serial) -> bool` (L58) — Whether the next safety kernel of this unit starts latched, by its stop record (`openral/safety/<manifest name>[@<serial>].stop`) or one under this robot's other name; `True` when there is none.
 - `stop_record_path(robot: str, serial: str | None) -> Path` (L73) — That file.
-- `other_stop_records(robot: str, serial: str | None) -> Path` (L84) — The kernel's records of this robot under its other name: without its serial, or `<robot>-*.stop` with any. One that does not say clear counts, whichever is newer. The launch passes it to the kernel as `other_stop_records`.
+- `other_stop_records(robot: str, serial: str | None) -> Path` (L84) — The kernel's records of this robot under its other name: without its serial, or `<robot>@*.stop` with any. One that does not say clear counts, whichever is newer. The launch passes it to the kernel as `other_stop_records`.
 - `class StartRecord(path)` (L125) — Words `go` / `wait` / `running` / `ended` / `clear`; anything unreadable counts as `running`.
   - `begin(self, *, by_person, kernel_stopped=False) -> str | None` (L153) — Before the launch: writes `go` and returns `None` only for a person after `clear` whose kernel does not start latched, else writes `wait` and returns why.
   - `take_go(self) -> bool` (L173) — Use up the go, once.

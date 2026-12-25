@@ -121,7 +121,7 @@ record that the robot was not stopped. Check the robot and run
 `openral estop reset --robot <id>` once. The same happens after a crash or a power
 cut, and after a stop that was not reset before you quit. The command says why the
 robot was stopped. The record is
-`~/.local/state/openral/safety/<robot>-<serial>.stop`; in a container, keep
+`~/.local/state/openral/safety/<robot>@<serial>.stop`; in a container, keep
 `~/.local/state` on a volume, or every start needs a reset. While that file cannot be
 written (a full or read-only disk) the robot stays stopped, and the reset says so: make
 room, then reset again.

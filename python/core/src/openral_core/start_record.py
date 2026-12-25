@@ -44,14 +44,17 @@ _KERNEL_CLEAR = f"{'openral-stop-record 1 clear':<62} c".encode()
 
 
 def start_record_path(robot: str, serial: str | None) -> Path:
-    """The record of this unit: ``$XDG_STATE_HOME/openral/deploy/<robot>[-<serial>].start``.
+    """The record of this unit: ``$XDG_STATE_HOME/openral/deploy/<robot>[@<serial>].start``.
+
+    Every other character than letters, digits and ``_.-~`` is percent-encoded, so ``@`` stands
+    in neither part: two units never share a file.
 
     Example:
         >>> start_record_path("so100_follower", "A1").name
-        'so100_follower-A1.start'
+        'so100_follower@A1.start'
     """
     state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    unit = quote(f"{robot}-{serial}" if serial else robot, safe="")
+    unit = "@".join(quote(part, safe="") for part in (robot, serial) if part)
     return Path(state) / "openral" / "deploy" / f"{unit}.start"
 
 
@@ -60,7 +63,7 @@ def kernel_ended_stopped(robot: str, serial: str | None) -> bool:
 
     The reasoner may come up after that latch was reset, so the go is decided here, before the
     launch. No record counts as stopped, as it does for the kernel: a first start, or a lost
-    file. It is ``$XDG_STATE_HOME/openral/safety/<robot>[-<serial>].stop``, by the manifest's
+    file. It is ``$XDG_STATE_HOME/openral/safety/<robot>[@<serial>].stop``, by the manifest's
     name (``stop_record_file`` in ``deploy_e2e.launch.py``). A stop under this robot's other
     name counts too (``other_stop_records``).
     """
@@ -71,7 +74,7 @@ def kernel_ended_stopped(robot: str, serial: str | None) -> bool:
 
 
 def stop_record_path(robot: str, serial: str | None) -> Path:
-    """The safety kernel's stop record: ``$XDG_STATE_HOME/openral/safety/<robot>[-<serial>].stop``.
+    """The safety kernel's stop record: ``$XDG_STATE_HOME/openral/safety/<robot>[@<serial>].stop``.
 
     Example:
         >>> stop_record_path("so101_follower", None).name
@@ -93,10 +96,10 @@ def other_stop_records(robot: str, serial: str | None) -> Path:
 
     Example:
         >>> other_stop_records("so101", "A1").name, other_stop_records("so101", None).name
-        ('so101.stop', 'so101-*.stop')
+        ('so101.stop', 'so101@*.stop')
     """
     own = stop_record_path(robot, None)
-    return own if serial else own.with_name(f"{own.stem}-*.stop")
+    return own if serial else own.with_name(f"{own.stem}@*.stop")
 
 
 def _says_clear(record: Path) -> bool:

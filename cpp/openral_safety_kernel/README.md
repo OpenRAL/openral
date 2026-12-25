@@ -265,7 +265,7 @@ once nothing can fail any more, never while chunks run. For a stop that the kern
 also keeps the reason until the reset, so a crash in between does not lose it. No write is needed for
 a new stop, because the file does not say `clear` until the exit; after a crash the next kernel comes
 up latched, but does not know why the last one had stopped. `deploy_e2e.launch.py` sets
-`$XDG_STATE_HOME/openral/safety/<robot>-<serial>.stop` for `hal_mode: real` and none for sim, where
+`$XDG_STATE_HOME/openral/safety/<robot>@<serial>.stop` for `hal_mode: real` and none for sim, where
 each deploy is a new world. A node started with the parameter empty and `hal_mode` not `sim` logs a
 warning and never says `never_stopped`, so a start prompt waits for a person.
 
