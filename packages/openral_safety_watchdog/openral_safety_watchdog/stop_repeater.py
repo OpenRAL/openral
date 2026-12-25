@@ -52,9 +52,10 @@ REPEAT_PERIOD_S: Final[float] = 0.2
 FIRST_LOG_S: Final[float] = 2.0
 LOG_PERIOD_S: Final[float] = 10.0
 #: A last look and the stop after it end this long after the node's spin: before ``ros2 launch``
-#: and ``docker stop`` send SIGKILL (10 s). The SIGTERM of ``ros2 launch`` at 5 s is ignored here.
+#: and ``docker stop`` send SIGKILL (10 s after the signal; a callback still running then, and the
+#: exit itself, take up to 2 s of those). The SIGTERM of ``ros2 launch`` at 5 s is ignored here.
 #: On a loaded host Fast DDS took up to 4.12 s to connect the finisher with the kernel.
-FINISH_BY_S: Final[float] = 8.5
+FINISH_BY_S: Final[float] = 7.5
 #: The stop gets at least this long, also after a last look that hung.
 FINISH_S: Final[float] = 4.0
 #: Who stopped the robot: the recorder, the reasoner and the skill runner read it.

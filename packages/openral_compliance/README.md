@@ -34,7 +34,7 @@ dashboard) or recorded as unattributed. A stop and reset the recorder never hear
 show only in the kernel's stop count: the recorder then records one `SafetyStopRecord` that says
 so, when it notices. A restarted kernel counts higher too, so the reset is recorded only when
 somebody announced it. When a record cannot be written to the log, or the
-disk runs low, the recorder sends `/openral/estop` until the safety kernel confirms it, and for up to 8.5 s after a
+disk runs low, the recorder sends `/openral/estop` until the safety kernel confirms it, and for up to 7.5 s after a
 signal (Ctrl+C, a closed terminal) has ended the recorder, also when the signal arrives in the
 callback that stops. Its `FailureTrigger` goes out with it, and the node's own log has the reason
 too (`compliance.estop_published`)
