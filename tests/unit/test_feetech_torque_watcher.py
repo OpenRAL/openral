@@ -8,6 +8,7 @@ SIGKILL.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import select
 import signal
@@ -119,6 +120,96 @@ def test_sigkill_of_the_hal_process_cuts_torque_on_every_servo(bus: FakeFeetechS
     assert _exits_within(watcher_pid)
     # Only Torque_Enable=0 ever reached the bus.
     assert {(addr, value) for _, addr, value in bus.writes} == {(TORQUE_ENABLE_ADDR, 0)}
+
+
+def _full_pipe() -> tuple[int, int]:
+    """A pipe whose reader never reads and that takes no further byte: a write blocks."""
+    reader, writer = os.pipe()
+    os.set_blocking(writer, False)
+    with contextlib.suppress(BlockingIOError):
+        while True:
+            os.write(writer, b"x" * 4096)
+    with contextlib.suppress(BlockingIOError):
+        while True:
+            os.write(writer, b"x")
+    os.set_blocking(writer, True)
+    return reader, writer
+
+
+@pytest.mark.parametrize("stderr", ["reader gone", "pipe full", "closed"])
+@pytest.mark.parametrize("ends", ["killed", "drops the pipe"])
+def test_torque_is_cut_when_nobody_reads_the_log(
+    bus: FakeFeetechSerial, ends: str, stderr: str
+) -> None:
+    """The log goes to ``ros2 launch``, which may be gone or hang when the HAL dies."""
+    reader, writer = _full_pipe() if stderr == "pipe full" else os.pipe()
+    if stderr == "reader gone":
+        os.close(reader)
+    code = _HAL_CHILD if ends == "killed" else _HAL_HOLDING_PORT
+    # The stand-in HAL must not fall over its own log line: it logs to a file instead.
+    code = code.replace("file=sys.stderr", "file=open(os.devnull, 'w')")
+    hal = subprocess.Popen(  # reason: fixed argv
+        [
+            *("sh", "-c", 'exec "$@" 2>&-' if stderr == "closed" else 'exec "$@"', "sh"),
+            *(sys.executable, "-c", "import os\n" + code),
+            *(feetech_torque_watcher.__file__, bus.path, ",".join(map(str, _IDS)), "shared"),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=writer,
+    )
+    os.close(writer)
+    try:
+        assert hal.stdout is not None
+        watcher_pid = int(hal.stdout.readline())
+        if ends == "killed":
+            hal.send_signal(signal.SIGKILL)
+        assert hal.wait(timeout=5) == -signal.SIGKILL
+        assert _exits_within(watcher_pid, _CUT_BOUND_S), "the watcher hangs"
+    finally:
+        hal.kill()
+        hal.wait()
+        if stderr != "reader gone":
+            os.close(reader)
+    assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS)
+    # No log text reached the servos either.
+    assert {(addr, value) for _, addr, value in bus.writes} == {(TORQUE_ENABLE_ADDR, 0)}
+    assert bus.text_on_the_bus() == b""
+
+
+@pytest.mark.parametrize("text", [b"log\n", b"\xff", b"\xff\xff", b"log\xff"])
+def test_the_fake_bus_reports_text_after_the_last_packet(
+    bus: FakeFeetechSerial, text: bytes
+) -> None:
+    """The watcher logs after the cut, so stray log text would come last."""
+    assert set(feetech_torque_watcher.cut_torque(bus.path, _IDS, _BAUD).values()) == {"torque_off"}
+    assert bus.text_on_the_bus() == b""
+    with open(bus.path, "wb", buffering=0) as port:
+        port.write(text)
+    assert bus.text_on_the_bus() == text
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGQUIT, signal.SIGINT, signal.SIGHUP])
+def test_a_signal_does_not_disarm_the_watcher(
+    bus: FakeFeetechSerial, signum: signal.Signals
+) -> None:
+    """A service manager sends SIGTERM to the HAL and to the watcher."""
+    watcher = FeetechTorqueWatcher.spawn(bus.path, _IDS, _BAUD)
+    watcher.proc.send_signal(signum)
+    time.sleep(0.2)
+    assert watcher.alive
+    assert watcher.stop(clean=False) == 0
+    assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS)
+
+
+def test_a_closed_fake_bus_takes_no_packet_from_the_next_one() -> None:
+    """The next bus gets the same descriptor numbers."""
+    for _ in range(50):
+        bus = FakeFeetechSerial(servo_ids=_IDS)
+        try:
+            assert bus.text_on_the_bus() == b""  # the responder is awake when `close` comes
+        finally:
+            bus.close()
+        assert not bus._thread.is_alive()
 
 
 def test_clean_stop_exits_without_touching_the_bus(bus: FakeFeetechSerial) -> None:
