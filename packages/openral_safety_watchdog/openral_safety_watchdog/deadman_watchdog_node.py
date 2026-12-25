@@ -255,7 +255,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             ActionChunk, "/openral/safe_action", self._on_safe_action, chunk_qos
         )
         estop = estop_qos()
-        self._stop = StopRepeater(
+        self._stop = self._stop or StopRepeater(
             self,
             status_topic=self.get_parameter("safety_status_topic")
             .get_parameter_value()
@@ -397,8 +397,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
                 self.destroy_subscription(sub)
                 setattr(self, attr, None)
         if self._stop is not None:
-            self._stop.close()
-            self._stop = None
+            self._stop = self._stop.after_cleanup()
         if self._failure_pub is not None:
             self.destroy_publisher(self._failure_pub)
             self._failure_pub = None

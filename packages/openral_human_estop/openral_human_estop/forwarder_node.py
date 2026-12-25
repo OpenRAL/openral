@@ -69,7 +69,7 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
             durability=QoSDurabilityPolicy.VOLATILE,
             depth=50,
         )
-        self._stop = StopRepeater(self)
+        self._stop = self._stop or StopRepeater(self)
         self._failure_pub = self.create_publisher(
             FailureTrigger, "/openral/failure/safety", failure_qos
         )
@@ -95,8 +95,7 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
             self.destroy_subscription(self._human_sub)
             self._human_sub = None
         if self._stop is not None:
-            self._stop.close()
-            self._stop = None
+            self._stop = self._stop.after_cleanup()
         if self._failure_pub is not None:
             self.destroy_publisher(self._failure_pub)
             self._failure_pub = None

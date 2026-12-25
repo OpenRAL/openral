@@ -12,10 +12,13 @@ deploy is refused. Real manifests and scenes throughout; no ``ros2 launch`` is r
 from __future__ import annotations
 
 import importlib.util
+import json
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from openral_cli.deploy_sim import LaunchInvocation, resolve_launch_invocation
 from openral_core import RobotDescription
 from openral_core.exceptions import ROSConfigError
@@ -141,6 +144,76 @@ def test_deploy_run_refuses_a_scene_asking_for_openral_navigation(
     monkeypatch.setenv("OPENRAL_UNIT_SERIAL", "AMR-TEST-0001")
     with pytest.raises(ROSConfigError, match="platform owns navigation"):
         _resolve(_real_scene(tmp_path, f"  {key}: true\n"), "real")
+
+
+_NAV = {"nav_twist_topic": "/platform/nav_twist", "cmd_vel_topic": "/platform/checked_twist"}
+
+
+def _parts(**base_params: str | None) -> list[object]:
+    """openamrobot_v2's parts, its base part with ``base_params`` too."""
+    parts = _robot("openamrobot_v2").model_dump(mode="json")["hal"]["parameters"]["defaults"][
+        "parts"
+    ]
+    (base,) = [p for p in parts if "Base" in p["entry"]]
+    base["params"] |= base_params
+    return list(parts)
+
+
+def _deploy_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, routed: bool, hal: dict[str, object]
+) -> LaunchInvocation:
+    monkeypatch.setenv("OPENRAL_UNIT_SERIAL", "AMR-TEST-0001")
+    monkeypatch.setenv("OPENRAL_ROBOTS_DIR", str(tmp_path / "robots"))
+    robot = tmp_path / "robots" / "openamrobot_v2"
+    shutil.copytree(_REPO / "robots" / "openamrobot_v2", robot)
+    (robot.parent / "openarm").symlink_to(_REPO / "robots" / "openarm")  # its arms
+    if routed:
+        raw = yaml.safe_load((robot / "robot.yaml").read_text())
+        raw["hal"]["parameters"]["defaults"]["parts"] = _parts(**_NAV)
+        (robot / "robot.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
+    return resolve_launch_invocation(
+        config=_real_scene(tmp_path),
+        robot_override=None,
+        dashboard_port=4318,
+        reset_to_pose_service=None,
+        hal_mode="real",
+        hal_param_overrides=hal,
+    )
+
+
+@pytest.mark.parametrize(
+    ("routed", "hal"),
+    [
+        (False, {"parts": _parts(**_NAV)}),
+        (False, {"nav_twist_topic": "/platform/nav_twist"}),  # for a HAL that is the base part
+        (True, {"parts": _parts()}),  # odometry only: the word is nowhere in it
+        (True, {"parts": []}),
+        (True, {"parts": _parts(**{**_NAV, "cmd_vel_topic": "/cmd_vel"})}),
+        (True, {"parts": _parts(**{**_NAV, "nav_twist_topic": "/elsewhere"})}),
+    ],
+    ids=["added", "added on top", "dropped", "no parts", "other drive topic", "other nav topic"],
+)
+def test_the_platforms_twist_route_is_set_in_the_manifest_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, routed: bool, hal: dict[str, object]
+) -> None:
+    """The relay to the kernel would not follow the HAL to another topic."""
+    with pytest.raises(ROSConfigError, match="nav_twist_topic cannot be set"):
+        _deploy_run(tmp_path, monkeypatch, routed=routed, hal=hal)
+
+
+@pytest.mark.parametrize("routed", [False, True])
+@pytest.mark.parametrize("setting", ["odom_topic", "calibration_dir"])
+def test_a_driver_setting_that_keeps_the_route_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, routed: bool, setting: str
+) -> None:
+    value = "/work/nav_twist_topic/setting"
+    hal: dict[str, object] = (
+        {"parts": _parts(odom_topic=value, **(_NAV if routed else {}))}
+        if setting == "odom_topic"
+        else {setting: value}
+    )
+    inv = _deploy_run(tmp_path, monkeypatch, routed=routed, hal=hal)
+    assert value in json.dumps(inv.hal_params)
 
 
 def test_deploy_sim_keeps_openral_slam_and_nav2() -> None:

@@ -20,6 +20,7 @@ import signal
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -118,7 +119,10 @@ class _Rig:
         self.reached_robot: list[Any] = []
         self.drives: list[str] = []
         self.runtime = compose_so100_runtime(skill_resolver=self._resolve)
-        params: dict[str, Any] = {"joint_state_staleness_limit_s": 0.5, "base_motion_refusal": ""}
+        params: dict[str, float | str] = {
+            "joint_state_staleness_limit_s": 0.5,
+            "base_motion_refusal": "",
+        }
         if hal_mode is not None:
             params["hal_mode"] = hal_mode
         self.runner = self.runtime.skill_runner_node
@@ -177,7 +181,12 @@ class _Rig:
         assert activate_kernel_node(
             name, self._kernel_helper, service_timeout_s=30.0, transition_timeout_s=30.0
         ), log.read_text()[-3000:]
-        self.spin(1.5)  # one status refresh
+        self._kernel_name = name
+        # No record, or that of a killed kernel: it comes up latched, whatever the last one said.
+        known = self.runner._kernel_alive_monotonic
+        self.spin_until(
+            lambda: self.runner._kernel_alive_monotonic != known and self.runner._estop_latched
+        )
 
     def kill_kernel(self) -> None:
         os.killpg(self._kernel.pid, signal.SIGKILL)
@@ -186,13 +195,33 @@ class _Rig:
     def reset(self) -> None:
         from std_srvs.srv import Trigger
 
+        self.spin(0.3)  # past the kernel's reset cooldown
         client = self._helper.create_client(Trigger, "/openral/estop_reset")
         assert client.wait_for_service(timeout_sec=10.0)
         answer = client.call_async(Trigger.Request())
         self.spin_until(answer.done)
         assert answer.result().success, answer.result().message
-        self.spin_until(lambda: not self.runner._estop_latched)
-        self.spin(1.5)
+        self.spin_until(
+            lambda: not self.runner._estop_latched and not self.runner._safety_status.latched
+        )
+
+    def deactivate_kernel(self) -> None:
+        import rclpy
+        from lifecycle_msgs.msg import Transition
+        from lifecycle_msgs.srv import ChangeState
+
+        client = self._kernel_helper.create_client(
+            ChangeState, f"/{self._kernel_name}/change_state"
+        )
+        request = ChangeState.Request(transition=Transition(id=Transition.TRANSITION_DEACTIVATE))
+        answer = client.call_async(request)
+        rclpy.spin_until_future_complete(self._kernel_helper, answer, timeout_sec=10.0)
+        assert answer.result().success
+
+    def restart_runner(self) -> None:
+        for transition in ("deactivate", "cleanup", "configure", "activate"):
+            getattr(self.runner, f"trigger_{transition}")()
+        self.spin_until(lambda: self.runner._safety_status is not None)
 
     def send(self, skill: str, deadline_s: float = 3.0) -> Any:
         """Send a goal; returns its result future, or ``None`` when the runner rejected it."""
@@ -279,6 +308,62 @@ def test_no_kernel_refuses_every_goal(rig: Callable[..., _Rig], hal_mode: str | 
     assert (r.loads, r.reached_robot, r.drives) == ([], [], [])
 
 
+@contextmanager
+def _pass_through(r: _Rig) -> Iterator[Any]:
+    """The Python pass-through beside whatever runs, for two of its 1 Hz statuses and more."""
+    pytest.importorskip("openral_safety")
+    from openral_safety.supervisor_node import SafetyPassthroughNode
+    from rclpy.lifecycle import TransitionCallbackReturn
+
+    safety = SafetyPassthroughNode(node_name="runner_needs_kernel_passthrough")
+    try:
+        r._executor.add_node(safety)
+        assert safety.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        assert safety.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        r.spin(2.5)
+        yield safety
+    finally:
+        r._executor.remove_node(safety)
+        safety.trigger_deactivate()
+        safety.trigger_cleanup()
+        safety.destroy_node()
+
+
+def test_the_python_pass_through_is_no_kernel(rig: Callable[..., _Rig]) -> None:
+    """It answers on the kernel's topics, and lets through what the kernel would stop."""
+    r = rig()
+    with _pass_through(r):
+        assert r.runner._safety_status is not None
+        for skill in r.skills:
+            _assert_refused_for_no_kernel(r.run(skill))
+        assert (r.loads, r.reached_robot, r.drives) == ([], [], [])
+
+
+def test_the_pass_through_does_not_hide_a_running_kernel(rig: Callable[..., _Rig]) -> None:
+    """Both publish the status in turn, so no two of the kernel's follow each other."""
+    r = rig()
+    r.start_kernel()
+    r.reset()
+    r.restart_runner()  # it has to find the kernel alive with the pass-through there
+    with _pass_through(r):
+        r.run(_ARM_SKILL)
+    assert r.reached_robot
+
+
+def test_the_pass_through_does_not_cover_the_kernels_latch(rig: Callable[..., _Rig]) -> None:
+    """Its "clear" and its release are not the kernel's: nothing runs until that is reset."""
+    r = rig()
+    r.start_kernel()  # latched
+    with _pass_through(r) as safety:
+        safety._publish_estop_cleared("not_latched")  # what it answers to a reset
+        r.spin_until(lambda: not r.runner._estop_latched)
+        for skill in r.skills:
+            result = r.run(skill)
+            assert not result.success
+            assert "the safety kernel is latched" in result.failure_reason
+        assert (r.loads, r.reached_robot, r.drives) == ([], [], [])
+
+
 def test_a_late_kernel_never_moves_an_earlier_goal(rig: Callable[..., _Rig]) -> None:
     """The refused goal stays refused; once the kernel is up and reset, a new one runs."""
     r = rig()
@@ -317,6 +402,29 @@ def test_a_restarted_kernel_is_heard_afresh(rig: Callable[..., _Rig]) -> None:
     assert r.send(_ARM_SKILL) is None
     r.reset()
     r.reached_robot.clear()
+    r.run(_ARM_SKILL)
+    assert r.reached_robot
+
+
+def test_the_last_word_of_a_deactivated_kernel_is_no_kernel(rig: Callable[..., _Rig]) -> None:
+    """DDS hands it to every new reader, so a restarted runner gets a fresh-looking "clear"."""
+    r = rig()
+    r.start_kernel()
+    r.reset()
+    r.deactivate_kernel()
+    r.restart_runner()
+    assert not r.runner._safety_status.latched
+    for skill in r.skills:
+        _assert_refused_for_no_kernel(r.run(skill))
+    assert (r.loads, r.reached_robot, r.drives) == ([], [], [])
+
+
+def test_a_restarted_runner_waits_for_a_live_kernel(rig: Callable[..., _Rig]) -> None:
+    """A goal right after the first status is not refused: the second one is under way."""
+    r = rig()
+    r.start_kernel()
+    r.reset()
+    r.restart_runner()
     r.run(_ARM_SKILL)
     assert r.reached_robot
 

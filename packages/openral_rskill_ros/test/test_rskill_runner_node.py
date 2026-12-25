@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import yaml
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -202,8 +203,9 @@ def _compose_harness(
     runtime = compose_so100_runtime(skill_resolver=resolver or _local_skill_resolver)
     # The runner has no staleness window of its own (issue #303): production
     # declares it in deploy_e2e.launch.py; this harness plays the launch's role. A ``None``
-    # leaves the parameter unset.
+    # leaves the parameter unset. A sim: the pass-through is no kernel for a real robot.
     parameters = {
+        "hal_mode": "sim",
         "joint_state_staleness_limit_s": 0.5,
         "base_motion_refusal": "",
         **(runner_parameters or {}),
@@ -1343,6 +1345,7 @@ def test_a_stop_or_its_release_forgets_the_last_command(event: str) -> None:
     from types import SimpleNamespace
 
     from openral_core import Action, ControlMode
+    from openral_msgs.msg import SafetyStatus
 
     parameters = {"hold_unnamed_joints": True}
     with _compose_harness(runner_parameters=parameters) as (_executor, runtime, _safety, _seen):
@@ -1358,7 +1361,7 @@ def test_a_stop_or_its_release_forgets_the_last_command(event: str) -> None:
         elif event == "released":
             node._on_estop_cleared(SimpleNamespace(stop_epoch=node._stop_gate.floor))
         else:
-            node._on_safety_status(SimpleNamespace(latched=True, stop_epoch=0, drop_reason=0))
+            node._on_safety_status(SafetyStatus(latched=True))
         assert not held._commanded
 
 
@@ -2577,31 +2580,21 @@ _ROUTE_REFUSED = "robot 'openamrobot_v2': its navigation would drive the real ba
     ids=["refused", "never_set", "never_set_opened_later", "refused_opened_later"],
 )
 def test_a_navigation_goal_the_kernel_would_not_see_is_refused(
-    parameters: dict[str, Any], opened_later: bool, reason: str
+    tmp_path: Path, parameters: dict[str, str], opened_later: bool, reason: str
 ) -> None:
     """On a real base whose twist skips the kernel, the goal ends before the skill is built."""
-    from openral_core import RSkillManifest
     from openral_msgs.action import ExecuteRskill
-    from openral_rskill_ros.rskill_runner_node import ResolvedRskill
+    from openral_rskill_ros.rskill_runner_node import ManifestSkillResolver
     from rclpy.parameter import Parameter
 
-    manifest = RSkillManifest.from_yaml(str(_NAV2_MANIFEST)).model_copy(
-        update={"embodiment_tags": ["so100_follower"]}
-    )
-    built: list[str] = []
+    raw = yaml.safe_load(_NAV2_MANIFEST.read_text())
+    raw["embodiment_tags"] = ["so100_follower"]
+    (tmp_path / "nav2").mkdir()
+    (tmp_path / "nav2" / "rskill.yaml").write_text(yaml.safe_dump(raw))
+    # Without a node it cannot build a wrapped skill: past the check, the goal ends as another kind.
+    resolver = ManifestSkillResolver(search_paths=[tmp_path], hub_fallback=False)
 
-    class _Resolver:
-        def resolve(self, *, rskill_id: str, revision: str) -> ResolvedRskill:
-            return ResolvedRskill(rskill_id, manifest, _NAV2_MANIFEST, True, revision)
-
-        def build(self, resolved: ResolvedRskill, **_k: Any) -> Any:
-            built.append(resolved.rskill_id)
-            raise AssertionError("built")
-
-        def __call__(self, **_k: Any) -> Any:
-            raise AssertionError("called as an opaque resolver")
-
-    with _compose_harness(resolver=_Resolver(), runner_parameters=parameters) as (
+    with _compose_harness(resolver=resolver, runner_parameters=parameters) as (
         executor,
         runtime,
         _s,
@@ -2621,7 +2614,6 @@ def test_a_navigation_goal_the_kernel_would_not_see_is_refused(
     assert not result.success
     assert result.failure_kind == ExecuteRskill.Result.FAILURE_CAPABILITY_MISMATCH
     assert reason in result.failure_reason
-    assert built == []
 
 
 @pytest.mark.parametrize("accept_cancel", [True, False], ids=["cancelled", "cancel_rejected"])

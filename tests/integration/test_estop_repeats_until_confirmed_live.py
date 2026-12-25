@@ -3,7 +3,8 @@
 The deadman watchdog, the hardware pendant bridge, the human forwarder and the compliance
 recorder each stop while no kernel runs. The real C++ kernel is started seconds later and must
 latch, without a second press. A person's reset after that must hold: no old repeat may undo it.
-The same when Ctrl+C or a closed terminal ends the source meanwhile: it finishes the stop first.
+The same when the source is cleaned up meanwhile, and when Ctrl+C or a closed terminal ends it: it
+finishes the stop first.
 Real nodes in their own processes, run by their own ``main``, on both RMWs.
 """
 
@@ -99,6 +100,20 @@ once = node.create_timer(0.1, deactivate)
 }
 
 
+#: Added to a source's set-up: a cleanup, by a person or a launch, right after its stop.
+_CLEANED_UP = """
+def clean():
+    if node._stop is not None and node._stop.pending:
+        cleaner.cancel()
+        if node._state_machine.current_state[1] == "active":
+            node.trigger_deactivate()
+        assert node.trigger_cleanup() == TransitionCallbackReturn.SUCCESS
+        print("SOURCE CLEANED UP", flush=True)
+from rclpy.lifecycle import TransitionCallbackReturn
+cleaner = node.create_timer(0.05, clean)
+"""
+
+
 #: Printed when a source's ``main`` has ended. The process can outlive that: with Fast DDS 2.14 the
 #: interpreter's end can deadlock in ``destroy_participant`` while other participants disappear.
 _MAIN_ENDED = "SOURCE MAIN ENDED"
@@ -133,13 +148,13 @@ def _env(rmw: str) -> dict[str, str]:
 
 #: Drives one case and prints what it saw as JSON.
 _DRIVER = """
-import json, signal, subprocess, sys, time, rclpy
+import json, signal, subprocess, sys, threading, time, rclpy
 from lifecycle_msgs.srv import ChangeState
 from openral_msgs.msg import SafetyStatus
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Empty
 from std_srvs.srv import Trigger
-source, kernel, ended_by = json.loads(sys.argv[1])
+source, kernel, ended_by, set_up_says = json.loads(sys.argv[1])
 rclpy.init(); node = rclpy.create_node("openral_estop_repeat_driver")
 stops, statuses, seen = [], [], {}
 node.create_subscription(Empty, "/openral/estop", lambda m: stops.append(time.monotonic()), 100)
@@ -158,10 +173,16 @@ def call(client, request):
     future = client.call_async(request)
     rclpy.spin_until_future_complete(node, future, timeout_sec=10.0)
     return future.result()
-children = [subprocess.Popen(source)]
+children = [subprocess.Popen(source, stdout=subprocess.PIPE, text=True)]
+said = []
+def relay():
+    for line in children[0].stdout:
+        said.append(line); sys.stdout.write(line)
+threading.Thread(target=relay, daemon=True).start()
 try:
     seen["alone"] = until(lambda: stops, 20.0)
     until(lambda: False, 2.5)
+    assert until(lambda: set_up_says in "".join(said), 20.0), set_up_says
     children.append(subprocess.Popen(kernel, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     assert change.wait_for_service(20.0)  # up, but it hears no stop until it is configured
     if ended_by:
@@ -231,18 +252,22 @@ def _kernel_command() -> list[str]:
     [None, signal.SIGINT, signal.SIGHUP],
     ids=["running", "ended-by-a-signal", "ended-by-a-closed-terminal"],
 )
+@pytest.mark.parametrize("cleaned_up", [False, True], ids=["configured", "cleaned-up"])
 @pytest.mark.parametrize("source", sorted(_SOURCES))
 def test_a_stop_sent_before_the_kernel_runs_latches_it_and_a_reset_holds(
-    source: str, ended_by: signal.Signals | None, rmw: str
+    source: str, cleaned_up: bool, ended_by: signal.Signals | None, rmw: str
 ) -> None:
     _skip_without(rmw)
-    case = json.dumps([_source_command(source), _kernel_command(), ended_by])
+    set_up = _SOURCES[source][2] + _CLEANED_UP if cleaned_up else None
+    says = "SOURCE CLEANED UP" if cleaned_up else ""
+    case = json.dumps([_source_command(source, set_up=set_up), _kernel_command(), ended_by, says])
     done = subprocess.run(
         [sys.executable, "-c", _DRIVER, case],
         env=_env(rmw), capture_output=True, text=True, timeout=120, check=False,
     )  # fmt: skip
     said = [line for line in done.stdout.splitlines() if "ESTOP_REPEAT_RESULT" in line]
     assert said, done.stdout + done.stderr
+    assert ("SOURCE CLEANED UP" in done.stdout) is cleaned_up, done.stdout + done.stderr
     assert json.loads(said[0].partition("ESTOP_REPEAT_RESULT ")[2]) == {
         "alone": True,
         "latched": True,
@@ -307,14 +332,16 @@ def _killed_after(children: list[subprocess.Popen[str]], seconds: float) -> Iter
             child.wait()
 
 
-#: Hears who stopped the robot, as the recorder and the reasoner do.
+#: Hears who stopped the robot, as the recorder and the reasoner do, and the stop itself.
 _WITNESS = """
 import rclpy
 from openral_msgs.msg import FailureTrigger
-from openral_safety_watchdog._qos import failure_qos
+from openral_safety_watchdog._qos import estop_qos, failure_qos
+from std_msgs.msg import Empty
 rclpy.init(); node = rclpy.create_node("openral_witness")
 def heard(m): print("EVIDENCE", m.kind == m.KIND_HUMAN, m.evidence_json, flush=True)
 node.create_subscription(FailureTrigger, "/openral/failure/safety", heard, failure_qos())
+node.create_subscription(Empty, "/openral/estop", lambda _: print("STOP", flush=True), estop_qos())
 print("WITNESS READY", flush=True)
 rclpy.spin(node)
 """
@@ -324,6 +351,7 @@ class _Heard(list[str]):
     """The lines, and the witness that hears them."""
 
     process: subprocess.Popen[str]
+    stops = 0  # how often it heard ``/openral/estop``
 
 
 @contextmanager
@@ -343,6 +371,7 @@ def _evidence(rmw: str) -> Iterator[_Heard]:
         assert witness.stdout is not None
         said += witness.stdout.read()
         heard += [line for line in said.splitlines() if "EVIDENCE" in line]
+        heard.stops = said.splitlines().count("STOP")
 
 
 def _say(commands: list[list[str]], rmw: str) -> list[str]:
@@ -381,7 +410,8 @@ def make():
     for signum, output in zip(signals, said, strict=True):
         assert "safety.stop_abandoned" in output, f"{signum.name}\n{output}"
         if source == "compliance recorder":  # its report is lost with ROS: the log has the reason
-            assert "compliance.estop_published (inactive)" in output, f"{signum.name}\n{output}"
+            assert "compliance.estop_publish_failed (inactive)" in output, output
+            assert "compliance.estop_published" not in output, output
 
 
 #: Sources that are pressed inside a callback of their own, which then holds the node up until
@@ -522,11 +552,8 @@ node.last_look = last_look
     assert who == {**_WHO_PRESSED[source], "reason": "read_interrupted"}
 
 
-@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
-def test_a_recorder_that_ends_on_a_broken_disk_claims_no_stop_it_cannot_send(rmw: str) -> None:
-    """The disk fails at the last record. After a signal ROS is closed and nothing can go out: the
-    log says what was not written, and no more. After a crash ROS is open, and the stop goes out."""
-    set_up = """
+#: The recorder's disk fails right before it ends, so its last record cannot be written.
+_ENDS_ON_A_BROKEN_DISK = """
 import os, pathlib, shutil, signal, tempfile, time
 os.environ["OPENRAL_COMPLIANCE_DIR"] = tempfile.mkdtemp()
 node.trigger_configure(); node.trigger_activate()
@@ -536,25 +563,42 @@ def end():
     {ends}
 node.create_timer(0.5, end)
 """
+
+
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+def test_a_recorder_that_ends_on_a_broken_disk_claims_no_stop_it_cannot_send(rmw: str) -> None:
+    """After a signal ROS is closed and nothing can go out: the log says what was not written,
+    and no more."""
     says_how_it_ended = """
 main = source.main
 def source_main():
     print("ENDED WITH", main())
 source.main = source_main
 """
-    ends = ("signal.raise_signal(signal.SIGTERM); time.sleep(0.3)", "raise RuntimeError('a bug')")
-    signalled, crashed = _say(
-        [
-            _source_command("compliance recorder", says_how_it_ended, set_up.format(ends=e))
-            for e in ends
-        ],
-        rmw,
+    set_up = _ENDS_ON_A_BROKEN_DISK.format(
+        ends="signal.raise_signal(signal.SIGTERM); time.sleep(0.3)"
     )
-    for output in (signalled, crashed):
-        assert "compliance.log_write_failed session" in output, output
-    assert "compliance.estop_published" not in signalled, signalled
-    assert "ENDED WITH 0" in signalled, signalled
-    assert "compliance.estop_published (log_write_failed)" in crashed, crashed
+    (said,) = _say([_source_command("compliance recorder", says_how_it_ended, set_up)], rmw)
+    assert "compliance.log_write_failed session" in said, said
+    assert "compliance.estop_" not in said, said
+    assert "ENDED WITH 0" in said, said
+
+
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+def test_a_recorder_that_crashes_on_a_broken_disk_stops_the_robot(rmw: str) -> None:
+    """After a crash ROS is still open: a reader on ``/openral/estop`` gets the stop, and why."""
+    _skip_without(rmw)
+    set_up = _once_known(_ENDS_ON_A_BROKEN_DISK.format(ends="raise RuntimeError('a bug')"), 1)
+    with _evidence(rmw) as heard:
+        recorder = _start(_source_command("compliance recorder", set_up=set_up), 0, rmw)
+        with _killed_after([recorder], 90.0):
+            said = _read_until(recorder, _MAIN_ENDED)
+    assert "compliance.log_write_failed session" in said, said
+    assert heard.stops, said
+    assert [json.loads(line.split(maxsplit=2)[2])["state"] for line in heard] == [
+        "log_write_failed"
+    ], said
+    assert "compliance.estop_published (log_write_failed)" in said, said
 
 
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])

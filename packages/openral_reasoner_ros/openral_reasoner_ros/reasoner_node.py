@@ -3291,7 +3291,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 )
         assert self._robot_capabilities is not None  # caller-guarded
         palette = build_tool_palette(
-            installed_skills=manifests,
+            installed_skills=self._without_refused_base_motion(manifests),
             robot_capabilities=self._robot_capabilities,
             sensor_ids=self._palette.sensor_ids,
             node_ids=self._palette.node_ids,
@@ -3311,6 +3311,20 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         )
         self._log_allowed_rskills(manifests, _palette_without(palette, self._retired_rskills))
         return palette
+
+    def _without_refused_base_motion(self, manifests: list[RSkillManifest]) -> list[RSkillManifest]:
+        """The skills this deploy may run: none whose server drives a base it may not drive."""
+        if not self._base_motion_refusal:
+            return manifests
+        kept: list[RSkillManifest] = []
+        for m in manifests:
+            if m.ros_integration is not None and m.ros_integration.moves_base_itself:
+                self.get_logger().warning(
+                    f"palette: dropping rSkill {m.name!r}: {self._base_motion_refusal}"
+                )
+            else:
+                kept.append(m)
+        return kept
 
     def _declared_grasp_hand(self) -> tuple[str, ...]:
         """The deployment's declared grasping hand (``grasp_contact_links``), ``()`` unset."""
@@ -3808,7 +3822,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             allowed_rskill_ids=self._allowed_rskill_ids,
         )
         capability_matched_ids = capability_palette.execute_rskill_ids
-        capability_matched = [m for m in manifests if m.name in capability_matched_ids]
+        capability_matched = self._without_refused_base_motion(
+            [m for m in manifests if m.name in capability_matched_ids]
+        )
 
         # Wrapped-ROS server availability filter: drop ``ros_action``/``ros_service`` rSkills
         # whose ``ros_integration.interface_name`` isn't advertised on the ROS graph. Without
@@ -3833,11 +3849,6 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 self.get_logger().warning(
                     f"palette: dropping rSkill {m.name!r} (kind={m.kind!r}): "
                     f"manifest is missing required ros_integration block."
-                )
-                continue
-            if self._base_motion_refusal and integration.moves_base_itself:
-                self.get_logger().warning(
-                    f"palette: dropping rSkill {m.name!r}: {self._base_motion_refusal}"
                 )
                 continue
             interface_name = integration.interface_name

@@ -31,6 +31,11 @@ public:
 /// The most permissive provider: tolerates every pair it is asked about.
 class TolerateEveryPair : public Base {
 public:
+  ~TolerateEveryPair() override {
+    if (osk_test_recorder()->at_unload != nullptr) {
+      osk_test_recorder()->at_unload();
+    }
+  }
   std::uint32_t api_version() const noexcept override { return osk::kExemptionProviderApiVersion; }
   const char* name() const noexcept override { return "tolerate-every-pair/1"; }
   osk::ProviderVerdict voxel_pair(const osk::VoxelPairQuery& /*q*/) noexcept override {
