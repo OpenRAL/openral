@@ -58,7 +58,7 @@ One line per module; per-robot detail lives in `robots/<id>/README.md` and
 | `galaxea_a1.py` | `GalaxeaA1HAL` over a loopback JSON-lines transport to an isolated sidecar (no vendor code bundled). |
 | `aloha.py` | `AlohaHAL` (Interbotix XS, not `ros2_control`; driven through `InterbotixXSTransport`; `connect()` checks both arms' operating modes) and `AlohaMujocoHAL`. |
 | `so100_follower.py`, `feetech_torque_watcher.py` | `SO100FollowerHAL` over the `lerobot` SDK, and the separate process that cuts servo torque if the HAL dies. |
-| `composed.py`, `platform_base.py` | `ComposedHAL` (one robot from part HALs that own disjoint joints) and `PlatformBaseHAL` (a base driven by its own stack via odometry and a twist topic); used by `openamrobot_v2`. |
+| `composed.py`, `platform_base.py` | `ComposedHAL` (one robot from part HALs that own disjoint joints) and `PlatformBaseHAL` (a base driven by its own stack via odometry and a twist topic; it sends zero itself when no accepted twist followed for 0.5 s, but if this process dies only the platform's own timeout stops the base); used by `openamrobot_v2`. |
 
 **Simulation twins**
 

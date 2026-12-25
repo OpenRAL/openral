@@ -682,16 +682,16 @@ _One robot HAL composed from part HALs that each own a disjoint set of its joint
 ### `python/hal/src/openral_hal/platform_base.py`
 _A mobile base driven by its own platform stack, through its odometry and twist topics._
 
-- `class PlatformBaseHAL` — `PlatformBaseHAL(*, description, odom_topic="/odom", cmd_vel_topic=None, nav_twist_topic=None, staleness_limit_s=0.5)`: joints are the three `base_joints`, positioned at the odometry pose; with `cmd_vel_topic=None` it is odometry-only (no publisher; a zero `BODY_TWIST` is a no-op, a non-zero one raises `ROSCapabilityMismatch` in `check_action`); with a topic, `BODY_TWIST` → `geometry_msgs/Twist` (non-zero `vy` refused on a differential base; `check_action` refuses every other mode, without publishing; a non-zero twist while another node publishes on that topic sends one zero and raises `ROSCapabilityMismatch`); `nav_twist_topic` (the platform navigation's own twist, relayed to the kernel by the deploy) needs a different `cmd_vel_topic`; stale or absent odometry raises `ROSPerceptionStale`; `effort` is empty (unmeasured); `disconnect` destroys its subscription and publisher on the node; `estop` publishes zero twist (when it has a publisher) and raises. Needs `attach_ros_node(node)` before `connect`. (L62)
-  - `check_action(action) -> tuple[float, ...]` — Refuses a non-`BODY_TWIST` or an unactuable twist and returns the twist; publishes nothing, needs no connection. (L223)
-  - `attach_ros_node(node)` — Create the odometry subscription and twist publisher on ``node``. (L114)
-  - `connect()` — Require the node; odometry freshness is checked at ``read_state``. (L139)
-  - `disconnect()` — Stop the base and release; idempotent. (L148)
-  - `base_pose` [@property] — The latest odometry ``(x, y, yaw)``. (L168)
-  - `base_twist` [@property] — The latest odometry body twist. (L173)
-  - `read_state()` — The base joints at the odometry pose. (L189)
-  - `send_action(action)` — Publish a ``BODY_TWIST``; refuse other modes and, on a diff base, any ``vy``. (L209)
-  - `estop()` — Command zero twist, then raise. (L260)
+- `class PlatformBaseHAL` — `PlatformBaseHAL(*, description, odom_topic="/odom", cmd_vel_topic=None, nav_twist_topic=None, staleness_limit_s=0.5)`: joints are the three `base_joints`, positioned at the odometry pose; with `cmd_vel_topic=None` it is odometry-only (no publisher; a zero `BODY_TWIST` is a no-op, a non-zero one raises `ROSCapabilityMismatch` in `check_action`); with a topic, `BODY_TWIST` → `geometry_msgs/Twist` (non-zero `vy` refused on a differential base; `check_action` refuses every other mode, without publishing; a non-zero twist while another node publishes on that topic sends one zero and raises `ROSCapabilityMismatch`); `nav_twist_topic` (the platform navigation's own twist, relayed to the kernel by the deploy) needs a different `cmd_vel_topic`; stale or absent odometry raises `ROSPerceptionStale`; `effort` is empty (unmeasured); a moving twist that no other one follows for 0.5 s is ended with a zero twist, from a thread of its own (log `platform_base.twist_expired`); `disconnect` destroys its subscription and publisher on the node; `estop` publishes zero twist (when it has a publisher) and raises. Needs `attach_ros_node(node)` before `connect`. (L73)
+  - `check_action(action) -> tuple[float, ...]` — Refuses a non-`BODY_TWIST` or an unactuable twist and returns the twist; publishes nothing, needs no connection. (L281)
+  - `attach_ros_node(node)` — Create the odometry subscription and twist publisher on ``node``. (L129)
+  - `connect()` — Require the node; odometry freshness is checked at ``read_state``. (L154)
+  - `disconnect()` — Stop the base and release; idempotent. (L169)
+  - `base_pose` [@property] — The latest odometry ``(x, y, yaw)``. (L221)
+  - `base_twist` [@property] — The latest odometry body twist. (L226)
+  - `read_state()` — The base joints at the odometry pose. (L242)
+  - `send_action(action)` — Publish a ``BODY_TWIST``; refuse other modes and, on a diff base, any ``vy``. (L262)
+  - `estop()` — Command zero twist, then raise. (L318)
 
 ### `python/hal/src/openral_hal/_openamrobot_v2_assets.py`
 _Build the OpenAMRobot 2.0 MJCF from the vendored `robots/openamrobot_v2/openamrobot_v2.urdf` (upstream ships no MJCF). The base rolls on upstream's drive wheels._

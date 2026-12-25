@@ -317,6 +317,33 @@ def test_effort_is_unmeasured_never_zero(ros_init: None) -> None:
         node.destroy_node()
 
 
+def test_a_twist_that_nothing_follows_ends(
+    rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
+) -> None:
+    """The kernel hangs, or the relay is gone: the platform would drive on its last twist."""
+    node, hal, _, got = rig
+    for _ in range(2):  # it ends every time, not only once
+        got.clear()
+        hal.send_action(_twist(0.1, 0.0, 0.0))
+        time.sleep(0.8)  # nothing spins the node: a stuck arm driver blocks it like this
+        _spin(node, 0.3)
+        assert [m.linear.x for m in got][:2] == [0.1, 0.0]
+        assert not any(m.linear.x for m in got[1:])
+    got.clear()
+    _spin(node, 0.8)
+    assert not got, "it stands: nothing more to say, the platform may take another input"
+
+
+def test_pauses_of_normal_driving_do_not_stop_the_base(
+    rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
+) -> None:
+    node, hal, _, got = rig
+    for pause in (0.05, 0.1, 0.3, 0.05, 0.4, 0.05):
+        hal.send_action(_twist(0.1, 0.0, 0.0))
+        _spin(node, pause)
+    assert [m.linear.x for m in got] == [0.1] * 6
+
+
 def test_disconnect_releases_the_ros_endpoints(
     rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
 ) -> None:
