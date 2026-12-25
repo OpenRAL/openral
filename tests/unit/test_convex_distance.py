@@ -450,6 +450,23 @@ def test_a_deadline_gives_up_a_long_overlap_solve_and_says_so() -> None:
     assert given_up.lower_m == -math.inf and given_up.upper_m == 0.0
 
 
+def test_a_gap_whose_prisms_overlap_keeps_its_upper_bound_at_the_deadline() -> None:
+    """Two cylinders 1 um apart, of which only the circumscribed prisms overlap: giving up the
+    depth of those proves no overlap of the cylinders."""
+    model = mujoco.MjModel.from_xml_string(
+        """<mujoco><worldbody>
+        <body><geom type="cylinder" size="0.05 0.05"/></body>
+        <body pos="0.100001 0 0"><geom type="cylinder" size="0.05 0.05"/></body>
+        </worldbody></mujoco>"""
+    )
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    given_up = convex_geom_distance(model, data, 0, 1, deadline=time.monotonic() - 1.0)
+    assert given_up.method == "gjk-overlap" and not given_up.certified
+    assert given_up.lower_m == -math.inf and 1e-6 <= given_up.upper_m < 1e-4
+    assert given_up.distance_m == 0.0  # what callers decide on: the closest it can be
+
+
 def test_the_mesh_hull_is_the_hull_mujoco_itself_collides() -> None:
     """The panda meshes, read through MuJoCo's own compiled hull graph.
 

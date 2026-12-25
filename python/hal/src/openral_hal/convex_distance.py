@@ -758,11 +758,12 @@ def convex_geom_distance(
         upper, gap_inner = lower, gap_outer
     else:
         upper, _pa, _pb, _dir, gap_inner, _method = _signed_distance(inner_a, inner_b, deadline)
+    closest = lower
     if method == "gjk-overlap":
-        # Overlap is proved; the depth is not. ``-(r_a + r_b)`` is the LEAST
-        # negative the answer can be, so it bounds from above and nothing
-        # bounds it from below. Reported as such, and never certified.
-        upper, lower = lower, float("-inf")
+        # The outer bodies overlap, by a depth nobody measured, so nothing bounds the
+        # answer from below; the inner bodies still bound it from above. ``closest``
+        # stays ``-(r_a + r_b)``, never a gap. Never certified.
+        lower = float("-inf")
 
     reasons: list[str] = []
     if upper - lower > _BRACKET_TOL_M:
@@ -781,7 +782,7 @@ def convex_geom_distance(
             f"the separating-axis certificate did not close ({duality * 1e3:.3g} mm residual)"
         )
     return ConvexDistance(
-        distance_m=upper if lower == float("-inf") else lower,
+        distance_m=closest,
         lower_m=lower,
         upper_m=upper,
         certified=not reasons,
