@@ -25,10 +25,13 @@ from tests.integration.test_estop_repeats_until_confirmed_live import (
     _read_until,
 )
 
-pytestmark = pytest.mark.skipif(
-    not os.getenv("OPENRAL_TEST_ROS_LIVE"),
-    reason="live rclpy graph — set OPENRAL_TEST_ROS_LIVE=1 and source install/setup.bash first.",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        not os.getenv("OPENRAL_TEST_ROS_LIVE"),
+        reason="live rclpy graph: set OPENRAL_TEST_ROS_LIVE=1 and source install/setup.bash first",
+    ),
+    pytest.mark.usefixtures("ros_domain"),  # a graph of its own for each test
+]
 
 #: The deadman as a deploy configures it. It prints what it knows whenever that changes: whether
 #: its window is open, whether the kernel reported the stop behind which it is latched, and "c" once
