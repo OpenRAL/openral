@@ -188,6 +188,17 @@ class _Kernel:
             change = self._graph.call(ChangeState, "/openral_safety_kernel/change_state", request)
             assert change.success
 
+    def end(self) -> None:
+        """It says goodbye. After SIGKILL, Cyclone lists it for 10 s more for every context of this
+        process, and the next test would ask the dead kernel to configure."""
+        self.goes_on()
+        self.process.send_signal(signal.SIGINT)
+        try:
+            self.process.wait(10.0)
+        except subprocess.TimeoutExpired:
+            _end(self.process)
+            raise
+
     def sessions_opened(self) -> int:
         return self._log.read_text().count("safety.jog_started")
 
@@ -247,7 +258,7 @@ def kernel(graph: _Graph, tmp_path: Path) -> Iterator[_Kernel]:
         made.activate()
         yield made
     finally:
-        _end(made.process)
+        made.end()
         print(log.read_text())
 
 
