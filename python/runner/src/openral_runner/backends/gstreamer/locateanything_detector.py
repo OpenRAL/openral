@@ -26,7 +26,6 @@ fabricating a score (CLAUDE.md §1.2).
 
 from __future__ import annotations
 
-import contextlib
 import io
 import os
 import re
@@ -360,8 +359,6 @@ class LocateAnythingDetector(ZmqSidecarMixin):
             self._sock.close(linger=0)
             self._sock = None
         if self._child is not None and self._child.poll() is None:
-            with contextlib.suppress(Exception):
-                self._rpc({"op": "shutdown"}, recv_timeout_ms=2000)
             try:
                 self._child.terminate()
                 self._child.wait(timeout=10)

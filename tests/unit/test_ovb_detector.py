@@ -19,6 +19,7 @@ import ast
 import os
 import pathlib
 import re
+import secrets
 import shutil
 import sys
 import threading
@@ -201,7 +202,7 @@ def _identity(argv: list[str]) -> dict[str, object]:
         for n in main.body
         if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "identity"
     ]
-    names: dict[str, object] = {"argparse": argparse, "__doc__": ""}
+    names: dict[str, object] = {"argparse": argparse, "__doc__": "", "os": os, "secrets": secrets}
     body: list[ast.stmt] = [*parser, *identity]
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(sys, "argv", ["_ovb_server.py", *argv])
@@ -270,7 +271,8 @@ def test_no_frame_follows_a_ping_that_could_not_be_read() -> None:
     det._port = rep.bind_to_random_port("tcp://127.0.0.1")
     det._auto_spawn = False
     det._weights_checked = True  # the check itself has its own tests
-    other = {"ok": True, "identity": {"model": "another", "subfolder": "", "base": ""}}
+    identity = {"model": "another", "subfolder": "", "base": "", "instance": "1"}
+    other = {"ok": True, "identity": identity}
     replies = [b"\xc1", msgpack.packb(other, use_bin_type=True)]  # 0xc1 is never msgpack
     asked: list[object] = []
 

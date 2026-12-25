@@ -802,9 +802,10 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
   - `by_release(self, stop_epoch, reason) -> bool` (L202) — Whether an `EstopCleared` shows a stop counted since, then released; a `not_latched` grant proves none.
 
 ### `python/core/src/openral_core/sidecar_identity.py`
-_Whether a sidecar's reply comes from the sidecar that was asked for. Shared by `openral_sim.sidecar.SidecarClient` and `ZmqSidecarMixin`; the servers in `tools/` put `identity` into every reply._
+_Which sidecar process a request is for, and whether the reply comes from that one. Shared by `openral_sim.sidecar.SidecarClient` and `ZmqSidecarMixin`; the servers in `tools/` put `identity` into every reply._
 
-- `require_sidecar_identity(reply, expected, *, what, endpoint) -> None` (L19) — Takes `identity` out of the reply and raises `ROSConfigError` when it is missing or differs from `expected`; an empty `expected` compares nothing.
+- `require_sidecar_identity(reply, expected, *, what, endpoint, instance=None, child=None) -> str` (L29) — Takes `identity` out of the reply and returns its `instance`, the id of that one process, which the client sends with every later request; a server refuses a request that names another. Raises `ROSConfigError` when `identity` or its `instance` is missing, when it differs from `expected`, or when another process than `instance` replied. `child` is the instance the client started itself, for the message.
+- `SIDECAR_INSTANCE_ENV = "OPENRAL_SIDECAR_INSTANCE"` (L26) — The `instance` a sidecar takes from who starts it; without it the server makes one up.
 
 ### `python/core/src/openral_core/start_record.py`
 _Whether a real deploy may act on its start prompt or must wait for a person: a one-word file written by `openral deploy run` around the launch and by the reasoner in between. The safety kernel keeps no such record of its own yet._

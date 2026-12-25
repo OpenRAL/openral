@@ -28,6 +28,7 @@ import importlib.abc
 import importlib.machinery
 import io
 import os
+import secrets
 import sys
 import types
 from collections.abc import Sequence
@@ -475,7 +476,12 @@ def _serve(env: _RoboTwinEnv, *, host: str, port: int, task: str) -> int:
     print(f"[robotwin_sidecar] serving task={task!r} on tcp://{host}:{port}", flush=True)
 
     # In every reply: whoever asks may have meant the sidecar that was on this port before.
-    identity = {"env": "robotwin", "task": task}
+    # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
+    identity = {
+        "env": "robotwin",
+        "task": task,
+        "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
+    }
     running = True
     while running:
         raw = sock.recv()
@@ -485,6 +491,8 @@ def _serve(env: _RoboTwinEnv, *, host: str, port: int, task: str) -> int:
         try:
             if endpoint == "ping":
                 reply: dict[str, Any] = {"ok": True, "action_dim": env.action_dim, **identity}
+            elif req.get("instance") != identity["instance"]:
+                reply = {"error": "this request is for another sidecar"}
             elif endpoint == "reset":
                 reply = {
                     "observation": env.reset(seed=data.get("seed")),

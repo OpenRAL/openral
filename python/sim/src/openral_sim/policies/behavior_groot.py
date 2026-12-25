@@ -47,6 +47,7 @@ _DEFAULT_SIDECAR_PYTHON = (
 )
 _DEFAULT_CHECKPOINT = Path("checkpoints/behavior-groot-turning-on-radio")
 _DEFAULT_HOST = "127.0.0.1"
+_LOOPBACK = frozenset({_DEFAULT_HOST, "localhost", "::1"})
 _PORT_MIN = 22_000
 _PORT_MAX = 22_999
 _DEFAULT_TIMEOUT_MS = 120_000
@@ -318,6 +319,8 @@ def build_behavior_groot_policy(
             "task": task,
             "quantization": quantization,
             "control_mode": control_mode,
+            # Another host has folders of its own.
+            **({"checkpoint": os.path.abspath(checkpoint)} if host in _LOOPBACK else {}),
         },
     )
     client.connect()

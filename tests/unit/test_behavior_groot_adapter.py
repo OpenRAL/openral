@@ -192,6 +192,35 @@ def test_bf16_override_maps_to_the_sidecars_unquantized_mode(
     assert argv[argv.index("--quantization") + 1] == "none"
 
 
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "192.0.2.7"])
+def test_the_client_asks_for_the_checkpoint_folder_on_this_host(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str
+) -> None:
+    """Two checkpoints of one task were taken for each other on a port that was set by hand."""
+    from openral_sim._quantization import QUANTIZATION_DTYPE_ENV
+
+    asked: dict[str, object] = {}
+
+    class _StubClient:
+        def __init__(self, **kwargs: object) -> None:
+            asked.update(kwargs["expected_identity"])  # type: ignore[call-overload]  # reason: a dict
+
+        def connect(self) -> None:
+            pass
+
+    monkeypatch.setattr(behavior_groot, "SidecarClient", _StubClient)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(behavior_groot._CHECKPOINT_ENV, "checkpoint")
+    monkeypatch.setenv(behavior_groot._AUTO_SPAWN_ENV, "0")
+    monkeypatch.setenv(behavior_groot._HOST_ENV, host)
+    monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "bf16")
+    env_cfg = SimpleNamespace(vla=VLASpec(id="gr00t_b1k", weights_uri=str(_RSKILL)))
+    behavior_groot.build_behavior_groot_policy(env_cfg, load_rskill_manifest(str(_RSKILL)), {})
+    # Another host has folders of its own.
+    here = None if host.startswith("192") else str(tmp_path / "checkpoint")
+    assert asked.get("checkpoint") == here
+
+
 def test_required_signatures_refuse_before_the_sidecar_loads(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

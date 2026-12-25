@@ -30,6 +30,7 @@ import importlib.metadata
 import io
 import json
 import os
+import secrets
 import sys
 import time
 
@@ -234,9 +235,11 @@ def main() -> int:
     sock = ctx.socket(zmq.REP)
     sock.bind(f"tcp://{args.host}:{args.port}")
     # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
     identity = {
         "model": args.model,
         "quantization": "nf4" if args.quantization_config else "none",
+        "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
     }
 
     def send(reply: dict[str, object]) -> None:
@@ -250,6 +253,8 @@ def main() -> int:
         try:
             if op == "ping":
                 send({"ok": True, **identity})
+            elif req.get("instance") != identity["instance"]:
+                send({"ok": False, "error": "this request is for another sidecar"})
             elif op == "shutdown":
                 send({"ok": True})
                 break

@@ -32,6 +32,7 @@ import json
 import os
 import pickle
 import random
+import secrets
 import sys
 from typing import Any, cast
 
@@ -212,6 +213,11 @@ def _serve(policy: _Diffuser3DActor, *, host: str, port: int, identity: dict[str
     sock.bind(f"tcp://{host}:{port}")
     print(f"[rlbench_3dda_sidecar] serving on tcp://{host}:{port}", flush=True)
     # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
+    identity = {
+        **identity,
+        "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
+    }
     running = True
     while running:
         raw = sock.recv()
@@ -221,6 +227,8 @@ def _serve(policy: _Diffuser3DActor, *, host: str, port: int, identity: dict[str
         try:
             if endpoint == "ping":
                 reply: dict[str, Any] = {"ok": True, **identity}
+            elif req.get("instance") != identity["instance"]:
+                reply = {"error": "this request is for another sidecar"}
             elif endpoint == "reset":
                 policy.reset()
                 reply = {"ok": True}

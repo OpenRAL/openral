@@ -44,6 +44,7 @@ import importlib.util
 import io
 import json
 import os
+import secrets
 import sys
 from pathlib import Path
 from typing import Any, ClassVar
@@ -956,6 +957,11 @@ def _serve(
     sock.bind(f"tcp://{host}:{port}")
     print(f"[lingbot_vla2_server] serving on tcp://{host}:{port}", flush=True)
     # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
+    identity = {
+        **identity,
+        "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
+    }
     running = True
     while running:
         raw = sock.recv()
@@ -965,6 +971,8 @@ def _serve(
         try:
             if endpoint == "ping":
                 reply: dict[str, Any] = {"ok": True, **identity}
+            elif req.get("instance") != identity["instance"]:
+                reply = {"error": "this request is for another sidecar"}
             elif endpoint == "reset":
                 policy.reset(data.get("robo_name"))
                 reply = {"ok": True}

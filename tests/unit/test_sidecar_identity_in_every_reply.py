@@ -1,5 +1,8 @@
 """Every reply of our sidecars names what it loaded (``openral_core.sidecar_identity``).
 
+It names the process too, and a request meant for another one is refused before any of it is
+done: a ``close`` ended the sidecar of another run, an observation went to it.
+
 The real serve loops answer over real ZMQ sockets. What needs a GPU, a simulator or a venv of
 its own (the model, the scene) is left out: the requests here do not get that far, and an
 error reply has to say who sends it like any other.
@@ -18,12 +21,15 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
+from openral_core.sidecar_identity import SIDECAR_INSTANCE_ENV
 
 msgpack = pytest.importorskip("msgpack")
 zmq = pytest.importorskip("zmq")
 
 _TOOLS = Path(__file__).parents[2] / "tools"
 _SCENE = SimpleNamespace(action_dim=8, close=lambda: None)
+_ROBOT = SimpleNamespace(action_dim=8)
+_WORLD = SimpleNamespace(robot=lambda _name: _ROBOT, sim_dt_per_tick_s=None)
 _XR1 = {"model": "org/a@1", "profile": "robocasa365", "quantization": "none"}
 _BEHAVIOR = {
     "scene": "behavior",
@@ -33,9 +39,26 @@ _BEHAVIOR = {
     "max_steps": 9,
     "env_wrapper": "w",
 }
-_GROOT = {"task": "t", "quantization": "none", "control_mode": "receding"}
+_GROOT = {"checkpoint": "/c", "task": "t", "quantization": "none", "control_mode": "receding"}
+_RLBENCH = {"task": "t", "rlbench_task": "open_drawer", "variation": 2}
 _ACTOR = {"model": "3d_diffuser_actor", "checkpoint": "/c.pth", "task": "t", "variation": 1}
 _LINGBOT = {"model": "org/a@1", "robo_name": "r", "variant": "v2", "quantization": "none"}
+_ISAAC = {
+    "task": "t",
+    "layout": "manifest",
+    "environment": "",
+    "spawn": [0.0],
+    "robot": "r",
+    "objects": "",
+    "robot_spec_hash": "h",
+    "launch_id": "l",
+}
+_INSTANCE = "5f0c"
+
+
+@pytest.fixture(autouse=True)
+def _given_instance(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(SIDECAR_INSTANCE_ENV, _INSTANCE)  # as ``SidecarClient`` gives its child
 
 
 def _module(name: str) -> ModuleType:
@@ -49,8 +72,10 @@ def _module(name: str) -> ModuleType:
     return module
 
 
-def _replies(serve: Callable[[int], object], requests: list[dict[str, Any]]) -> list[Any]:
-    """What ``serve`` answers; the last request ends it."""
+def _check(
+    serve: Callable[[int], object], field: str, work: str, end: str, loaded: dict[str, Any]
+) -> None:
+    """Asks for ``work`` and the ``end``, first of another process and then of ``serve``."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = int(probe.getsockname()[1])
@@ -59,16 +84,26 @@ def _replies(serve: Callable[[int], object], requests: list[dict[str, Any]]) -> 
     client = zmq.Context.instance().socket(zmq.REQ)
     client.setsockopt(zmq.RCVTIMEO, 20_000)
     client.connect(f"tcp://127.0.0.1:{port}")
-    replies = []
+
+    def ask(name: str, **more: object) -> dict[str, Any]:
+        client.send(msgpack.packb({field: name, **more}, use_bin_type=True))
+        reply: dict[str, Any] = msgpack.unpackb(client.recv(), raw=False)
+        assert reply["identity"] == {**loaded, "instance": _INSTANCE}
+        return reply
+
     try:
-        for request in requests:
-            client.send(msgpack.packb(request, use_bin_type=True))
-            replies.append(msgpack.unpackb(client.recv(), raw=False))
+        assert ask("ping")["ok"] is True
+        for meant in ({}, {"instance": None}, {"instance": "another"}):
+            for name in (work, end):
+                assert ask(name, **meant)["error"] == "this request is for another sidecar"
+        for name in (work, "nonsense"):  # it lacks what the work needs: no model is reached
+            error = ask(name, instance=_INSTANCE)["error"]
+            assert "another sidecar" not in error
+        assert ask(end, instance=_INSTANCE)["ok"] is True
     finally:
         client.close(linger=0)
     server.join(timeout=10)
     assert not server.is_alive()
-    return replies
 
 
 @pytest.mark.parametrize(
@@ -78,9 +113,10 @@ def _replies(serve: Callable[[int], object], requests: list[dict[str, Any]]) -> 
         ("_xr1_server", None, _XR1, _XR1),
         ("behavior_groot_sidecar", None, _GROOT, {"model": "behavior_groot", **_GROOT}),
         ("rlbench_3dda_sidecar", None, {"identity": _ACTOR}, _ACTOR),
-        ("rlbench_sidecar", _SCENE, {"task": "t"}, {"task": "t", "layout": "rlbench"}),
+        ("rlbench_sidecar", _SCENE, _RLBENCH, {**_RLBENCH, "layout": "rlbench"}),
         ("robotwin_sidecar", _SCENE, {"task": "t"}, {"task": "t", "env": "robotwin"}),
         ("behavior_scene_sidecar", _SCENE, {"args": _BEHAVIOR}, _BEHAVIOR),
+        ("isaac_sidecar", _WORLD, {"sim_app": None, **_ISAAC}, _ISAAC),
     ],
 )
 def test_a_sidecar_of_the_simulator(
@@ -95,11 +131,8 @@ def test_a_sidecar_of_the_simulator(
         else:
             module._serve(server, host="127.0.0.1", port=port, **options)
 
-    asked = [{"endpoint": name, "data": {}} for name in ("ping", "step", "nonsense", "close")]
-    replies = _replies(serve, asked)
-    assert replies[0]["ok"] is True
-    assert "error" in replies[1] and "error" in replies[2]
-    assert [reply["identity"] for reply in replies] == [identity] * 4
+    work = "step" if server is not None else "get_action"
+    _check(serve, "endpoint", work, "close", identity)
 
 
 @pytest.mark.parametrize(
@@ -157,10 +190,6 @@ def test_a_sidecar_started_from_its_command_line(
         module.main()
 
     field = "endpoint" if name == "_internvla_n1_server" else "op"
-    # Each lacks what the request needs, so the model is not reached.
     work = {"_locateanything_server": "detect", "_qwen_vlm_server": "query"}
-    names = ("ping", work.get(name, "step"), "nonsense", "shutdown")
-    replies = _replies(serve, [{field: name} for name in names])
-    assert replies[0]["ok"] is True
-    assert "error" in replies[1] and "error" in replies[2]
-    assert [reply["identity"] for reply in replies] == [identity] * 4
+    work["_ovb_server"] = "generate"
+    _check(serve, field, work.get(name, "step"), "shutdown", identity)

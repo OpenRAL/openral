@@ -148,6 +148,7 @@ class _FakeSidecar:
                 reply = {"ok": True}
             else:
                 reply = {"error": f"unknown endpoint {endpoint!r}"}
+            reply["identity"] = {"instance": "1"}
             sock.send(msgpack.packb(reply, default=encode_ndarray, use_bin_type=True))
         sock.close(linger=0)
         ctx.term()

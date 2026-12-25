@@ -27,7 +27,9 @@ from __future__ import annotations
 
 import argparse
 import io
+import os
 import re
+import secrets
 import sys
 import time
 from pathlib import Path
@@ -134,7 +136,13 @@ def main() -> int:
     sock = zmq.Context.instance().socket(zmq.REP)
     sock.bind(f"tcp://{args.host}:{args.port}")
     # In every reply: whoever asks may have meant the sidecar that was on this port before.
-    identity = {"model": args.model, "subfolder": args.subfolder, "base": args.base}
+    # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
+    identity = {
+        "model": args.model,
+        "subfolder": args.subfolder,
+        "base": args.base,
+        "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
+    }
     print(f"[ovb-server] listening on tcp://{args.host}:{args.port}", flush=True)
     while True:
         req = msgpack.unpackb(sock.recv(), raw=False)
@@ -142,6 +150,8 @@ def main() -> int:
         try:
             if op == "ping":
                 reply: dict[str, object] = {"ok": True, **identity}
+            elif req.get("instance") != identity["instance"]:
+                reply = {"ok": False, "error": "this request is for another sidecar"}
             elif op == "shutdown":
                 sock.send(msgpack.packb({"ok": True, "identity": identity}, use_bin_type=True))
                 break

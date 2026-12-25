@@ -3,7 +3,9 @@
 ``connect`` ended the process group recorded for the port, and started its own sidecar, when
 the one that answered did not name what was asked for. With a fixed port and a branch in the
 config that was a sidecar another run was working with: it named the branch, this run the
-commit. A policy also ended an adopted sidecar when it closed.
+commit. A policy also ended an adopted sidecar when it closed. And a request went to whoever
+had the port by then: ``close``, an observation or a step reached the sidecar of another run
+that loaded the same, because nothing in it said which process it was meant for.
 
 The first run and its sidecar are processes of their own.
 """
@@ -11,11 +13,14 @@ The first run and its sidecar are processes of their own.
 from __future__ import annotations
 
 import os
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -40,6 +45,7 @@ spec.loader.exec_module(server)
 class Policy:
     def reset(self, robo_name=None): ...
     def get_action(self, observation):
+        print("sidecar at work", flush=True)
         time.sleep(observation["takes_s"])
         return np.zeros((1, 14), np.float32), ["arm"]
 port = int(sys.argv[1])
@@ -68,15 +74,28 @@ client.shutdown()
 """
 
 
-@pytest.fixture
-def first_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
-    """A run with a sidecar: its process, the port and the sidecar's pid."""
+def _free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
-        port = int(probe.getsockname()[1])
+        return int(probe.getsockname()[1])
+
+
+@pytest.fixture(autouse=True)
+def _own_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))  # where the launchers' records are
     records = tmp_path / ".cache" / "openral" / "sidecars"
     monkeypatch.setattr("openral_sim._sidecar_common._SIDECAR_REGISTRY_DIR", records)
+
+
+@pytest.fixture
+def first_run() -> Iterator[SimpleNamespace]:
+    """A run with a sidecar: its process, the port and the sidecar's pid."""
+    with _run(_free_port()) as run:
+        yield run
+
+
+@contextmanager
+def _run(port: int) -> Iterator[SimpleNamespace]:
     run = subprocess.Popen(
         [sys.executable, "-c", _FIRST_RUN, str(port)],
         stdin=subprocess.PIPE,
@@ -86,7 +105,7 @@ def first_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Simpl
     assert run.stdout is not None and run.stdin is not None
     try:
         while not (line := run.stdout.readline()).startswith("started"):
-            assert line, "the first run ended"
+            assert line, "the run ended"
         yield SimpleNamespace(process=run, port=port, sidecar=int(line.split()[1]))
     finally:
         run.stdin.close()
@@ -111,6 +130,7 @@ def _still_works(first_run: SimpleNamespace, takes_s: float | None = None) -> No
     if takes_s is not None:
         first_run.process.stdin.write(f"{takes_s}\n")
         first_run.process.stdin.flush()
+    assert first_run.process.stdout.readline() == "sidecar at work\n"
     assert "action" in first_run.process.stdout.readline()
     os.kill(first_run.sidecar, 0)
 
@@ -163,3 +183,104 @@ def test_a_run_ends_the_sidecar_it_started(first_run: SimpleNamespace) -> None:
     first_run.process.wait(timeout=30)
     with pytest.raises(ProcessLookupError):
         os.kill(first_run.sidecar, 0)
+
+
+def _client(port: int, *, launch: str = _SIDECAR, boot_timeout_s: float = 60.0) -> SidecarClient:
+    """A run in this process that starts a sidecar of its own."""
+    return SidecarClient(
+        name="lingbot-v1",
+        host="127.0.0.1",
+        port=port,
+        timeout_ms=30_000,
+        boot_timeout_s=boot_timeout_s,
+        launch_argv=[sys.executable, "-c", launch, str(port)],
+        auto_spawn=True,
+        expected_identity=dict(_BRANCH),
+    )
+
+
+def _kill(client: SidecarClient) -> None:
+    """End the client's sidecar as the kernel does when memory runs out."""
+    child = client._child
+    assert child is not None
+    os.kill(child.pid, signal.SIGKILL)
+    child.wait(timeout=10)
+
+
+@pytest.mark.parametrize("asked_before_the_end", [False, True])
+def test_a_run_whose_own_sidecar_is_gone_leaves_the_one_that_took_the_port(
+    asked_before_the_end: bool,
+) -> None:
+    """``close`` went to whoever answered on the port: another run's sidecar, same weights."""
+    client = _client(_free_port())
+    client.connect()
+    _kill(client)
+    with _run(client.port) as other:
+        if asked_before_the_end:
+            with pytest.raises(ROSConfigError, match="another process"):
+                client.call("reset")
+        client.shutdown()
+        _still_works(other, 0.0)
+
+
+def test_a_run_whose_sidecar_came_second_leaves_the_first(tmp_path: Path) -> None:
+    """Both runs start at once: the slower sidecar never gets the port, its run adopts."""
+    started = tmp_path / "started"
+    slow = f"import pathlib, time; pathlib.Path({str(started)!r}).touch(); time.sleep(120)"
+    client = _client(_free_port(), launch=slow)
+    connecting = threading.Thread(target=client.connect)
+    connecting.start()
+    while not started.exists():
+        assert connecting.is_alive()
+        time.sleep(0.05)
+    with _run(client.port) as other:
+        connecting.join(timeout=60)
+        assert not connecting.is_alive()
+        own = client._child
+        assert own is not None and own.poll() is None
+        client.shutdown()
+        assert own.poll() is not None
+        _still_works(other, 0.0)
+
+
+def test_a_sidecar_replaced_between_two_requests_does_not_carry_one_out() -> None:
+    """The first request after a pause was compared only once the new sidecar had answered."""
+    client = _client(_free_port())
+    client.connect()
+    observation = {"observation": {"takes_s": 0.0}}
+    assert client.call("get_action", observation)["action"].shape == (1, 14)
+    _kill(client)
+    with _run(client.port) as other:
+        for _ in range(2):  # and it is not taken for the old one the next time
+            with pytest.raises(ROSConfigError, match="another process"):
+                client.call("get_action", observation)
+        # The other run's own action is the first its sidecar was at work on.
+        _still_works(other, 0.0)
+        client.close()
+
+
+def test_a_reset_may_go_on_with_the_sidecar_that_replaced_the_old_one() -> None:
+    """An operator who restarted the sidecar starts the next episode, not the run."""
+    client = _client(_free_port())
+    client.connect()
+    _kill(client)
+    with _run(client.port):
+        with pytest.raises(ROSConfigError, match="another process"):
+            client.call("get_action", {"observation": {"takes_s": 0.0}})
+        client.call("reset")
+        reply = client.call("get_action", {"observation": {"takes_s": 0.0}})
+        assert reply["action"].shape == (1, 14)
+        client.shutdown()  # adopted: it stays
+        assert client._is_port_busy()
+
+
+def test_a_run_whose_own_sidecar_loaded_something_else_says_so() -> None:
+    """The message blamed another run and sent the operator to look for its process."""
+    client = _client(_free_port())
+    client.expected_identity = {**_BRANCH, "variant": "v2"}
+    with pytest.raises(ROSConfigError) as refused:
+        client.connect()
+    for part in ("'variant': 'v1'", "'variant': 'v2'", "this run has just started it"):
+        assert part in str(refused.value)
+    assert "Another run" not in str(refused.value)
+    assert client._child is None

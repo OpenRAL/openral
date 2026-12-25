@@ -319,7 +319,7 @@ def _slow_sidecar(identities: list[str | None]) -> Iterator[tuple[int, list[obje
             if model is None:
                 reply["model"] = "asked"
             else:
-                reply["identity"] = {"model": model}
+                reply["identity"] = {"model": model, "instance": model}
             sock.send(msgpack.packb(reply, use_bin_type=True))
 
     thread = threading.Thread(target=_serve, daemon=True)
@@ -418,7 +418,7 @@ def test_a_child_that_loaded_something_else_is_refused_and_ended() -> None:
         "s = zmq.Context().socket(zmq.REP)\n"
         f"s.bind('tcp://127.0.0.1:{port}')\n"
         "while True:\n"
-        "    s.recv(); s.send(msgpack.packb({'identity': {'model': 'another'}}))\n"
+        "    s.recv(); s.send(msgpack.packb({'identity': {'model': 'another', 'instance': '1'}}))\n"
     )
     client = SidecarClient(
         name="policy",

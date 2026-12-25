@@ -44,6 +44,7 @@ import io
 import json
 import os
 import re
+import secrets
 import sys
 import time
 import traceback
@@ -586,6 +587,7 @@ def _serve(
     overlap_events: list[dict[str, Any]] = []  # each overlap's start since the last world reset
 
     # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
     identity = {
         "task": task,
         "layout": layout,
@@ -595,6 +597,7 @@ def _serve(
         "objects": objects,
         "robot_spec_hash": robot_spec_hash,
         "launch_id": launch_id,
+        "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
     }
 
     def send(route: bytes, reply: dict[str, Any]) -> float:
@@ -669,7 +672,8 @@ def _serve(
         endpoint = req.get("endpoint")
         data = req.get("data", {}) or {}
         name = str(data.get("robot", ""))
-        if endpoint == "step":
+        meant = req.get("instance") == identity["instance"]
+        if endpoint == "step" and meant:
             try:
                 scene.robot(name)
                 # Checked before the robot joins the lockstep: a step the world would refuse
@@ -701,6 +705,8 @@ def _serve(
                 }
                 if robots is not None:
                     reply["robots"] = robots
+            elif not meant:
+                reply = {"error": "this request is for another sidecar"}
             elif endpoint == "reset":
                 asking = scene.robot(name)
                 others = sorted(served - {name})

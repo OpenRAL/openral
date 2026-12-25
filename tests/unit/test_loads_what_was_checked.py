@@ -926,6 +926,7 @@ def _identities(backend: Any) -> tuple[bytes, bytes, bytes]:
         "quantization": getattr(backend, "_quantization", ""),
         "subfolder": getattr(backend, "_transformer_subfolder", ""),
         "base": getattr(backend, "_base_pipeline", ""),
+        "instance": "1",
     }
     replies = (
         {"ok": True, "identity": names},
@@ -1032,7 +1033,7 @@ def test_after_a_failed_boot_the_next_sidecar_is_checked_too(
     def serve() -> None:
         if reply.poll(20_000):
             reply.recv()
-            answer = {"ok": True, "identity": {"model": "another"}}
+            answer = {"ok": True, "identity": {"model": "another", "instance": "1"}}
             reply.send(msgpack.packb(answer, use_bin_type=True))
 
     reply.bind(f"tcp://127.0.0.1:{port}")

@@ -226,8 +226,10 @@ def test_the_server_names_the_commit_it_opened(
     client.setsockopt(zmq.RCVTIMEO, 10_000)
     client.connect(f"tcp://127.0.0.1:{port}")
     try:
-        client.send(msgpack.packb({"endpoint": "close"}))
+        client.send(msgpack.packb({"endpoint": "ping"}))
         identity = msgpack.unpackb(client.recv())["identity"]
+        client.send(msgpack.packb({"endpoint": "close", "instance": identity["instance"]}))
+        assert msgpack.unpackb(client.recv())["ok"] is True
     finally:
         client.close(linger=0)
     sidecar.join(timeout=10)

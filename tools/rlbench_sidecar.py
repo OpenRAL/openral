@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import argparse
 import io
+import os
+import secrets
 import sys
 from typing import Any
 
@@ -345,7 +347,9 @@ def _task_class(task_file: str) -> Any:
     return getattr(mod, cls_name)
 
 
-def _serve(scene: _RLBenchScene, *, host: str, port: int, task: str) -> int:
+def _serve(
+    scene: _RLBenchScene, *, host: str, port: int, task: str, rlbench_task: str, variation: int
+) -> int:
     import msgpack
     import zmq
 
@@ -355,7 +359,14 @@ def _serve(scene: _RLBenchScene, *, host: str, port: int, task: str) -> int:
     print(f"[rlbench_sidecar] serving on tcp://{host}:{port}", flush=True)
 
     # In every reply: whoever asks may have meant the sidecar that was on this port before.
-    identity = {"task": task, "layout": "rlbench"}
+    # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
+    identity = {
+        "task": task,
+        "layout": "rlbench",
+        "rlbench_task": rlbench_task,
+        "variation": variation,
+        "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
+    }
     running = True
     while running:
         raw = sock.recv()
@@ -365,6 +376,8 @@ def _serve(scene: _RLBenchScene, *, host: str, port: int, task: str) -> int:
         try:
             if endpoint == "ping":
                 reply: dict[str, Any] = {"ok": True, "action_dim": scene.action_dim, **identity}
+            elif req.get("instance") != identity["instance"]:
+                reply = {"error": "this request is for another sidecar"}
             elif endpoint == "reset":
                 reply = {
                     "observation": scene.reset(seed=data.get("seed")),
@@ -394,13 +407,18 @@ def _serve(scene: _RLBenchScene, *, host: str, port: int, task: str) -> int:
 
 
 def main(argv: list[str]) -> int:
-    import os
-
     os.makedirs("/tmp/openral_rlbench_empty", exist_ok=True)
     args = _parse_args(argv)
     scene = _RLBenchScene(args)
     scene.build()
-    return _serve(scene, host=args.host, port=args.port, task=args.task)
+    return _serve(
+        scene,
+        host=args.host,
+        port=args.port,
+        task=args.task,
+        rlbench_task=args.rlbench_task,
+        variation=args.variation,
+    )
 
 
 if __name__ == "__main__":

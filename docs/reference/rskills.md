@@ -49,7 +49,7 @@ Stop the sidecars of the old version too, if any still run (a kept-alive Isaac s
 started by hand). Every reply of a sidecar now names what it loaded, and a sidecar that does
 not is refused.
 
-**When to restart a sidecar skill.** Two cases are not repaired without the operator:
+**When to restart a sidecar skill.** Three cases are not repaired without the operator:
 
 - A GR00T or RLDX skill that runs in a sidecar refuses every request after one timed out.
   Restart the run. These two use the upstream server, which does not name what it loaded in
@@ -58,10 +58,13 @@ not is refused.
   the run.
 - A request that timed out is still carried out when the sidecar was only slow. In simulation
   the scene can then be a step ahead of the policy. Restart the episode if that matters.
+- A sidecar that was replaced during an episode is refused for the rest of it. The run goes on
+  with the new one from the next episode's reset, or restart the run.
 
-A run that was killed can leave its sidecar on the port, and the next run with other weights is
-refused, because OpenRAL ends only sidecars it started itself. The error names the port:
-`ss -ltnp` shows the process, stop it and start the run again.
+A run that was killed can leave its sidecar on the port, and OpenRAL ends only sidecars it
+started itself. The next run with other weights is refused; the error names the port. The next
+run with the same weights uses the sidecar and leaves it running, so it keeps its GPU memory
+until you stop it. `ss -ltnp` shows the process in both cases.
 
 With `HF_HUB_OFFLINE=1` the cache is used as it is, without a check that it is complete. Load
 or install the skill online once before the robot goes offline.

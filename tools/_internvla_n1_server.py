@@ -41,6 +41,7 @@ import argparse
 import io
 import json
 import os
+import secrets
 import sys
 import time
 from pathlib import Path
@@ -384,11 +385,13 @@ def main() -> int:
     print(f"[internvla-n1-server] listening on tcp://{args.host}:{args.port}", flush=True)
 
     # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
     identity = {
         "family": "internvla_n1",
         "model": args.model,
         "revision": args.revision,
         "quantization": args.quantization,
+        "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
     }
     running = True
     while running:
@@ -401,6 +404,8 @@ def main() -> int:
                     "ok": True,
                     **identity,
                 }
+            elif req.get("instance") != identity["instance"]:
+                reply = {"error": "this request is for another sidecar"}
             elif endpoint == "reset":
                 agent.reset()
                 reply = {"ok": True}

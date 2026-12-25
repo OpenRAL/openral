@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import importlib
 import io
+import os
+import secrets
 import sys
 from typing import Any
 
@@ -182,6 +184,7 @@ def _serve(env: _BehaviorEnv, *, args: argparse.Namespace) -> int:
     socket.bind(f"tcp://{args.host}:{args.port}")
     print(f"[behavior_scene_sidecar] serving on tcp://{args.host}:{args.port}", flush=True)
     # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
     identity = {
         "scene": "behavior",
         "task": args.task,
@@ -189,6 +192,7 @@ def _serve(env: _BehaviorEnv, *, args: argparse.Namespace) -> int:
         "mode": args.mode,
         "max_steps": args.max_steps,
         "env_wrapper": args.env_wrapper,
+        "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
     }
     running = True
     while running:
@@ -198,6 +202,8 @@ def _serve(env: _BehaviorEnv, *, args: argparse.Namespace) -> int:
         try:
             if endpoint == "ping":
                 reply: dict[str, object] = {"ok": True, **identity, "action_dim": env.action_dim}
+            elif request.get("instance") != identity["instance"]:
+                reply = {"error": "this request is for another sidecar"}
             elif endpoint == "reset":
                 reply = {
                     "observation": env.reset(seed=data.get("seed")),

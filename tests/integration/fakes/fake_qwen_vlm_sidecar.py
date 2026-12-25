@@ -30,7 +30,7 @@ def main() -> None:
     Path(os.environ["FAKE_QWEN_SIDECAR_PID_FILE"]).write_text(str(os.getpid()))
     while True:
         msgpack.unpackb(sock.recv(), raw=False)
-        loaded = {"model": args.model, "quantization": args.quantization}
+        loaded = {"model": args.model, "quantization": args.quantization, "instance": "1"}
         sock.send(msgpack.packb({"ok": True, "identity": loaded}, use_bin_type=True))
 
 

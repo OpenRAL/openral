@@ -156,30 +156,45 @@ def test_shipped_isaac_scenes_derive_distinct_ports() -> None:
 _EXPECTED = {"task": "isaac_sim/manifest", "layout": "manifest"}
 
 
-def _require(identity: object) -> None:
-    require_sidecar_identity(
-        {"ok": True, "identity": identity}, _EXPECTED, what="isaac", endpoint="tcp://127.0.0.1:1"
+def _require(identity: object, instance: str | None = None) -> str:
+    return require_sidecar_identity(
+        {"ok": True, "identity": identity},
+        _EXPECTED,
+        what="isaac",
+        endpoint="tcp://127.0.0.1:1",
+        instance=instance,
     )
 
 
 def test_the_identity_may_say_more_than_is_asked() -> None:
-    _require({**_EXPECTED, "action_dim": 11})
+    assert _require({**_EXPECTED, "action_dim": 11, "instance": "a"}) == "a"
+
+
+def test_the_same_scene_of_another_process_is_refused() -> None:
+    assert _require({**_EXPECTED, "instance": "a"}, instance="a") == "a"
+    with pytest.raises(ROSConfigError, match=r"isaac sidecar at .* is another process"):
+        _require({**_EXPECTED, "instance": "b"}, instance="a")
 
 
 def test_a_foreign_scene_is_refused() -> None:
     # A lingering lift_cube sidecar answering on our port.
     with pytest.raises(ROSConfigError, match=r"isaac sidecar at tcp://127.0.0.1:1 serves .*lift"):
-        _require({"task": "isaac_sim/lift_cube", "layout": "lift_cube"})
+        _require({"task": "isaac_sim/lift_cube", "layout": "lift_cube", "instance": "a"})
 
 
-@pytest.mark.parametrize("identity", [None, "isaac_sim/manifest", {}, {"task": _EXPECTED["task"]}])
+@pytest.mark.parametrize("identity", [None, "isaac_sim/manifest", {}, _EXPECTED])
 def test_a_sidecar_that_does_not_say_what_it_loaded_is_refused(identity: object) -> None:
     """An older one was adopted, whatever it served."""
-    with pytest.raises(ROSConfigError, match=r"does not say what it loaded|'layout': None"):
+    with pytest.raises(ROSConfigError, match="does not say what it loaded"):
         _require(identity)
 
 
-def test_a_client_that_expects_nothing_takes_any_reply() -> None:
-    reply = {"ok": True, "identity": {"task": "whatever"}}
+def test_what_a_sidecar_leaves_out_is_not_what_was_asked_for() -> None:
+    with pytest.raises(ROSConfigError, match="'layout': None"):
+        _require({"task": _EXPECTED["task"], "instance": "a"})
+
+
+def test_a_client_that_expects_nothing_takes_any_sidecar() -> None:
+    reply = {"ok": True, "identity": {"task": "whatever", "instance": "a"}}
     require_sidecar_identity(reply, {}, what="isaac", endpoint="")
     assert reply == {"ok": True}  # the caller sees the reply without the identity

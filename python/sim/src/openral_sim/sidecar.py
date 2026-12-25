@@ -30,6 +30,7 @@ import atexit
 import contextlib
 import io
 import os
+import secrets
 import signal
 import socket
 import subprocess
@@ -43,7 +44,7 @@ import numpy as np
 import structlog
 from numpy.typing import NDArray
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
-from openral_core.sidecar_identity import require_sidecar_identity
+from openral_core.sidecar_identity import SIDECAR_INSTANCE_ENV, require_sidecar_identity
 
 from openral_sim._sidecar_common import sidecar_env
 from openral_sim.rollout import StepResult
@@ -242,12 +243,18 @@ class SidecarClient:
     _child: subprocess.Popen[bytes] | None = field(default=None)
     #: The last reply on this connection came from the expected sidecar.
     _checked: bool = False
+    #: The sidecar process this client works with, from its first answer (``identity``); sent
+    #: with every request, so that no other process carries one out.
+    _instance: str | None = None
+    #: The ``_instance`` of the sidecar this client started.
+    _child_instance: str | None = None
 
     def connect(self) -> None:
         """Ping an existing sidecar, else spawn one and wait for it to bind."""
         import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in sidecar group
 
         self._ctx = zmq.Context.instance()
+        self._instance = None
         self._init_socket()
         endpoint = f"tcp://{self.host}:{self.port}"
         # Another run's sidecar on this port raises here. It may be in the middle of that
@@ -277,7 +284,8 @@ class SidecarClient:
             if self.log_path is not None:  # "the sidecar stdout above" is in this file
                 raise ROSConfigError(f"{err} Sidecar output: {self.log_path}") from err
             raise err
-        _log.info("sidecar_connected", sidecar=self.name, endpoint=endpoint, mode="auto-spawned")
+        mode = "auto-spawned" if self._is_own_child() else "existing"  # another was faster
+        _log.info("sidecar_connected", sidecar=self.name, endpoint=endpoint, mode=mode)
 
     def _boot_failure_error(self, endpoint: str, returncode: int | None) -> ROSConfigError:
         """Build the right boot-failure error: crash-at-boot vs stall vs slow boot.
@@ -330,19 +338,26 @@ class SidecarClient:
         """One REQ/REP round trip; raise on a sidecar-side or transport fault.
 
         Every reply says what its sidecar loaded, and one from another sidecar raises
-        ``ROSConfigError``: its actions or observations are never returned. While the last
-        reply did not pass that check (a timeout, an unreadable reply), a ping goes first, so
-        that a stranger gets no request. That ping waits as long as any request: the sidecar
-        may still be busy with one that timed out, which it carries out all the same.
+        ``ROSConfigError``: its actions or observations are never returned. Every request says
+        which process it is for, and a sidecar that took over the port refuses it before it
+        does anything, one that loaded the same included. A run goes on with such a one from
+        its next ``reset``, never in the middle of an episode.
+
+        While the last reply did not pass the check (a timeout, an unreadable reply), a ping
+        goes first, so that a stranger is not even sent the request. That ping waits as long as
+        any request: the sidecar may still be busy with one that timed out, which it carries
+        out all the same.
         """
         import msgpack  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in sidecar group
         import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in sidecar group
 
-        if self.expected_identity and not self._checked and endpoint != "ping":
+        if not self._checked and endpoint != "ping":
+            if endpoint == "reset":
+                self._instance = None
             self.call("ping")
         self._checked = False
         payload = {**(data or {}), "robot": self.robot} if self.robot else (data or {})
-        msg = {"endpoint": endpoint, "data": payload}
+        msg = {"endpoint": endpoint, "data": payload, "instance": self._instance}
         self._socket.send(msgpack.packb(msg, default=encode_ndarray, use_bin_type=True))
         try:
             raw = self._socket.recv()
@@ -353,11 +368,13 @@ class SidecarClient:
             self._init_socket()
             raise
         reply = msgpack.unpackb(raw, object_hook=decode_ndarray, raw=False)
-        require_sidecar_identity(
+        self._instance = require_sidecar_identity(
             reply,
             self.expected_identity or {},
             what=self.name,
             endpoint=f"tcp://{self.host}:{self.port}",
+            instance=self._instance,
+            child=self._child_instance,
         )
         self._checked = True
         # A sidecar-side endpoint exception (GPU fault, IK error, …) is a RUNTIME
@@ -387,9 +404,10 @@ class SidecarClient:
     def shutdown(self) -> None:
         """End the sidecar if this client started it, then ``close``.
 
-        An adopted one belongs to another run, or to the operator who started it.
+        An adopted one belongs to another run, or to the operator who started it. That may be
+        so although this client started one too: another took the port first, or later.
         """
-        if self._child is not None:
+        if self._is_own_child():
             with contextlib.suppress(Exception):
                 self.call("close")
         self.close()
@@ -406,6 +424,8 @@ class SidecarClient:
             with contextlib.suppress(Exception):
                 self._socket.close()
             self._socket = None
+        if self._instance not in (None, self._child_instance):
+            self._terminate_child()  # it never got the port: of no use to anyone
         child, self._child = self._child, None
         if child is None:
             return None
@@ -413,6 +433,10 @@ class SidecarClient:
         return child.pid
 
     # ── internals ────────────────────────────────────────────────────────────
+
+    def _is_own_child(self) -> bool:
+        """Whether the sidecar this client works with is the one it started."""
+        return self._child is not None and self._instance == self._child_instance
 
     def _init_socket(self) -> None:
         """Create (or recreate) the REQ socket — recreate clears the EFSM lock.
@@ -461,6 +485,7 @@ class SidecarClient:
             for k, v in sidecar_env(os.environ).items()
             if k not in ("PYTHONPATH", "VIRTUAL_ENV")
         }
+        self._child_instance = child_env[SIDECAR_INSTANCE_ENV] = secrets.token_hex(16)
         if self.keep_alive:
             child_env[KEPT_ALIVE_ENV] = "1"
         out: Any = None

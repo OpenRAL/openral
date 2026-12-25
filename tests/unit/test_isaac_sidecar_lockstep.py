@@ -16,11 +16,13 @@ from typing import Any
 
 import numpy as np
 import pytest
+from openral_core.sidecar_identity import SIDECAR_INSTANCE_ENV
 
 zmq = pytest.importorskip("zmq", reason="sidecar-wire group (pyzmq) not installed")
 msgpack = pytest.importorskip("msgpack", reason="sidecar-wire group (msgpack) not installed")
 
 _TOOL_PATH = Path(__file__).resolve().parents[2] / "tools" / "isaac_sidecar.py"
+_INSTANCE = "5f0c"
 
 
 def _load_tool() -> Any:
@@ -66,6 +68,11 @@ class _Scene:
         return {"steps": self.steps}
 
 
+@pytest.fixture(autouse=True)
+def _given_instance(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(SIDECAR_INSTANCE_ENV, _INSTANCE)  # as ``SidecarClient`` gives its child
+
+
 @pytest.fixture
 def served(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, _Scene]]:
     monkeypatch.setattr(sidecar, "_BARRIER_TIMEOUT_S", 0.5)
@@ -105,7 +112,7 @@ def _req(url: str) -> Any:
 def _send(sock: Any, endpoint: str, data: dict[str, Any] | None = None) -> None:
     sock.send(
         msgpack.packb(
-            {"endpoint": endpoint, "data": data or {}},
+            {"endpoint": endpoint, "data": data or {}, "instance": _INSTANCE},
             default=sidecar._encode_ndarray,
             use_bin_type=True,
         )
@@ -123,6 +130,17 @@ def _recv(sock: Any) -> dict[str, Any]:
 def _call(sock: Any, endpoint: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
     _send(sock, endpoint, data)
     return _recv(sock)
+
+
+def test_a_step_for_another_sidecar_moves_nothing(served: tuple[str, _Scene]) -> None:
+    """Not even the lockstep: its robot would hold the others back."""
+    url, scene = served
+    client = _req(url)
+    step = {"endpoint": "step", "data": {"robot": "b", "action": [1.0, 0.0]}, "instance": "other"}
+    client.send(msgpack.packb(step, use_bin_type=True))
+    assert _recv(client) == {"error": "this request is for another sidecar"}
+    assert scene.steps == 0
+    assert _call(client, "step", {"robot": "a", "action": [1.0, 0.0]})["step"] == 1
 
 
 def test_one_robot_steps_as_before(served: tuple[str, _Scene]) -> None:
@@ -220,7 +238,8 @@ def test_a_busy_socket_does_not_hold_a_waiting_robot_past_the_timeout(
     spam = zmq.Context.instance().socket(zmq.DEALER)  # many requests in flight at once
     spam.setsockopt(zmq.LINGER, 0)
     spam.connect(url)
-    render = msgpack.packb({"endpoint": "render", "data": {}}, use_bin_type=True)
+    request = {"endpoint": "render", "data": {}, "instance": _INSTANCE}
+    render = msgpack.packb(request, use_bin_type=True)
     _call(a, "step", {"robot": "a", "action": [0.0, 0.0]})
     _call(b, "step", {"robot": "b", "action": [0.0, 0.0]})  # b commands, then goes silent
     _send(a, "step", {"robot": "a", "action": [1.0, 0.0]})  # waits for b ...
