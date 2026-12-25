@@ -60,7 +60,7 @@ class LastPress(NamedTuple):
     """Why a source that is ending must still stop the robot, though it sent no stop yet."""
 
     why: str  # for the log
-    evidence: Any  # the FailureTrigger that says who
+    evidence: Callable[[], Any]  # builds the FailureTrigger that says who, after the stop is out
 
 
 class StopRepeater:
@@ -254,16 +254,17 @@ class _EvidenceReport:
     """Who pressed, sent once from the finisher. It never raises: the stop matters more."""
 
     def __init__(self, node: Any, press: LastPress) -> None:
-        from openral_msgs.msg import FailureTrigger
-
-        from openral_safety_watchdog._qos import failure_qos
-
         self._node = node
-        self._evidence = press.evidence
+        self._evidence: Any = None
         self._publisher: Any = None
         self._readers, self._since = 0, time.monotonic()
         node.get_logger().error(press.why)
         try:
+            from openral_msgs.msg import FailureTrigger
+
+            from openral_safety_watchdog._qos import failure_qos
+
+            self._evidence = press.evidence()
             self._publisher = node.create_publisher(
                 FailureTrigger, "/openral/failure/safety", failure_qos()
             )

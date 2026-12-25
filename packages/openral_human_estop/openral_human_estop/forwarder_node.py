@@ -153,7 +153,7 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
         """What ``last_look`` found; or may have taken, when a signal cut it off."""
         if self._human_sub is None:
             return None
-        return LastPress("safety.human_estop_forwarded while ending", self._evidence())
+        return LastPress("safety.human_estop_forwarded while ending", self._evidence)
 
 
 def main(args: list[str] | None = None) -> int:

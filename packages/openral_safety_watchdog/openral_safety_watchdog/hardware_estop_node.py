@@ -265,7 +265,7 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
 
     def _last_press(self, reason: str, detail: str = "") -> LastPress:
         why = f"safety.hardware_estop_fired reason={reason!r}{detail} while ending"
-        return LastPress(why, self._evidence(reason))
+        return LastPress(why, lambda: self._evidence(reason))
 
     def _channel(self) -> str:
         label = self.get_parameter("channel_label").get_parameter_value().string_value

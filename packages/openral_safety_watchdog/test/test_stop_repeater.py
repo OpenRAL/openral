@@ -16,7 +16,12 @@ pytest.importorskip("openral_msgs")
 
 from openral_msgs.msg import EstopCleared, SafetyStatus
 from openral_safety_watchdog._qos import estop_qos, status_qos
-from openral_safety_watchdog.stop_repeater import REPEAT_PERIOD_S, StopRepeater
+from openral_safety_watchdog.stop_repeater import (
+    REPEAT_PERIOD_S,
+    LastPress,
+    StopRepeater,
+    finish_stop,
+)
 from rclpy.executors import SingleThreadedExecutor
 from std_msgs.msg import Empty
 
@@ -131,3 +136,13 @@ def test_a_node_that_is_always_late_still_repeats(rig: _Rig) -> None:
         rig.spin(lambda: False, 0.02)
     rig.spin(lambda: False, 0.05, source=False)
     assert len(rig.stops) >= 3
+
+
+def test_a_press_whose_evidence_cannot_be_built_still_stops_the_robot(rig: _Rig) -> None:
+    """Who pressed matters less than the stop: it is asked for after the stop went out."""
+
+    def evidence() -> object:
+        raise RuntimeError("no such parameter")
+
+    finish_stop(rig.repeater, last_look=lambda: LastPress("pressed while ending", evidence))
+    assert rig.spin(lambda: len(rig.stops) > 1, 5.0), "the stop went out, and was repeated"
