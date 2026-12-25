@@ -176,13 +176,16 @@ def test_torque_is_cut_when_nobody_reads_the_log(
     assert bus.text_on_the_bus() == b""
 
 
-def test_the_fake_bus_reports_text_after_the_last_packet(bus: FakeFeetechSerial) -> None:
+@pytest.mark.parametrize("text", [b"log\n", b"\xff", b"\xff\xff", b"log\xff"])
+def test_the_fake_bus_reports_text_after_the_last_packet(
+    bus: FakeFeetechSerial, text: bytes
+) -> None:
     """The watcher logs after the cut, so stray log text would come last."""
     assert set(feetech_torque_watcher.cut_torque(bus.path, _IDS, _BAUD).values()) == {"torque_off"}
     assert bus.text_on_the_bus() == b""
     with open(bus.path, "wb", buffering=0) as port:
-        port.write(b"log\n")
-    assert bus.text_on_the_bus() == b"log\n"
+        port.write(text)
+    assert bus.text_on_the_bus() == text
 
 
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGQUIT, signal.SIGINT, signal.SIGHUP])
@@ -196,6 +199,17 @@ def test_a_signal_does_not_disarm_the_watcher(
     assert watcher.alive
     assert watcher.stop(clean=False) == 0
     assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS)
+
+
+def test_a_closed_fake_bus_takes_no_packet_from_the_next_one() -> None:
+    """The next bus gets the same descriptor numbers."""
+    for _ in range(50):
+        bus = FakeFeetechSerial(servo_ids=_IDS)
+        try:
+            assert bus.text_on_the_bus() == b""  # the responder is awake when `close` comes
+        finally:
+            bus.close()
+        assert not bus._thread.is_alive()
 
 
 def test_clean_stop_exits_without_touching_the_bus(bus: FakeFeetechSerial) -> None:
