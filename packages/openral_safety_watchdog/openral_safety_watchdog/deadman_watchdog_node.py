@@ -288,14 +288,13 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             ActionChunk, "/openral/safe_action", self._on_safe_action, chunk_qos
         )
         estop = estop_qos()
-        if self._stop is None:  # else still sending a stop from before the cleanup
-            self._stop = StopRepeater(
-                self,
-                status_topic=self.get_parameter("safety_status_topic")
-                .get_parameter_value()
-                .string_value
-                or DEFAULT_SAFETY_STATUS_TOPIC,
-            )
+        self._stop = self._stop or StopRepeater(
+            self,
+            status_topic=self.get_parameter("safety_status_topic")
+            .get_parameter_value()
+            .string_value
+            or DEFAULT_SAFETY_STATUS_TOPIC,
+        )
         self._failure_pub = self.create_publisher(
             FailureTrigger, "/openral/failure/safety", failure_qos()
         )
@@ -437,9 +436,8 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             if sub is not None:
                 self.destroy_subscription(sub)
                 setattr(self, attr, None)
-        if self._stop is not None and not self._stop.pending:
-            self._stop.close()
-            self._stop = None
+        if self._stop is not None:
+            self._stop = self._stop.after_cleanup()
         if self._failure_pub is not None:
             self.destroy_publisher(self._failure_pub)
             self._failure_pub = None

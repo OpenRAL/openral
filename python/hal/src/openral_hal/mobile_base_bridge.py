@@ -30,6 +30,7 @@ Lifted verbatim from the panda_mobile bespoke node's ``_publish_odom`` /
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from openral_core.geometry import yaw_to_quat_xyzw
@@ -94,6 +95,29 @@ def platform_owns_navigation(description: RobotDescription, *, hal_mode: str) ->
     return hal_mode == "real" and describes_mobile_base(description)
 
 
+def platform_nav_routes(parameters: Mapping[str, object]) -> list[tuple[object, object, object]]:
+    """Where HAL construction parameters send a platform's navigation twist.
+
+    One ``(entry, nav_twist_topic, cmd_vel_topic)`` for each part that names a
+    ``nav_twist_topic``. A top-level one has entry ``None``: it reaches a HAL that is a
+    ``PlatformBaseHAL`` itself.
+
+    Example:
+        >>> platform_nav_routes({"nav_twist_topic": "/nav", "cmd_vel_topic": "/drive"})
+        [(None, '/nav', '/drive')]
+        >>> platform_nav_routes({"port": "/dev/ttyUSB0"})
+        []
+    """
+    parts = parameters.get("parts")
+    parts = [p for p in parts if isinstance(p, dict)] if isinstance(parts, list) else []
+    named = [(None, parameters), *((str(p.get("entry")), p.get("params")) for p in parts)]
+    return [
+        (entry, params["nav_twist_topic"], params.get("cmd_vel_topic"))
+        for entry, params in named
+        if isinstance(params, Mapping) and params.get("nav_twist_topic")
+    ]
+
+
 def platform_nav_twist_topic(description: RobotDescription) -> str | None:
     """The topic a platform's own navigation publishes its twist on for OpenRAL to check.
 
@@ -103,13 +127,8 @@ def platform_nav_twist_topic(description: RobotDescription) -> str | None:
     never passes OpenRAL.
     """
     parameters = description.hal.parameters
-    parts = parameters.defaults.get("parts", []) if parameters is not None else []
-    for part in parts if isinstance(parts, list) else []:
-        params = part.get("params") if isinstance(part, dict) else None
-        params = params if isinstance(params, dict) else {}
-        if params.get("nav_twist_topic") and params.get("cmd_vel_topic"):
-            return str(params["nav_twist_topic"])
-    return None
+    routes = platform_nav_routes(parameters.defaults) if parameters is not None else []
+    return next((str(nav) for entry, nav, cmd_vel in routes if entry and cmd_vel), None)
 
 
 def twist_relay_refusal(description: RobotDescription, *, hal_mode: str) -> str:

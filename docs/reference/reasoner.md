@@ -89,11 +89,11 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   prompt arrives does the same, reset or not: the task was typed before it. That includes a stop
   the reasoner started too late to hear (`SafetyStatus.never_stopped`), so the goal is kept until
   the safety kernel is heard, and nothing moves without a kernel. The safety kernel remembers
-  a stop too: its own record, `$XDG_STATE_HOME/openral/safety/<robot>-<serial>.stop`, makes it
+  a stop too: its own record, `$XDG_STATE_HOME/openral/safety/<robot>@<serial>.stop`, makes it
   start latched unless its last run ended clean and not stopped (a first start, a crash and a lost
   file count as stopped). It then needs a reset, and a start prompt waits for the operator. The go counts
   once, so a reasoner or prompt router that restarts alone asks too. How the last run ended
-  is one word in `$XDG_STATE_HOME/openral/deploy/<robot>-<serial>.start`
+  is one word in `$XDG_STATE_HOME/openral/deploy/<robot>@<serial>.start`
   (`openral_core.start_record`); a missing file means asking. A word that cannot be written (a
   full disk) deletes the file. On a read-only disk the file stays: it is ignored until the
   computer restarts, and `openral deploy run` tells you to delete it before that. `deploy sim` always acts on its
