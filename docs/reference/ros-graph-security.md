@@ -75,6 +75,12 @@ only on a trusted, isolated network (a robot-only VLAN or a direct cable). `OFF`
 even from each other on one host, so the robot's lifecycle nodes would never
 find one another.
 
+**A stop device on another machine is an addition, never the only one.** While the network is
+out, a press there does nothing: the robot moves on until the connection is back, and only the
+device's own log says that the stop is not confirmed. After the connection returned it took up to
+5 s more with Cyclone DDS and up to 1.7 s with Fast DDS (simulated robot, cable out for 12 and 25 s,
+default DDS settings, no SROS2). Keep a hardware e-stop wired to the robot within reach.
+
 **Kernel limits are fixed after configure.** The safety kernel refuses every
 `set_parameters` call once it has left `UNCONFIGURED`, and after a failed configure or any cleanup,
 so a peer cannot relax a limit loaded from the manifest. Change a limit in

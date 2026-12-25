@@ -20,6 +20,11 @@ stuck UI can't wedge the brake path.
 (`std_srvs/Trigger`, served by `openral_safety`'s supervisor node and by the C++
 kernel; CLAUDE.md §1.1, §3).
 
+**An operator UI on another machine is an addition, never the only stop.** While the network is out
+a press there does nothing, and the robot moves on
+([measured](../../docs/reference/ros-graph-security.md)). Keep a hardware e-stop wired to the robot
+within reach.
+
 ## Bringup
 
 Spawned by `packages/openral_rskill_ros/launch/deploy_e2e.launch.py` (the

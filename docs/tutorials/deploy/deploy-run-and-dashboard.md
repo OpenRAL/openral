@@ -68,7 +68,8 @@ deploy host (`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`) on a per-robot
 `ROS_DOMAIN_ID` and prints the result as `ros scope:`. A graph that must reach
 another computer needs `OPENRAL_ALLOW_NETWORK_ROS=1`, SROS2 in Enforce mode
 (`uv run openral security init <robot_id>`) and the same domain on every host;
-otherwise the deploy refuses. The Foxglove bridge and dashboard are unaffected.
+otherwise the deploy refuses. A stop device on that other computer is an addition, never the only
+one: while the network is out it does nothing. The Foxglove bridge and dashboard are unaffected.
 See [ROS graph security](../../reference/ros-graph-security.md).
 
 ## 1. Write a `DeployScene`
