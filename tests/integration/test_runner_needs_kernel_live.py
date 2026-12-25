@@ -174,6 +174,14 @@ class _Rig:
 
         subscription.callback = note
 
+    def answered_kernel_status(self) -> int:
+        """Wait for one more kernel status and the pass-through's after it; the kernel's so far."""
+        known = self.handled.count("kernel")
+        self.spin_until(
+            lambda: self.handled.count("kernel") > known and self.handled[-1] == "pass-through"
+        )
+        return self.handled.count("kernel")
+
     def _resolve(self, *, rskill_id: str, ros_node: Any = None, **kwargs: Any) -> Any:
         self.loads.append(rskill_id)
         if rskill_id == _NAV2_SKILL:
@@ -394,13 +402,7 @@ def test_the_pass_through_does_not_cover_the_kernels_latch(rig: Callable[..., _R
         r.spin_until(lambda: not r.runner._estop_latched)
         for skill in r.skills:
             for _ in range(10):  # a loaded machine may need longer than the second in between
-                known = r.handled.count("kernel")
-                r.spin_until(
-                    lambda known=known: (
-                        r.handled.count("kernel") > known and r.handled[-1] == "pass-through"
-                    )
-                )
-                known = r.handled.count("kernel")
+                known = r.answered_kernel_status()
                 assert not safety._estopped
                 pending = r.send(skill)
                 assert pending is not None, "the runner rejected the goal"
