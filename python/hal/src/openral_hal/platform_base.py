@@ -68,6 +68,9 @@ _TWIST_HOLD_S = 0.5
 _HOLD_CHECK_S = 0.05
 #: The zero twist is repeated, one per check: the platform may listen best-effort.
 _HOLD_ZEROS = 5
+#: The last zero before the HAL ends waits this long to be confirmed. With its repeats within the
+#: HAL process's own limit at exit (``lifecycle._REAL_DISCONNECT_LIMIT_S``).
+_STOP_ACK_LIMIT_S = 1.0
 
 
 class PlatformBaseHAL:
@@ -121,6 +124,7 @@ class PlatformBaseHAL:
         self._twist: tuple[float, float, float, float, float, float] = (0.0,) * 6
         self._arrival = 0.0
         self._connected = False
+        self._stop_owed = False  # connected with a twist topic, last zero twist not yet sent
         self._drive_lock = threading.Lock()  # a late zero must not follow a newer twist
         self._driven_at: float | None = None  # the last twist that moves; None: it stands
         self._hold_watch: threading.Thread | None = None
@@ -159,6 +163,7 @@ class PlatformBaseHAL:
                 "(the HAL lifecycle node provides it)."
             )
         self._connected = True
+        self._stop_owed = self._pub is not None
         if self._pub is not None and self._hold_watch is None:
             self._watch_ends.clear()
             self._hold_watch = threading.Thread(
@@ -174,9 +179,10 @@ class PlatformBaseHAL:
         beside the new one's.
         """
         try:
-            if self._connected and self._pub is not None:
-                self._drive(0.0, 0.0, 0.0)
-        finally:  # a failed stop publish still releases this HAL's endpoints
+            if self._stop_owed:
+                self._stop_base()
+                self._stop_owed = False
+        finally:  # a failed stop still releases this HAL's endpoints
             self._connected = False
             self._watch_ends.set()
             if self._hold_watch is not None:
@@ -188,6 +194,31 @@ class PlatformBaseHAL:
                 if self._pub is not None:
                     self._node.destroy_publisher(self._pub)
             self._sub = self._pub = None
+
+    def _stop_base(self) -> None:
+        """Repeat the zero twist, and wait until every subscriber has it.
+
+        Needs the node's context to be up: the HAL process keeps it so when a signal ends it
+        (``lifecycle._run_hal_node``). Only the platform itself can stop the base when this
+        process is killed: it must time out a silent input. A stop that nobody took is logged.
+        """
+        from rclpy.duration import Duration  # noqa: PLC0415  # reason: ROS-only import
+
+        delivered = False
+        if self._pub is not None and self._node.context.ok():
+            for _ in range(_HOLD_ZEROS):
+                self._drive(0.0, 0.0, 0.0)
+                time.sleep(_HOLD_CHECK_S)
+            if self._pub.get_subscription_count() == 0:
+                log.warning("platform_base.stop_no_subscriber", topic=self._cmd_vel_topic)
+                return
+            delivered = self._pub.wait_for_all_acked(Duration(seconds=_STOP_ACK_LIMIT_S))
+        if not (delivered and self._node.context.ok()):
+            log.critical(
+                "platform_base.stop_not_delivered",
+                topic=self._cmd_vel_topic,
+                hint="If the base still moves, press the independent E-STOP.",
+            )
 
     def _watch_hold(self) -> None:
         """Send zero once the last twist is older than ``_TWIST_HOLD_S`` (its own thread)."""

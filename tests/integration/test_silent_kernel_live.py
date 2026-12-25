@@ -147,6 +147,8 @@ def driving(
         with suppress(ProcessLookupError):
             os.killpg(kernel.pid, signal.SIGCONT)
         terminate_kernel(kernel)
+        with suppress(ProcessLookupError):  # `ros2 run` can end before the kernel it started
+            os.killpg(kernel.pid, signal.SIGKILL)
 
 
 def _activate(node: str) -> None:
@@ -156,6 +158,20 @@ def _activate(node: str) -> None:
     argv += ["--service-timeout-s", "120", "--transition-timeout-s", "60"]
     done = subprocess.run(argv, capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_the_base_stops_when_a_signal_ends_the_whole_robot(
+    driving: tuple[dict[str, subprocess.Popen[bytes]], Path, Path], signum: signal.Signals
+) -> None:
+    """Ctrl+C on a deploy: kernel, relay and HAL get it together, while the base moves."""
+    running, heard, _ = driving
+    os.killpg(running["kernel"].pid, signum)
+    for part in ("relay", "hal"):
+        running[part].send_signal(signum)
+    assert _until(lambda: _twists(heard)[-1][1] == 0, 2), "the base drives on for ever"
+    assert _until(lambda: running["hal"].poll() is not None, 10), "the HAL does not end"
+    assert _twists(heard)[-1][1] == 0
 
 
 @pytest.mark.parametrize("what", ["kernel hangs", "kernel dies", "relay dies", "navigation ends"])

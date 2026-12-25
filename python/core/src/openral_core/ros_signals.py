@@ -18,6 +18,7 @@ __all__ = [
     "one_interrupt_per_burst",
     "spin_until_signal",
     "stop_through_signals",
+    "wake_on_signal",
 ]
 
 #: Signals this soon after the one that interrupted are the same wish to end: a wrapper passing
@@ -94,7 +95,9 @@ def let_callbacks_finish() -> Iterator[Callable[[], None]]:
 
 
 @contextmanager
-def one_interrupt_per_burst() -> Iterator[Callable[[], None]]:
+def one_interrupt_per_burst(
+    on_signal: Callable[[], None] = lambda: None,
+) -> Iterator[Callable[[], None]]:
     """Make SIGINT, SIGTERM and SIGHUP raise one ``KeyboardInterrupt``, however many arrive.
 
     For a command that must still send a stop when it is interrupted: the signals of the next
@@ -102,6 +105,10 @@ def one_interrupt_per_burst() -> Iterator[Callable[[], None]]:
     ``stop_through_signals``. Enter it before ``rclpy.init()``. rclpy then puts these handlers
     back when its own are removed, instead of the default that kills the process. A signal the
     process was started to ignore (``nohup``) stays ignored. Main thread only.
+
+    Args:
+        on_signal: Called in the handler on every signal, before the interrupt is raised: a
+            callback may swallow the interrupt, but not what this noted. It must not block.
 
     Yields:
         Puts the earlier handlers back, as leaving the block does: call it once the stop is
@@ -115,6 +122,7 @@ def one_interrupt_per_burst() -> Iterator[Callable[[], None]]:
 
     def interrupt(_signum: int, _frame: object) -> None:
         nonlocal raised_at
+        on_signal()
         now = time.monotonic()
         if now - raised_at >= SIGNAL_BURST_S:
             raised_at = now
@@ -173,17 +181,71 @@ def hangup_as_terminate() -> None:
     """
     if signal.getsignal(signal.SIGHUP) is not signal.SIG_DFL:
         return
+    signal.signal(signal.SIGHUP, lambda *_: None)
+
+    def pass_on(signum: int) -> None:
+        if signum == signal.SIGHUP:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    _hear_signals(pass_on)
+
+
+@contextmanager
+def wake_on_signal(wake: Callable[[], None]) -> Iterator[None]:
+    """Call ``wake`` from a thread of its own on every SIGINT, SIGTERM and SIGHUP.
+
+    For a process that runs rclpy **without** its signal handlers
+    (``SignalHandlerOptions.NO``), because those close every ROS context at once and what is
+    published after that goes nowhere. A Python handler (``one_interrupt_per_burst``) then ends
+    the spin, but runs only once the ROS wait returns: ``wake`` must see to that. Takes
+    ``signal.set_wakeup_fd`` for the process, so not together with ``hangup_as_terminate``.
+    Main thread only.
+
+    Leaving the block ends the thread. Else it would keep ``wake``, and so the executor and the
+    ROS context, until the process exits. The DDS library is then unloaded under its running
+    threads, which can end the process with a segmentation fault.
+
+    Args:
+        wake: Ends the wait, from another thread. An executor's ``wake`` does.
+
+    Example:
+        >>> with wake_on_signal(lambda: None):
+        ...     pass
+    """
+
+    def heard(signum: int) -> None:
+        if signum in _HELD:
+            wake()
+
+    before = signal.set_wakeup_fd(-1)
+    listener, wakeup = _hear_signals(heard)
+    try:
+        yield
+    finally:
+        signal.set_wakeup_fd(before)
+        os.close(wakeup)
+        listener.join()
+
+
+def _hear_signals(on_signal: Callable[[int], None]) -> tuple[threading.Thread, int]:
+    """Call ``on_signal`` from a daemon thread for every signal that has a Python handler.
+
+    Returns:
+        The thread, and the descriptor that ends it when closed.
+    """
     heard, wakeup = os.pipe()
     os.set_blocking(wakeup, False)
     signal.set_wakeup_fd(wakeup, warn_on_full_buffer=False)
-    signal.signal(signal.SIGHUP, lambda *_: None)
 
-    def pass_on() -> None:
+    def listen() -> None:
         while signums := os.read(heard, 64):
-            if signal.SIGHUP in signums:
-                os.kill(os.getpid(), signal.SIGTERM)
+            for signum in signums:
+                on_signal(signum)
+        os.close(heard)
 
-    threading.Thread(target=pass_on, name="hangup", daemon=True).start()
+    listener = threading.Thread(target=listen, name="signals", daemon=True)
+    listener.start()
+    return listener, wakeup
 
 
 def stop_through_signals(stop: Callable[[], None]) -> None:

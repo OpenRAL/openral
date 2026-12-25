@@ -184,7 +184,8 @@ To route a platform, change its launch so that:
 2. that topic reaches nothing but OpenRAL's relay;
 3. `cmd_vel_topic` is an input of its arbitration (for example a `twist_mux`
    input) that only OpenRAL publishes on, and that times out by itself: if the
-   HAL process ends, crashes or hangs, nothing sends a zero. While it
+   HAL process is killed, crashes or hangs, nothing sends a zero. When Ctrl+C or
+   SIGTERM ends it, it sends one and waits up to 1 s for its confirmation. While it
    runs, `PlatformBaseHAL` sends zero when no accepted twist followed for 0.5 s, so the
    navigation must send its twist at 5 Hz or more (measured: 2.5 Hz still drives without
    a break, at 2 Hz the base brakes again and again; Nav2 sends 20 Hz).
