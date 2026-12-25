@@ -757,7 +757,8 @@ def spin_until_shutdown(
     publishes on the invalidated context and raises ``RCLError`` out of the spin: also
     teardown, not a fault; treating it as one exits the HAL 1 on every Ctrl-C of a
     graph with a depth camera. A ``RuntimeError`` (``RCLError``, ``InvalidHandle``, a take
-    racing the shutdown) while the context is still up is a real error and propagates.
+    racing the shutdown) while the context is still up is a real error and propagates, unless
+    ``ended``: rclpy turns an interrupt that comes in the middle of a take into one.
     The caller's ``finally`` uses ``rclpy.try_shutdown()`` (idempotent), not the bare
     ``rclpy.shutdown()`` that raised ``RCLError: rcl_shutdown already called``.
 
@@ -775,7 +776,7 @@ def spin_until_shutdown(
         finally:
             executor.remove_node(node)
     except RuntimeError:  # RCLError / InvalidHandle subclass it; so does a racing take
-        if rclpy.ok():
+        if rclpy.ok() and not ended():
             raise
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
