@@ -44,10 +44,11 @@ out of tree; it runs with the graph so such an adapter can attach without a rela
 
 ### An adapter repeats its press until the kernel confirms it
 
-`/openral/human_estop` is VOLATILE. **A press that is sent once can be lost**, for example while DDS
-is still connecting the two nodes, and then nothing stops and nothing is logged. A subscriber count
-does not help: it still includes a forwarder that has crashed. So send the press again until the
-kernel's status shows a stop that is newer than the press, and tell the operator while it does not:
+**A press sent before the connection to the forwarder is up is lost, and nothing logs it. So repeat
+it.** The topic is VOLATILE, and DDS took up to about 3 s to connect a new forwarder (measured on Fast
+DDS). A subscriber count does not help: it still includes a forwarder that has crashed. Send the press
+again until the kernel's status shows a stop that is newer than the press, and tell the operator while
+it does not:
 
 ```python
 """One operator stop. A real adapter creates its node at start-up, not at the press."""
