@@ -582,10 +582,11 @@ class TestScanGraphReadsTheProbeThroughDdsLogs:
         try:
             source = "import sys\nsys.modules['rclpy'] = None\n" + _dds_scope._probe_source()
             env = {**os.environ, "PYTHONUNBUFFERED": "1"}
-            subprocess.run(
-                [sys.executable, "-c", source], stdout=write_end, env=env, timeout=60, check=True
-            )
-            os.close(write_end)
+            command = [sys.executable, "-c", source]
+            try:
+                subprocess.run(command, stdout=write_end, env=env, timeout=60, check=True)
+            finally:
+                os.close(write_end)
             writes = list(iter(lambda: os.read(read_end, 65536), b""))
         finally:
             os.close(read_end)
