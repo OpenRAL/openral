@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import ClassVar
@@ -573,24 +575,21 @@ class TestScanGraphReadsTheProbeThroughDdsLogs:
             "nodes": ["/openral_test_domain_high"],
         }
 
-    def test_the_result_is_one_write_when_python_does_not_buffer(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The real probe, as in our images (``PYTHONUNBUFFERED=1``), next to a writer that never
-        pauses. ``rclpy`` is hidden, so that it answers at once."""
-        noisy = (
-            "import atexit, subprocess, sys\n"
-            "sys.modules['rclpy'] = None\n"
-            'log = \'import os\\nos.write(1, b"[log]"); os.write(2, b"!")\\n\'\n'
-            "log += 'while True: os.write(1, b\"[log]\")'\n"
-            "noise = subprocess.Popen([sys.executable, '-c', log], stderr=subprocess.PIPE)\n"
-            "atexit.register(noise.kill)\n"
-            "noise.stderr.read(1)\n"  # it writes now
-        )
-        source = noisy + _dds_scope._probe_source()
-        monkeypatch.setattr(_dds_scope, "_probe_source", lambda: source)
-        env = {**os.environ, "PYTHONUNBUFFERED": "1"}
-        assert [_dds_scope._scan_graph(env) for _ in range(5)] == [_dds_scope._NO_ROS] * 5
+    def test_the_result_is_one_write_when_python_does_not_buffer(self) -> None:
+        """The real probe, as in our images (``PYTHONUNBUFFERED=1``), writing to a pipe that keeps
+        each write a packet of its own. ``rclpy`` is hidden, so that it answers at once."""
+        read_end, write_end = os.pipe2(os.O_DIRECT)
+        try:
+            source = "import sys\nsys.modules['rclpy'] = None\n" + _dds_scope._probe_source()
+            env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+            subprocess.run(
+                [sys.executable, "-c", source], stdout=write_end, env=env, timeout=60, check=True
+            )
+            os.close(write_end)
+            writes = list(iter(lambda: os.read(read_end, 65536), b""))
+        finally:
+            os.close(read_end)
+        assert writes == [f'{_dds_scope._PROBE_RESULT}{{"no_ros": true}}\n'.encode()]
 
     def test_logs_without_a_result_are_an_unreadable_graph(
         self, monkeypatch: pytest.MonkeyPatch

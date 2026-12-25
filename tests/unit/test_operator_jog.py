@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -347,8 +348,10 @@ def test_a_signal_right_after_the_stop_does_not_cause_a_second_one(
 
     stop_again = jog._relatch_keeping_error
 
-    def interrupted_after_it(*args: Any) -> None:
-        stop_again(*args)
+    def interrupted_after_it(
+        node: object, wait_s: float, cmd: str, on_done: Callable[[object], None]
+    ) -> None:
+        stop_again(node, wait_s, cmd, on_done)
         raise KeyboardInterrupt
 
     monkeypatch.setattr(jog, "_node", lambda *_: rclpy.create_node("openral_cli_jog"))

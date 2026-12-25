@@ -707,6 +707,16 @@ def test_execute_skill_estop_aborts_goal() -> None:
         _spin_for(executor, 0.3)
         assert client.wait_for_server(timeout_sec=2.0)
 
+        # Heard before the goal starts: finding the listeners must not use up its deadline.
+        helper = rclpy.create_node("openral_skill_runner_estop_test")
+        executor.add_node(helper)
+        estop_qos = QoSProfile(
+            reliability=QoSReliabilityPolicy.RELIABLE,
+            depth=10,
+        )
+        estop_pub = helper.create_publisher(Empty, "/openral/estop", estop_qos)
+        _until_heard(executor, estop_pub)
+
         # Long deadline so the estop arrives well before completion.
         goal = ExecuteRskill.Goal()
         goal.rskill_id = "openral/test-constant-skill"
@@ -722,16 +732,6 @@ def test_execute_skill_estop_aborts_goal() -> None:
         goal_handle = send_future.result()
         assert goal_handle is not None and goal_handle.accepted
 
-        # Helper node publishes the estop after a brief delay.
-        helper = rclpy.create_node("openral_skill_runner_estop_test")
-        executor.add_node(helper)
-        estop_qos = QoSProfile(
-            reliability=QoSReliabilityPolicy.RELIABLE,
-            depth=10,
-        )
-        estop_pub = helper.create_publisher(Empty, "/openral/estop", estop_qos)
-        _spin_for(executor, 0.3)
-        _until_heard(executor, estop_pub)
         estop_pub.publish(Empty())
 
         result_future = goal_handle.get_result_async()
