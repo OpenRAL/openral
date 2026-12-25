@@ -57,7 +57,9 @@ sent once.
   `FailureTrigger` for such a stop too. It sends it once, as the recorder and the reasoner would
   take a second one for a second stop, and waits for the readers that the ended node knew: until
   1.5 s after the kernel confirmed the stop, or 4 s in all. It logs `safety.stop_evidence_lost` with
-  the names of those that may not have it. A driver that hangs in a
+  the names of those that may not have it. When one of them had died, the others can get it more
+  than 2 s after the latch (Fast DDS: 7 of 14): the compliance recorder then writes the stop without
+  a cause and the person as a separate record. A driver that hangs in a
   read, this last one included, holds up the end of the node. A signal more than 10 s after the
   first interrupts it, and the bridge then sends a stop without reading again
   (`reason='read_hung'`, at ERROR): the hung read may hide a press. The forwarder does the same with

@@ -429,7 +429,8 @@ def test_who_pressed_reaches_a_reader_that_is_found_after_the_others(source: str
     it had. Here that one is held up as the source ends, for longer than the others take.
 
     Only Fast DDS lost it: Cyclone has one domain per process, so its finisher knows at once whom
-    the ended node knew."""
+    the ended node knew. The old code failed the forwarder's case in 8 of 8 runs on Fast DDS, the
+    pendant's in 6 of 8."""
     _skip_without(rmw)
     set_up = (
         _PRESSED_AT_THE_END[source]
