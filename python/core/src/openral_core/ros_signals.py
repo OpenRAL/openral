@@ -55,7 +55,8 @@ def let_callbacks_finish() -> Iterator[Callable[[], None]]:
     callback that sends a stop, before the stop is noted, that loses it without a word. Here a
     signal raises nothing once rclpy handles signals: rclpy closes the ROS context, which ends
     ``spin`` after the running callback. Before that, a signal raises ``KeyboardInterrupt`` and
-    so ends the start-up; and again 10 s after the first signal, when something must be hanging.
+    so ends the start-up; and once more 10 s after the first signal, when something must be
+    hanging. The 10 s then begin again.
 
     Enter it before ``rclpy.init()``. A signal the process was started to ignore (``nohup``)
     stays ignored. Main thread only.
@@ -75,6 +76,7 @@ def let_callbacks_finish() -> Iterator[Callable[[], None]]:
         now = time.monotonic()
         first_at = now if first_at is None else first_at
         if not initialised or now - first_at > _HUNG_S:
+            first_at = now  # the next signal must not cut off the stop that follows
             raise KeyboardInterrupt
 
     def rclpy_handles_signals() -> None:
