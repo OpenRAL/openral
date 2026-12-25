@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from openral_cli import deploy_sim
+from openral_core import start_record
 from openral_core.start_record import StartRecord, start_record_path
 
 _ASK = (
@@ -202,7 +203,7 @@ def test_deploy_run_hands_the_launch_its_record(
         ("openral-stop-record 1 stopped external_estop", False),
         ("openral-stop-record 1 running", False),  # it was killed
         ("", False),
-        (None, True),  # a kernel that keeps no record: the start record alone decides
+        (None, False),  # a first start, or a lost file: the kernel comes up latched
     ],
 )
 def test_no_go_when_the_safety_kernel_comes_up_stopped(
@@ -210,7 +211,6 @@ def test_no_go_when_the_safety_kernel_comes_up_stopped(
 ) -> None:
     """The robot was stopped after the reasoner had ended: only the kernel's record knows."""
     from openral_cli.deploy_sim import resolve_launch_invocation
-    from openral_core import start_record
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv("OPENRAL_UNIT_SERIAL", "unit-7")
@@ -236,6 +236,50 @@ def test_no_go_when_the_safety_kernel_comes_up_stopped(
         stop.write_text(f"{kernel:<63}\n")
     assert deploy_sim._begin_start_record(invocation) is not None
     assert StartRecord(path).take_go() is go
+
+
+_CLEAR, _RUNNING, _STOPPED = (
+    f"openral-stop-record 1 {word:<41}\n" for word in ("clear", "running", "stopped external_estop")
+)
+
+
+@pytest.mark.parametrize(
+    ("serial", "own", "other", "other_text", "is_stopped"),
+    [
+        (None, "so101", "so101-A1", _RUNNING, True),  # stopped or crashed with its serial
+        (None, "so101", "so101-A1", _STOPPED, True),
+        ("A1", "so101-A1", "so101", _STOPPED, True),  # and the other way round
+        (None, "so101", "so101-A1", _CLEAR, False),
+        (None, "so101", "so101_bench-A1", _STOPPED, False),  # another model
+        ("A1", "so101-A1", "so101-B2", _STOPPED, False),  # another arm of this model
+    ],
+)
+def test_a_stop_under_the_robots_other_name_counts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    serial: str | None,
+    own: str,
+    other: str,
+    other_text: str,
+    is_stopped: bool,
+) -> None:
+    """Stopped as so101-A1, then started without the serial: the old clear is not enough."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    folder = tmp_path / "openral" / "safety"
+    folder.mkdir(parents=True)
+    mine, theirs = folder / f"{own}.stop", folder / f"{other}.stop"
+    mine.write_text(_CLEAR)
+    theirs.write_text(other_text)
+    os.utime(mine, (1000, 1000))
+    os.utime(theirs, (2000, 2000))
+    why = start_record.stopped_under_another_name("so101", serial)
+    assert (other in why) is is_stopped
+    assert start_record.kernel_ended_stopped("so101", serial) is is_stopped
+    # A kernel started since then, and was reset by a person before its clean end.
+    os.utime(mine, (3000, 3000))
+    assert not start_record.kernel_ended_stopped("so101", serial)
+    mine.unlink()  # no record of its own: stopped anyway
+    assert start_record.kernel_ended_stopped("so101", serial)
 
 
 _FULL = """

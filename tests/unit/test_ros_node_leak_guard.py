@@ -10,11 +10,18 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Protocol
 
 import pytest
 
+if TYPE_CHECKING:
+    from rclpy.node import Node
+
 rclpy = pytest.importorskip("rclpy")
+
+
+class _Leave(Protocol):
+    def __call__(self, name: str, *, shut_down: bool) -> Node: ...
 
 
 @pytest.fixture
@@ -26,11 +33,11 @@ def release(request: pytest.FixtureRequest) -> Callable[[], list[str]]:
 
 
 @pytest.fixture
-def leave() -> Iterator[Callable[..., Any]]:
+def leave() -> Iterator[_Leave]:
     """Make a node that a timer callback of its own keeps alive, as most test helpers are."""
     contexts = []
 
-    def _leave(name: str, *, shut_down: bool) -> Any:
+    def _leave(name: str, *, shut_down: bool) -> Node:
         context = rclpy.context.Context()
         rclpy.init(context=context)
         contexts.append(context)
@@ -46,7 +53,7 @@ def leave() -> Iterator[Callable[..., Any]]:
 
 
 def test_a_node_that_was_only_shut_down_is_destroyed(
-    leave: Callable[..., Any], release: Callable[[], list[str]]
+    leave: _Leave, release: Callable[[], list[str]]
 ) -> None:
     from rclpy.exceptions import InvalidHandle
 
@@ -57,9 +64,7 @@ def test_a_node_that_was_only_shut_down_is_destroyed(
         node.get_name()
 
 
-def test_a_node_that_still_runs_is_named(
-    leave: Callable[..., Any], release: Callable[[], list[str]]
-) -> None:
+def test_a_node_that_still_runs_is_named(leave: _Leave, release: Callable[[], list[str]]) -> None:
     leave("left_running", shut_down=False)
     assert release() == ["/left_running"]
     assert release() == []

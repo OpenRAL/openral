@@ -28,7 +28,7 @@ from pathlib import Path
 #: Source directory -> the ``openral_*`` modules it may import.
 ALLOWED: dict[str, frozenset[str]] = {
     "packages/openral_compliance": frozenset(
-        {"openral_core", "openral_msgs", "openral_observability"}
+        {"openral_core", "openral_msgs", "openral_observability", "openral_safety_watchdog"}
     ),
     "packages/openral_foxglove_bringup": frozenset({"openral_core", "openral_msgs"}),
     "packages/openral_hal_node": frozenset({"openral_hal"}),
@@ -38,7 +38,9 @@ ALLOWED: dict[str, frozenset[str]] = {
     "packages/openral_human_estop": frozenset(
         {"openral_core", "openral_msgs", "openral_safety_watchdog"}
     ),
-    "packages/openral_nav2_bringup": frozenset({"openral_core", "openral_msgs", "openral_runner"}),
+    "packages/openral_nav2_bringup": frozenset(
+        {"openral_core", "openral_hal", "openral_msgs", "openral_runner"}
+    ),
     "packages/openral_perception_ros": frozenset(
         {
             "openral_core",

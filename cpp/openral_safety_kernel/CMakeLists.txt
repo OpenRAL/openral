@@ -76,6 +76,7 @@ add_library(${PROJECT_NAME} SHARED
   src/collision.cpp
   src/force_observer.cpp
   src/lifecycle_kernel.cpp
+  src/stop_record.cpp
   src/otel.cpp
 )
 target_include_directories(${PROJECT_NAME}

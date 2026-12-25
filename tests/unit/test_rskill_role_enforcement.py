@@ -24,7 +24,7 @@ from openral_core import (
     rskill_matches_robot,
 )
 from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
-from openral_core.schemas import RSkillManifest
+from openral_core.schemas import RosIntegration, RSkillManifest
 from openral_rskill.loader import load_rskill_manifest, rSkill
 from pydantic import ValidationError
 from structlog.testing import capture_logs
@@ -192,6 +192,39 @@ def test_only_reviewed_wrapped_interfaces_are_offered_and_dispatched(
             rSkill.check_dispatchable(skill)
     else:
         rSkill.check_dispatchable(skill)
+
+
+@pytest.mark.parametrize(
+    ("package", "interface_type", "moves"),
+    [
+        ("nav2_msgs", "NavigateToPose", True),
+        ("nav2_msgs", "FollowPath", True),
+        ("opennav_docking_msgs", "DockRobot", True),
+        ("nav2_msgs", "ComputePathToPose", False),
+        ("moveit_msgs", "MoveGroup", False),
+    ],
+)
+def test_which_wrapped_servers_drive_a_base(package: str, interface_type: str, moves: bool) -> None:
+    raw = yaml.safe_load(
+        (_REPO / "rskills/rskill-nav2-navigate-to-pose/rskill.yaml").read_text(encoding="utf-8")
+    )["ros_integration"]
+    ros = RosIntegration.model_validate(
+        {**raw, "package": package, "interface_type": interface_type}
+    )
+    assert ros.moves_base_itself is moves
+
+
+def test_a_skill_that_sets_its_own_envelope_is_neither_offered_nor_dispatched() -> None:
+    """The kernel does not enforce it, so the skill would run at looser limits than it names."""
+    vla = RSkillManifest.from_yaml(str(_VLA))
+    robot = RobotDescription.from_yaml(str(_REPO / "robots/franka_panda/robot.yaml"))
+    assert rskill_matches_robot(vla, robot.capabilities)
+    limited = RSkillManifest.model_validate(
+        {**vla.model_dump(mode="json"), "envelope": {"max_ee_speed_m_s": 0.1}}
+    )
+    with pytest.raises(ROSCapabilityMismatch, match="deploy scene's 'safety' block"):
+        rSkill.check_dispatchable(limited)
+    assert not rskill_matches_robot(limited, robot.capabilities)
 
 
 def test_every_shipped_wrapped_skill_is_still_dispatched() -> None:

@@ -16,8 +16,9 @@ clear    The run was asked to end, and did (the only word that allows a ``go``).
 ======== ==========================================================================
 
 A missing, unreadable or unknown word counts as ``running``: when it is not known how the
-last run ended, the robot waits. This word is all there is: the safety kernel does not keep a
-stop across its own restart yet. ``kernel_ended_stopped`` is where a record of its own will count.
+last run ended, the robot waits. The safety kernel keeps a record of its own and starts latched
+unless its last run ended clean and not stopped; that voids the ``go`` too
+(``kernel_ended_stopped``).
 """
 
 from __future__ import annotations
@@ -28,10 +29,17 @@ import os
 from pathlib import Path
 from urllib.parse import quote
 
-__all__ = ["StartRecord", "kernel_ended_stopped", "start_record_path", "started_by_a_person"]
+__all__ = [
+    "StartRecord",
+    "kernel_ended_stopped",
+    "start_record_path",
+    "started_by_a_person",
+    "stop_record_path",
+    "stopped_under_another_name",
+]
 
-# What the safety kernel's own stop record is to say when its last run ended cleanly and
-# unlatched, padded with spaces. No kernel writes that record yet.
+# What the safety kernel's own stop record (``stop_record.cpp``) says when its last run ended
+# cleanly and unlatched, padded with spaces.
 _KERNEL_CLEAR = "openral-stop-record 1 clear"
 
 
@@ -48,21 +56,66 @@ def start_record_path(robot: str, serial: str | None) -> Path:
 
 
 def kernel_ended_stopped(robot: str, serial: str | None) -> bool:
-    """Whether a stop record of the safety kernel says this unit's next kernel starts latched.
+    """Whether this unit's next safety kernel starts latched, by the stop record it keeps.
 
-    Always ``False`` today: the kernel in this version writes no such record and starts free, so
-    only the start record decides. It is read already, so that a kernel that starts latched
-    voids the go: the reasoner may come up after that latch was reset. Its place is
-    ``$XDG_STATE_HOME/openral/safety/<robot>[-<serial>].stop``, by the manifest's name.
+    The reasoner may come up after that latch was reset, so the go is decided here, before the
+    launch. No record counts as stopped, as it does for the kernel: a first start, or a lost
+    file. It is ``$XDG_STATE_HOME/openral/safety/<robot>[-<serial>].stop``, by the manifest's
+    name (``stop_record_file`` in ``deploy_e2e.launch.py``). A stop under this robot's other
+    name counts too (``stopped_under_another_name``).
+    """
+    return not _says_clear(stop_record_path(robot, serial)) or bool(
+        stopped_under_another_name(robot, serial)
+    )
+
+
+def stop_record_path(robot: str, serial: str | None) -> Path:
+    """The safety kernel's stop record: ``$XDG_STATE_HOME/openral/safety/<robot>[-<serial>].stop``.
+
+    Example:
+        >>> stop_record_path("so101_follower", None).name
+        'so101_follower.stop'
     """
     path = start_record_path(robot, serial)
-    record = path.parent.parent / "safety" / f"{path.stem}.stop"
+    return path.parent.parent / "safety" / f"{path.stem}.stop"
+
+
+def stopped_under_another_name(robot: str, serial: str | None) -> str:
+    """Why this unit may have been stopped although its own record does not say so (``""``: no).
+
+    The same arm may be started once with its serial and once without, which makes two records.
+    So a start without a serial also looks at every record of this model with one, and a start
+    with a serial at the record without. One that says anything but clear counts when it was
+    written after this unit's own: a kernel that started since came up stopped for it, and a
+    person has looked. Two units with different serials never count for each other.
+    """
+    own = stop_record_path(robot, serial)
+    others = [stop_record_path(robot, None)] if serial else own.parent.glob("*.stop")
+    prefix = f"{own.stem}-"
+    for other in sorted(others):
+        if not serial and not other.name.startswith(prefix):
+            continue
+        try:
+            since = own.stat().st_mtime_ns
+        except OSError:
+            return ""  # no record of its own: the kernel starts stopped anyway, and says why
+        try:
+            is_newer = other.stat().st_mtime_ns >= since
+        except FileNotFoundError:
+            continue
+        if is_newer and not _says_clear(other):
+            return (
+                f"this robot may have been stopped when it last ran as {other.stem}: "
+                f"{other.name} does not say that it ended clean"
+            )
+    return ""
+
+
+def _says_clear(record: Path) -> bool:
     try:
-        return record.read_text(encoding="utf-8").strip() != _KERNEL_CLEAR
-    except FileNotFoundError:
-        return False
+        return record.read_text(encoding="utf-8").strip() == _KERNEL_CLEAR
     except (OSError, UnicodeDecodeError):
-        return True
+        return False
 
 
 def started_by_a_person() -> bool:
@@ -122,7 +175,10 @@ class StartRecord:
         elif self._read() != "clear":
             why = "the last run on this robot is not known to have ended cleanly"
         elif kernel_stopped:
-            why = "the safety kernel starts stopped: its last run did not end reset and clean"
+            why = (
+                "the safety kernel starts stopped: its last run is not known to have ended "
+                "reset and clean"
+            )
         self._write("wait" if why else "go")
         return why
 

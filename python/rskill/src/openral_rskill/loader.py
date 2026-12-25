@@ -617,7 +617,8 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
         every robot, while the reasoner palette (no wildcard) never offers it.
         So is a wrapped ROS interface that is not on the reviewed list
         (``RosIntegration.kernel_bypass``), because the safety kernel might not see the
-        motion.
+        motion. So is one that sets ``envelope``: the kernel does not enforce a skill's own
+        limits, so running it would ignore limits its author relies on.
         A refusal here means a skill reached dispatch around the palette.
         Logged as ``rskill.dispatch_refused``.
 
@@ -627,7 +628,8 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
         Raises:
             ROSCapabilityMismatch: If ``manifest.kind`` is not dispatchable, or an
                 actuating kind declares the ``"any"`` embodiment wildcard, or the
-                wrapped ROS interface is not on the reviewed list.
+                wrapped ROS interface is not on the reviewed list, or the manifest
+                sets ``envelope``.
 
         Example:
             >>> from openral_core import RSkillManifest
@@ -653,6 +655,13 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
             )
         elif (ros := manifest.ros_integration) is not None and ros.kernel_bypass:
             reason = ros.kernel_bypass
+        elif manifest.envelope is not None:
+            reason = (
+                "it sets 'envelope', and the safety kernel does not enforce a skill's own "
+                "limits: it would run at the robot's. Put the tighter limits in the deploy "
+                "scene's 'safety' block, which the kernel does enforce, and remove "
+                "'envelope' from rskill.yaml"
+            )
         else:
             return
         log.warning(

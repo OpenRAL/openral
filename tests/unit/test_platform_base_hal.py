@@ -78,6 +78,37 @@ def _twist(vx: float, vy: float, wz: float) -> Action:
     )
 
 
+def test_another_publisher_on_the_drive_topic_stops_the_base(
+    rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
+) -> None:
+    """A second publisher (the platform's own Nav2, left on its old topic) skips the kernel."""
+    node, hal, _, got = rig
+    hal.send_action(_twist(0.1, 0.0, 0.0))
+    _spin(node, 0.2)
+    assert [m.linear.x for m in got] == [0.1]
+    platform_nav = node.create_publisher(Twist, "/test_platform/cmd_vel", 1)
+    _spin(node, 0.2)
+    with pytest.raises(ROSCapabilityMismatch, match="around the safety kernel"):
+        hal.send_action(_twist(0.1, 0.0, 0.0))
+    _spin(node, 0.2)
+    assert [m.linear.x for m in got] == [0.1, 0.0], "the last twist must not stand"
+    node.destroy_publisher(platform_nav)
+    _spin(node, 0.2)
+    hal.send_action(_twist(0.1, 0.0, 0.0))
+
+
+@pytest.mark.parametrize("cmd_vel_topic", [None, "/platform/nav_twist", "platform/nav_twist"])
+def test_the_platforms_twist_needs_a_separate_topic_for_the_checked_one(
+    cmd_vel_topic: str | None,
+) -> None:
+    with pytest.raises(ROSConfigError, match="needs a different cmd_vel_topic"):
+        PlatformBaseHAL(
+            description=_base_description(),
+            cmd_vel_topic=cmd_vel_topic,
+            nav_twist_topic="/platform/nav_twist",
+        )
+
+
 def test_state_is_the_odometry_pose(rig: tuple[Any, PlatformBaseHAL, Any, list[Any]]) -> None:
     node, hal, odom_pub, _ = rig
     with pytest.raises(ROSPerceptionStale):

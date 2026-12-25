@@ -1673,10 +1673,11 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # flag wins.
     # ADR-0127 Decision 1: on `deploy run` a mobile base's own platform owns navigation,
     # localization, odometry, TF and the final /cmd_vel. OpenRAL launches neither SLAM nor
-    # Nav2 and sends navigate_to_pose goals to the platform's server. There is no setting:
+    # Nav2, and sends the platform's server a navigate_to_pose goal only when its twist goes
+    # through the safety kernel (base_motion_refusal, said here). There is no setting:
     # the deploy command decides, and a scene asking for OpenRAL's SLAM or Nav2 here is
     # refused rather than overridden.
-    from openral_hal.mobile_base_bridge import platform_owns_navigation
+    from openral_hal.mobile_base_bridge import base_motion_refusal, platform_owns_navigation
 
     if platform_owns_navigation(description, hal_mode=hal_mode):
         asked = [
@@ -1696,6 +1697,8 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
             "platform (navigate_to_pose, /odom, odom TF and /cmd_vel are the platform's); "
             "OpenRAL launches no SLAM or Nav2."
         )
+        if refusal := base_motion_refusal(description, hal_mode=hal_mode, enable_nav2=False):
+            _console.print(f"[yellow]navigation goals are refused: {refusal}[/yellow]")
     slam_defaulted = enable_slam is None
     if enable_slam is None:
         enable_slam = bool(

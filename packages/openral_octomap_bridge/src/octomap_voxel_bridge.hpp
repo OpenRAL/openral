@@ -145,6 +145,10 @@ public:
     // while that transform is unavailable, so declared racks are never silently missing.
     map_static_points_file_ = this->declare_parameter<std::string>("map_static_points_file", "");
     map_static_frame_ = this->declare_parameter<std::string>("map_static_frame", "map");
+    // How old the base's pose in the octree's frame (a mobile base's odometry) may be.
+    max_odom_transform_age_s_ = this->declare_parameter<double>("max_odom_transform_age_s", 0.5);
+    // How old the localiser's transform may be when that geometry is placed.
+    max_map_transform_age_s_ = this->declare_parameter<double>("max_map_transform_age_s", 1.0);
     if (!map_static_points_file_.empty()) {
       std::string error;
       if (!load_points_file(map_static_points_file_, map_static_points_, error)) {
@@ -237,6 +241,20 @@ public:
                    "is blind outside of.",
                    coverage_radius_m_);
     }
+    if (!map_static_points_.empty() && !valid_max_map_transform_age(max_map_transform_age_s_)) {
+      RCLCPP_ERROR(this->get_logger(),
+                   "max_map_transform_age_s must be in (0, %g] (got %g): publishing NOTHING, "
+                   "because the declared %s-frame geometry could be placed from a stopped "
+                   "localiser",
+                   kMaxMapTransformAgeS, max_map_transform_age_s_, map_static_frame_.c_str());
+    }
+    if (!valid_max_map_transform_age(max_odom_transform_age_s_)) {
+      RCLCPP_ERROR(this->get_logger(),
+                   "max_odom_transform_age_s must be in (0, %g] (got %g): publishing NOTHING "
+                   "while the octree's frame moves against the base, because the map could be "
+                   "placed from stopped odometry",
+                   kMaxMapTransformAgeS, max_odom_transform_age_s_);
+    }
     if (!valid_max_octree_age(max_octree_age_s_)) {
       RCLCPP_ERROR(this->get_logger(),
                    "max_octree_age_s must be in (0, %g] (got %g): publishing NOTHING — a "
@@ -286,8 +304,35 @@ private:
     mark_base_points(grid, map_static_in_base_);
   }
 
+  /// Is `tf_msg` within `max_age_s` of now, either way? TF keeps answering with the last
+  /// transform a stopped source sent. False logs why, and the grid must not go out: the
+  /// kernel's `world_voxel_deadline_ms` then drops chunks (DROP_VOXEL_UNAVAILABLE) until the
+  /// source is back.
+  bool transform_is_current(const geometry_msgs::msg::TransformStamped& tf_msg, double max_age_s,
+                            const char* param) {
+    // The stamp is the newest time every link of the chain has. Zero: every link is static
+    // (a fixed base), which has no age.
+    const rclcpp::Time stamp(tf_msg.header.stamp, this->get_clock()->get_clock_type());
+    if (stamp.nanoseconds() == 0) {
+      return true;
+    }
+    const double age_s = (this->now() - stamp).seconds();
+    if (valid_max_map_transform_age(max_age_s) && within_age(age_s, max_age_s)) {
+      return true;
+    }
+    RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                         "TF %s <- %s is %.3f s old (%s %g): publishing nothing until it is "
+                         "current, so the kernel's world_voxel_deadline_ms fails closed "
+                         "(DROP_VOXEL_UNAVAILABLE)",
+                         tf_msg.header.frame_id.c_str(), tf_msg.child_frame_id.c_str(), age_s,
+                         param, max_age_s);
+    return false;
+  }
+
   /// Mark the map-fixed declared geometry in `grid` at the base's current map pose.
-  /// False (and the grid must not go out) while `map_static_frame` -> base is unavailable.
+  /// False (and the grid must not go out) while `map_static_frame` -> base is unavailable,
+  /// or older (or newer) than `max_map_transform_age_s`: TF keeps answering with the last
+  /// pose a stopped localiser sent, and a moving robot would carry the racks along with it.
   bool mark_map_static_points(openral_msgs::msg::OccupancyVoxels& grid) {
     geometry_msgs::msg::TransformStamped tf_msg;
     try {
@@ -298,6 +343,9 @@ private:
                            "%s-frame geometry can be placed",
                            base_frame_.c_str(), map_static_frame_.c_str(), ex.what(),
                            map_static_frame_.c_str());
+      return false;
+    }
+    if (!transform_is_current(tf_msg, max_map_transform_age_s_, "max_map_transform_age_s")) {
       return false;
     }
     tf2::Transform map_to_base;
@@ -348,6 +396,11 @@ private:
       RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
                            "TF %s <- %s unavailable: %s", octomap_frame_.c_str(),
                            base_frame_.c_str(), ex.what());
+      return;
+    }
+    // A map kept in the base's own frame is moved by nothing, whatever that base rides on.
+    if (octomap_frame_ != base_frame_ &&
+        !transform_is_current(tf_msg, max_odom_transform_age_s_, "max_odom_transform_age_s")) {
       return;
     }
     tf2::Transform base_to_octomap;
@@ -1285,6 +1338,8 @@ private:
   std::vector<tf2::Vector3> static_points_;
   std::string map_static_points_file_;
   std::string map_static_frame_;
+  double max_map_transform_age_s_{1.0};
+  double max_odom_transform_age_s_{0.5};
   std::vector<tf2::Vector3> map_static_points_;
   std::vector<tf2::Vector3> map_static_in_base_;  // reused buffer
   bool attached_clear_enabled_{true};

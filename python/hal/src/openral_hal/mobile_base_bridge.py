@@ -12,9 +12,10 @@ sensor bridge owns cameras / depth / scan / viewer, this bridge owns the
 3. **``/cmd_vel`` → ``BODY_TWIST``** — Nav2 / teleop publish
    ``geometry_msgs/Twist``; the bridge maps each message to a 6-vec BODY_TWIST
    ``Action`` and applies it via the node's
-   ``_send_action_traced`` (out-of-scope: this path intentionally
-   bypasses the OpenRAL safety supervisor — Nav2's ``velocity_smoother`` caps
-   velocity).
+   ``_send_action_traced``. This path bypasses the safety kernel (Nav2's
+   ``velocity_smoother`` caps velocity), so it exists in simulation only: on a
+   real robot a navigation twist goes through
+   ``twist_to_action_relay_node`` and the kernel (``base_motion_refusal``).
 
 The manifest-driven ``ManifestHALLifecycleNode``
 attaches this bridge in ``on_activate_post_subs`` **iff the manifest declares
@@ -32,6 +33,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from openral_core.geometry import yaw_to_quat_xyzw
+from openral_core.schemas import ControlMode
 
 if TYPE_CHECKING:
     from openral_core import RobotDescription
@@ -69,9 +71,11 @@ def platform_owns_navigation(description: RobotDescription, *, hal_mode: str) ->
     The deploy command decides; there is no setting. ``deploy sim`` keeps OpenRAL's SLAM,
     Nav2 and ``MobileBaseBridge``. ``deploy run`` (``hal_mode="real"``) of a robot with a
     mobile base leaves navigation, localization, ``/odom``, ``odom -> base`` and the final
-    ``/cmd_vel`` to the platform's own stack: OpenRAL launches neither SLAM nor Nav2,
-    attaches no ``MobileBaseBridge`` and sends ``navigate_to_pose`` goals to the platform's
-    server. Today ``openamrobot_v2`` is the only manifest with a mobile base and a real HAL.
+    ``/cmd_vel`` to the platform's own stack: OpenRAL launches neither SLAM nor Nav2 and
+    attaches no ``MobileBaseBridge``. It sends the platform's server a ``navigate_to_pose``
+    goal only when that server's twist goes through the safety kernel
+    (``base_motion_refusal``). Today ``openamrobot_v2`` is the only manifest with a mobile
+    base and a real HAL.
 
     Args:
         description: The robot manifest.
@@ -88,6 +92,102 @@ def platform_owns_navigation(description: RobotDescription, *, hal_mode: str) ->
         True
     """
     return hal_mode == "real" and describes_mobile_base(description)
+
+
+def platform_nav_twist_topic(description: RobotDescription) -> str | None:
+    """The topic a platform's own navigation publishes its twist on for OpenRAL to check.
+
+    Set as ``nav_twist_topic`` in the base part's ``params`` (``PlatformBaseHAL``), together
+    with ``cmd_vel_topic``. The deploy then relays it to the safety kernel, and the HAL
+    publishes what the kernel accepts on ``cmd_vel_topic``. ``None``: the platform's twist
+    never passes OpenRAL.
+    """
+    parameters = description.hal.parameters
+    parts = parameters.defaults.get("parts", []) if parameters is not None else []
+    for part in parts if isinstance(parts, list) else []:
+        params = part.get("params") if isinstance(part, dict) else None
+        params = params if isinstance(params, dict) else {}
+        if params.get("nav_twist_topic") and params.get("cmd_vel_topic"):
+            return str(params["nav_twist_topic"])
+    return None
+
+
+def twist_relay_refusal(description: RobotDescription, *, hal_mode: str) -> str:
+    """Why ``twist_to_action_relay_node`` does not start for this robot; ``""`` when it does.
+
+    The node runs this check itself, and ``base_motion_refusal`` calls a base routed only when
+    it passes: a relay that exits at start leaves the twist unchecked.
+
+    Args:
+        description: The robot manifest.
+        hal_mode: The deploy's HAL mode, ``"sim"`` or ``"real"``.
+
+    Example:
+        >>> from openral_hal.panda_mobile import PANDA_MOBILE_DESCRIPTION
+        >>> twist_relay_refusal(PANDA_MOBILE_DESCRIPTION, hal_mode="sim")[:39]
+        "'panda_mobile' declares base_joints, so"
+    """
+    name = description.name
+    if description.base_joints and hal_mode != "real":
+        return (
+            f"{name!r} declares base_joints, so in sim MobileBaseBridge already consumes "
+            "/cmd_vel (ADR-0040/0099); relaying too would double-actuate every command"
+        )
+    if ControlMode.BODY_TWIST not in description.capabilities.supported_control_modes:
+        return f"{name!r} does not support body_twist"
+    safety = description.safety
+    if safety.max_base_linear_speed_m_s is None or safety.max_base_angular_speed_rad_s is None:
+        # The kernel skips an unset bound, so the relay would add no speed limit at all
+        # (hazard-log Entry 060 Amendment 1, ruling 1).
+        return (
+            f"{name!r} does not declare both safety.max_base_linear_speed_m_s and "
+            "safety.max_base_angular_speed_rad_s; the kernel would not bound the relayed twist"
+        )
+    return ""
+
+
+def base_motion_refusal(description: RobotDescription, *, hal_mode: str, enable_nav2: bool) -> str:
+    """Why this deploy may not start a server that drives the base; ``""`` when it may.
+
+    On a real robot every motion passes the safety kernel. A navigation goal starts a server
+    that streams its own twist, so it is accepted only where the deploy relays that twist to
+    the kernel: OpenRAL's own Nav2 (``enable_nav2``, always relayed on real hardware) or a
+    platform whose base part declares ``platform_nav_twist_topic``, and only when that relay
+    starts for this robot (``twist_relay_refusal``). The runner and the
+    reasoner palette refuse a ``RosIntegration.moves_base_itself`` skill with this text.
+
+    Args:
+        description: The robot manifest.
+        hal_mode: The deploy's HAL mode, ``"sim"`` or ``"real"``.
+        enable_nav2: Whether the deploy starts OpenRAL's own Nav2.
+
+    Example:
+        >>> from openral_hal.panda_mobile import PANDA_MOBILE_DESCRIPTION
+        >>> base_motion_refusal(PANDA_MOBILE_DESCRIPTION, hal_mode="sim", enable_nav2=True)
+        ''
+        >>> base_motion_refusal(PANDA_MOBILE_DESCRIPTION, hal_mode="real", enable_nav2=False)[:30]
+        "robot 'panda_mobile': its navi"
+    """
+    if hal_mode != "real":
+        return ""
+    if enable_nav2 or platform_nav_twist_topic(description) is not None:
+        broken = twist_relay_refusal(description, hal_mode=hal_mode)
+        if not broken:
+            return ""
+        fix = f"correct the robot manifest, the relay refuses to start: {broken}"
+    elif describes_mobile_base(description):
+        fix = (
+            "the platform publishes its navigation twist on a topic of its own and takes the "
+            "checked one on another; set nav_twist_topic and cmd_vel_topic on the base part"
+        )
+    else:
+        fix = "run OpenRAL's own Nav2 (enable_nav2), whose twist the deploy relays"
+    return (
+        f"robot {description.name!r}: its navigation would drive the real base without the "
+        "safety kernel checking the velocity, so it works in simulation only (openral deploy "
+        f"sim). To allow it here, route the velocity to the kernel first: {fix} "
+        "(packages/openral_nav2_bringup/README.md)"
+    )
 
 
 class MobileBaseBridge:
@@ -301,13 +401,11 @@ class MobileBaseBridge:
 
         Maps the message into the canonical 6-vec ``[vx, vy, vz, wx, wy, wz]`` —
         only ``linear.x`` / ``linear.y`` / ``angular.z`` carry signal on a planar
-        holonomic base. This path intentionally bypasses the OpenRAL safety supervisor
-        (ADR-0040/0099; Nav2's ``velocity_smoother`` enforces caps). The supervised
-        relay onto ``/openral/candidate_action``,
-        ``openral_nav2_bringup/twist_to_action_relay_node.py`` (opt-in,
-        ``nav2.launch.py cmd_vel_relay:=true``), serves only manifests WITHOUT
-        ``base_joints`` — it refuses this bridge's robots so ``/cmd_vel`` is never
-        actuated twice.
+        holonomic base. Simulation only: this path bypasses the safety kernel
+        (ADR-0040/0099; Nav2's ``velocity_smoother`` enforces caps). The relay onto
+        ``/openral/candidate_action``,
+        ``openral_nav2_bringup/twist_to_action_relay_node.py``, refuses this bridge's
+        robots in sim so ``/cmd_vel`` is never actuated twice.
         """
         from openral_core.schemas import Action, ControlMode
 
