@@ -5,7 +5,8 @@ The deploy graph moves megabyte samples on best-effort topics: depth clouds
 self-filter's output cloud, depth and colour images. Under a bare host's
 default RMW, Fast DDS 2.14 (ROS 2 Jazzy), most of them never arrived.
 `openral deploy sim` and `openral deploy run` therefore export a Fast DDS
-profile that fixes it.
+profile that fixes it. Which middleware a real robot should use:
+[Middleware on a real robot](real-robot-middleware.md).
 
 **Scope.** The dev and inference images set
 `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`. There the launch skips the profile

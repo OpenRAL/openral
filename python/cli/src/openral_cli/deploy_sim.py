@@ -2726,6 +2726,63 @@ def _print_ros_scope(env: Mapping[str, str], *, hal_mode: str = "sim", robot_id:
         _console.print(f"  or pass them --robot {robot_id} instead of exporting")
 
 
+#: Camera images and depth clouds need this much kernel socket buffer under Cyclone, which sends
+#: them in pieces. Ubuntu's own limit is 212992 (``docs/reference/real-robot-middleware.md``).
+_CAMERA_RMEM_MAX: Final = 4_194_304
+
+
+def _warn_about_middleware(
+    env: Mapping[str, str], robot_yaml: Path, *, rmem_max: int | None = None
+) -> None:
+    """Say before a real robot starts what its ROS middleware cannot be trusted with.
+
+    Refuses and changes nothing. ``rmem_max`` is the machine's ``net.core.rmem_max``, read when
+    not given.
+    """
+    from openral_core import RobotDescription, SensorModality
+
+    rmw = env.get("RMW_IMPLEMENTATION", "")
+    fast_dds = not rmw or "fastrtps" in rmw
+    if not fast_dds and "cyclonedds" not in rmw:
+        return
+    warnings = []
+    if fast_dds:
+        warnings.append(
+            "this real robot runs on Fast DDS. A program that is killed at the wrong moment can "
+            "make the others hang, and after a break of more than 20 s two programs may not find "
+            "each other again. That includes the e-stop. Cyclone DDS has shown neither. To "
+            "switch, install it once:\n"
+            "    sudo apt install ros-$ROS_DISTRO-rmw-cyclonedds-cpp\n"
+            "  then in EVERY terminal that talks to the robot, before you start anything:\n"
+            "    export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp"
+        )
+    if rmem_max is None:
+        with contextlib.suppress(OSError, ValueError):
+            rmem_max = int(Path("/proc/sys/net/core/rmem_max").read_text())
+    cameras = {
+        SensorModality.RGB,
+        SensorModality.DEPTH,
+        SensorModality.STEREO,
+        SensorModality.IR,
+        SensorModality.POINT_CLOUD,
+    }
+    sensors = RobotDescription.from_yaml(str(robot_yaml)).sensors
+    if (rmem_max or _CAMERA_RMEM_MAX) < _CAMERA_RMEM_MAX and any(
+        s.modality in cameras for s in sensors
+    ):
+        warnings.append(
+            ("Cyclone DDS also" if fast_dds else "this robot has cameras, and Cyclone DDS")
+            + f" needs a larger network buffer (net.core.rmem_max is {rmem_max}), or it loses "
+            "most depth clouds and large images, and the safety kernel refuses motion that needs "
+            "them. Until the next reboot:\n"
+            f"    sudo sysctl -w net.core.rmem_max={_CAMERA_RMEM_MAX}"
+        )
+    for warning in warnings:
+        _console.print(f"[yellow]warning:[/yellow] {warning}", soft_wrap=True, highlight=False)
+    if warnings:
+        _console.print("  more: docs/reference/real-robot-middleware.md", highlight=False)
+
+
 def _prepare_launch_env(*, hal_mode: str = "sim", robot_id: str = "") -> dict[str, str]:
     """Build the environment for the ``ros2 launch`` subprocess (deploy sim + deploy run).
 
@@ -2869,6 +2926,8 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
             _console.print(f"[red]refusing to launch:[/red] {exc}")
             raise typer.Exit(code=1) from exc
         _print_ros_scope(venv_env, hal_mode=invocation.hal_mode, robot_id=invocation.robot_id)
+        if invocation.hal_mode == "real":
+            _warn_about_middleware(venv_env, Path(invocation.robot_yaml))
         # Both directions, one rule: a sim must not start beside a robot and a
         # robot must not start beside a sim (#227). Checked against the scope
         # actually about to be used, so a confined sim sees the empty graph it
