@@ -26,13 +26,13 @@ import pytest
 
 from tests.integration._ros_pkg import ros_pkg_available
 
-pytestmark = pytest.mark.skipif(
-    not os.getenv("OPENRAL_TEST_ROS_LIVE"),
-    reason="live rclpy graph — set OPENRAL_TEST_ROS_LIVE=1 and source install/setup.bash first.",
-)
-
-#: A per-PID test domain (50–99 is reserved for tests, `RESERVED_DOMAINS`).
-_DOMAIN = str(50 + os.getpid() % 50)
+pytestmark = [
+    pytest.mark.skipif(
+        not os.getenv("OPENRAL_TEST_ROS_LIVE"),
+        reason="live rclpy graph: set OPENRAL_TEST_ROS_LIVE=1 and source install/setup.bash first",
+    ),
+    pytest.mark.usefixtures("ros_domain"),  # a graph of its own for each test
+]
 
 #: Each source's module, node class and set-up: it stops as soon as it is active, with nobody
 #: there to hear it.
@@ -114,10 +114,7 @@ def _source_command(source: str, before_main: str = "", set_up: str | None = Non
 
 def _env(rmw: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ROS_SECURITY_", "ROS_STATIC"))}
-    env.update(
-        RMW_IMPLEMENTATION=rmw, ROS_DOMAIN_ID=_DOMAIN, ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST"
-    )
-    return env
+    return {**env, "RMW_IMPLEMENTATION": rmw}
 
 
 #: Drives one case and prints what it saw as JSON.
@@ -368,7 +365,7 @@ def make():
         [_source_command(source, in_the_callback.format(signum=int(s))) for s in signals], rmw
     )
     for signum, output in zip(signals, said, strict=True):
-        assert "safety.stop_abandoned" in output, (signum.name, output)
+        assert "safety.stop_abandoned" in output, f"{signum.name}\n{output}"
 
 
 #: Sources that are pressed inside a callback of their own, which then holds the node up until
@@ -400,6 +397,28 @@ node.create_timer(0.5, end)
 }
 
 
+def _once_known(set_up: str, witnesses: int) -> str:
+    """``set_up``, but its press and signal wait until the source knows so many witnesses.
+
+    As in a deploy, where a source has run for a while. One that ends within about a second of
+    its start may not have found a slow reader yet, and its finisher does not wait for that one.
+    """
+    return set_up.replace(
+        "def end():",
+        f"""
+import os
+known = []
+begun = time.monotonic()
+def end():
+    readers = sorted(node._stop._evidence_readers.values())
+    if time.monotonic() > begun + 60.0:
+        print("NEVER KNEW THE WITNESSES, ONLY", readers, flush=True); os._exit(1)
+    known.append(readers.count("/openral_witness") == {witnesses})
+    if not all(known[-3:]) or len(known) < 3: return
+    print("SOURCE ENDS", flush=True); time.sleep(0.3)""",
+    )
+
+
 _WHO_PRESSED = {
     "hardware pendant": {"kind": "human", "actor": "hardware_pendant", "reason": "pressed"},
     "human e-stop forwarder": {
@@ -413,15 +432,16 @@ _WHO_PRESSED = {
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
 @pytest.mark.parametrize("source", sorted(_PRESSED_AT_THE_END))
 def test_a_press_that_had_arrived_when_the_signal_came_still_stops(source: str, rmw: str) -> None:
-    set_up = _PRESSED_AT_THE_END[source]
+    set_ups = [
+        _once_known(_PRESSED_AT_THE_END[source].format(pressed=p), witnesses=1)
+        for p in (True, False)
+    ]
     _skip_without(rmw)
     with _evidence(rmw) as heard:
-        pressed, untouched = _say(
-            [_source_command(source, set_up=set_up.format(pressed=p)) for p in (True, False)], rmw
-        )
+        pressed, untouched = _say([_source_command(source, set_up=s) for s in set_ups], rmw)
     assert "while ending" in pressed and "safety.stop_abandoned" in pressed, pressed
     assert "openral_stop_finisher" not in untouched, untouched
-    assert len(heard) == 1 and heard[0].startswith("EVIDENCE True"), (heard, pressed)
+    assert len(heard) == 1 and heard[0].startswith("EVIDENCE True"), f"{heard}\n{pressed}"
     who = json.loads(heard[0].removeprefix("EVIDENCE True "))
     assert who == _WHO_PRESSED[source]
 
@@ -433,22 +453,10 @@ def test_who_pressed_reaches_a_reader_that_is_found_after_the_others(source: str
     it had. Here that one is held up as the source ends, for longer than the others take.
 
     Only Fast DDS lost it: Cyclone has one domain per process, so its finisher knows at once whom
-    the ended node knew. The old code failed the forwarder's case in 8 of 8 runs on Fast DDS, the
-    pendant's in 6 of 8."""
+    the ended node knew. A finisher that does not wait for those sent after 0.65 to 1.5 s, and this
+    test failed in 14 of 16 runs on Fast DDS (a busy machine can delay it past the 2 s)."""
     _skip_without(rmw)
-    set_up = (
-        _PRESSED_AT_THE_END[source]
-        .format(pressed=True)
-        .replace(
-            "def end():",
-            """
-known = []
-def end():
-    if node._failure_pub.get_subscription_count() == 3: known.append(True)
-    if len(known) < 3: return
-    print("SOURCE ENDS", flush=True); time.sleep(0.3)""",
-        )
-    )
+    set_up = _once_known(_PRESSED_AT_THE_END[source].format(pressed=True), witnesses=3)
     others = [_start([sys.executable, "-c", _WITNESS], 0, rmw) for _ in range(2)]
     with _killed_after(others, 120.0):
         for other in others:
@@ -461,7 +469,7 @@ def end():
                 assert "SOURCE ENDS" in said, said
                 late.send_signal(signal.SIGSTOP)
                 said += _read_until(child, "while ending")
-                time.sleep(0.8)
+                time.sleep(2.0)
                 late.send_signal(signal.SIGCONT)
                 said += _read_until(child, _MAIN_ENDED)
     assert "while ending" in said and "safety.stop_evidence_lost" not in said, said
@@ -493,7 +501,7 @@ node.last_look = last_look
             forwarder.send_signal(signal.SIGINT)
             said += _read_until(forwarder, _MAIN_ENDED)
     assert "safety.stop_abandoned" in said, said
-    assert len(heard) == 1, (heard, said)
+    assert len(heard) == 1, f"{heard}\n{said}"
     who = json.loads(heard[0].removeprefix("EVIDENCE True "))
     assert who == {**_WHO_PRESSED[source], "reason": "read_interrupted"}
 
@@ -590,5 +598,5 @@ def test_a_second_signal_right_behind_the_first_does_not_lose_the_stop(
         for child, gap_s in zip(children, _GAPS_S, strict=True):
             rest = _read_until(child, _MAIN_ENDED)
             if "safety.stop_abandoned" not in rest:
-                lost[gap_s] = (child.poll(), rest[-400:])
-    assert not lost
+                lost[gap_s] = f"after {gap_s} s, exit code {child.poll()}:\n{rest}"
+    assert not lost, "\n".join(lost.values())

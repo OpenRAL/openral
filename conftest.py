@@ -158,6 +158,36 @@ def _live_dds_threads() -> list[str]:
     return names
 
 
+def _release_ros_nodes() -> list[str]:
+    """Destroy every ROS node in this process, and name those that nobody had shut down.
+
+    ``rclpy.shutdown()`` ends no DDS participant: that takes ``destroy_node()``, or the garbage
+    collector at some later time. Until then the middleware goes on answering for the node, on
+    both RMWs, and a later test in the same ROS domain finds a reader that nobody spins.
+    """
+    rclpy_node = sys.modules.get("rclpy.node")  # never import it here: without it, no node
+    if rclpy_node is None:
+        return []
+    running = []
+    for node in [o for o in gc.get_objects() if issubclass(type(o), rclpy_node.Node)]:
+        try:
+            name, runs = node.get_fully_qualified_name(), node.context.ok()
+        except (AttributeError, RuntimeError):  # half made, or destroyed (InvalidHandle)
+            continue
+        node.destroy_node()
+        if runs:
+            running.append(name)
+    return running
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _no_ros_node_outlives_its_file(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Release the nodes that a test file has shut down, and fail for one that still runs."""
+    yield
+    running = _release_ros_nodes()
+    assert not running, f"{request.path.name} leaves ROS nodes running in this process: {running}"
+
+
 def pytest_configure() -> None:
     """Let the processes that tests start hear SIGINT and SIGHUP, however pytest was started.
 
