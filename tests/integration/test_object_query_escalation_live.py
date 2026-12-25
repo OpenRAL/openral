@@ -498,6 +498,8 @@ def test_unresolved_grounded_query_cancels_and_blocks_at_budget_without_handoff(
         [
             Parameter("grasp_declaration_json", value=scene_decl.model_dump_json()),
             Parameter("joint_state_staleness_limit_s", value=0.5),
+            # No safety kernel in this graph: only "sim" may run without one.
+            Parameter("hal_mode", value="sim"),
             Parameter("object_tracking", value="tracking"),
             Parameter("grounding_wait_s", value=0.2),
         ]

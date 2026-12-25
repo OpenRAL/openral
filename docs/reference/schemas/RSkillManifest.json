@@ -965,6 +965,8 @@
         "lfm1.0",
         "openmdw-1.1",
         "apple-amlr",
+        "llama2",
+        "gemma",
         "proprietary",
         "unknown"
       ],

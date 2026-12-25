@@ -1,7 +1,7 @@
 ---
 name: pi05-droid-jointpos-arena
 description: >-
-  S1 Vision-Language-Action policy. Capabilities: pick, place, pick_and_place on bowl, object. π0.5 DROID joint-position policy (openpi pi05_droid_jointpos, the checkpoint Isaac Lab-Arena evaluates) for a Franka Panda + Robotiq 2F-85: picks a tabletop object and places it in a container from one exterior and one wrist RGB view and the 8-D joint + gripper state, at 15 Hz in 15-step chunks of 7 joint deltas plus an absolute gripper. PI permissive-research weights: commercial use needs a vendor agreement. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
+  S1 Vision-Language-Action policy. Capabilities: pick, place, pick_and_place on bowl, object. π0.5 DROID joint-position policy (openpi pi05_droid_jointpos, the checkpoint Isaac Lab-Arena evaluates) for a Franka Panda + Robotiq 2F-85: picks a tabletop object and places it in a container from one exterior and one wrist RGB view and the 8-D joint + gripper state, at 15 Hz in 15-step chunks of 7 joint deltas plus an absolute gripper. Weights are treated as non-commercial because the port states no license. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
@@ -41,7 +41,7 @@ metadata:
 
 ## What it is
 
-An OpenRAL **Vision-Language-Action policy** (`role: s1`, `kind: vla`). π0.5 DROID joint-position policy (openpi pi05_droid_jointpos, the checkpoint Isaac Lab-Arena evaluates) for a Franka Panda + Robotiq 2F-85: picks a tabletop object and places it in a container from one exterior and one wrist RGB view and the 8-D joint + gripper state, at 15 Hz in 15-step chunks of 7 joint deltas plus an absolute gripper. PI permissive-research weights: commercial use needs a vendor agreement.
+An OpenRAL **Vision-Language-Action policy** (`role: s1`, `kind: vla`). π0.5 DROID joint-position policy (openpi pi05_droid_jointpos, the checkpoint Isaac Lab-Arena evaluates) for a Franka Panda + Robotiq 2F-85: picks a tabletop object and places it in a container from one exterior and one wrist RGB view and the 8-D joint + gripper state, at 15 Hz in 15-step chunks of 7 joint deltas plus an absolute gripper. Weights are treated as non-commercial because the port states no license.
 
 ## Capabilities
 

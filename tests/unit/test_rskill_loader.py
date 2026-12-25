@@ -485,7 +485,12 @@ class TestCheckLicense:
                 os.environ["OPENRAL_ALLOW_NONCOMMERCIAL"] = env_backup
 
     @pytest.mark.parametrize(
-        "posture", [RSkillLicensePosture.PROPRIETARY, RSkillLicensePosture.UNKNOWN]
+        "posture",
+        [
+            RSkillLicensePosture.PROPRIETARY,
+            RSkillLicensePosture.UNKNOWN,
+            RSkillLicensePosture.LLAMA_2,
+        ],
     )
     def test_vendor_terms_and_unknown_are_refused_only_commercially(
         self, posture: RSkillLicensePosture, monkeypatch: pytest.MonkeyPatch
@@ -498,17 +503,41 @@ class TestCheckLicense:
         monkeypatch.setenv("OPENRAL_ALLOW_NONCOMMERCIAL", "1")
         rSkill._check_license(m, commercial_use=True)
 
+    @pytest.mark.parametrize(
+        ("skill", "license_id"),
+        [("sam3-locator", "proprietary"), ("openvla-oft-simpler-widowx-nf4", "llama2")],
+    )
     def test_opening_a_vendor_terms_manifest_asks_only_a_commercial_host(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, skill: str, license_id: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A research host opens SAM 3 with a warning, as before; no acknowledgement needed."""
+        """A research host opens these with a warning, as before; no acknowledgement needed."""
         monkeypatch.delenv("OPENRAL_ALLOW_NONCOMMERCIAL", raising=False)
         monkeypatch.delenv("OPENRAL_COMMERCIAL_DEPLOYMENT", raising=False)
-        sam3 = Path(__file__).resolve().parents[2] / "rskills" / "sam3-locator" / "rskill.yaml"
-        rSkill.from_yaml(str(sam3))
+        path = str(Path(__file__).resolve().parents[2] / "rskills" / skill / "rskill.yaml")
+        rSkill.from_yaml(path)
         monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
-        with pytest.raises(ROSConfigError, match="proprietary"):
-            rSkill.from_yaml(str(sam3))
+        with pytest.raises(ROSConfigError, match=license_id):
+            rSkill.from_yaml(path)
+
+    @pytest.mark.parametrize("skill", ["pi05-libero-int8", "pi05-metal-pick-place"])
+    def test_commercial_host_opens_gemma_weights(
+        self, skill: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """pi0.5 under the Gemma terms needs no acknowledgement on a commercial host."""
+        monkeypatch.delenv("OPENRAL_ALLOW_NONCOMMERCIAL", raising=False)
+        monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
+        root = Path(__file__).resolve().parents[2] / "rskills"
+        rSkill.from_yaml(str(root / skill / "rskill.yaml"))
+
+    def test_a_pi05_port_without_its_own_license_stays_restricted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The DAVIAN DROID port states no license: the posture is per checkpoint."""
+        monkeypatch.delenv("OPENRAL_ALLOW_NONCOMMERCIAL", raising=False)
+        monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
+        root = Path(__file__).resolve().parents[2] / "rskills"
+        with pytest.raises(ROSConfigError, match="permissive_research"):
+            rSkill.from_yaml(str(root / "pi05-droid-jointpos-arena" / "rskill.yaml"))
 
     def test_rlwrld_blocks_commercial_use(self) -> None:
         """RLWRLD_NON_COMMERCIAL must raise when commercial_use=True and env not set."""
@@ -541,7 +570,7 @@ class TestCheckLicense:
                 os.environ["OPENRAL_ALLOW_NONCOMMERCIAL"] = env_backup
 
     def test_permissive_research_blocks_commercial_use(self) -> None:
-        """PERMISSIVE_RESEARCH weights (e.g. π0.5) are non-commercial — must raise.
+        """PERMISSIVE_RESEARCH weights (e.g. π0.6) are non-commercial — must raise.
 
         Regression guard: the gate previously hard-blocked only NVIDIA_NON_COMMERCIAL.
         """

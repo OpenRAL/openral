@@ -34,6 +34,9 @@ TARGETS=(
     tests/integration/test_reasoner_operator_hold_live.py
     # A real robot never acts on its start prompt without a fresh word: every kind and order.
     tests/integration/test_startup_prompt_live.py
+    # A real robot's runner refuses every goal until a live, unstopped kernel is heard.
+    tests/integration/test_runner_needs_kernel_live.py
+    tests/integration/test_parameters_fixed_after_configure_live.py
     tests/integration/test_reasoner_vram_pair_refusal.py
     tests/integration/test_reasoner_vram_eviction.py
     tests/integration/test_reasoner_palette_primes_vram_gate.py
@@ -84,6 +87,8 @@ TARGETS=(
     tests/integration/test_safety_kernel_openamrobot_v2_body.py
     # A 16-D OpenArm slot tick on OpenAMRobot reaches the reasoner palette's state subset.
     tests/integration/test_reasoner_palette_slot_state_subset.py
+    # No navigation tool on a real base whose twist skips the kernel.
+    tests/integration/test_reasoner_palette_base_motion.py
     # #499 / hazard-log Entry 077: the Metal manifests' folded poses stop the real kernel.
     tests/integration/test_safety_kernel_makermods_metal.py
     # Issue #373: the real kernel's external-torque observer on the MuJoCo OpenArm
@@ -103,6 +108,8 @@ TARGETS=(
     tests/integration/test_estop_watchdog_graph_live.py
     # ADR-0140: a stop sent before the kernel runs is repeated until it latches, on both RMWs.
     tests/integration/test_estop_repeats_until_confirmed_live.py
+    # An interrupted `openral jog start` leaves no session open: signal pairs, the real kernel.
+    tests/integration/test_jog_start_interrupted_live.py
     # One reset frees kernel, HAL and runner after a stop whose copies the kernel missed.
     tests/integration/test_stop_counts_meet_live.py
     # A stop goes out when ROS has no log folder and the disk is full.
@@ -221,6 +228,8 @@ TARGETS=(
     # asserts /openral/estop, /openral/safe_action, and other actuation
     # topics are NOT reachable through the Bucket-1 record patterns.
     packages/openral_foxglove_bringup/test/test_record_launch.py
+    # The root conftest's guard: no ROS node of one file reaches the next in this process.
+    tests/unit/test_ros_node_leak_guard.py
 )
 
 # Files that need rclpy, the colcon overlay, or the live gate and ran on NO CI
@@ -274,6 +283,7 @@ ISOLATED_TARGETS=(
     # #793: a scene carrier on a robot modelled from its MJCF. Composes the real
     # launch and configures the real kernel node on the composed parameters.
     packages/openral_rskill_ros/test/test_deploy_e2e_carrier_mjcf_model.py
+    packages/openral_rskill_ros/test/test_deploy_e2e_base_motion.py
     packages/openral_rskill_ros/test/test_deploy_e2e_clock_domain.py
     packages/openral_rskill_ros/test/test_deploy_e2e_detector_available.py
     packages/openral_rskill_ros/test/test_deploy_e2e_estop_sources.py
@@ -373,6 +383,7 @@ ISOLATED_TARGETS=(
     # The kernel's own launch tests: under this script a missing dependency fails them.
     cpp/openral_safety_kernel/test/launch/test_e2e_otel.py
     cpp/openral_safety_kernel/test/launch/test_e2e_passthrough.py
+    cpp/openral_safety_kernel/test/launch/test_e2e_stop_record.py
     cpp/openral_safety_kernel/test/launch/test_e2e_violation.py
     tests/sim/safety/test_kernel_graded_scaling_approach.py
     tests/sim/safety/test_kernel_h1_self_collision.py
@@ -499,6 +510,8 @@ ISOLATED_TARGETS=(
     tests/unit/test_vision_attachment_bridge.py
     tests/unit/test_vision_attachment_release_window.py
     tests/unit/test_workspace_contact.py
+    # Its last test needs rclpy; the rest also runs in the core lane.
+    tests/unit/test_ros_signals.py
 )
 # tests/unit/test_ros_live_targets.py asserts every OPENRAL_TEST_ROS_LIVE-gated
 # file under tests/integration/ appears above — a gated test missing from this

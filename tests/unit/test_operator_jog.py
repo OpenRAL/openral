@@ -12,6 +12,8 @@ import signal
 import subprocess
 import sys
 import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -101,8 +103,6 @@ def test_a_cli_start_nobody_will_hold_stops_the_robot_again(
     stay unlatched in a session nobody holds. Real nodes, the real topics. The HAL is matched
     first: it never stands for the kernel, and without the kernel the stop is not claimed. Nor
     when the kernel is subscribed but ``hung``: only its own status acknowledges a stop."""
-    import time
-
     rclpy = pytest.importorskip("rclpy")
     from openral_cli.estop import _ESTOP_TOPIC, _relatch
     from openral_msgs.msg import SafetyStatus
@@ -172,12 +172,14 @@ def test_a_cli_start_nobody_will_hold_stops_the_robot_again(
                 node.destroy_node()
 
 
-@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("again", [False, True], ids=["once", "twice"])
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
 def test_an_interrupted_start_still_stops_the_robot_again(
-    ros_init: None, signum: signal.Signals
+    ros_init: None, signum: signal.Signals, again: bool
 ) -> None:
-    """Ctrl+C while the kernel has not answered: rclpy's own handler has shut the command's
-    context down by then, yet the stop must go out. The real command, over the real topics."""
+    """Ctrl+C while the kernel has not answered: rclpy's own handler shuts the command's
+    context down, yet the stop must go out, and a second Ctrl+C while it does must not end it.
+    The real command, over the real topics."""
     rclpy = pytest.importorskip("rclpy")
     from openral_msgs.msg import SafetyStatus
     from openral_msgs.srv import JogSession
@@ -200,6 +202,9 @@ def test_an_interrupted_start_still_stops_the_robot_again(
 
     def on_stop(msg: Empty) -> None:
         got.append(msg)
+        if again and len(got) == 1:  # before the kernel's answer: the command is still at it
+            command.send_signal(signum)
+            time.sleep(0.5)
         report()
 
     def never_answers(_req: object, response: object) -> object:
@@ -226,7 +231,7 @@ def test_an_interrupted_start_still_stops_the_robot_again(
     try:
         assert asked.wait(30), "the start reached the kernel"
         command.send_signal(signum)
-        _, said = command.communicate(timeout=30)
+        _, said = command.communicate(timeout=15)  # less than --wait-s: at the signal, not after
         assert got, said
         assert "the robot stays stopped" in said
         assert command.returncode != 0
@@ -240,6 +245,79 @@ def test_an_interrupted_start_still_stops_the_robot_again(
         opener.destroy_node()
 
 
+def test_no_ros_context_closes_while_a_stop_goes_out() -> None:
+    """rclpy closes the contexts from a thread of its own, after the ``KeyboardInterrupt``: what
+    a stop reads as usable must stay so. Real signals, in a process of its own."""
+    pytest.importorskip("rclpy")
+    code = """
+import os, signal, time, rclpy
+from openral_core.ros_signals import stop_through_signals
+def stop():
+    usable = context.ok()
+    os.kill(os.getpid(), signal.SIGINT)
+    os.kill(os.getpid(), signal.SIGTERM)
+    time.sleep(0.1)
+    assert context.ok() is usable, "the context closed in the middle of the stop"
+    stops.append(1)
+stops = []
+for _ in range(20):
+    rclpy.init(); context = rclpy.get_default_context()
+    try:
+        os.kill(os.getpid(), signal.SIGINT); time.sleep(5)
+    except KeyboardInterrupt:
+        stop_through_signals(stop)
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    rclpy.try_shutdown()
+assert len(stops) == 20
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_signals_of_one_burst_interrupt_once_and_the_next_burst_again() -> None:
+    """A second Ctrl+C right behind the first must not land on the way to the stop, one a second
+    later must still end the command, and rclpy must give the handlers back, not the default
+    SIGTERM that kills. Real signals, in a process of its own."""
+    pytest.importorskip("rclpy")
+    code = """
+import os, signal, time, rclpy
+from openral_core.ros_signals import SIGNAL_BURST_S, one_interrupt_per_burst
+from rclpy.signals import uninstall_signal_handlers
+ALL = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+def interrupted(*signals):
+    count = 0
+    for signum in signals:
+        try:
+            os.kill(os.getpid(), signum); time.sleep(0.01)
+        except KeyboardInterrupt:
+            count += 1
+    return count
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+with one_interrupt_per_burst():
+    assert interrupted(signal.SIGHUP) == 0, "nohup"
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+before = [signal.getsignal(s) for s in ALL]
+with one_interrupt_per_burst() as as_before:
+    rclpy.init()
+    assert interrupted(*ALL, *ALL) == 1
+    uninstall_signal_handlers()
+    assert interrupted(*ALL) == 0
+    time.sleep(SIGNAL_BURST_S)
+    assert interrupted(signal.SIGTERM, signal.SIGINT) == 1
+    as_before()
+    assert [signal.getsignal(s) for s in ALL] == before
+    assert interrupted(signal.SIGINT) == 1
+    rclpy.try_shutdown()
+assert [signal.getsignal(s) for s in ALL] == before
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert done.returncode == 0, done.stderr
+
+
 def test_a_failed_relatch_never_replaces_the_original_error(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -248,8 +326,46 @@ def test_a_failed_relatch_never_replaces_the_original_error(
     pytest.importorskip("rclpy")
     from openral_cli.jog import _relatch_keeping_error
 
-    _relatch_keeping_error(object(), 0.1, "test")  # no ROS node: the stop cannot be sent
+    tried: list[bool] = []
+    # No ROS node: the stop cannot be sent.
+    _relatch_keeping_error(object(), 0.1, "test", lambda _used: tried.append(True))
+    assert tried == [True]
     assert "press the independent E-STOP" in capsys.readouterr().err
+
+
+def test_a_signal_right_after_the_stop_does_not_cause_a_second_one(
+    ros_init: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ctrl+C with the request out, and once more when the stop has just gone out: the stop, 3 s
+    here since no kernel runs, must not start over. A real node; the interrupts come on cue."""
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    from openral_cli import jog
+
+    def interrupted_call(*_: object, progress: set[str]) -> None:
+        progress.add("dispatched")
+        raise KeyboardInterrupt
+
+    stop_again = jog._relatch_keeping_error
+
+    def interrupted_after_it(
+        node: object, wait_s: float, cmd: str, on_done: Callable[[object], None]
+    ) -> None:
+        stop_again(node, wait_s, cmd, on_done)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(jog, "_node", lambda *_: rclpy.create_node("openral_cli_jog"))
+    monkeypatch.setattr(jog, "announce_operator_action", lambda *_, **__: None)
+    monkeypatch.setattr(jog, "_session_call", interrupted_call)
+    monkeypatch.setattr(jog, "_relatch_keeping_error", interrupted_after_it)
+    monkeypatch.setattr(rclpy, "try_shutdown", lambda: None)  # the context is this module's
+    before = signal.getsignal(signal.SIGINT)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            jog.jog_start_command(operator="test", robot=None, wait_s=0.1)
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert capsys.readouterr().err.count("Ctrl+C is ignored until then") == 1
 
 
 def test_a_start_stops_again_only_if_it_may_have_opened_a_session() -> None:
@@ -260,6 +376,8 @@ def test_a_start_stops_again_only_if_it_may_have_opened_a_session() -> None:
 
     assert not _start_may_have_opened(set())
     assert not _start_may_have_opened({"dispatched", "refused"})
+    assert not _start_may_have_opened({"dispatched", "printed"})
+    assert not _start_may_have_opened({"dispatched", "stopped"})
     assert _start_may_have_opened({"dispatched"})
 
 
@@ -268,7 +386,6 @@ def test_the_dashboard_opens_and_ends_a_jog_on_its_own_node(ros_init: None) -> N
     ``ros2 service call`` waited 5-10 s on discovery), and the session id stays server-side.
     A node serving the kernel's JogSession over DDS stands in for the kernel."""
     import asyncio
-    import time
 
     rclpy = pytest.importorskip("rclpy")
     from openral_msgs.srv import JogSession

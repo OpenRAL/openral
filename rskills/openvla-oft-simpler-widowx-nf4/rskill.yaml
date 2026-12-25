@@ -24,7 +24,9 @@
 schema_version: "0.1"
 name: "OpenRAL/rskill-openvla_oft-widowx-simpler_env"
 version: "0.1.0"
-license: "mit"
+# The checkpoint's card says MIT, but OpenVLA's README says its pretrained models derive
+# from Llama 2 and carry the Llama Community License, which the finetune inherits.
+license: "llama2"
 role: "s1"
 kind: "vla"  # learnable Vision-Language-Action policy
 # Task-data gate: declare only the SimplerEnv WidowX task locally verified with
@@ -119,7 +121,7 @@ description: >
   OpenVLA-OFT (RLinf, PPO on ManiSkill3 PutOnPlateInScene25) WidowX bridge
   policy, evaluated on SimplerEnv WidowX carrot-on-plate. Loaded
   in-process via transformers custom-code (trust_remote_code), NF4 for 8 GB
-  hosts. MIT license.
+  hosts. Llama 2 Community License.
 
 # Action vocabulary for the reasoner LLM tool palette.
 actions:

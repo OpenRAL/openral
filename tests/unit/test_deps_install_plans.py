@@ -23,6 +23,7 @@ import os
 import shutil
 import subprocess
 import sys
+import venv
 from pathlib import Path
 from types import SimpleNamespace
 from typing import NoReturn
@@ -36,7 +37,6 @@ from openral_sim._deps import (
     _has_robocasa_kitchen,
     _libero_plan,
     _openarm_robosuite_plan,
-    _refresh_editable_finders,
     _remove_editable_shadow_step,
     _rldx_client_plan,
     _robocasa_gr1_plan,
@@ -45,42 +45,28 @@ from openral_sim._deps import (
     get_plan,
 )
 
-# `uv pip` targets the venv it discovers from the *working directory*, which is
-# not necessarily the interpreter running pytest — from a git worktree it is a
-# different environment entirely, and an editable installed there never becomes
-# importable here. Every uv call these tests make is about their own process, so
-# say so explicitly.
-_UV_PIP_INSTALL = ["uv", "pip", "install", "--python", sys.executable]
-_UV_PIP_UNINSTALL = ["uv", "pip", "uninstall", "--python", sys.executable]
+
+@pytest.fixture
+def own_python(tmp_path: Path) -> Path:
+    """The interpreter of an empty venv: these tests install and delete packages, which must
+    not happen in the environment that runs them."""
+    venv.create(tmp_path / "venv", symlinks=True)
+    return tmp_path / "venv" / "bin" / "python"
+
 
 # ─── Fix #1+2: shadow dir cleanup ─────────────────────────────────────────
 
 
-def _step_site_packages() -> Path:
-    """Where ``_remove_editable_shadow_step`` will actually look.
+def _run_shadow_step(pkg_name: str, python: Path) -> subprocess.CompletedProcess[str]:
+    """Run the real step, on ``python`` instead of the interpreter running the tests."""
+    step = _remove_editable_shadow_step(pkg_name)
+    assert step.argv[0] == sys.executable, "the step cleans the environment openral runs in"
+    argv = [str(python), *step.argv[1:]]
+    return subprocess.run(argv, capture_output=True, text=True, check=False)
 
-    ``uv run python`` resolves the *project* venv, not necessarily the pytest
-    interpreter (they differ from a git worktree or a ``PYTHONPATH``-reached
-    venv); planting the shadow under the wrong ``site-packages`` made the
-    removal test fail while the preservation test passed vacuously. Ask the
-    step's own interpreter instead.
-    """
-    import subprocess
 
-    probe = subprocess.run(
-        [
-            _deps._uv(),
-            "run",
-            "--no-sync",  # a unit test must not trigger a workspace sync
-            "python",
-            "-c",
-            "import sysconfig; print(sysconfig.get_paths()['purelib'])",
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return Path(probe.stdout.strip())
+def _site_packages(python: Path) -> Path:
+    return next((python.parents[1] / "lib").glob("python*/site-packages"))
 
 
 class TestRemoveEditableShadow:
@@ -91,62 +77,41 @@ class TestRemoveEditableShadow:
         embedded Python snippet exits 0 and prints the no-shadow
         message, even when the named package does not exist.
         """
-        import subprocess
-
         step = _remove_editable_shadow_step("definitely_not_a_package_xyz_42")
         result = subprocess.run(step.argv, capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
         assert "no shadow to clean" in result.stdout
 
-    def test_step_removes_namespace_shadow(self, tmp_path: Path) -> None:
-        """When a shadow dir without __init__.py exists, the step removes it."""
-        import subprocess
+    def test_step_does_not_touch_the_projects_environment(self, tmp_path: Path) -> None:
+        """It is a file cleanup: it must not sync, or create, the ``.venv`` where it runs."""
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "checkout"\nversion = "1"\nrequires-python = ">=3.12"\n'
+        )
+        step = _remove_editable_shadow_step("definitely_not_a_package_xyz_42")
+        subprocess.run(step.argv, cwd=tmp_path, capture_output=True, check=True)
+        assert [path.name for path in tmp_path.iterdir()] == ["pyproject.toml"]
 
-        # Build a fake shadow directly in the real site-packages, then
-        # run the step and confirm it's gone.
-        sp = _step_site_packages()
-        shadow_name = "shadow_test_pkg_xyz_42"
-        shadow = sp / shadow_name
+    def test_step_removes_namespace_shadow(self, own_python: Path) -> None:
+        """When a shadow dir without __init__.py exists, the step removes it."""
+        shadow = _site_packages(own_python) / "shadow_test_pkg_xyz_42"
         shadow.mkdir()
         (shadow / "macros_private.py").write_text("# stub\n")
-        try:
-            # Sanity: no __init__.py → this is a namespace stub.
-            assert not (shadow / "__init__.py").is_file()
-            assert shadow.is_dir()
 
-            step = _remove_editable_shadow_step(shadow_name)
-            result = subprocess.run(step.argv, capture_output=True, text=True, check=False)
-            assert result.returncode == 0, result.stderr
-            assert "removed editable-install shadow dir" in result.stdout
-            assert not shadow.exists(), "shadow dir should be gone"
-        finally:
-            # Belt-and-suspenders cleanup in case the step itself failed.
-            if shadow.exists():
-                import shutil
+        result = _run_shadow_step(shadow.name, own_python)
+        assert result.returncode == 0, result.stderr
+        assert "removed editable-install shadow dir" in result.stdout
+        assert not shadow.exists(), "shadow dir should be gone"
 
-                shutil.rmtree(shadow)
-
-    def test_step_preserves_real_package_dir(self, tmp_path: Path) -> None:
+    def test_step_preserves_real_package_dir(self, own_python: Path) -> None:
         """A site-packages dir WITH __init__.py is a real install — do not touch."""
-        import subprocess
-
-        sp = _step_site_packages()
-        pkg_name = "real_pkg_test_xyz_42"
-        pkg_dir = sp / pkg_name
+        pkg_dir = _site_packages(own_python) / "real_pkg_test_xyz_42"
         pkg_dir.mkdir()
         (pkg_dir / "__init__.py").write_text("# real pkg\n")
-        try:
-            step = _remove_editable_shadow_step(pkg_name)
-            result = subprocess.run(step.argv, capture_output=True, text=True, check=False)
-            assert result.returncode == 0, result.stderr
-            assert "no shadow to clean" in result.stdout
-            assert pkg_dir.is_dir(), "real package dir must survive"
-            assert (pkg_dir / "__init__.py").is_file()
-        finally:
-            import shutil
 
-            if pkg_dir.exists():
-                shutil.rmtree(pkg_dir)
+        result = _run_shadow_step(pkg_dir.name, own_python)
+        assert result.returncode == 0, result.stderr
+        assert "no shadow to clean" in result.stdout
+        assert (pkg_dir / "__init__.py").is_file(), "real package dir must survive"
 
     def test_robocasa_kitchen_plan_includes_shadow_cleanup_after_editable(self) -> None:
         """Kitchen plan adds shadow cleanup after the robosuite editable install."""
@@ -476,8 +441,8 @@ class TestRefreshEditableFinders:
     ``sys.meta_path`` with its stale MAPPING — ``importlib.invalidate_caches()``
     does not refresh it, so the post-install probe falsely reports no install.
 
-    Real-component: builds two tiny editable packages in a tmp dir and runs
-    ``uv pip install -e`` against the live venv to reproduce the swap.
+    Real-component: builds two tiny editable packages in a tmp dir and swaps them with
+    ``uv pip install -e`` inside a process that runs in a venv of its own.
     """
 
     PKG_NAME = "openral_test_refresh_finders_xyz_42"
@@ -501,79 +466,50 @@ class TestRefreshEditableFinders:
         )
         return root
 
-    @staticmethod
-    def _flush(pkg: str) -> None:
-        import sys
+    #: Runs in the venv it installs into; argv: package name, sources A and
+    #: B, then the import path of the tests, for openral and its dependencies.
+    SWAP = """
+import importlib.util, subprocess, sys
 
-        for mod_name in list(sys.modules):
-            if mod_name == pkg or mod_name.startswith(pkg + "."):
-                sys.modules.pop(mod_name, None)
+pkg, a, b, *import_path = sys.argv[1:]
+sys.path += import_path  # not PYTHONPATH: uv's build process would inherit it
+from openral_sim._deps import _refresh_editable_finders
+
+def install(source):
+    uv = ["uv", "pip", "install", "--python", sys.executable, "--force-reinstall", "--no-deps"]
+    subprocess.run([*uv, "-e", source], check=True)
+    importlib.invalidate_caches()
+
+def origin():
+    sys.modules.pop(pkg, None)
+    spec = importlib.util.find_spec(pkg)
+    return spec and spec.origin
+
+install(a)
+assert origin() is None, "visible without a refresh: is the helper still needed?"
+_refresh_editable_finders()
+assert origin().startswith(a), origin()
+install(b)
+assert origin().startswith(a), f"expected the stale path before the refresh: {origin()}"
+_refresh_editable_finders()
+assert origin().startswith(b), origin()
+"""
 
     @pytest.mark.slow
-    def test_refresh_picks_up_new_editable_and_resolves_swap(self, tmp_path: Path) -> None:
+    def test_refresh_picks_up_new_editable_and_resolves_swap(
+        self, tmp_path: Path, own_python: Path
+    ) -> None:
         """A runtime ``uv pip install -e`` only resolves via find_spec after refresh."""
-        import importlib
-        import importlib.util
-        import subprocess
-        import sys
-
         pkg = self.PKG_NAME
         a = self._build_pkg(tmp_path / "a", "marker-A", "0.0.1", pkg)
         b = self._build_pkg(tmp_path / "b", "marker-B", "0.0.2", pkg)
-
-        try:
-            # First install: find_spec returns None until we refresh.
-            subprocess.run(
-                [*_UV_PIP_INSTALL, "--no-deps", "-e", str(a)],
-                check=True,
-                capture_output=True,
-            )
-            importlib.invalidate_caches()
-            self._flush(pkg)
-            assert importlib.util.find_spec(pkg) is None, (
-                "Runtime-installed editable .pth is invisible without site.addsitedir / refresh; "
-                "if this assertion ever flips, uv changed its install semantics and the helper "
-                "may be redundant for this case."
-            )
-            _refresh_editable_finders()
-            spec_a = importlib.util.find_spec(pkg)
-            assert spec_a is not None and spec_a.origin is not None
-            assert str(tmp_path / "a") in spec_a.origin, spec_a.origin
-
-            # Swap to B: without refresh, find_spec sticks to A; with refresh, follows B.
-            subprocess.run(
-                [*_UV_PIP_INSTALL, "--force-reinstall", "--no-deps", "-e", str(b)],
-                check=True,
-                capture_output=True,
-            )
-            importlib.invalidate_caches()
-            self._flush(pkg)
-            spec_stale = importlib.util.find_spec(pkg)
-            assert spec_stale is not None and spec_stale.origin is not None
-            assert str(tmp_path / "a") in spec_stale.origin, (
-                "expected stale A path before refresh (this is the bug the helper fixes); "
-                f"got {spec_stale.origin}"
-            )
-
-            _refresh_editable_finders()
-            spec_fresh = importlib.util.find_spec(pkg)
-            assert spec_fresh is not None and spec_fresh.origin is not None
-            assert str(tmp_path / "b") in spec_fresh.origin, spec_fresh.origin
-        finally:
-            subprocess.run([*_UV_PIP_UNINSTALL, pkg], capture_output=True, check=False)
-            # Drop any meta_path finder we might have registered for this pkg.
-            for finder in list(sys.meta_path):
-                mod_name = getattr(finder, "__module__", "")
-                if isinstance(mod_name, str) and pkg in mod_name:
-                    sys.meta_path.remove(finder)
-                    sys.modules.pop(mod_name, None)
-            for path_entry in list(sys.path):
-                if str(tmp_path) in path_entry:
-                    sys.path.remove(path_entry)
-            self._flush(pkg)
-
-
-# ─── Concurrent-prompt serialisation ──────────────────────────────────────
+        result = subprocess.run(
+            [str(own_python), "-c", self.SWAP, pkg, str(a), str(b), *filter(None, sys.path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
 
 
 class TestEnsureBackendDepsLock:

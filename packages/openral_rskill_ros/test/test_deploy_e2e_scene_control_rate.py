@@ -109,6 +109,8 @@ def test_the_scene_rate_ticks_the_runner_and_its_depth_feeds_the_kernel_map() ->
         "/openral/cameras/top_depth/points"
     )
     kernel = _node(graph, "safety_kernel_node")
+    # The kernel measures joint steps over the period the scene really plays a row for.
+    assert _param(kernel, "step_row_period_s") == pytest.approx(1.0 / 60.0)
     assert _param(kernel, "world_voxel_enabled") is True
     assert _param(kernel, "self_collision_enabled") is True
     assert _param(kernel, "self_collision_margin_m") == -0.06  # robots/so101_follower

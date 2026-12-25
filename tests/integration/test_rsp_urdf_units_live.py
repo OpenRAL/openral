@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -29,6 +28,8 @@ import yaml
 from openral_core import RobotDescription
 from openral_core.geometry import homogeneous_from_quat_xyz
 from openral_core.schemas import FixedAttachment, MimicJoint
+
+from tests.integration._ros2_control_stack import spawn, terminate
 
 _LIVE_ROS = bool(os.getenv("OPENRAL_TEST_ROS_LIVE"))
 pytestmark = pytest.mark.skipif(
@@ -62,7 +63,7 @@ def test_robot_state_publisher_poses_the_jaw_by_the_mimic_map() -> None:
         params.write_text(
             yaml.safe_dump({"/rsp_units_test": {"ros__parameters": {"robot_description": urdf}}})
         )
-        rsp = subprocess.Popen(
+        rsp = spawn(
             [
                 "ros2",
                 "run",
@@ -76,8 +77,8 @@ def test_robot_state_publisher_poses_the_jaw_by_the_mimic_map() -> None:
                 "-r",
                 f"joint_states:={_TOPIC}",
             ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            Path(tmp) / "rsp.log",
+            dict(os.environ),
         )
         rclpy.init()
         try:
@@ -113,5 +114,6 @@ def test_robot_state_publisher_poses_the_jaw_by_the_mimic_map() -> None:
             node.destroy_node()
         finally:
             rclpy.shutdown()
-            rsp.terminate()
-            rsp.wait(timeout=10)
+            # The node too, not only `ros2 run`: left behind, it gives this robot's description
+            # to every controller_manager that a later file starts on this domain.
+            terminate(rsp)

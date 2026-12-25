@@ -82,8 +82,7 @@ def test_forwarder_republishes_estop_with_failure_trigger(
         node.set_parameters([Parameter("channel_label", Parameter.Type.STRING, "dashboard")])
         assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
         assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
-        # Spin once so subscriptions discover publishers.
-        executor.spin_once(timeout_sec=0.1)
+        assert _spin_until(executor, lambda: human_pub.get_subscription_count() >= 1)
         human_pub.publish(Empty())
         assert _spin_until(executor, lambda: len(estop_received) >= 1)
         assert _spin_until(executor, _have_human_failure)
@@ -126,7 +125,7 @@ def test_forwarder_uses_default_channel_label_when_unset(ros_context: None) -> N
     try:
         assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
         assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
-        executor.spin_once(timeout_sec=0.1)
+        assert _spin_until(executor, lambda: human_pub.get_subscription_count() >= 1)
         human_pub.publish(Empty())
         assert _spin_until(executor, _have_human_failure)
         ft = next(ft for ft in failures_received if ft.kind == FailureTrigger.KIND_HUMAN)

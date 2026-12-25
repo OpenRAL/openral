@@ -36,12 +36,15 @@ from openral_rskill._vla_core import (
     resolve_camera_keys,
     resolve_device,
     resolve_image_preprocessing,
-    resolve_rskill_repo_revision,
     run_inference,
     to_numpy_action,
 )
 
-from openral_sim._quantization import require_supported_dtype, resolve_quant_plan
+from openral_sim._quantization import (
+    checkpoint_to_load,
+    require_supported_dtype,
+    resolve_quant_plan,
+)
 from openral_sim.policies._policy_loading import load_manifest_for_spec
 from openral_sim.policies._processors import require_norm_stats, resolve_processor_dir
 from openral_sim.registry import POLICIES
@@ -172,14 +175,12 @@ def _build_diffusion(env_cfg: Any) -> _DiffusionAdapter:
             "just sync --all-packages --group sim"
         ) from exc
 
-    repo_id, revision = resolve_rskill_repo_revision(
-        spec.weights_uri, adapter_name="Diffusion Policy"
-    )
-
     # Loads at the checkpoint's stored precision; there is no cast or packing
     # path, so any other requested dtype fails here instead of being ignored.
     manifest = load_manifest_for_spec(spec)
-    require_supported_dtype(resolve_quant_plan(spec, manifest), frozenset({"fp32"}), "diffusion")
+    plan = resolve_quant_plan(spec, manifest)
+    require_supported_dtype(plan, frozenset({"fp32"}), "diffusion")
+    repo_id, revision = checkpoint_to_load(plan, spec.weights_uri, adapter_name="Diffusion Policy")
     # Resolve the snapshot once (one Hub call; an installed skill dir is used as
     # is) and load config, weights and norm stats from it. Passing the repo id
     # made lerobot's `from_pretrained` resolve each file over the network

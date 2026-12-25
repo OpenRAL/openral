@@ -19,4 +19,4 @@
 - [ ] Repo state map (`docs/architecture/repo-state-map.html`) updated if a module was added, renamed, removed, or its `green` / `yellow` / `blue` / `red` status flipped (CLAUDE.md §4.3)
 - [ ] `just lint` passes; `mypy --strict` clean; no new `# type: ignore` without `# reason: ...`; no new `try/except: pass`; no new global mutable state
 - [ ] No new safety-disabling flag; no new `try/except: pass` on the actuation path
-- [ ] Performance budgets met if relevant; no PII in fixtures/logs; new deps Apache-2.0 / MIT / BSD (no GPL without TSC review)
+- [ ] Performance budgets met if relevant; no PII in fixtures/logs; new deps Apache-2.0 / MIT / BSD (no GPL / LGPL without TSC review; recorded exceptions: `pyudev`, `num2words`, `pynput`, see `docs/decisions.md`)

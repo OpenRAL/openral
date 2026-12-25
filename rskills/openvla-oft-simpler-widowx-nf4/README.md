@@ -1,7 +1,7 @@
 ---
 language:
 - en
-license: mit
+license: llama2
 pipeline_tag: robotics
 tags:
 - OpenRAL
@@ -12,7 +12,7 @@ tags:
 - rskill-kind:vla
 - rskill-role:s1
 - embodiment:widowx
-- rskill-license:mit
+- rskill-license:llama2
 - nf4
 - 4-bit
 - openral
@@ -25,7 +25,8 @@ inference: false
 openral:
   description: OpenVLA-OFT (RLinf, PPO on ManiSkill3 PutOnPlateInScene25) WidowX bridge
     policy, evaluated on SimplerEnv WidowX carrot-on-plate. Loaded in-process via
-    transformers custom-code (trust_remote_code), NF4 for 8 GB hosts. MIT license.
+    transformers custom-code (trust_remote_code), NF4 for 8 GB hosts. Llama 2 Community
+    License.
   model_family: openvla
   min_vram_gb: 16.8
   latency_ms: 2000.0
@@ -111,7 +112,7 @@ the upstream card for the full protocol.
 ## Manifest summary
 
 See [`rskill.yaml`](./rskill.yaml). Key fields: `model_family: openvla`,
-`license: mit`, `quantization.dtype: bf16` with an
+`license: llama2`, `quantization.dtype: bf16` with an
 `int4` variant (the default with OpenRAL Pro), `chunk_size: 8`,
 `evaluated_tasks` = `simpler_env/widowx_carrot_on_plate`,
 `benchmarks.simpler_env_widowx: 0.4`, `policy_extras` = the RLinf generation
@@ -149,7 +150,17 @@ not claimed here.
 
 ## License
 
-MIT (upstream `RLinf/RLinf-OpenVLAOFT-PPO-ManiSkill3-25ood`). The OpenRAL
+Weights: **Llama 2 Community License** (`license: llama2`). The model card of
+`RLinf/RLinf-OpenVLAOFT-PPO-ManiSkill3-25ood` says MIT, but the
+[OpenVLA README](https://github.com/openvla/openvla) says its pretrained models
+derive from Llama 2 and "are subject to the Llama Community License", and this
+finetune inherits that. The [license](https://github.com/meta-llama/llama/blob/main/LICENSE)
+allows commercial use, with conditions: follow Meta's Acceptable Use Policy, ship
+its notice when you redistribute, do not use the model to improve another large
+language model, and ask Meta for a license above 700 million monthly active
+users. A commercial deployment (`OPENRAL_COMMERCIAL_DEPLOYMENT=1`) refuses the
+skill until you accept those terms with `OPENRAL_ALLOW_NONCOMMERCIAL=1`;
+elsewhere the loader logs `rskill.llama2_license` and loads it. The OpenRAL
 packaging is Apache-2.0. The checkpoint is a `trust_remote_code` custom-code
 model; loading executes repo-shipped Python and requires
 `OPENRAL_ALLOW_REMOTE_CODE=1` (provenance: rSkill signature verification is not

@@ -23,7 +23,7 @@ metadata:
   chunk_size: 100
   latency_budget: {per_chunk_ms: 25.0}
   license_code: Apache-2.0
-  license_weights: mit
+  license_weights: apache-2.0
   weights_uri: hf://lerobot/act_aloha_sim_insertion_human@33259aa86eb45fdf85350280044a33d9d50e40c3
   source_repo: hf://lerobot/act_aloha_sim_insertion_human
   paper_url: https://arxiv.org/abs/2304.13705
@@ -59,7 +59,7 @@ this file. Execution always goes through the OpenRAL loader and the robot HAL.
 ## License
 
 - **Code:** Apache-2.0.
-- **Weights:** `mit` — permissive / commercial-use OK
+- **Weights:** `apache-2.0` — permissive / commercial-use OK
 
 ## How to actually run it (not via an agent harness)
 

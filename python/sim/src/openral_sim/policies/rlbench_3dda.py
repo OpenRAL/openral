@@ -38,6 +38,7 @@ from openral_sim._sidecar_common import (
     default_expandable_segments,
     venv_torch_version,
 )
+from openral_sim.policies._policy_loading import require_known_license
 from openral_sim.registry import POLICIES
 from openral_sim.sidecar import SidecarClient
 
@@ -96,6 +97,7 @@ def _resolve_checkpoint(manifest: RSkillManifest) -> Path:
     """
     if os.environ.get(_CKPT_ENV):
         path = _resolve_file(_CKPT_ENV, Path(), "checkpoint")
+        require_known_license(str(path), manifest, what=f"diffuser_actor ({_CKPT_ENV})")
         log.warning("diffuser_actor.checkpoint_override", path=str(path), bypasses_pin=True)
         return path
     uri = manifest.weights_uri or ""
@@ -220,7 +222,11 @@ def _build_diffuser_actor(env_cfg: SimEnvironment) -> _Diffuser3DActorAdapter:
     manifest = load_manifest_for_spec(env_cfg.vla)
     # The sidecar runs the checkpoint in fp32 and takes no precision flag.
     require_supported_dtype(
-        resolve_quant_plan(env_cfg.vla, manifest),
+        resolve_quant_plan(
+            env_cfg.vla,
+            manifest,
+            checkpoint=os.environ.get(_CKPT_ENV) or getattr(manifest, "weights_uri", None),
+        ),
         frozenset({"fp32"}),
         "diffuser_actor",
     )

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +64,13 @@ def _spin(node: object, seconds: float) -> None:
         rclpy.spin_once(node, timeout_sec=0.02)
 
 
+def _spin_until(node: object, done: Callable[[], bool], timeout_s: float = 10.0) -> None:
+    end = time.monotonic() + timeout_s
+    while not done() and time.monotonic() < end:
+        rclpy.spin_once(node, timeout_sec=0.02)
+    assert done(), "timed out"
+
+
 def _odom(x: float, y: float, yaw: float, vx: float, wz: float) -> Odometry:
     msg = Odometry()
     msg.pose.pose.position.x, msg.pose.pose.position.y = x, y
@@ -76,6 +83,61 @@ def _twist(vx: float, vy: float, wz: float) -> Action:
     return Action(
         control_mode=ControlMode.BODY_TWIST, horizon=1, body_twist=[(vx, vy, 0.0, 0.0, 0.0, wz)]
     )
+
+
+def test_another_publisher_on_the_drive_topic_stops_the_base(
+    rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
+) -> None:
+    """A second publisher (the platform's own Nav2, left on its old topic) skips the kernel."""
+    node, hal, _, got = rig
+    _another_publisher_stops_the_base(node, hal, got, "/test_platform/cmd_vel")
+
+
+def _another_publisher_stops_the_base(
+    node: Any, hal: PlatformBaseHAL, got: list[Any], topic: str
+) -> None:
+    drivers = node.get_publishers_info_by_topic
+    _spin_until(node, lambda: hal._pub.get_subscription_count() == 1 and len(drivers(topic)) == 1)
+    hal.send_action(_twist(0.1, 0.0, 0.0))
+    _spin_until(node, lambda: [m.linear.x for m in got] == [0.1])
+    platform_nav = node.create_publisher(Twist, topic, 1)
+    _spin_until(node, lambda: len(drivers(topic)) == 2)
+    with pytest.raises(ROSCapabilityMismatch, match="around the safety kernel"):
+        hal.send_action(_twist(0.1, 0.0, 0.0))
+    _spin_until(node, lambda: len(got) == 2)
+    assert [m.linear.x for m in got] == [0.1, 0.0], "the last twist must not stand"
+    node.destroy_publisher(platform_nav)
+    _spin_until(node, lambda: len(drivers(topic)) == 1)
+    hal.send_action(_twist(0.1, 0.0, 0.0))
+
+
+def test_another_publisher_is_found_on_a_remapped_drive_topic(ros_init: None) -> None:
+    node = rclpy.create_node(
+        "platform_base_hal_remapped",
+        cli_args=["--ros-args", "-r", "/test_platform/cmd_vel:=/robot_7/cmd_vel"],
+    )
+    hal = PlatformBaseHAL(description=_base_description(), cmd_vel_topic="/test_platform/cmd_vel")
+    got: list[Any] = []
+    try:
+        hal.attach_ros_node(node)
+        hal.connect()
+        node.create_subscription(Twist, "/robot_7/cmd_vel", got.append, 10)
+        _another_publisher_stops_the_base(node, hal, got, "/robot_7/cmd_vel")
+    finally:
+        hal.disconnect()
+        node.destroy_node()
+
+
+@pytest.mark.parametrize("cmd_vel_topic", [None, "/platform/nav_twist", "platform/nav_twist"])
+def test_the_platforms_twist_needs_a_separate_topic_for_the_checked_one(
+    cmd_vel_topic: str | None,
+) -> None:
+    with pytest.raises(ROSConfigError, match="needs a different cmd_vel_topic"):
+        PlatformBaseHAL(
+            description=_base_description(),
+            cmd_vel_topic=cmd_vel_topic,
+            nav_twist_topic="/platform/nav_twist",
+        )
 
 
 def test_state_is_the_odometry_pose(rig: tuple[Any, PlatformBaseHAL, Any, list[Any]]) -> None:

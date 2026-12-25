@@ -68,7 +68,6 @@ class TestGpuProbe:
             "nvml",
             "nvidia-smi",
             "lspci",
-            "jtop",
             "tegra-release",
             "system_profiler",
         }

@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Any
 
 import pytest
 from openral_core import (
@@ -33,6 +34,7 @@ from openral_core import (
     VLASpec,
 )
 from openral_core.exceptions import ROSConfigError
+from openral_sim import POLICIES, SCENES
 from openral_sim.policy import PolicyAdapter
 from openral_sim.rollout import SimRollout
 from openral_sim.sim_runner import (
@@ -180,6 +182,71 @@ def test_sequential_init_propagates_unknown_vla_error() -> None:
     env_cfg = _mock_env(vla_id="does-not-exist")
     with _env_var(_SEQUENTIAL_INIT_ENV, "1"), pytest.raises(ROSConfigError):
         _build_env_and_policy(env_cfg)
+
+
+# ── A failed start leaves nothing open ──────────────────────────────────────
+
+
+@pytest.fixture
+def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record when the real ``mock`` env and ``zero`` policy are built and closed."""
+    log: list[str] = []
+
+    def record(registry: Any, name: str, label: str) -> None:
+        build = registry.get(name)
+
+        def recorded(cfg: SimEnvironment) -> Any:
+            built = build(cfg)
+            close = built.close
+
+            def closed() -> None:
+                log.append(f"{label} closed")
+                close()
+
+            built.close = closed
+            log.append(f"{label} built")
+            return built
+
+        monkeypatch.setitem(registry._items, name, recorded)
+
+    record(SCENES, "mock", "env")
+    record(POLICIES, "zero", "policy")
+    return log
+
+
+@pytest.mark.parametrize("sequential", ["1", None], ids=["sequential", "parallel"])
+def test_the_env_is_closed_when_the_policy_is_refused(
+    opened: list[str], sequential: str | None
+) -> None:
+    with _env_var(_SEQUENTIAL_INIT_ENV, sequential), pytest.raises(ROSConfigError):
+        _build_env_and_policy(_mock_env(vla_id="does-not-exist"))
+    assert opened == ["env built", "env closed"]
+
+
+def test_the_policy_is_closed_when_the_env_fails(opened: list[str]) -> None:
+    env_cfg = _mock_env()
+    bad = env_cfg.model_copy(
+        update={"scene": env_cfg.scene.model_copy(update={"id": "no-such-scene"})}
+    )
+    with _env_var(_SEQUENTIAL_INIT_ENV, None), pytest.raises(ROSConfigError):
+        _build_env_and_policy(bad)
+    assert opened == ["policy built", "policy closed"]
+
+
+@pytest.mark.parametrize("sequential", ["1", None], ids=["sequential", "parallel"])
+def test_a_refused_license_stops_before_a_scene_is_built(
+    opened: list[str], sequential: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
+    monkeypatch.delenv("OPENRAL_ALLOW_NONCOMMERCIAL", raising=False)
+    env_cfg = _mock_env(vla_id="smolvla")
+    vla = env_cfg.vla.model_copy(update={"weights_uri": "hf://lerobot/smolvla_base"})
+    with (
+        _env_var(_SEQUENTIAL_INIT_ENV, sequential),
+        pytest.raises(ROSConfigError, match="OPENRAL_ALLOW_NONCOMMERCIAL=1"),
+    ):
+        _build_env_and_policy(env_cfg.model_copy(update={"vla": vla}))
+    assert opened == []
 
 
 # ── Race-prone scene auto-detection ─────────────────────────────────────────

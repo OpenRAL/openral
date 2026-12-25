@@ -32,7 +32,13 @@ from openral_observability import semconv
 from openral_runner.base import InferenceRunnerBase
 from opentelemetry import trace
 
-from openral_sim.factory import make_env, make_policy, make_robot
+from openral_sim.factory import (
+    _MOCK_POLICY_IDS,
+    check_policy_license,
+    make_env,
+    make_policy,
+    make_robot,
+)
 from openral_sim.policy import policy_needs_observation_next
 from openral_sim.rollout import (
     DEFAULT_SUCCESS_KEY,
@@ -463,8 +469,7 @@ class SimRunner(InferenceRunnerBase):
         no swallowed traceback. If the policy build raises while the env
         build is still running, the env future is left to finish on the
         worker thread (cancellation of a started future is a no-op in
-        Python's executor model); ``deactivate`` is responsible for
-        closing it if ``activate`` raised after a partial assignment.
+        Python's executor model) and the env is then closed.
         """
         # Validate before the (expensive) env / policy build so misconfigs
         # fail fast without burning GPU time.
@@ -1040,7 +1045,6 @@ class SimRunner(InferenceRunnerBase):
 # ── rSkill / RNG / viewer helpers ────────────────────────────────────────────
 
 
-_MOCK_POLICY_IDS = frozenset({"zero", "random"})
 _MOCK_PLACEHOLDER_URI = "placeholder"
 
 
@@ -1361,6 +1365,14 @@ def _scene_requires_sequential_init(env_cfg: SimEnvironment) -> bool:
     return SCENES.meta(str(env_cfg.scene.id)).get("sequential_init") is True
 
 
+def _close_unused(built: SimRollout | PolicyAdapter) -> None:
+    """Close the env or policy a failed ``activate`` never hands to the runner."""
+    try:
+        built.close()
+    except Exception as exc:  # reason: the build failure is the one the caller must see
+        _log.warning("sim_init_cleanup_failed", error=str(exc), error_type=type(exc).__name__)
+
+
 def _build_env_and_policy(
     env_cfg: SimEnvironment,
     policy_cfg: SimEnvironment | None = None,
@@ -1372,6 +1384,9 @@ def _build_env_and_policy(
     immutable ``SimEnvironment`` model). Exceptions propagate verbatim; if
     both sides raise, the env-build exception wins (awaited first) and the
     policy-build exception is suppressed via ``contextlib.suppress``.
+
+    A refused license stops here, before a scene is built. When one side fails later (the
+    8-bit weight check, a missing dependency), the side that was built is closed.
 
     Args:
         env_cfg: Validated ``openral_core.SimEnvironment``.
@@ -1385,6 +1400,7 @@ def _build_env_and_policy(
     Raises:
         openral_core.exceptions.ROSError: Whatever ``make_env``/``make_policy`` raises.
     """
+    check_policy_license(policy_cfg or env_cfg)
     env_opt_in = os.environ.get(_SEQUENTIAL_INIT_ENV, "").strip() == "1"
     scene_forced = _scene_requires_sequential_init(env_cfg)
     sequential = env_opt_in or scene_forced
@@ -1401,7 +1417,11 @@ def _build_env_and_policy(
         env = make_env(env_cfg)
         env_ms = (time.perf_counter() - env_t0) * 1000.0
         policy_t0 = time.perf_counter()
-        policy = make_policy(policy_cfg or env_cfg)
+        try:
+            policy = make_policy(policy_cfg or env_cfg)
+        except BaseException:
+            _close_unused(env)
+            raise
         policy_ms = (time.perf_counter() - policy_t0) * 1000.0
         total_ms = (time.perf_counter() - t0) * 1000.0
         _log.info(
@@ -1429,10 +1449,14 @@ def _build_env_and_policy(
             # gets the env failure, the first one seen) — the worker itself
             # doesn't swallow it, Future.exception() still captures it.
             with contextlib.suppress(BaseException):
-                policy_future.result()
+                _close_unused(policy_future.result())
             raise
         env_ms = (time.perf_counter() - env_t0) * 1000.0
-        policy = policy_future.result()
+        try:
+            policy = policy_future.result()
+        except BaseException:
+            _close_unused(env)
+            raise
         policy_ms = (time.perf_counter() - policy_t0) * 1000.0
 
     total_ms = (time.perf_counter() - t0) * 1000.0

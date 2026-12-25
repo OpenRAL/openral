@@ -46,6 +46,15 @@ def _walk_calls(tree: ast.AST) -> list[ast.Call]:
     return [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
 
 
+def _is_spin(node: ast.AST) -> bool:
+    """``spin_until_signal(...)``. Not ``rclpy.spin``, which can miss a signal for good."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "spin_until_signal"
+    )
+
+
 def _is_rclpy_attr(node: ast.expr, attr: str) -> bool:
     """``rclpy.<attr>`` reference (Attribute on Name(id='rclpy'))."""
     return (
@@ -101,11 +110,11 @@ def test_uses_try_shutdown() -> None:
 
 
 def test_spin_wrapped_in_sigint_except() -> None:
-    """``rclpy.spin(node)`` must be inside ``try / except (KI, ESE) / finally``.
+    """``spin_until_signal(node)`` must be inside ``try / except (KI, ESE) / finally``.
 
     Three independent assertions:
 
-    1. There's at least one ``Try`` node whose body calls ``.spin()``.
+    1. There's at least one ``Try`` node whose body calls ``spin_until_signal``.
     2. That Try has an ``except`` clause mentioning both
        ``KeyboardInterrupt`` and ``ExternalShutdownException``.
     3. There is a ``finalbody`` somewhere on the spin teardown path.
@@ -117,18 +126,14 @@ def test_spin_wrapped_in_sigint_except() -> None:
             continue
         for stmt in node.body:
             for sub in ast.walk(stmt):
-                if (
-                    isinstance(sub, ast.Call)
-                    and isinstance(sub.func, ast.Attribute)
-                    and sub.func.attr == "spin"
-                ):
+                if _is_spin(sub):
                     spin_trys.append(node)
                     break
             else:
                 continue
             break
     assert spin_trys, (
-        "no `try:` block wraps a `.spin()` call in deadman_watchdog_node — the "
+        "no `try:` block wraps a `spin_until_signal()` call in deadman_watchdog_node — the "
         "SIGINT teardown contract requires one."
     )
 
@@ -145,7 +150,7 @@ def test_spin_wrapped_in_sigint_except() -> None:
             qualifying.append(try_node)
 
     assert qualifying, (
-        "the try-block wrapping rclpy.spin() must `except "
+        "the try-block wrapping the spin must `except "
         "(KeyboardInterrupt, ExternalShutdownException)` so the SIGINT "
         "teardown path doesn't print a traceback. Found "
         f"{len(spin_trys)} spin-wrapping Try block(s), none catch both."
@@ -167,18 +172,13 @@ def test_except_does_not_catch_broad_exceptions() -> None:
     """
     tree = _parse()
     forbidden = {"Exception", "ROSError", "ROSSafetyViolation"}
+    found = False
     for node in ast.walk(tree):
         if not isinstance(node, ast.Try):
             continue
-        wraps_spin = any(
-            isinstance(sub, ast.Call)
-            and isinstance(sub.func, ast.Attribute)
-            and sub.func.attr == "spin"
-            for stmt in node.body
-            for sub in ast.walk(stmt)
-        )
-        if not wraps_spin:
+        if not any(_is_spin(sub) for stmt in node.body for sub in ast.walk(stmt)):
             continue
+        found = True
         for handler in node.handlers:
             exc = handler.type
             names: set[str] = set()
@@ -191,3 +191,4 @@ def test_except_does_not_catch_broad_exceptions() -> None:
                 "doing so would mask E-stop conditions on shutdown. "
                 "Only (KeyboardInterrupt, ExternalShutdownException) are allowed."
             )
+    assert found, "no `try:` wraps the spin, so this checked nothing"

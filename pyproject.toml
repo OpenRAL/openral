@@ -34,6 +34,9 @@ default-groups = ["dev", "vla"]
 # does not affect rendering.
 override-dependencies = [
     "egl-probe; python_version == '3.99'",  # impossible marker → never installed
+    # GPL-2.0-or-later, required by robosuite through `qpsolvers[quadprog]`. Only its
+    # WHOLE_BODY_MINK_IK controller solves with it, and nothing here selects that one.
+    "quadprog; python_version == '3.99'",
     # torch pins `nvidia-cuda-nvrtc-cu12==12.8.93`, whose newest target is
     # sm_120. GB10 / Jetson Thor are sm_121, so every kernel torch compiles at
     # RUNTIME through the nvrtc jiterator dies with "invalid value for

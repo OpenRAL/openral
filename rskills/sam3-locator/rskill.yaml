@@ -9,7 +9,7 @@
 #
 # Weights: facebook/sam3 under Meta's SAM License — commercial use allowed but
 # with field-of-use bans and terms Meta may amend, so the posture is
-# "proprietary" (vendor terms; refused commercially until acknowledged) rather than
+# "proprietary" (vendor terms; a commercial deployer must accept them) rather than
 # a permissive SPDX id. Gated on the Hub: accept the licence on the model page
 # and set HF_TOKEN before first use.
 #

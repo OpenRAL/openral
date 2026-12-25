@@ -23,8 +23,8 @@ openral:
     checkpoint Isaac Lab-Arena evaluates) for a Franka Panda + Robotiq 2F-85: picks
     a tabletop object and places it in a container from one exterior and one wrist
     RGB view and the 8-D joint + gripper state, at 15 Hz in 15-step chunks of 7 joint
-    deltas plus an absolute gripper. PI permissive-research weights: commercial use
-    needs a vendor agreement.'
+    deltas plus an absolute gripper. Weights are treated as non-commercial because
+    the port states no license.'
   model_family: pi05
   min_vram_gb: 8.1
   latency_ms: 400.0
@@ -170,9 +170,12 @@ No local result yet; `eval/` is empty until the first Spark run.
 ## License
 
 - **Code:** openpi Apache-2.0; this package Apache-2.0.
-- **Weights:** `permissive_research` — Physical Intelligence π0.5 weights, as OpenRAL
-  treats every π0.5 checkpoint (CLAUDE.md §3); the DAVIAN conversion declares no
-  license of its own. Commercial use needs an agreement with Physical Intelligence.
+- **Weights:** `permissive_research`. The DAVIAN conversion declares no license of its
+  own; its card says use is subject to the license of [openpi](https://github.com/Physical-Intelligence/openpi),
+  which ships an Apache-2.0 LICENSE plus the Gemma Terms of Use. OpenRAL allows commercial
+  use of π0.5 itself under the Gemma terms, but treats this port as **non-commercial**
+  until its author states a license. If you hold the rights, set
+  `OPENRAL_ALLOW_NONCOMMERCIAL=1`. The Gemma terms apply to these weights either way.
 
 ## See also
 

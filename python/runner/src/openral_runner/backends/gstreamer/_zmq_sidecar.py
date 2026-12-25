@@ -28,6 +28,13 @@ class ZmqSidecarMixin:
     _zmq: Any
     _ctx: Any
     _sock: Any
+    _identity: tuple[str, dict[str, str]]
+    _timed_out = False
+
+    def _disconnect(self) -> None:
+        """Forget a sidecar that may not be used, so the next call asks and checks again."""
+        self._sock.close(linger=0)
+        self._sock = None
 
     def _connect(self) -> None:
         if self._sock is not None:
@@ -55,6 +62,7 @@ class ZmqSidecarMixin:
             reply: dict[str, Any] = msgpack.unpackb(self._sock.recv(), raw=False)
         except self._zmq.error.Again:
             self._connect()  # REQ can't recover from a missed reply; reset it
+            self._timed_out = True
             raise
         finally:
             if recv_timeout_ms is not None:
@@ -69,6 +77,17 @@ class ZmqSidecarMixin:
         self._ping_reply = reply
         return bool(reply.get("ok"))
 
+    def _recheck_after_timeout(self) -> None:
+        """Ask who answers on the port before the first request after one that timed out.
+
+        The sidecar may have been replaced meanwhile. The one that was slow may still be busy,
+        so the ping waits as long as a request does.
+        """
+        if self._timed_out:
+            self._ping_reply = self._rpc({"op": "ping"})
+            what, expected = self._identity
+            self._require_sidecar_identity(what, **expected)
+
     def _require_sidecar_identity(self, what: str, **expected: str) -> None:
         """Refuse a sidecar on the port that loaded another checkpoint or precision.
 
@@ -78,9 +97,12 @@ class ZmqSidecarMixin:
         """
         from openral_core.exceptions import ROSConfigError  # noqa: PLC0415
 
+        self._identity = what, expected
+        self._timed_out = False
         reply = getattr(self, "_ping_reply", {}) or {}
         wrong = {k: reply.get(k) for k, v in expected.items() if reply.get(k) != v}
         if wrong:
+            self._disconnect()
             raise ROSConfigError(
                 f"the {what} sidecar at tcp://{self._host}:{self._port} serves {wrong}, not "
                 f"{ {k: expected[k] for k in wrong} }; stop it (or pick another port) so this "

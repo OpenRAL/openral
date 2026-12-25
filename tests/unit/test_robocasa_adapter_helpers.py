@@ -13,6 +13,7 @@ gated behind `pytest.importorskip` so this module loads without it.
 
 from __future__ import annotations
 
+import importlib.util
 from typing import Any  # reason: mujoco ships no stubs, so MjModel/MjData handles are Any
 
 import numpy as np
@@ -24,6 +25,7 @@ from openral_sim.backends.robocasa import (
     _CURATED_PREBUILT_TASKS,
     RoboCasaBackendOptions,
     _fit_panda_mobile_action,
+    _require_controller_solver,
     _resolve_env_name,
     _single_scene_pin,
     _validate_backend_options,
@@ -722,3 +724,13 @@ def test_single_scene_pin_distinguishes_a_pin_from_a_pool() -> None:
     assert _single_scene_pin([1, 2]) is None
     assert _single_scene_pin(-2) is None
     assert _single_scene_pin([-2]) is None
+
+
+def test_the_mink_controller_is_refused_when_its_gpl_solver_is_missing() -> None:
+    """robosuite hard-wires it to quadprog; without a check the first step fails instead."""
+    _require_controller_solver(None)
+    _require_controller_solver({"type": "BASIC"})
+    if importlib.util.find_spec("quadprog") is not None:
+        pytest.skip("quadprog was installed by hand on this host")
+    with pytest.raises(ROSConfigError, match="quadprog"):
+        _require_controller_solver({"type": "WHOLE_BODY_MINK_IK"})

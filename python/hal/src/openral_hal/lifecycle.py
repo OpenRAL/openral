@@ -178,7 +178,7 @@ def joint_state_republish_stamp_ns(
         return int(sim_time_ns)
     wall = time.time_ns() if wall_now_ns is None else wall_now_ns
     age = wall - int(sample_stamp_ns)
-    if sample_stamp_ns <= 0 or age < 0 or age > _MAX_CARRIED_SAMPLE_AGE_NS:
+    if sample_stamp_ns <= 0 or age < 0 or age > min(_MAX_CARRIED_SAMPLE_AGE_NS, node_now_ns):
         return node_now_ns
     return node_now_ns - age
 

@@ -27,8 +27,10 @@ import pytest
 os.environ.setdefault("MUJOCO_GL", "egl")
 
 
-def mujoco_renderer_probe_error() -> str | None:
+def mujoco_renderer_probe_error(backend: str | None = None) -> str | None:
     """Return ``None`` if a MuJoCo off-screen renderer can be created, else a reason.
+
+    ``backend`` (``"osmesa"``, ``"egl"``) is tried instead of the one ``MUJOCO_GL`` names.
 
     Runs in a subprocess: an in-process probe on a headless host without GL/EGL
     calls ``abort()`` (SIGABRT), which Python cannot catch and which crashes
@@ -45,6 +47,8 @@ def mujoco_renderer_probe_error() -> str | None:
     )
     env = dict(os.environ)
     env.setdefault("MUJOCO_GL", "egl")
+    if backend is not None:
+        env.update(MUJOCO_GL=backend, PYOPENGL_PLATFORM=backend)
     try:
         proc = subprocess.run(
             [sys.executable, "-c", probe],

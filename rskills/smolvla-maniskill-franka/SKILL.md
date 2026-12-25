@@ -23,7 +23,7 @@ metadata:
   n_action_steps: 50
   latency_budget: {per_chunk_ms: 200.0}
   license_code: Apache-2.0
-  license_weights: apache-2.0
+  license_weights: unknown   # NOT permissive — see License section
   weights_uri: hf://Calvert0921/smolvla_franka_liftcube_1000@3cef6b29f29d5e6c454f7c77f41d31832fad7861
   source_repo: hf://Calvert0921/smolvla_franka_liftcube_1000
   paper_url: https://arxiv.org/abs/2506.01844
@@ -59,7 +59,7 @@ this file. Execution always goes through the OpenRAL loader and the robot HAL.
 ## License
 
 - **Code:** Apache-2.0.
-- **Weights:** `apache-2.0` — permissive / commercial-use OK
+- **Weights:** `unknown` — **NOT** fully permissive. The loader surfaces this posture and enforces the non-commercial guard (`OPENRAL_ALLOW_NONCOMMERCIAL=1`) where applicable. Commercial use may require a separate upstream agreement. This is third-party weight lineage; OpenRAL's own code is Apache-2.0.
 
 ## How to actually run it (not via an agent harness)
 

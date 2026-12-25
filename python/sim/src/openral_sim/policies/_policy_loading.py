@@ -32,8 +32,10 @@ Deliberately small: the pi05 quantization branch is not wrapped here
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from openral_core import ALLOW_NONCOMMERCIAL_ENV, RSkillLicensePosture, license_blocks_loading
 from openral_core.exceptions import ROSConfigError
 
 if TYPE_CHECKING:
@@ -137,3 +139,47 @@ __all__ = [
     "lazy_import_lerobot",
     "load_manifest_for_spec",
 ]
+
+
+def _same_checkpoint(uri: str) -> str | Path:
+    """What a reference names, whether it is written as a URI or as a plain path."""
+    if uri.startswith("hf://"):
+        return uri.removeprefix("hf://")
+    path = Path(uri.removeprefix("local://")).expanduser()
+    return path.resolve() if uri.startswith("local://") or path.exists() else uri
+
+
+def require_known_license(
+    checkpoint: str, manifest: RSkillManifest | None, *, what: str, extra: str = ""
+) -> None:
+    """Refuse, in a commercial deployment, a checkpoint that no manifest states a license for.
+
+    The policy's license check reads the rSkill's manifest. An environment variable or a
+    ``vla.extra`` setting can name another checkpoint than that manifest does; its license is
+    unknown, and an unknown license is refused (CLAUDE.md §1.9).
+
+    Args:
+        checkpoint: The checkpoint the adapter is about to load.
+        manifest: The rSkill's manifest, whose license has been checked.
+        what: Names the adapter, and what set the checkpoint, in the error.
+        extra: The ``policy_extras`` key under which the manifest names such a file itself.
+
+    Raises:
+        ROSConfigError: The manifest names another checkpoint, this is a commercial deployment
+            and ``OPENRAL_ALLOW_NONCOMMERCIAL=1`` is not set.
+    """
+    licensed: list[object] = []
+    if manifest is not None:
+        licensed += [manifest.weights_uri, manifest.policy_extras.get(extra)]
+        if manifest.quantization is not None:
+            licensed += [variant.weights_uri for variant in manifest.quantization.variants.values()]
+    named = {_same_checkpoint(uri) for uri in licensed if isinstance(uri, str)}
+    if _same_checkpoint(checkpoint) in named:
+        return
+    if license_blocks_loading(RSkillLicensePosture.UNKNOWN):
+        raise ROSConfigError(
+            f"{what}: {checkpoint!r} is not a checkpoint the rSkill's manifest names, so its "
+            "license is unknown and a commercial deployment refuses it (CLAUDE.md §1.9). Load "
+            "the manifest's checkpoint, package this one as an rSkill, or, once you have "
+            f"checked its license, set: export {ALLOW_NONCOMMERCIAL_ENV}=1"
+        )

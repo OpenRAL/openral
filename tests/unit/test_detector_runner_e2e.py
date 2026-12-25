@@ -327,3 +327,50 @@ class TestDetectorRunnerInputSizeHandoff:
             runner.start()
         assert runner._handle is None
         pipeline.set_state(Gst.State.NULL)
+
+
+def _locator(folder: pathlib.Path, dtype: str) -> RSkillManifest:
+    """The OmDet-Turbo locator with ``folder`` as its weights: one tensor of ``dtype``."""
+    np = pytest.importorskip("numpy")
+    save_file = pytest.importorskip("safetensors.numpy").save_file
+    save_file({"q.weight": np.ones((8, 8), dtype)}, folder / "model.safetensors")
+    manifest = RSkillManifest.from_yaml(
+        str(_REPO_ROOT / "rskills" / "omdet-turbo-locator" / "rskill.yaml")
+    )
+    return manifest.model_copy(update={"weights_uri": f"local://{folder}"})
+
+
+def test_weights_that_need_pro_are_refused_before_the_stream_starts(tmp_path: pathlib.Path) -> None:
+    from openral_rskill.quantization_gate import pro_quantization_installed
+
+    if pro_quantization_installed():
+        pytest.skip("OpenRAL Pro loads int8 weights")
+    with pytest.raises(ROSConfigError, match=r"q\.weight"):
+        DetectorRunner(
+            Gst.parse_launch("videotestsrc ! tee name=openral_cam_tee ! fakesink"),
+            _locator(tmp_path, "int8"),
+            sensor_id="cam0",
+            on_detection=lambda _md: None,
+        )
+
+
+def test_a_detector_that_cannot_load_does_not_raise_in_the_streaming_thread(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The backend loads at the first frame; this folder holds no model it can load."""
+    pytest.importorskip("transformers")
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    pipeline = Gst.parse_launch(
+        "videotestsrc num-buffers=1 ! video/x-raw,width=64,height=48 ! videoconvert ! "
+        "video/x-raw,format=BGR ! tee name=openral_cam_tee ! appsink name=sink sync=false"
+    )
+    found: list[ObjectsMetadata] = []
+    runner = DetectorRunner(
+        pipeline, _locator(tmp_path, "float16"), sensor_id="cam0", on_detection=found.append
+    )
+    pipeline.set_state(Gst.State.PLAYING)
+    try:
+        assert runner._on_sample_bgr(pipeline.get_by_name("sink")) == int(Gst.FlowReturn.OK)
+    finally:
+        pipeline.set_state(Gst.State.NULL)
+    assert found == []

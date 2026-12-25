@@ -23,6 +23,7 @@ from openral_sim._sidecar_common import (
     default_expandable_segments,
     venv_torch_version,
 )
+from openral_sim.policies._policy_loading import require_known_license
 from openral_sim.sidecar import SidecarClient
 
 if TYPE_CHECKING:
@@ -94,6 +95,7 @@ def _opt_float(value: object, default: float) -> float:
 def _checkpoint_path(manifest: RSkillManifest) -> Path:
     override = os.environ.get(_CHECKPOINT_ENV)
     if override:
+        require_known_license(override, manifest, what=f"gr00t_b1k ({_CHECKPOINT_ENV})")
         return Path(override).expanduser()
     weights_uri = str(manifest.weights_uri or "")
     if weights_uri.startswith("local://"):
@@ -243,11 +245,11 @@ def build_behavior_groot_policy(
     control_mode = str(extra.get("control_mode", "temporal_ensemble"))
     # Shared resolver; the sidecar's argparse accepts ("none", "nf4", "int8")
     # and "none" loads the stored bf16 checkpoint as-is.
-    plan = resolve_quant_plan(spec, manifest, default="nf4")
+    checkpoint = _checkpoint_path(manifest)
+    plan = resolve_quant_plan(spec, manifest, default="nf4", checkpoint=f"local://{checkpoint}")
     quantization = sidecar_quant_token(plan, frozenset({"none", "nf4", "int8"}), "gr00t_b1k")
     nf4_min_params = _opt_int(plan.extra.get("nf4_min_params"), 4_000_000)
     host = os.environ.get(_HOST_ENV, str(extra.get("host", _DEFAULT_HOST)))
-    checkpoint = _checkpoint_path(manifest)
     # The sidecar loads the checkpoint itself, so the resolver's provenance gate
     # (OPENRAL_REQUIRE_SIGNED_SKILLS) must run here.
     rSkill._check_provenance(manifest, source=str(checkpoint))

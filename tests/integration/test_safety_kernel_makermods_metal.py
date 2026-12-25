@@ -167,8 +167,8 @@ def test_the_kernel_accepts_rest_and_stops_a_folded_metal_pose(
         try:
             time.sleep(1.5)
             rclpy.init()
+            helper = rclpy.create_node("metal_helper")
             try:
-                helper = rclpy.create_node("metal_helper")
                 assert activate_kernel_node(node_name, helper), "kernel activation failed"
                 executor = SingleThreadedExecutor()
                 executor.add_node(helper)
@@ -231,6 +231,8 @@ def test_the_kernel_accepts_rest_and_stops_a_folded_metal_pose(
                 got = {evidence["link_a"], evidence["link_b_or_object"]}
                 assert got == set(pair), f"{robot} {trace}: reported {got}, want {pair}"
             finally:
+                # Or it stays on the graph as a reader, also for a later test on this domain.
+                helper.destroy_node()
                 rclpy.shutdown()
         except AssertionError as exc:
             raise AssertionError(

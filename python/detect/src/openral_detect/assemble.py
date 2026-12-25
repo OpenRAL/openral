@@ -453,7 +453,7 @@ def _enrich_compute(description: RobotDescription, detection: DetectionReport) -
 
     if gpu.jetson is not None:
         # Embedded SoC — build an edge-only probe result (no discrete cards).
-        gpu_edge = GpuProbeResult(jetson=gpu.jetson, backend="jtop")
+        gpu_edge = GpuProbeResult(jetson=gpu.jetson, backend="tegra-release")
         edge_report = detection.model_copy(update={"gpu": gpu_edge})
         probed_edge = build_compute_spec(gpu_edge, edge_report)
         updates["compute_edge"] = _merge_compute(description.compute_edge, probed_edge)

@@ -115,7 +115,7 @@ def test_late_subscriber_receives_the_latched_safety_status() -> None:
         early = rclpy.create_node("openral_safety_status_late_sub_early")
         executor.add_node(early)
         estop_pub = early.create_publisher(Empty, "/openral/estop", 10)
-        executor.spin_once(timeout_sec=0.2)
+        assert _spin_until(executor, lambda: estop_pub.get_subscription_count() >= 1)
 
         # Latch it — and deliberately observe nothing while it happens.
         estop_pub.publish(Empty())
@@ -170,7 +170,7 @@ def test_latched_status_heartbeat_keeps_the_stamp_fresh() -> None:
         estop_pub = helper.create_publisher(Empty, "/openral/estop", 10)
         executor.add_node(helper)
         try:
-            executor.spin_once(timeout_sec=0.2)
+            assert _spin_until(executor, lambda: estop_pub.get_subscription_count() >= 1)
             estop_pub.publish(Empty())
             assert _spin_until(executor, lambda: any(m.latched for m in received))
             latched_count = len([m for m in received if m.latched])

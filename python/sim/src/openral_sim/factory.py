@@ -13,6 +13,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from openral_core import (
+    ALLOW_NONCOMMERCIAL_ENV,
+    RSkillLicensePosture,
+    commercial_deployment_from_env,
+    license_blocks_loading,
+)
+from openral_core.exceptions import ROSConfigError
+from openral_rskill.loader import check_deployment_license
+
+from openral_sim.policies._policy_loading import load_manifest_for_spec
 from openral_sim.registry import POLICIES, ROBOTS, SCENES
 
 if TYPE_CHECKING:
@@ -20,6 +30,9 @@ if TYPE_CHECKING:
 
     from openral_sim.policy import PolicyAdapter
     from openral_sim.rollout import SimRollout
+
+#: Policies that load no weights, so no license applies.
+_MOCK_POLICY_IDS = frozenset({"zero", "random"})
 
 
 def make_env(env_cfg: SimEnvironment) -> SimRollout:
@@ -42,6 +55,27 @@ def make_env(env_cfg: SimEnvironment) -> SimRollout:
     return factory(env_cfg)
 
 
+def check_policy_license(env_cfg: SimEnvironment) -> None:
+    """Refuse weights a commercial deployment may not load, as the skill runner does.
+
+    ``weights_uri`` names an rSkill, whose manifest carries the license, or a raw
+    checkpoint, which carries none and so counts as an unknown license.
+    """
+    spec = env_cfg.vla
+    if spec.id in _MOCK_POLICY_IDS or not commercial_deployment_from_env():
+        return
+    manifest = load_manifest_for_spec(spec)
+    if manifest is not None:
+        check_deployment_license(manifest)
+    elif license_blocks_loading(RSkillLicensePosture.UNKNOWN):
+        raise ROSConfigError(
+            f"policy {spec.id!r}: {spec.weights_uri!r} has no rSkill manifest, so its "
+            "license is unknown and a commercial deployment refuses it (CLAUDE.md §1.9). "
+            "Point at an rSkill, or, once you have checked the license, set: "
+            f"export {ALLOW_NONCOMMERCIAL_ENV}=1"
+        )
+
+
 def make_policy(env_cfg: SimEnvironment) -> PolicyAdapter:
     """Build the VLA / policy adapter described by ``env_cfg.vla``.
 
@@ -54,9 +88,11 @@ def make_policy(env_cfg: SimEnvironment) -> PolicyAdapter:
 
     Raises:
         openral_core.exceptions.ROSConfigError: If
-            ``env_cfg.vla.id`` is not registered.
+            ``env_cfg.vla.id`` is not registered, or this is a commercial
+            deployment and the weights are not cleared for commercial use.
     """
     factory = POLICIES.get(env_cfg.vla.id)
+    check_policy_license(env_cfg)
     return factory(env_cfg)
 
 

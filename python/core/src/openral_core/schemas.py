@@ -8247,7 +8247,8 @@ class RSkillLicensePosture(str, Enum):
     APACHE_2_0 = "apache-2.0"
     MIT = "mit"
     BSD = "bsd"
-    PERMISSIVE_RESEARCH = "permissive_research"  # e.g. pi0 weights
+    # Research use only, or commercial terms not confirmed (pi0.6, pi0.7).
+    PERMISSIVE_RESEARCH = "permissive_research"
     NVIDIA_NON_COMMERCIAL = "nvidia_non_commercial"  # GR00T N1 / N1.5 / N1.6 weights
     NVIDIA_OPEN_MODEL = "nvidia_open_model"  # GR00T N1.7+ — Open Model License, commercial OK
     RLWRLD_NON_COMMERCIAL = "rlwrld_non_commercial"  # RLDX-1 weights
@@ -8263,7 +8264,16 @@ class RSkillLicensePosture(str, Enum):
     # Apple Machine Learning Research Model License (Depth Pro 2 weights): research use
     # only, no commercial product, revocable; redistribution keeps the license + notice.
     APPLE_AMLR = "apple-amlr"
-    PROPRIETARY = "proprietary"  # Helix, Skild, Gemini Robotics
+    # Llama 2 Community License (OpenVLA derivatives): commercial use under 700M monthly
+    # active users and Meta's Acceptable Use Policy. Treated as not commercial-allowed: whoever
+    # deploys has to accept those terms (OPENRAL_ALLOW_NONCOMMERCIAL=1).
+    LLAMA_2 = "llama2"
+    # Gemma Terms of Use (PaliGemma derivatives: pi0, pi0-FAST, pi0.5): commercial use permitted
+    # under Google's Prohibited Use Policy; redistribution carries the terms and a notice, which
+    # tools/rskill_publisher.py adds. For these models it rests on openpi's licence files and
+    # the maintainer's decision, not on a confirmation by Physical Intelligence.
+    GEMMA = "gemma"
+    PROPRIETARY = "proprietary"  # vendor terms: SAM 3, Helix, Skild, Gemini Robotics
     UNKNOWN = "unknown"
 
     @property
@@ -8272,7 +8282,8 @@ class RSkillLicensePosture(str, Enum):
 
         The one source every consumer reads (the loader's license guard, the model
         card, the SKILL.md discovery view): ``apache-2.0`` / ``mit`` / ``bsd``,
-        ``nvidia_open_model`` (GR00T N1.7+) and ``openmdw-1.1`` (NVIDIA Cosmos 3).
+        ``nvidia_open_model`` (GR00T N1.7+), ``openmdw-1.1`` (NVIDIA Cosmos 3) and
+        ``gemma`` (π0, π0-FAST and π0.5, under the Gemma Prohibited Use Policy).
         Every other posture, ``unknown`` included, is conservatively False.
 
         Example:
@@ -10178,6 +10189,8 @@ _LICENSES_ALLOWING_COMMERCIAL: frozenset[RSkillLicensePosture] = frozenset(
         RSkillLicensePosture.NVIDIA_OPEN_MODEL,
         # OpenMDW 1.1 (NVIDIA Cosmos 3) permits commercial use.
         RSkillLicensePosture.OPENMDW_1_1,
+        # Gemma Terms of Use (pi0, pi0-FAST, pi0.5): commercial outside the Prohibited Use Policy.
+        RSkillLicensePosture.GEMMA,
     }
 )
 
@@ -10533,10 +10546,11 @@ class RosIntegration(BaseModel):
         """Why the safety kernel might not see the wrapped server's motion; ``""`` when it does.
 
         An allowlist of ``(package, interface_type)``: MoveIt ``MoveGroup`` when OpenRAL
-        replays the plan (``ROSActionRskill`` also requires ``plan_only``), Nav2 goals (their
-        twist is the base's own boundary) and interfaces that move nothing. The runner and
-        the reasoner palette refuse every other type. A type joins by a reviewed change to
-        the sets above this class, never by a manifest field: a skill could set that itself.
+        replays the plan (``ROSActionRskill`` also requires ``plan_only``), Nav2 base
+        goals (``moves_base_itself``, routed or refused by the deploy) and interfaces that
+        move nothing. The runner and the reasoner palette refuse every other type. A type
+        joins by a reviewed change to the sets above this class, never by a manifest field:
+        a skill could set that itself.
 
         Example:
             >>> gripper = RosIntegration(
@@ -10565,6 +10579,36 @@ class RosIntegration(BaseModel):
             "trajectory OpenRAL replays, or add the type to the list in openral_core/schemas.py "
             "(RosIntegration.kernel_bypass) in a reviewed change"
         )
+
+    @property
+    def moves_base_itself(self) -> bool:
+        """Whether the wrapped server drives a mobile base with its own velocity stream.
+
+        True for the reviewed Nav2 and docking goals; ``kernel_bypass`` refuses the rest.
+        On a real robot the runner refuses such a skill unless the deploy says that it
+        routes that stream through the safety kernel (``openral_hal.mobile_base_bridge``'s
+        ``base_motion_refusal``; ``BASE_MOTION_NOT_STATED``).
+
+        Example:
+            >>> RosIntegration(
+            ...     package="nav2_msgs",
+            ...     interface_type="NavigateToPose",
+            ...     interface_name="/navigate_to_pose",
+            ...     default_goal_json="{}",
+            ... ).moves_base_itself
+            True
+        """
+        return (self.package, self.interface_type) in _ROS_BASE_GOALS
+
+
+#: Default of the runner's and the reasoner's ``base_motion_refusal`` parameter: on a real robot
+#: it refuses a ``RosIntegration.moves_base_itself`` skill. The deploy launch sets the parameter,
+#: to ``""`` when the twist is relayed through the safety kernel.
+BASE_MOTION_NOT_STATED: Final[str] = (
+    "on a real robot a server that drives the base itself runs only when the deploy says that "
+    "its velocity passes the safety kernel, and nothing did (parameter base_motion_refusal). "
+    "Start it with `openral deploy run`"
+)
 
 
 class DetectorEngine(str, Enum):
@@ -11287,12 +11331,14 @@ class RSkillManifest(BaseModel):
     actions: list[RSkillAction] = Field(min_length=1)
     objects: list[str] = Field(default_factory=list)
     scenes: list[str] = Field(default_factory=list)
-    # Optional per-skill safety envelope. DECLARED, NOT ENFORCED: the kernel is
-    # configured once, at launch, from the robot ceiling and the deploy scene, and
-    # nothing reads this field when a goal is accepted, so the skill runs at that
-    # ceiling. ``envelope_loader.compute_intersection`` can intersect it (the
-    # tighter value wins, a loosening raises ROSConfigError), but no deploy path
-    # passes it a skill. To tighten a deployment, use ``DeployScene.safety``.
+    # Optional per-skill safety envelope. NOT ENFORCED, SO A SKILL THAT SETS IT IS
+    # REFUSED: the kernel is configured once, at launch, from the robot ceiling and
+    # the deploy scene. The manifest still loads, but the reasoner is not offered the
+    # skill and the runner refuses to dispatch it (``rSkill.check_dispatchable``)
+    # rather than run it at looser limits. ``envelope_loader.compute_intersection``
+    # can intersect it (the tighter value wins, a loosening raises ROSConfigError),
+    # but no deploy path passes it a skill. To tighten a deployment, use
+    # ``DeployScene.safety``.
     envelope: SafetyEnvelope | None = None
 
     @field_validator("benchmarks")

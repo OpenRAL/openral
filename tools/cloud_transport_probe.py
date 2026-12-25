@@ -144,10 +144,14 @@ def run_sub(args: argparse.Namespace) -> dict[str, Any]:
         latency_ms.append((node.get_clock().now().nanoseconds - stamp_ns) / 1e6)
         sizes.append(len(msg.data))
 
-    node.create_subscription(PointCloud2, args.topic, on_cloud, qos)
+    subscription = node.create_subscription(PointCloud2, args.topic, on_cloud, qos)
     print(json.dumps({"role": "sub", "ready": True}), flush=True)
+    matched = False
     deadline = time.monotonic() + args.timeout_s
     while len(stamps) < args.count and time.monotonic() < deadline:
+        if not matched and subscription.get_publisher_count():
+            matched = True  # what a publisher sends before this is lost, whatever the transport
+            print(json.dumps({"role": "sub", "matched": True}), flush=True)
         rclpy.spin_once(node, timeout_sec=0.05)
     node.destroy_node()
     return {

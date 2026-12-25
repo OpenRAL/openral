@@ -116,6 +116,16 @@ and reset e-stops with `openral estop reset --operator <name>` so each reset
 records who did it, pseudonymously. The robot stops if the log can no longer be
 written.
 
+The first `deploy run` on a machine starts with the safety kernel stopped: it has no
+record that the robot was not stopped. Check the robot and run
+`openral estop reset --robot <id>` once. The same happens after a crash or a power
+cut, and after a stop that was not reset before you quit. The command says why the
+robot was stopped. The record is
+`~/.local/state/openral/safety/<robot>@<serial>.stop`; in a container, keep
+`~/.local/state` on a volume, or every start needs a reset. While that file cannot be
+written (a full or read-only disk) the robot stays stopped, and the reset says so: make
+room, then reset again.
+
 ### Option B: write it by hand
 
 Create `scenes/deploy/so100_pick_cube.yaml` (the file the later commands use):
@@ -372,6 +382,8 @@ Then export
 | Refused with a ROS scope message | The graph must stay on this host; see "The graph stays on this host". |
 | `runtime.object_tracking` ... sim-only | Set it to `off` for `deploy run`. |
 | Robot idles after launch | No goal yet; pass `--initial-task` or use `openral prompt`. |
+| The robot is stopped right after launch | The last run crashed or ended stopped, or this is the first one here. `SafetyStatus.detail` says which. Check the robot, then `openral estop reset --robot <id>`. |
+| Every goal fails with "the safety kernel has not been heard" (or "was last heard ... ago") | The safety kernel is not up yet, or it died; a real robot runs no skill without it. `ros2 lifecycle get /openral_safety_kernel` must say `active`; otherwise start the deploy again. |
 | "I will not move until you tell me to" after launch | This start was not typed by a person after a clean run; answer `continue`. |
 | `openral prompt` exits 3 | Nothing was sent. That robot's HAL node or the prompt router is not on the graph the command joined (stderr says which); check `--robot` and the `ros scope:` line. |
 | `estop_clear_refused` in the HAL log after a reset | The HAL holds a stop newer than that release. If the safety kernel missed the stop, the HAL tells it and the kernel stops too: reset once more. If it comes back every time, no kernel is receiving `/openral/stop_held`: check `ros2 lifecycle get /openral_safety_kernel`. |

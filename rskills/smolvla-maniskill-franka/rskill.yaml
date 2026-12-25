@@ -31,7 +31,9 @@
 schema_version: "0.1"
 name: "OpenRAL/rskill-smolvla-franka_panda-maniskill3"
 version: "0.1.0"
-license: "apache-2.0"
+# The checkpoint repo has no LICENSE, no model card and no license metadata, so
+# its license is unknown. The Apache-2.0 base model does not decide it.
+license: "unknown"
 role: "s1"
 kind: "vla"  # rSkill kind discriminator. "vla" = learnable Vision-Language-Action policy.
 

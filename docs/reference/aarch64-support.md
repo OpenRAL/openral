@@ -1,11 +1,11 @@
-# aarch64 CUDA Hosts (GB10 / DGX Spark, Jetson Thor)
+# aarch64 CUDA Hosts (GB10 / DGX Spark, Jetson Thor, Jetson AGX Orin)
 
 Each out-of-process policy sidecar provisions its own venv from its own pin set,
 so "does OpenRAL run on ARM?" is answered per sidecar. This page gives that
 answer, plus the wheel-index facts behind it.
 
 Scope: **Linux aarch64 with an NVIDIA CUDA GPU** — NVIDIA GB10 (DGX Spark),
-GB200/GH200 SBSA, Jetson Thor. Apple Silicon (no CUDA) and GPU-less aarch64
+GB200/GH200 SBSA, Jetson Thor, Jetson AGX Orin. Apple Silicon (no CUDA) and GPU-less aarch64
 hosts are out of scope.
 
 ## Current routing
@@ -128,6 +128,19 @@ The root `pyproject.toml` expresses the CUDA routing two ways (see
   lands under a CUDA torch;
 - `[tool.uv] override-dependencies` raising `nvidia-cuda-nvrtc-cu12` to 12.9.86
   on aarch64 (the `sm_121` jiterator ceiling above).
+
+## Jetson AGX Orin (`sm_87`)
+
+What ran on the lab's AGX Orin, on the workspace's torch 2.13 + `cu130`:
+
+| what | result |
+|---|---|
+| a policy in a live deploy graph (2026-09-22) | first tick 306-357 s cold, second dispatch 426 ms warm |
+| Open Vision Banana locator on a live ZED-M | median 2.04 s per query (see [rSkills](rskills.md)) |
+| real ZED-M to octomap to the real safety kernel (2026-10-10) | accepted; the arm did not move (see the [collision geometry review](collision-geometry-review.md)) |
+
+There is no task-success benchmark for Orin yet, and Orin NX and Orin Nano are
+untested.
 
 ## No `expandable_segments` on Tegra
 

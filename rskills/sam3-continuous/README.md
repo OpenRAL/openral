@@ -169,9 +169,10 @@ This rSkill package (`rskill.yaml`, `README.md`) is **Apache-2.0**. The wrapped
 weights at `hf://facebook/sam3` are under Meta's **SAM License**, not an
 open-source licence. The manifest declares `license: proprietary` (vendor terms),
 so a commercial deployment (`OPENRAL_COMMERCIAL_DEPLOYMENT=1`) refuses it until
-you have reviewed the licence and set `OPENRAL_ALLOW_NONCOMMERCIAL=1`; elsewhere
-the loader logs `rskill.proprietary_license`. In summary (read
-the licence itself, it governs):
+you set `OPENRAL_ALLOW_NONCOMMERCIAL=1`. The flag is needed although commercial
+use is allowed: military, weapons and nuclear uses are banned, so whoever deploys
+has to accept that. Elsewhere the loader logs `rskill.proprietary_license`. In
+summary (read the licence itself, it governs):
 
 - Commercial use is allowed.
 - Field-of-use bans: no military, warfare, nuclear, or espionage uses, no

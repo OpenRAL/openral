@@ -44,7 +44,7 @@ uv run openral rskill new pi05-pick-cube
 - `--license` is any `RSkillLicensePosture` value: `apache-2.0 | mit | bsd |
   permissive_research | nvidia_non_commercial | nvidia_open_model |
   rlwrld_non_commercial | cc-by-nc-sa-4.0 | flux_non_commercial | apple-amlr |
-  lfm1.0 | openmdw-1.1 | proprietary | unknown`. Scaffolding with a
+  lfm1.0 | openmdw-1.1 | llama2 | gemma | proprietary | unknown`. Scaffolding with a
   non-commercial one needs nothing else; loading the skill afterwards needs
   `OPENRAL_ALLOW_NONCOMMERCIAL=1`.
 - The id is `<model>-<task>` (`<model>-<robot>-<task>` works too) and must name a
@@ -125,6 +125,13 @@ weights_uri: hf://<upstream org>/<repo>@<40-hex sha>   # the bf16 default
 Loaders read the checkpoint for the dtype they load through
 `RSkillManifest.weights_uri_for(dtype)`: the variant's own `weights_uri` when it
 has one, else `weights_uri`.
+
+A manifest has one set of processors, statistics and contracts for all its variants. So a
+16- or 32-bit variant with its own `weights_uri` loads only when every file the manifest
+names (`processors`, `policy_extras`, the nat_vla `dataset_uri`) is in that same checkpoint
+at the same commit, and its `config.json` and processor configs match the default's apart
+from the precision. Otherwise the load is refused: another checkpoint's normalisation moves
+the robot wrongly without an error. Publish such weights as an rSkill of their own.
 
 A run picks a variant with `OPENRAL_QUANTIZATION_DTYPE` or the scene's `dtype`;
 asking for a dtype the rSkill does not declare is an error. Variants of 8 bits or
@@ -215,11 +222,22 @@ stamped into the model card.
   to `rskill search` and to everyone else, so step 7 fails for them. Visibility
   has no license gate; the manifest's license still binds: a commercial
   deployment (`OPENRAL_COMMERCIAL_DEPLOYMENT=1`) refuses a skill
-  whose license is non-commercial, proprietary or unknown
+  whose license is non-commercial, Llama 2, proprietary or unknown
   unless `OPENRAL_ALLOW_NONCOMMERCIAL=1`. `--gated` (exclusive with `--public`)
   publishes a premium rSkill: a public repo whose files sit behind Hugging Face
   manual access approval, set and verified before any upload. Other flags:
   `--fix-name`, `--token`.
+- **`license: gemma` packages carry the Gemma terms.** The publisher adds
+  `LICENSE_GEMMA.txt` and `Notice.txt`, which the Gemma Terms of Use require with every
+  distribution. Your own files of the same name win, and so do the ones the Hub repo already
+  has when the folder has none. If your `Notice.txt` lacks the
+  sentence the terms ask for, the publisher adds it below your text.
+- **`license: llama2` packages need two files from you.** The Llama 2 Community License
+  asks for a copy of the agreement and a `Notice` text file with Meta's attribution
+  notice. The publisher only warns; add both to the package.
+- **`gemma` and `llama2` need OpenRAL 0.5.0 on the reading side.** An older client does not
+  know these license values and cannot read the manifest, so upgrade every robot and tool
+  that uses the skill to 0.5.0 before you publish it with one of them.
 - **Provenance is not signed yet.** Sigstore signing is planned but not
   implemented, so `rSkill.from_pretrained` / `from_yaml` emit an
   `rskill.unverified_provenance` warning. Consumers can fail closed with

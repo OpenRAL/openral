@@ -1,7 +1,7 @@
 ---
 language:
 - en
-license: apache-2.0
+license: other
 library_name: lerobot
 pipeline_tag: robotics
 tags:
@@ -14,7 +14,7 @@ tags:
 - rskill-kind:vla
 - rskill-role:s1
 - embodiment:franka_panda
-- rskill-license:apache-2.0
+- rskill-license:unknown
 - vla
 - maniskill
 - maniskill3
@@ -68,7 +68,7 @@ camera views (overhead + wrist); 9-D Franka proprio state.
 | Source repo | [`Calvert0921/smolvla_franka_liftcube_1000`](https://huggingface.co/Calvert0921/smolvla_franka_liftcube_1000) |
 | Base model  | [`lerobot/smolvla_base`](https://huggingface.co/lerobot/smolvla_base) |
 | Paper       | [arxiv:2506.01844](https://arxiv.org/abs/2506.01844) — *SmolVLA: Efficient Vision-Language-Action Model* |
-| License     | apache-2.0 (inherited from base; the upstream finetune ships no LICENSE / model card — assumption documented here) |
+| License     | unknown (the upstream finetune ships no LICENSE and no model card) |
 | Parameters  | ~450 M |
 | Training data | [`Calvert0921/SmolVLA_LiftCube_Franka_1000`](https://huggingface.co/datasets/Calvert0921/SmolVLA_LiftCube_Franka_1000) — 1000 Franka LiftCube demos in ManiSkill3 SAPIEN |
 | Backbone | SmolVLM2-500M-Video-Instruct (frozen vision encoder) |
@@ -114,7 +114,7 @@ Full schema: [`openral_core.schemas.RSkillManifest`](../../python/core/src/openr
 | --- | --- |
 | `name` | `OpenRAL/rskill-smolvla-franka_panda-maniskill3` |
 | `version` | `0.1.0` |
-| `license` | `apache-2.0` |
+| `license` | `unknown` |
 | `role` | `s1` (fast visuomotor policy) |
 | `model_family` | `smolvla` |
 | `embodiment_tags` | `franka_panda` |
@@ -123,7 +123,7 @@ Full schema: [`openral_core.schemas.RSkillManifest`](../../python/core/src/openr
 | `chunk_size` / `n_action_steps` | `50` / `50` |
 | `latency_budget.per_chunk_ms` | 200 ms |
 | `state_contract.dim` / `action_contract.dim` | 9 / 8 |
-| `is_commercial_use_allowed` | `true` (apache-2.0) |
+| `is_commercial_use_allowed` | `false` (unknown) |
 
 ## Quick start
 
@@ -194,10 +194,13 @@ state, and emits 8-D joint position commands. The end-to-end path:
 This rSkill package (`rskill.yaml`, `README.md`) is **Apache-2.0**.
 The wrapped weights at
 [`Calvert0921/smolvla_franka_liftcube_1000`](https://huggingface.co/Calvert0921/smolvla_franka_liftcube_1000)
-ship without an explicit LICENSE file; the base model
-`lerobot/smolvla_base` is Apache-2.0 and this derivative is treated as
-Apache-2.0 here on the inheritance assumption. If the upstream author
-publishes a different posture, update this manifest's `license:` field.
+have **no known license**: the repo has no LICENSE, no model card and no license
+metadata (its files at the pinned revision are `config.json`,
+`model.safetensors` and `train_config.json`). The base model
+`lerobot/smolvla_base` is Apache-2.0, but that does not license this finetune.
+A commercial deployment (`OPENRAL_COMMERCIAL_DEPLOYMENT=1`) therefore refuses it
+unless `OPENRAL_ALLOW_NONCOMMERCIAL=1`. If the author publishes a license,
+update this manifest's `license:` field.
 
 ## See also
 

@@ -266,7 +266,7 @@ class TestComputeEnrichment:
                     cuda_compute_capability=(8, 7),
                     supported_dtypes=[QuantizationDtype.INT8],
                 ),
-                backend="jtop",
+                backend="tegra-release",
             ),
         )
         desc = assemble_robot_description(report)
@@ -305,7 +305,7 @@ class TestIdempotence:
                     ram_gb=64.0,
                     cuda_compute_capability=(8, 7),
                 ),
-                backend="jtop",
+                backend="tegra-release",
             ),
         )
         d1 = assemble_robot_description(r1)

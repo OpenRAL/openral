@@ -60,12 +60,15 @@ from openral_rskill._vla_core import (
     resolve_device,
     resolve_image_preprocessing,
     resolve_n_action_steps,
-    resolve_rskill_repo_revision,
     run_inference,
     to_numpy_action,
 )
 
-from openral_sim._quantization import require_supported_dtype, resolve_quant_plan
+from openral_sim._quantization import (
+    checkpoint_to_load,
+    require_supported_dtype,
+    resolve_quant_plan,
+)
 from openral_sim.policies._policy_loading import load_manifest_for_spec
 from openral_sim.policies._video_capture import to_input_frame
 from openral_sim.registry import POLICIES
@@ -240,7 +243,7 @@ def _build_nat_vla(env_cfg: Any) -> _NATVLAAdapter:
     height = int(getattr(env_cfg.scene, "observation_height", 480))
     width = int(getattr(env_cfg.scene, "observation_width", 640))
 
-    repo_id, revision = resolve_rskill_repo_revision(spec.weights_uri, adapter_name="nat_vla")
+    repo_id, revision = checkpoint_to_load(plan, spec.weights_uri, adapter_name="nat_vla")
     n_action_steps = resolve_n_action_steps(manifest, extra, default=32)
     config = config_cls(
         vlm=repo_id,

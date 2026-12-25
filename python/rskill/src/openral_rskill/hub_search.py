@@ -265,8 +265,9 @@ def _fetch_one(
     the reason through for a future verbose surface; today only the repo id
     is exposed, via ``HubRSkillSearchResult.skipped_repo_ids``.
     """
+    import httpx  # noqa: PLC0415
     from huggingface_hub import hf_hub_download  # noqa: PLC0415
-    from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError  # noqa: PLC0415
+    from huggingface_hub.errors import EntryNotFoundError  # noqa: PLC0415
 
     repo_id = model.id
     hub_tags = tuple(getattr(model, "tags", None) or ())
@@ -277,7 +278,7 @@ def _fetch_one(
         OSError,  # reason: local cache / filesystem failure reading the downloaded file
         ValueError,  # reason: malformed YAML the Pydantic layer can't even parse
         ROSConfigError,  # reason: schema validation failure (RSkillManifest.from_yaml)
-        HfHubHTTPError,  # reason: repo has no rskill.yaml at all, or a transient Hub HTTP error
+        httpx.HTTPError,  # reason: a Hub HTTP error (HfHubHTTPError), or the Hub or proxy refused
         EntryNotFoundError,  # reason: rskill.yaml missing from an otherwise-valid repo
     ) as exc:
         if getattr(model, "gated", False):

@@ -6,8 +6,8 @@
   <description>
     Compliance recorder (issue #467): turns the failure bus and the latched
     /openral/safety_status topic into typed openral_core.ComplianceRecords
-    (failures, safety stops, sessions) sent as OTLP log records. Listens only;
-    never on the actuation path.
+    (failures, safety stops, sessions) sent as OTLP log records. Publishes only
+    a stop, when it cannot keep the records.
   </description>
   <maintainer email="contact@openral.com">OpenRAL Contributors</maintainer>
   <license>Apache-2.0</license>
@@ -19,6 +19,8 @@
   <depend>lifecycle_msgs</depend>
   <depend>openral_msgs</depend>
   <depend>std_msgs</depend>
+  <!-- stop_repeater: a stop is sent until the kernel confirms it. -->
+  <exec_depend>openral_safety_watchdog</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_cmake_pytest</test_depend>

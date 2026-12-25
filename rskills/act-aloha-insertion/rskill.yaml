@@ -1,5 +1,5 @@
 # rSkill manifest — OpenRAL packaging format V1 (CLAUDE.md §3 rSkill packaging)
-# Wraps: lerobot/act_aloha_sim_insertion_human (MIT)
+# Wraps: lerobot/act_aloha_sim_insertion_human (Apache-2.0)
 # Paper: Zhao et al., 2023 — Action Chunking Transformer.
 #
 # Sibling of skills/act-aloha (which wraps the transfer-cube checkpoint).
@@ -18,7 +18,7 @@
 schema_version: "0.1"
 name: "OpenRAL/rskill-act-aloha-aloha_insertion"
 version: "0.1.0"
-license: "mit"
+license: "apache-2.0"
 role: "s1"
 kind: "vla"  # rSkill kind discriminator. "vla" = learnable Vision-Language-Action policy.
 

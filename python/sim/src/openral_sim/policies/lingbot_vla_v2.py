@@ -48,14 +48,17 @@ from openral_rskill._vla_core import (
     resolve_camera_keys,
     resolve_device,
     resolve_image_preprocessing,
-    resolve_rskill_repo_revision,
     rtc_enabled_in_extra,
     run_inference,
     to_numpy_action,
     validate_processor_steps,
 )
 
-from openral_sim._quantization import require_supported_dtype, resolve_quant_plan
+from openral_sim._quantization import (
+    checkpoint_to_load,
+    require_supported_dtype,
+    resolve_quant_plan,
+)
 from openral_sim.policies._policy_loading import load_manifest_for_spec
 from openral_sim.policies._video_capture import to_input_frame
 from openral_sim.registry import POLICIES
@@ -207,9 +210,7 @@ def _build_lingbot_vla_v2(env_cfg: Any) -> _LingbotVLAV2Adapter:
     dtype = dtypes[plan.dtype]
     _log.info("lingbot_vla_v2.dtype", dtype=plan.dtype, source=plan.source)
 
-    repo_id, revision = resolve_rskill_repo_revision(
-        spec.weights_uri, adapter_name="lingbot_vla_v2"
-    )
+    repo_id, revision = checkpoint_to_load(plan, spec.weights_uri, adapter_name="lingbot_vla_v2")
     # One snapshot holds weights + the processor JSONs + their artefact dirs.
     ckpt = local_snapshot_dir(repo_id, revision=revision)
     for name in ("policy_preprocessor.json", "policy_postprocessor.json"):

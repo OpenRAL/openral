@@ -21,9 +21,6 @@ dependencies = [
 nvidia = [
     "nvidia-ml-py>=12.560",      # reason: pynvml backend for probe_gpus (no subprocess)
 ]
-jetson = [
-    "jetson-stats>=4.2",         # reason: jtop backend for Jetson Orin TOPS + power mode
-]
 realsense = [
     "pyrealsense2>=2.55",        # reason: live RealSense device enumeration (Linux x86 only)
 ]

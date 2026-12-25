@@ -118,11 +118,12 @@ def _resolve_checkpoint(model: str, override_env: str = "OPENRAL_LINGBOT_VLA2_CK
     # weights_uri, mirroring the per-variant *_REPO override for the code checkout.
     # Each variant has its own variable so a V2 checkpoint never feeds the V1 loader.
     override = os.environ.get(override_env)
+    # Absolute: the caller changes directory before the load.
     if override and Path(override).expanduser().is_dir():
-        return str(Path(override).expanduser())
+        return str(Path(override).expanduser().absolute())
     p = Path(model).expanduser()
     if p.is_dir():
-        return str(p)
+        return str(p.absolute())
     from huggingface_hub import constants, snapshot_download
 
     ref = model[len("hf://") :] if model.startswith("hf://") else model
@@ -137,6 +138,40 @@ def _resolve_checkpoint(model: str, override_env: str = "OPENRAL_LINGBOT_VLA2_CK
         # local_files_only, so offline it raised on a cache without a tree listing (#720).
         local_files_only=constants.HF_HUB_OFFLINE,
     )
+
+
+def _weight_files(ckpt_dir: str) -> list[Path]:
+    """The ``*.safetensors`` files upstream ``load_vla`` merges: all of them in ``ckpt_dir``.
+
+    The quantization check on the OpenRAL side (``openral_rskill.weight_files``, not
+    importable in this venv) reads ``model.safetensors``, or else the shards its index
+    names. Any other weight file in the folder is refused: upstream would merge it into
+    the model, over the right weights and unchecked.
+
+    Raises:
+        SystemExit: The index is unreadable, or the folder holds a weight file that is
+            not part of the checkpoint.
+    """
+    folder = Path(ckpt_dir)
+    present = sorted(folder.glob("*.safetensors"))
+    index = folder / "model.safetensors.index.json"
+    if (folder / "model.safetensors").is_file():
+        named = {"model.safetensors"}
+    elif index.is_file():
+        try:
+            named = set(json.loads(index.read_text())["weight_map"].values())
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise SystemExit(f"[lingbot_vla2_server] cannot read {index}: {exc}") from exc
+    else:
+        return present  # no known layout: the check reads every file too
+    strays = [path.name for path in present if path.name not in named]
+    if strays:
+        raise SystemExit(
+            f"[lingbot_vla2_server] {ckpt_dir} holds weight files that are not part of the "
+            f"checkpoint: {', '.join(strays)}. The LingBot loader would merge them into the "
+            "model; move them out of the folder."
+        )
+    return present
 
 
 def _write_cli_yaml(repo: Path, ckpt_dir: str, qwen: str) -> Path:
@@ -498,11 +533,12 @@ class _LingBotPolicy:
         repo = _resolve_repo()
         if str(repo) not in sys.path:
             sys.path.insert(0, str(repo))
+        # Before the chdir: a relative path means the folder the adapter checked.
+        ckpt_dir = _resolve_checkpoint(args.model)
         # The loader resolves configs/ + assets/ relative to CWD.
         os.chdir(repo)
         qwen = _resolve_qwen()
         os.environ["QWEN3VL_PATH"] = qwen
-        ckpt_dir = _resolve_checkpoint(args.model)
         _write_cli_yaml(repo, ckpt_dir, qwen)
 
         # The model import chain pulls training-only lerobot imports; stub them
@@ -601,6 +637,7 @@ class _LingBotPolicy:
             _overlay_prequantized(srv.vla, ckpt_dir, pro=pro, torch=torch)
             srv.vla = srv.vla.to(device).eval()
         else:
+            _weight_files(ckpt_dir)  # refuses what load_vla would merge unchecked
             srv.vla = srv.load_vla(ckpt_dir)  # CPU build + strict load_state_dict
             # Belt-and-suspenders: coerce any attn config the build left on flash.
             _coerce_attn_config(getattr(srv.vla, "config", None), args.attn)
@@ -747,9 +784,10 @@ class _LingBotV1Policy:
         repo = _resolve_repo_v1()
         if str(repo) not in sys.path:
             sys.path.insert(0, str(repo))
+        # Before the chdir: a relative path means the folder the adapter checked.
+        ckpt_dir = _resolve_checkpoint(args.model, "OPENRAL_LINGBOT_VLA_CKPT")
         os.chdir(repo)  # configs/ + assets/ resolved relative to CWD
         os.environ["QWEN25_PATH"] = _resolve_qwen25()
-        ckpt_dir = _resolve_checkpoint(args.model, "OPENRAL_LINGBOT_VLA_CKPT")
 
         # V1 attention only registers eager/flash; flash is absent, so eager is the
         # only flash-free backend (sdpa raises KeyError in the custom vision/text
@@ -826,6 +864,7 @@ class _LingBotV1Policy:
                     torch.set_default_dtype(prev_dtype)
                     torch.nn.Module.load_state_dict = _orig_lsd  # type: ignore[method-assign]  # reason: restore guard
             else:
+                _weight_files(ckpt_dir)  # refuses what load_vla would merge unchecked
                 srv.vla = srv.load_vla(ckpt_dir)  # CPU build + strict load_state_dict
         finally:
             torch.nn.Module.cuda = _orig_cuda  # type: ignore[method-assign]  # reason: restore guard

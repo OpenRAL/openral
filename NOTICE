@@ -1,22 +1,55 @@
 OpenRAL — Open-Source Robot Agent Harness for Vision-Language-Action Models
 Copyright 2025-2026 OpenRAL Contributors
 
-This product is licensed entirely under the Apache License, Version 2.0
-(see LICENSE and LICENSES/Apache-2.0.txt), per the project licensing decision (docs/decisions.md). Every package in
-this monorepo —
-contracts, runtime substrate, simulators, HAL/sensors, observability
-primitives, safety code, the LLM reasoner, WAM adapters, dispatcher, skill
-catalog, fleet orchestration, examples, tests, docs, tools, scripts, robot
-manifests, and rSkill manifests — ships under the same license. There is no
-commercial, source-available, or otherwise non-open tier.
+Every package in this repository is licensed under the Apache License, Version
+2.0 (see LICENSE and LICENSES/Apache-2.0.txt), per the project licensing decision
+(docs/decisions.md): contracts, runtime substrate, simulators, HAL/sensors,
+observability primitives, safety code, the LLM reasoner, local dispatch, skill
+catalog, examples, tests, docs, tools, scripts, robot manifests, and rSkill
+manifests.
 
-Skill weights distributed via Hugging Face Hub remain governed by their own
-upstream licenses (SmolVLA Apache-2.0, pi0 research-permissive, GR00T NVIDIA
-non-commercial / NVIDIA Open Model, OpenVLA MIT, ACT MIT, Diffusion Policy
-MIT, etc.). The license-lineage code in python/rskill/ surfaces the posture
-per skill at install time. This is third-party license lineage for models
-OpenRAL does not own; it does not affect the Apache-2.0 license of OpenRAL's
-own code.
+OpenRAL Pro is a separate commercial product and is not part of this repository.
+It holds the TensorRT/NVMM fast path, the world-action-model (WAM)
+implementations, fleet and cloud dispatch, and weights of 8 bits or fewer. This
+repository contains only the open interfaces it plugs into.
+
+Model weights are not included. They stay under their upstream licenses, recorded
+in each rSkill manifest, for example: SmolVLA, ACT and Diffusion Policy
+Apache-2.0; pi0, pi0-FAST and pi0.5 Gemma Terms of Use (Gemma is provided under and subject to the
+Gemma Terms of Use found at ai.google.dev/gemma/terms); GR00T N1-N1.6 NVIDIA non-commercial
+and N1.7+ NVIDIA Open Model License; OpenVLA-OFT Llama 2 Community
+License. python/rskill/ enforces the recorded license when a skill is
+installed and, in a commercial deployment, when it is loaded. This is third-party
+license lineage for models OpenRAL does not own; it does not affect the
+Apache-2.0 license of OpenRAL's own code.
+
+Python dependencies under the GNU Lesser General Public License. They are
+installed as separate, unmodified packages from PyPI, are not included in this
+repository, and can be replaced by the user:
+
+- pyudev (https://github.com/pyudev/pyudev), LGPL-2.1-or-later. USB device
+  discovery on Linux; a dependency of openral-cli.
+- num2words (https://github.com/savoirfairelinux/num2words), LGPL. Used by the
+  SmolVLA text processor; installed through lerobot with the optional policy
+  dependency groups.
+- easydict (https://github.com/makinacorpus/easydict), LGPL-3.0. Installed only by
+  the optional LIBERO group, through hf-libero.
+- pygame (https://github.com/pygame/pygame), LGPL. The PushT simulation and its
+  viewer window; installed by the optional simulation group, through gym-pusht.
+- pynput (https://github.com/moses-palmer/pynput), LGPL-3.0. Installed only by the
+  optional simulation groups that use robosuite, which depends on it; OpenRAL does
+  not import it.
+- python-xlib (https://github.com/python-xlib/python-xlib), LGPL-2.1-or-later. A
+  dependency of pynput on Linux.
+- qpsolvers (https://github.com/qpsolvers/qpsolvers), LGPL-3.0. Installed only by
+  the optional RoboCasa group, through robosuite; OpenRAL does not import it.
+- PyGObject (https://gitlab.gnome.org/GNOME/pygobject), LGPL-2.1-or-later. The
+  GStreamer camera path; installed only by the "gstreamer" extra of openral-runner.
+- pycairo (https://github.com/pygobject/pycairo), LGPL-2.1-only or MPL-1.1. A
+  dependency of PyGObject.
+- zeroconf (https://github.com/python-zeroconf/python-zeroconf), LGPL-2.1-or-later.
+  Finds dashboards on the local network; installed only by the "mdns" extra of
+  openral-observability.
 
 Third-party code included in this product:
 

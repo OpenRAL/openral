@@ -36,6 +36,7 @@ from pathlib import Path
 
 from openral_core import ObjectDetection2D, ObjectsMetadata
 from openral_core.exceptions import ROSConfigError
+from openral_rskill.quantization_gate import require_finished_check, require_pro_for_checkpoint
 
 from ._zmq_sidecar import ZmqSidecarMixin
 
@@ -202,13 +203,37 @@ class LocateAnythingDetector(ZmqSidecarMixin):
         self._ctx = None
         self._sock = None
         self._child: subprocess.Popen[bytes] | None = None
+        self._weights_checked = False
 
     # -- wire ---------------------------------------------------------------
+
+    def check_weights(self) -> None:
+        """Refuse weights of 8 bits or fewer without OpenRAL Pro (ADR-0123), before any load.
+
+        The owner calls it once at start-up; the load repeats an unfinished check and
+        insists on an answer. A finished one is not repeated, so a load that fails later asks
+        the Hub nothing more. From then on the source is the commit that was checked.
+
+        Raises:
+            ROSConfigError: See ``quantization_gate.require_pro_for_checkpoint``.
+        """
+        if self._weights_checked:
+            return
+        self._weights_source, self._weights_checked = require_pro_for_checkpoint(
+            self._weights_source, what=f"rSkill {self._model_id!r}"
+        )
 
     def _ensure_ready(self) -> None:
         """Connect to the sidecar (spawning it if needed) on first use."""
         if self._sock is not None:
+            self._recheck_after_timeout()
             return
+        # Before connecting: a sidecar that already runs has these weights loaded.
+        if not self._weights_checked:
+            self._weights_source = require_finished_check(
+                self._weights_source, what=f"rSkill {self._model_id!r}"
+            )
+            self._weights_checked = True
         try:
             import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # noqa: PLC0415 — lazy: keep zmq off the module import path
         except ImportError as exc:  # pragma: no cover — env-provisioning guard
@@ -227,11 +252,18 @@ class LocateAnythingDetector(ZmqSidecarMixin):
         self._connect()
         if not self._try_ping():
             if not self._auto_spawn:
+                self._disconnect()
                 raise ROSConfigError(
                     f"no LocateAnything sidecar at tcp://{self._host}:{self._port} "
                     "and auto_spawn=False"
                 )
-            self._spawn_and_wait(self._boot_timeout_s)
+            try:
+                self._spawn_and_wait(self._boot_timeout_s)
+            except BaseException:
+                # Neither its socket nor the child outlives a failed boot: the next call
+                # would use whatever answers on the port by then without a check.
+                self.close()
+                raise
         self._require_sidecar_identity(
             "LocateAnything", model=self._weights_source, quantization=self._quantization
         )

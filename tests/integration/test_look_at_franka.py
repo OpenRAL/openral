@@ -24,6 +24,11 @@ from typing import Any
 
 import numpy as np
 import pytest
+from numpy.typing import NDArray
+from openral_rskill.look_at_rskill import (
+    _DEFAULT_ORIENTATION_TOLERANCE_RAD,
+    _DEFAULT_POSITION_TOLERANCE_M,
+)
 
 _ROS2_AVAILABLE = bool(os.environ.get("ROS_DISTRO")) and (
     importlib.util.find_spec("openral_msgs") is not None
@@ -40,7 +45,22 @@ pytest.importorskip("rclpy")
 # from tests/integration/conftest.py.
 
 _TARGET_XYZ = (0.5, 0.0, 0.2)  # reachable point on the demo's table plane
-_GAZE_ANGLE_TOLERANCE_RAD = 0.20  # orientation constraint tol (0.15) + FK epsilon
+_FK_EPSILON_RAD = 1e-3
+
+
+def _aim(hand: NDArray[np.float64]) -> tuple[float, float]:
+    """How far the camera's axis misses the target, and how far a valid plan may (rad).
+
+    The goal lets the camera turn by the orientation tolerance about x and, on top, about y, and
+    lets it move by the position tolerance, which shifts the direction to the target. The planner
+    is random and uses all of it.
+    """
+    to_target = np.asarray(_TARGET_XYZ) - hand[:3, 3]
+    distance = float(np.linalg.norm(to_target))
+    missed_by = math.acos(float(np.clip(hand[:3, 2] @ to_target / distance, -1.0, 1.0)))
+    turned = math.acos(math.cos(_DEFAULT_ORIENTATION_TOLERANCE_RAD) ** 2)
+    moved = math.asin(_DEFAULT_POSITION_TOLERANCE_M / distance)
+    return missed_by, turned + moved + _FK_EPSILON_RAD
 
 
 def test_look_at_rskill_aims_wrist_camera_at_target(
@@ -136,44 +156,43 @@ def test_look_at_rskill_aims_wrist_camera_at_target(
             # own /compute_fk and check panda_hand's +Z (the LIBERO
             # eye-in-hand optical axis) points at the target.
             from moveit_msgs.srv import GetPositionFK
+            from openral_world_state.object_lift import homogeneous_from_quat_xyz
 
             fk_client = node.create_client(GetPositionFK, "/compute_fk")
             assert fk_client.wait_for_service(timeout_sec=10.0), "/compute_fk unavailable"
-            req = GetPositionFK.Request()
-            req.header.frame_id = "panda_link0"
-            req.fk_link_names = ["panda_hand"]
-            # Only URDF joints: the description's trailing "panda_gripper" slot
-            # is an OpenRAL abstraction (the demo URDF has panda_finger_joint*),
-            # and /compute_fk silently never responds to unknown joint names.
-            arm = [
-                (j.name, float(final_waypoint[i]))
-                for i, j in enumerate(description.joints)
-                if j.name.startswith("panda_joint")
-            ]
-            req.robot_state.joint_state.name = [name for name, _ in arm]
-            req.robot_state.joint_state.position = [pos for _, pos in arm]
-            fut = fk_client.call_async(req)
-            deadline = time.monotonic() + 10.0
-            while not fut.done() and time.monotonic() < deadline:
-                time.sleep(0.05)
-            resp = fut.result()
-            assert resp is not None and resp.error_code.val == 1, f"FK failed: {resp}"
-            hand_pose = resp.pose_stamped[0].pose
 
-            from openral_world_state.object_lift import homogeneous_from_quat_xyz
+            def hand_at(waypoint: list[float]) -> NDArray[np.float64]:
+                req = GetPositionFK.Request()
+                req.header.frame_id = "panda_link0"
+                req.fk_link_names = ["panda_hand"]
+                # Only URDF joints: the description's trailing "panda_gripper" slot
+                # is an OpenRAL abstraction (the demo URDF has panda_finger_joint*),
+                # and /compute_fk silently never responds to unknown joint names.
+                arm = [
+                    (j.name, float(waypoint[i]))
+                    for i, j in enumerate(description.joints)
+                    if j.name.startswith("panda_joint")
+                ]
+                req.robot_state.joint_state.name = [name for name, _ in arm]
+                req.robot_state.joint_state.position = [pos for _, pos in arm]
+                fut = fk_client.call_async(req)
+                deadline = time.monotonic() + 10.0
+                while not fut.done() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                resp = fut.result()
+                assert resp is not None and resp.error_code.val == 1, f"FK failed: {resp}"
+                q = resp.pose_stamped[0].pose.orientation
+                p = resp.pose_stamped[0].pose.position
+                return homogeneous_from_quat_xyz((p.x, p.y, p.z), (q.x, q.y, q.z, q.w))
 
-            q = hand_pose.orientation
-            p = hand_pose.position
-            hand = homogeneous_from_quat_xyz((p.x, p.y, p.z), (q.x, q.y, q.z, q.w))
-            optical_axis = hand[:3, :3] @ np.asarray((0.0, 0.0, 1.0))
-            to_target = np.asarray(_TARGET_XYZ) - hand[:3, 3]
-            to_target /= np.linalg.norm(to_target)
-            angle = math.acos(float(np.clip(np.dot(optical_axis, to_target), -1.0, 1.0)))
-            assert angle <= _GAZE_ANGLE_TOLERANCE_RAD, (
-                f"camera optical axis misses the target by {angle:.3f} rad "
-                f"(> {_GAZE_ANGLE_TOLERANCE_RAD}); hand at {hand[:3, 3]}, "
-                f"axis {optical_axis}, target {_TARGET_XYZ}"
+            missed_by, allowed = _aim(hand_at(final_waypoint))
+            assert missed_by <= allowed, (
+                f"camera optical axis misses the target by {missed_by:.3f} rad (> {allowed:.3f}); "
+                f"hand {hand_at(final_waypoint)}, target {_TARGET_XYZ}"
             )
+            # The bound is worth something: the camera did not aim at the target before.
+            missed_by, allowed = _aim(hand_at(list(first.joint_targets[0])))
+            assert missed_by > allowed, "the arm already aimed at the target when it started"
         finally:
             executor.shutdown()
             spin_thread.join(timeout=2.0)

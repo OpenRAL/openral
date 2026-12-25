@@ -1,8 +1,7 @@
 ---
 language:
 - en
-license: other
-license_name: permissive-research
+license: gemma
 library_name: lerobot
 pipeline_tag: robotics
 tags:
@@ -15,7 +14,7 @@ tags:
 - rskill-kind:vla
 - rskill-role:s1
 - embodiment:franka_panda
-- rskill-license:permissive_research
+- rskill-license:gemma
 - int8
 - 8-bit
 - nf4
@@ -30,8 +29,7 @@ openral:
     there. int8 is a memory fit, not a free one: over 300 LIBERO-Spatial episodes
     it scores 62% vs bf16''s 95%, task-dependent (22-82%), and is ~2.6x slower per
     step. With >9 GB prefer bf16 via `policy_extras.dtype`, or openral-pro''s TensorRT
-    FP8; see the README. PI permissive-research weights: commercial use needs a vendor
-    agreement.'
+    FP8; see the README. Weights are under the Gemma Terms of Use.'
   model_family: pi05
   min_vram_gb: 8.1
   latency_ms: 200.0
@@ -49,16 +47,9 @@ base_model_relation: quantized
 > **OpenRAL rSkill** — π0.5 (3 B PaliGemma backbone, flow-matching
 > action head) finetuned on the [LIBERO](https://libero-project.github.io/)
 > benchmark, loaded bf16 and **LLM.int8-quantized in place** so it runs on
-> an 8 GB consumer GPU. **Non-commercial weights** (Physical Intelligence
-> permissive research license).
-
-> ⚠ **License gate** — π0.5 weights are *not* Apache-2.0. The
-> manifest's `license: permissive_research` makes
-> `is_commercial_use_allowed` false; commercial deployment requires a separate
-> agreement with Physical Intelligence (see CLAUDE.md §3 "VLA license matrix"
-> and §1.9). The loader requires
-> `OPENRAL_ALLOW_NONCOMMERCIAL=1` (or the `--non-commercial` flag
-> on `openral rskill install`) to activate this skill.
+> an 8 GB consumer GPU. Weights are under the
+> **Gemma Terms of Use**: commercial use is allowed, with banned uses and
+> redistribution duties (see [License](#license)).
 
 ## Preview
 
@@ -137,16 +128,13 @@ to cover both arms above.
 ## Quick start
 
 ```python
-import os
-os.environ["OPENRAL_ALLOW_NONCOMMERCIAL"] = "1"
-
 from openral_rskill.loader import rSkill
 pkg = rSkill.from_yaml("rskills/pi05-libero-int8/rskill.yaml")
 ```
 
 ```bash
-# CLI (will prompt to accept the non-permissive license unless --yes is passed):
-uv run openral rskill install OpenRAL/rskill-pi05-franka_panda-libero_spatial --non-commercial --yes
+# CLI (asks you to accept the Gemma terms unless --yes is passed):
+uv run openral rskill install OpenRAL/rskill-pi05-franka_panda-libero_spatial --yes
 
 # LIBERO closed-loop sim (int8 fits 8 GB):
 PYTORCH_ALLOC_CONF=expandable_segments:True \
@@ -163,7 +151,7 @@ PYTORCH_ALLOC_CONF=expandable_segments:True \
 | Paper | [arxiv:2410.24164](https://arxiv.org/abs/2410.24164) — *π0: A Vision-Language-Action Flow Model for General Robot Control* |
 | Architecture | PaliGemma 3 B backbone + flow-matching action head |
 | Code license | Apache-2.0 |
-| Weights license | **Physical Intelligence permissive research** (non-commercial) |
+| Weights license | Gemma Terms of Use |
 | Parameters | ~3 B |
 | Benchmark | LIBERO |
 
@@ -187,12 +175,12 @@ PYTORCH_ALLOC_CONF=expandable_segments:True \
 | --- | --- |
 | `name` | `OpenRAL/rskill-pi05-franka_panda-libero_spatial` |
 | `version` | `0.1.0` |
-| `license` | `permissive_research` |
+| `license` | `gemma` |
 | `role` | `s1` |
 | `runtime` / `quantization.dtype` | `pytorch` / `bf16` (variant `int8`, `pro_default`) |
 | `weights_uri` | `hf://lerobot/pi05_libero_finetuned_v044` |
 | `latency_budget.per_chunk_ms` | 200 ms (3 B model is heavier than SmolVLA) |
-| `is_commercial_use_allowed` (derived from `license`) | **`false`** |
+| `is_commercial_use_allowed` (derived from `license`) | `true` |
 
 Full schema: `openral_core.RSkillManifest`.
 
@@ -210,7 +198,7 @@ provenance for the committed eval artifact, not this policy's success rate.
 Re-run with:
 
 ```bash
-PYTORCH_ALLOC_CONF=expandable_segments:True OPENRAL_ALLOW_NONCOMMERCIAL=1 \
+PYTORCH_ALLOC_CONF=expandable_segments:True \
   openral benchmark scene --config scenes/benchmark/libero_spatial.yaml \
     --rskill rskills/pi05-libero-int8 --n-episodes 10 --write-eval
 ```
@@ -218,9 +206,22 @@ PYTORCH_ALLOC_CONF=expandable_segments:True OPENRAL_ALLOW_NONCOMMERCIAL=1 \
 ## License
 
 This rSkill package (`rskill.yaml`, `README.md`, `eval/scene_libero_spatial.json`)
-is **Apache-2.0**. The wrapped weights are released under Physical
-Intelligence's *permissive research* license — review the upstream
-license file before any deployment beyond research.
+is **Apache-2.0**. The π0.5 weights are under the **Gemma Terms of Use** (`gemma`).
+[openpi](https://github.com/Physical-Intelligence/openpi) ships an
+Apache-2.0 LICENSE plus the [Gemma Terms of Use](https://ai.google.dev/gemma/terms)
+(the backbone is Google's PaliGemma), and the lerobot π0.5 model cards say
+`license: gemma`. Those terms permit commercial use. The label rests on these
+sources and the OpenRAL maintainer's decision. Physical Intelligence has not
+confirmed it.
+
+What the Gemma terms ask of you:
+
+- Do not use the weights for anything the
+  [Prohibited Use Policy](https://ai.google.dev/gemma/prohibited_use_policy) bans, or
+  against the law.
+- If you pass the weights on, or a model made from them, include a copy of the terms, a
+  `Notice` text file and these use restrictions, and mark the files you changed. The
+  published package carries `LICENSE_GEMMA.txt` and `Notice.txt` for this.
 
 ## See also
 

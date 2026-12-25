@@ -28,7 +28,7 @@ def test_vla_frontmatter_derives_model_card_fields() -> None:
     fm = build_rskill_frontmatter(_manifest("act-aloha"))
     assert fm["library_name"] == "lerobot"
     assert fm["pipeline_tag"] == "robotics"
-    assert fm["license"] == "mit"
+    assert fm["license"] == "apache-2.0"
     assert fm["inference"] is False
     assert {"OpenRAL", "rskill", "act", "vision-language-action"} <= set(fm["tags"])
 

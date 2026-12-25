@@ -138,6 +138,9 @@ def test_estop_reset_cli_clears_kernel_then_runner_and_rejection_is_loud(
         assert "REFUSED" in refused.stderr and "cooldown not elapsed" in refused.stderr, (
             refused.stderr
         )
+        # Why it is stopped comes before the reset, and again with the answer.
+        why = "the kernel was stopped by drop_external_estop: "
+        assert why in refused.stdout and why in refused.stderr, refused.stdout + refused.stderr
         assert safety._estopped is True
         time.sleep(0.5)  # anything the CLI might have broadcast would have landed by now
         assert runner._estop_latched is True, "a refused kernel reset must not clear the runner"
@@ -163,6 +166,7 @@ def test_estop_reset_cli_clears_kernel_then_runner_and_rejection_is_loud(
         time.sleep(max(0.0, _COOLDOWN_S - (time.monotonic() - latched_at)) + 0.2)
         cleared = _openral_estop_reset()
         assert cleared.returncode == 0, cleared.stdout + cleared.stderr
+        assert cleared.stdout.count(why) == 2, cleared.stdout
         assert safety._estopped is False
         assert _wait_until(lambda: runner._estop_latched is False), (
             "openral estop reset must un-latch the runner, not only the kernel"

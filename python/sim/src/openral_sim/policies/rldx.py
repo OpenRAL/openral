@@ -87,7 +87,7 @@ from openral_rskill._vla_core import manifest_camera_slots, resolve_camera_keys
 
 from openral_sim._quantization import resolve_quant_plan, sidecar_quant_token
 from openral_sim._sidecar_common import sidecar_port_for_key
-from openral_sim.policies._policy_loading import load_manifest_for_spec
+from openral_sim.policies._policy_loading import load_manifest_for_spec, require_known_license
 from openral_sim.policies.gr00t import _env_bool
 from openral_sim.registry import POLICIES
 from openral_sim.sidecar import open_req_socket
@@ -1823,18 +1823,25 @@ def _build_rldx(env_cfg: Any) -> _Gr00tFamilySidecarAdapter:
     boot_timeout_s = float(
         os.environ.get("OPENRAL_RLDX_BOOT_TIMEOUT_S") or extra.get("boot_timeout_s", 900.0)
     )
+    model_id_override = os.environ.get("OPENRAL_RLDX_MODEL_ID") or extra.get("model_id")
     # Shared resolver; normalises the schema's `int4` onto the `nf4` token the
     # sidecar CLI expects ("none" keeps the backbone at bf16).
-    quantization = sidecar_quant_token(
-        resolve_quant_plan(spec, load_manifest_for_spec(spec), default="nf4"),
-        frozenset({"none", "nf4", "int8"}),
-        "rldx",
-    )
+    asked = model_id_override or getattr(load_manifest_for_spec(spec), "weights_uri", None)
+    if asked:
+        require_known_license(
+            asked,
+            load_manifest_for_spec(spec),
+            what="rldx (OPENRAL_RLDX_MODEL_ID / vla.extra.model_id)",
+        )
+    plan = resolve_quant_plan(spec, load_manifest_for_spec(spec), default="nf4", checkpoint=asked)
+    quantization = sidecar_quant_token(plan, frozenset({"none", "nf4", "int8"}), "rldx")
+    if asked and plan.weights not in (None, asked):
+        # A branch or no revision: the sidecar loads the commit that was checked.
+        model_id_override = str(plan.weights).removeprefix("hf://")
     embodiment_tag = str(
         os.environ.get("OPENRAL_RLDX_EMBODIMENT_TAG")
         or extra.get("embodiment_tag", "GENERAL_EMBODIMENT")
     )
-    model_id_override = os.environ.get("OPENRAL_RLDX_MODEL_ID") or extra.get("model_id")
     # Honour the rskill manifest's image_preprocessing.flip_180 — LIBERO
     # checkpoints want the 180° rotation that the upstream eval env
     # applies to agentview / wrist frames.

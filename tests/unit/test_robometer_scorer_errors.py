@@ -67,3 +67,44 @@ def test_warm_up_loads_the_model_at_configure_not_at_the_first_score(tmp_path: P
         [sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=True
     )
     assert "ROSConfigError:" in out.stdout, out.stderr
+
+
+def test_full_precision_load_opens_only_the_files_the_check_read(tmp_path: Path) -> None:
+    """A stale int8 shard beside the named ones is unchecked, so it must not be loaded."""
+    pytest.importorskip("safetensors")
+    pytest.importorskip("torch")
+    import json
+
+    import torch
+    from openral_rskill.quantization_gate import require_pro_for_checkpoint
+    from safetensors.torch import save_file
+
+    shards = {"lm_head.weight": "model-00001-of-00002.safetensors", "head": "part-2.safetensors"}
+    for key, name in shards.items():
+        save_file({key: torch.zeros(2, 2, dtype=torch.bfloat16)}, tmp_path / name)
+    save_file(
+        {"stale.weight": torch.zeros(2, 2, dtype=torch.int8)}, tmp_path / "model-old.safetensors"
+    )
+    index = tmp_path / "model.safetensors.index.json"
+    index.write_text(json.dumps({"weight_map": shards}))
+    require_pro_for_checkpoint(str(tmp_path), what="the scorer")  # the named files are bf16
+
+    def read_state() -> str:
+        script = (
+            "import sys\n"
+            f"sys.path.insert(0, {str(_REPO / 'tools')!r})\n"
+            "import _robometer_scorer as s\n"
+            "from openral_core.exceptions import ROSConfigError\n"
+            "try:\n"
+            f"    print('KEYS', sorted(s._full_precision_state({str(tmp_path)!r}, 'cpu')))\n"
+            "except ROSConfigError as exc:\n"
+            "    print('ROSConfigError:', exc)\n"
+        )
+        return subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=True
+        ).stdout
+
+    assert "KEYS ['head', 'lm_head.weight']" in read_state()
+
+    (tmp_path / "part-2.safetensors").unlink()
+    assert "lacks part-2.safetensors, which its shard index names" in read_state()

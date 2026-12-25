@@ -66,3 +66,53 @@ def test_a_refused_license_is_logged_and_the_node_stays_inactive(
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+
+def test_a_detector_with_refused_weights_does_not_become_active(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """It was active and failed at every tick, asking the Hub each time."""
+    import numpy as np
+    import rclpy
+    import yaml
+    from openral_perception_ros.ros_image_detector_node import make_detector_node
+    from openral_rskill.quantization_gate import pro_quantization_installed
+    from rclpy.lifecycle import TransitionCallbackReturn
+    from rclpy.parameter import Parameter
+    from safetensors.numpy import save_file
+
+    if pro_quantization_installed():
+        pytest.skip("OpenRAL Pro loads int8 weights")
+    weights = tmp_path / "weights"
+    weights.mkdir()
+    manifest = yaml.safe_load(
+        (_REPO_ROOT / "rskills" / "omdet-turbo-indoor" / "rskill.yaml").read_text()
+    )
+    manifest["weights_uri"] = f"local://{weights}"
+    path = tmp_path / "rskill.yaml"
+    path.write_text(yaml.safe_dump(manifest))
+    rclpy.init()
+    node = make_detector_node("test_weights_refusal")
+    try:
+        node.set_parameters(
+            [
+                Parameter("manifest_path", value=str(path)),
+                Parameter("image_topic", value="/test_weights/top/image"),
+                Parameter("sensor_id", value="top"),
+            ]
+        )
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        save_file({"q.weight": np.ones((8, 8), np.int8)}, weights / "model.safetensors")
+        # Twice: a retried activation checks again.
+        for _ in range(2):
+            assert node.trigger_activate() == TransitionCallbackReturn.FAILURE
+            assert node._detector is None
+        captured = capfd.readouterr()
+        assert "q.weight" in captured.out + captured.err
+
+        save_file({"q.weight": np.ones((8, 8), np.float16)}, weights / "model.safetensors")
+        assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        assert node._detector is not None
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()

@@ -78,6 +78,7 @@ Main launch arguments (see the `DeclareLaunchArgument` list for all of them):
 | srv | `/openral/rskill/hold` (`SetBool`), `/openral/rskill/complete` (`Trigger`) | hold the last action; end the goal as completed |
 
 ROS parameters (declared by the node; the launch sets most from its arguments):
+`hal_mode` (`real`, also when unset; only `sim` runs without a safety kernel, see below),
 `rate_hz`, `action_applied_timeout_s`, `execution_wall_cap_factor`, `graph_clock_stall_s`,
 `gripper_convention`, `joint_state_staleness_limit_s`, `starting_pose_max_delta_per_s`,
 `starting_pose_tolerance`, `estop_topic`, `joint_states_topic`,
@@ -103,6 +104,24 @@ for more than 3 s is reported as unknown, not safe.
 
 `_raise_if_safety_aborted(where)` is the one guard every blocking wait calls. It raises
 `ROSEStopRequested`, which ends the goal as `FAILURE_SAFETY_ESTOP`.
+
+On a real robot (`hal_mode` anything but `sim`, read once at configure) the runner refuses
+every goal, before loading or moving anything, until it hears a live safety kernel: a status
+no older than 3 s that is not latched (`_require_kernel`) and carries a newer stamp than the one
+before it. The first status alone is no proof, because DDS also delivers the last word of a kernel
+that was deactivated; a goal that comes right after it waits up to 1.5 s for the next. The goal ends
+`FAILURE_RUNTIME_ERROR` with `ControllerEvidence` state `safety_kernel_absent` and says what to
+start. A latched kernel's goals are rejected as before. `deploy_e2e.launch.py` always starts
+the kernel; a launch of your own must too.
+
+A server that drives the base itself (Nav2, docking) is refused there unless the launch says that
+its velocity goes through the kernel: `base_motion_refusal` set to `""`, read once at configure
+like `hal_mode`. `deploy_e2e.launch.py` sets it, to the reason when the twist is not relayed.
+Left unset it refuses, and the reasoner does not offer the skill.
+
+The runner and the reasoner refuse every change to an existing parameter (`ros2 param set`, the
+`/<node>/set_parameters*` services) from the start of their first configure, a failed one
+included. A cleanup does not reopen them: relaunch with new values.
 
 A stop ends the running goal for good, even one that was loading its skill or computing a step
 while the stop and its reset both happened: it never commands the robot after the reset
@@ -297,10 +316,13 @@ in-process. The `runtime_node` script is the entry point:
 ```python
 from openral_rskill_ros import compose_so100_runtime
 
-runtime = compose_so100_runtime(robot_name="so100")
+runtime = compose_so100_runtime()  # after rclpy.init()
 # runtime.aggregator is runtime.world_state_node._aggregator
-# runtime.aggregator is runtime.rskill_runner_node._aggregator
+# runtime.aggregator is runtime.skill_runner_node._aggregator
 ```
+
+`compose_so100_runtime` reads the SO-100 manifest from the OpenRAL checkout, from an installed
+copy of the package too; outside a checkout it needs `$OPENRAL_REPO_ROOT`.
 
 The default resolver is a `ManifestSkillResolver` (`make_default_skill_resolver`): it
 resolves the goal's manifest (in-tree by name, else the HF Hub manifest alone), runs
@@ -310,7 +332,7 @@ that is not a `TwoPhaseSkillResolver` is gated only after it has built the skill
 
 ## License gating
 
-1. Install time: `uv run openral rskill install` refuses non-commercial, proprietary and unknown-license weights in a
+1. Install time: `uv run openral rskill install` refuses non-commercial, Llama 2, proprietary and unknown-license weights in a
    commercial deployment.
 2. Goal acceptance: the runner re-checks the manifest's `RSkillLicensePosture` against
    `OPENRAL_COMMERCIAL_DEPLOYMENT=1`, so a CLI bypass cannot reach a commercial deployment.

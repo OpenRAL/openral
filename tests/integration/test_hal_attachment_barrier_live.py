@@ -60,7 +60,7 @@ _DEADLINE_S = 10.0
 # rSkill describes), and a segmentation deadline long enough to hold the barrier
 # across the assertions in the two-holder test while still being a bound.
 _VISION_CAMERA = "wrist"
-_VISION_DEADLINE_S = 3.0
+_VISION_DEADLINE_S = 8.0
 
 
 def _wait_until(predicate: Any, *, timeout_s: float = _DEADLINE_S) -> bool:
@@ -71,6 +71,15 @@ def _wait_until(predicate: Any, *, timeout_s: float = _DEADLINE_S) -> bool:
             return True
         time.sleep(0.02)
     return False
+
+
+def _heartbeat_until(staged: Any, publish: Any) -> bool:
+    """Publish a revision as every attachment authority does: again, until it is taken over.
+
+    ``/openral/attachment_state`` keeps one sample, so another writer's can replace this one in
+    the reader's queue before a busy executor takes it.
+    """
+    return _wait_until(lambda: staged() or publish())
 
 
 def _payload(description: Any, *, stamp_ns: int, witnessed: bool) -> Any:
@@ -197,6 +206,9 @@ def test_place_witness_revision_releases_the_deferred_action_tick() -> None:
         assert str(node.trigger_activate()).endswith("SUCCESS"), "activate failed"
         bridge = node._bridge
         assert bridge is not None, "the manifest node wires the SimSensorBridge at activate"
+        # The peer below is the attachment authority, and a deploy never has two: with its own
+        # 5 Hz heartbeat the bridge reads that one instead whenever its executor is behind.
+        bridge._attachment_timer.cancel()
         hal = node._hal
 
         def publish_revision(revision: int, *, witnessed: bool) -> None:
@@ -212,10 +224,9 @@ def test_place_witness_revision_releases_the_deferred_action_tick() -> None:
             state_pub.publish(msg)
 
         # ── 1. Grasp: the payload enters the perception mask for the first time.
-        publish_revision(1, witnessed=False)
-        assert _wait_until(lambda: bridge._attachment_revision >= 1), (
-            "the bridge never received the first attachment revision"
-        )
+        assert _heartbeat_until(
+            lambda: bridge._attachment_revision >= 1, lambda: publish_revision(1, witnessed=False)
+        ), "the bridge never received the first attachment revision"
         applied_pub.publish(UInt64(data=1))
         assert _wait_until(bridge.attachment_action_ack_ready), (
             "the grasp revision never settled — the barrier is stuck before the "
@@ -223,10 +234,10 @@ def test_place_witness_revision_releases_the_deferred_action_tick() -> None:
         )
 
         # ── 2. Place witness: SAME object id, SAME evidence_ref, bumped revision.
-        publish_revision(2, witnessed=True)
-        assert _wait_until(lambda: bridge._attachment_pending is not None), (
-            "the bridge never staged the place-witness revision"
-        )
+        assert _heartbeat_until(
+            lambda: bridge._attachment_revision >= 2 and bridge._attachment_pending is not None,
+            lambda: publish_revision(2, witnessed=True),
+        ), "the bridge never staged the place-witness revision"
         assert not bridge.attachment_action_ack_ready()
 
         # ── 3. A complete action group lands while that revision is pending.
@@ -470,8 +481,9 @@ def test_a_vision_holder_and_an_attestation_only_revision_compose(tmp_path: Path
             state_pub.publish(msg)
 
         # ── 1. Grasp revision, acknowledged: the sim holder settles. ──────────
-        publish_revision(1, witnessed=False)
-        assert _wait_until(lambda: bridge._attachment_revision >= 1)
+        assert _heartbeat_until(
+            lambda: bridge._attachment_revision >= 1, lambda: publish_revision(1, witnessed=False)
+        )
         applied_pub.publish(UInt64(data=1))
         assert _wait_until(bridge.attachment_action_ack_ready)
         assert _wait_until(node._attachment_perception_ready)
@@ -565,8 +577,10 @@ def test_a_vision_holder_and_an_attestation_only_revision_compose(tmp_path: Path
         #      acknowledged. Master's evidence_ref-keyed path releases the SIM
         #      holder immediately — but the tick must NOT be acknowledged,
         #      because the vision holder has not measured the payload yet.
-        publish_revision(2, witnessed=True)
-        assert _wait_until(lambda: bridge._attachment_pending is not None)
+        assert _heartbeat_until(
+            lambda: bridge._attachment_revision >= 2 and bridge._attachment_pending is not None,
+            lambda: publish_revision(2, witnessed=True),
+        )
         applied_pub.publish(UInt64(data=2))
         assert _wait_until(bridge.attachment_action_ack_ready), (
             "the attestation-only revision did not release the SIM holder — "

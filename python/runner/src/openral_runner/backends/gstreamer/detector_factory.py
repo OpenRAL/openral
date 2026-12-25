@@ -30,6 +30,7 @@ falls back to the legacy ``runtime``-based selection:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -44,8 +45,9 @@ from openral_core.schemas import (
 )
 from openral_rskill.loader import check_deployment_license
 from openral_rskill.quantization_gate import (
+    manifest_weights_source,
     pro_quantization_installed,
-    require_pro_for_manifest,
+    runtime_dtype_for_manifest,
     sidecar_token_for_dtype,
 )
 
@@ -61,6 +63,10 @@ __all__ = [
     "detector_node_wiring",
     "weights_source_from_manifest",
 ]
+
+
+#: What ``tools/_ovb_server.py`` accepts: it downloads a snapshot of an immutable commit.
+_PINNED_REPO = re.compile(r"[^/@]+/[^/@]+@[0-9a-f]{40}")
 
 
 @dataclass(frozen=True)
@@ -136,17 +142,14 @@ def weights_source_from_manifest(
     variant with its own pack, that self-describing prequantized pack (loaded
     directly, ~2.3 GB, no on-the-fly quantize). ``dtype=None`` means the manifest's
     runtime dtype (``pro_default`` under OpenRAL Pro, ADR-0139), the one
-    ``require_pro_for_manifest`` returns. Falls back to ``source_repo`` (upstream
-    provenance) when that URI is absent or not an ``hf://`` URI (e.g. a ``local://``
-    ONNX path). Strips only the ``hf://`` scheme; immutable ``@revision`` suffixes
-    are preserved for the sidecar.
+    ``runtime_dtype_for_manifest`` returns. The answer is
+    ``quantization_gate.manifest_weights_source``: a ``local://`` directory is loaded from
+    there. Only the scheme is stripped; immutable ``@revision`` suffixes are preserved for
+    the sidecar.
     """
     if dtype is None:
         dtype = manifest.quantization.runtime_dtype(pro_installed=pro_quantization_installed())
-    weights_uri = manifest.weights_uri_for(dtype)
-    hf_weights = weights_uri if weights_uri and weights_uri.startswith("hf://") else None
-    raw = hf_weights or manifest.source_repo or "nvidia/LocateAnything-3B"
-    source = raw.removeprefix("hf://")
+    source = manifest_weights_source(manifest, dtype)
     trust_remote_code = bool(
         manifest.quantization is not None
         and manifest.quantization.extra.get("trust_remote_code") is True
@@ -180,7 +183,8 @@ def build_manifest_detector(
 
     Raises:
         ROSConfigError: If the manifest is not a detector, an ONNX runtime is
-            requested without an ``onnx_path``, or a commercial deployment may not
+            requested without an ``onnx_path``, the Open Vision Banana weights are
+            not a Hub repo pinned to a commit, or a commercial deployment may not
             load the weights' license.
     """
     if manifest.kind != "detector" or manifest.detector is None:
@@ -190,8 +194,9 @@ def build_manifest_detector(
         )
     check_deployment_license(manifest)
     contract = manifest.detector
-    # ADR-0123/0139: the runtime dtype (pro_default under Pro); sub-16-bit needs Pro.
-    dtype = require_pro_for_manifest(manifest)
+    # ADR-0123/0139: the runtime dtype (pro_default under Pro); sub-16-bit needs Pro. Each
+    # backend checks the checkpoint's own types where it opens it.
+    dtype = runtime_dtype_for_manifest(manifest)
 
     # Explicit engine selector wins (disambiguates backends that share a
     # runtime: an in-process zero-shot detector is `runtime: pytorch` too).
@@ -229,6 +234,13 @@ def build_manifest_detector(
             OpenVisionBananaDetector,
         )
 
+        ovb_source = weights_source_from_manifest(manifest, dtype)
+        if _PINNED_REPO.fullmatch(ovb_source) is None:
+            raise ROSConfigError(
+                f"rSkill {manifest.name!r}: the Open Vision Banana sidecar loads only a pinned "
+                f"Hub repo ('hf://org/repo@<40-hex sha>'), not {ovb_source!r}. A local:// "
+                "folder is not supported."
+            )
         ovb = contract.ovb
         assert ovb is not None  # DetectorContract._check_ovb_block guarantees it
         ovb_kwargs: dict[str, Any] = {}
@@ -237,7 +249,7 @@ def build_manifest_detector(
         ovb_detector = OpenVisionBananaDetector(
             labels=contract.labels,
             model_id=manifest.name,
-            weights_source=weights_source_from_manifest(manifest, dtype),
+            weights_source=ovb_source,
             base_pipeline=ovb.base_pipeline_uri.removeprefix("hf://"),
             transformer_subfolder=ovb.transformer_subfolder,
             num_inference_steps=ovb.num_inference_steps,

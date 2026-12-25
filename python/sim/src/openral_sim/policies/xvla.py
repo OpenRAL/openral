@@ -43,13 +43,16 @@ from openral_rskill._vla_core import (
     resolve_camera_keys,
     resolve_device,
     resolve_image_preprocessing,
-    resolve_rskill_repo_revision,
     run_inference,
     to_numpy_action,
     validate_processor_steps,
 )
 
-from openral_sim._quantization import require_supported_dtype, resolve_quant_plan
+from openral_sim._quantization import (
+    checkpoint_to_load,
+    require_supported_dtype,
+    resolve_quant_plan,
+)
 from openral_sim.policies._policy_loading import load_manifest_for_spec
 from openral_sim.policies._processors import resolve_processor_dir
 from openral_sim.registry import POLICIES
@@ -221,13 +224,12 @@ def _build_xvla(env_cfg: Any) -> _XVLAAdapter:
             "just sync --all-packages --group libero"
         ) from exc
 
-    repo_id, revision = resolve_rskill_repo_revision(spec.weights_uri, adapter_name="xVLA")
     # Loads the checkpoint's own ``config.dtype`` (float32 for xvla-libero, whose
     # weights are stored F32); there is no per-run cast, so any other requested
     # dtype fails here instead of being ignored.
-    require_supported_dtype(
-        resolve_quant_plan(spec, load_manifest_for_spec(spec)), frozenset({"fp32"}), "xvla"
-    )
+    plan = resolve_quant_plan(spec, load_manifest_for_spec(spec))
+    require_supported_dtype(plan, frozenset({"fp32"}), "xvla")
+    repo_id, revision = checkpoint_to_load(plan, spec.weights_uri, adapter_name="xVLA")
     policy = XVLAPolicy.from_pretrained(repo_id, revision=revision).to(device)
     policy.eval()
     if getattr(policy.config, "chunk_size", None):

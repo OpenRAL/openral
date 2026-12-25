@@ -133,6 +133,11 @@ class DetectorRunner:
         self._detector, self._tier = build_manifest_detector(
             manifest, onnx_path=onnx_path, tier=tier
         )
+        # Refused here with the reason, not frame by frame in the streaming thread. The
+        # ONNX backend has no such method: it checks its file as it is built.
+        check_weights = getattr(self._detector, "check_weights", None)
+        if check_weights is not None:
+            check_weights()
 
         self._pipeline = pipeline
         self._tee = TeeManager(pipeline, tee_name=tee_name)
@@ -270,7 +275,11 @@ class DetectorRunner:
         finally:
             buffer.unmap(map_info)
 
-        md = self._detector.detect(payload, int(width), int(height), self._sensor_id)
+        md = None
+        try:
+            md = self._detector.detect(payload, int(width), int(height), self._sensor_id)
+        except Exception:  # reason: guard the streaming thread from any load/infer error
+            log.warning("detector_runner.sample_error", sensor_id=self._sensor_id, exc_info=True)
         if md is not None:
             try:
                 self._on_detection(md)

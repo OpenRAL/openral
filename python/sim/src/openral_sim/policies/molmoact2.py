@@ -279,6 +279,7 @@ def _restore_checkpoint_state(model: Any, repo_id: str, revision: str | None) ->
     from pathlib import Path
 
     from openral_rskill import local_snapshot_dir
+    from openral_rskill.weight_files import checkpoint_weight_files
     from safetensors.torch import load_file
 
     # local_snapshot_dir applies the offline cache-only lookup (#720), which the
@@ -289,14 +290,16 @@ def _restore_checkpoint_state(model: Any, repo_id: str, revision: str | None) ->
                 repo_id,
                 revision=revision,
                 ignore_patterns=(),
-                allow_patterns=["*.safetensors"],
+                allow_patterns=["*.safetensors", "model.safetensors.index.json"],
             ),
             repo_id=repo_id,
         )
     )
     expected = set(model.state_dict())
     seen: set[str] = set()
-    for shard in sorted(snapshot.glob("*.safetensors")):
+    present = [path.name for path in snapshot.iterdir()]
+    for file in checkpoint_weight_files(present, lambda name: (snapshot / name).read_bytes()):
+        shard = snapshot / file
         state = load_file(str(shard), device="cpu")
         try:
             unexpected = model.load_state_dict(state, strict=False).unexpected_keys
@@ -775,10 +778,18 @@ def _build_molmoact2(env_cfg: Any) -> _MolmoAct2Adapter:
     source_repo, source_revision = split_repo_revision(
         _strip_hf_uri(manifest.source_repo, field_name="source_repo")
     )
+
+    # Without Pro the weights come from ``source_repo`` too, not from ``weights_uri``.
+    plan = resolve_quant_plan(
+        spec,
+        manifest,
+        default=default_dtype_for_device(device),
+        checkpoint=manifest.source_repo,
+    )
+    if plan.weights is not None:  # the commit that was checked is the one loaded
+        source_repo, source_revision = split_repo_revision(plan.weights.removeprefix("hf://"))
     # Resolved once: the camera order and the model's lazy stats read share it.
     norm_stats = _norm_stats_path(source_repo, source_revision)
-
-    plan = resolve_quant_plan(spec, manifest, default=default_dtype_for_device(device))
     # No int8 path: the load either NF4-packs or casts to a plain precision.
     require_supported_dtype(plan, frozenset({"nf4", "bf16", "fp16", "fp32", "none"}), "molmoact2")
     dtype_str = plan.dtype or default_dtype_for_device(device)

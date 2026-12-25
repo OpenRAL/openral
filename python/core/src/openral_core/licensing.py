@@ -63,7 +63,7 @@ def license_blocks_loading(
     """Whether weights under ``posture`` may not be loaded in this deployment.
 
     A commercial deployment refuses every posture that does not clear commercial use,
-    ``proprietary`` (vendor terms) and ``unknown`` included, unless
+    ``proprietary`` (vendor terms), ``llama2`` and ``unknown`` included, unless
     ``OPENRAL_ALLOW_NONCOMMERCIAL=1``.
 
     Args:

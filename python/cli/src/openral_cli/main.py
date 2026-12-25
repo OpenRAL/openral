@@ -634,7 +634,7 @@ def _check_compute_spec(result: GpuProbeResult) -> list[CheckResult]:
 
     all_rows: list[CheckResult] = []
     if result.jetson is not None:
-        gpu_edge = GpuProbeResult(jetson=result.jetson, backend="jtop")
+        gpu_edge = GpuProbeResult(jetson=result.jetson, backend="tegra-release")
         all_rows.extend(_spec_rows(gpu_edge, "edge"))
     if result.nvidia or result.apple_silicon or result.jetson is None:
         gpu_local = GpuProbeResult(
@@ -2668,7 +2668,7 @@ def _display_license_banner(
         con: Rich Console instance.
     """
     _permissive = {"apache-2.0", "mit", "bsd"}
-    _warn = {"permissive_research", "unknown"}
+    _warn = {"permissive_research", "unknown", "gemma"}
     if license_value in _permissive:
         color, icon = "green", "✓"
     elif license_value in _warn:
@@ -2679,6 +2679,11 @@ def _display_license_banner(
     con.print(
         f"  [{color}]{icon} License:[/{color}] [bold]{license_value}[/bold]  ({name} v{version})"
     )
+    if license_value == RSkillLicensePosture.GEMMA.value:
+        con.print(
+            "  Gemma Terms of Use: https://ai.google.dev/gemma/terms. Commercial use is allowed, "
+            "but not the uses banned in https://ai.google.dev/gemma/prohibited_use_policy."
+        )
 
 
 # ── sensor sub-app ────────────────────────────────────────────────────────────
@@ -3434,7 +3439,8 @@ def benchmark_scene(  # noqa: PLR0915  # reason: linear CLI flow of guards and p
         # (same carve-out as openral_sim.benchmark._manifest_for_filter), so
         # they keep the as-typed echo.
         from openral_core.exceptions import ROSCapabilityMismatch  # reason: defer
-        from openral_sim.sim_runner import _MOCK_PLACEHOLDER_URI, _MOCK_POLICY_IDS
+        from openral_sim.factory import _MOCK_POLICY_IDS
+        from openral_sim.sim_runner import _MOCK_PLACEHOLDER_URI
 
         vla_line = f"rskill={rskill}"
         if rskill not in _MOCK_POLICY_IDS and rskill != _MOCK_PLACEHOLDER_URI:

@@ -10,7 +10,9 @@ decode and the region split live in the main-env backend
 
 Wire protocol (msgpack dict in, msgpack dict out, ZMQ REQ/REP):
 
-    {"op": "ping"}                                   -> {"ok": True, "model": <id>}
+    {"op": "ping"}                                   -> {"ok": True, "model": <repo@sha>,
+                                                         "subfolder": <str>,
+                                                         "base": <repo@sha>}
     {"op": "generate", "image": <png bytes>, "prompt": <str>,
      "steps": 28, "guidance": 3.5, "seed": 0}         -> {"ok": True, "image": <png>,
                                                          "elapsed_s": <float>}
@@ -136,7 +138,8 @@ def main() -> int:
         op = req.get("op")
         try:
             if op == "ping":
-                reply: dict[str, object] = {"ok": True, "model": args.model}
+                loaded = {"model": args.model, "subfolder": args.subfolder, "base": args.base}
+                reply: dict[str, object] = {"ok": True, **loaded}
             elif op == "shutdown":
                 sock.send(msgpack.packb({"ok": True}, use_bin_type=True))
                 break

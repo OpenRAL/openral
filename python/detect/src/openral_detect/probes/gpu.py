@@ -2,7 +2,7 @@
 
 Backend priority:
 - NVIDIA: ``pynvml`` → ``nvidia-smi`` parse → ``lspci`` last resort.
-- Jetson: ``jtop`` → ``/etc/nv_tegra_release`` + ``/proc/device-tree/model``.
+- Jetson: ``/proc/device-tree/model`` + ``/etc/nv_tegra_release``, RAM from the kernel.
 - Apple: ``system_profiler SPDisplaysDataType -json`` (macOS arm64).
 
 Every backend that fails (missing optional dep, command absent, parse
@@ -465,7 +465,7 @@ def _probe_nvidia_smi(warnings: list[str]) -> list[NvidiaGpuInfo]:
     return out
 
 
-# ── Jetson via jtop / proc ────────────────────────────────────────────────────
+# ── Jetson via /proc + /etc ───────────────────────────────────────────────────
 
 
 _DEFAULT_MODEL_PATH: Path = Path("/proc/device-tree/model")
@@ -492,47 +492,6 @@ def _probe_jetson(
     """
     model_path = model_path or _DEFAULT_MODEL_PATH
     release_path = release_path or _DEFAULT_RELEASE_PATH
-    use_defaults = model_path == _DEFAULT_MODEL_PATH and release_path == _DEFAULT_RELEASE_PATH
-
-    # First try jtop — production path only. Tests pass overridden paths to
-    # exercise the deterministic /proc + /etc fallback.
-    if use_defaults:
-        try:
-            from jtop import jtop  # noqa: PLC0415  # reason: optional extra
-        except ImportError:
-            jtop = None
-        if jtop is not None:
-            try:
-                with jtop() as j:
-                    if j.ok():
-                        board = str(j.board.get("Type", j.board.get("Model", "Jetson")))
-                        soc = str(j.board.get("Module", ""))
-                        jp = str(j.board.get("Jetpack", ""))
-                        ram_gb = float(j.memory.get("RAM", {}).get("tot", 0.0)) / 1024.0
-                        power_mode = str(j.nvpmodel) if hasattr(j, "nvpmodel") else ""
-                        cc = _cc_for_jetson_board(board)
-                        if cc is None:
-                            warnings.append(
-                                f"gpu.jetson: unknown board {board!r} from jtop; "
-                                "compute capability not recorded"
-                            )
-                            return None
-                        return JetsonInfo(
-                            board=board,
-                            soc=soc,
-                            jetpack_version=jp,
-                            tops=_tops_for_jetson_board(board),
-                            ram_gb=ram_gb,
-                            cuda_compute_capability=cc,
-                            cuda_toolkit_version=_probe_cuda_toolkit_version(),
-                            tensorrt_version=_probe_tensorrt_version(),
-                            supported_dtypes=_dtypes_for(cc),
-                            power_mode=power_mode,
-                        )
-            except Exception as exc:
-                warnings.append(f"gpu.jtop: probe failed: {exc!r}")
-
-    # Fallback — parse /proc + /etc/nv_tegra_release (or their test overrides).
     if not model_path.exists() and not release_path.exists():
         return None
     board = ""
@@ -551,10 +510,12 @@ def _probe_jetson(
     if cc is None:
         warnings.append(f"gpu.jetson: unknown board {board!r}; compute capability not recorded")
         return None
+    memory = _system_memory_mib()
     return JetsonInfo(
         board=board,
         jetpack_version=jetpack,
         tops=_tops_for_jetson_board(board),
+        ram_gb=memory[0] / 1024.0 if memory else 0.0,
         cuda_compute_capability=cc,
         cuda_toolkit_version=_probe_cuda_toolkit_version(),
         tensorrt_version=_probe_tensorrt_version(),
@@ -668,7 +629,7 @@ def probe_gpus(*, warnings: list[str] | None = None) -> GpuProbeResult:
 
     jetson = _probe_jetson(sink)
     if jetson is not None and backend == "none":
-        backend = "jtop" if shutil.which("jtop") else "tegra-release"
+        backend = "tegra-release"
 
     apple = _probe_apple_silicon(sink)
     if apple is not None and backend == "none":

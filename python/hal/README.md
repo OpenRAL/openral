@@ -240,8 +240,10 @@ it). It waits on the HAL's `pidfd` and on a stdin pipe from the HAL:
 The watcher writes nothing but `Torque_Enable=0`. The HIL bound from SIGKILL to
 every servo reading back `Torque_Enable=0` is 1 s
 (`tests/hil/test_so101_torque_watcher_live.py`; the bench arm measures far
-inside it). It does not survive a whole-cgroup kill (`systemd stop` with
-`KillMode=control-group`, a container stop); that case stays with the hardware
+inside it). It cuts first and logs after, so a log that nobody reads (the
+`ros2 launch` gone or hung, a full pipe, a closed stderr) only costs the log lines.
+It ignores SIGTERM, which `systemd stop` sends to the HAL and to it. It does not
+survive a SIGKILL of the whole cgroup (a stop that timed out, a container stop); that case stays with the hardware
 E-stop. The STS3215 has no communication-loss timeout: a servo with torque on
 holds its goal indefinitely with the host silent, so the host-side watcher and
 the hardware E-stop are the only cuts.

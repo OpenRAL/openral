@@ -11,6 +11,7 @@
 #include "openral_safety_kernel/exemption_provider.hpp"
 #include "openral_safety_kernel/force_observer.hpp"
 #include "openral_safety_kernel/otel.hpp"
+#include "openral_safety_kernel/stop_record.hpp"
 #include "openral_safety_kernel/validator.hpp"
 
 #include <algorithm>
@@ -278,6 +279,17 @@ private:
   /// #847: an open session past jog_idle_timeout_s ends here and re-latches; true when it
   /// did. Checked before a step, a Done or a played row takes effect, not only at 1 Hz.
   bool end_jog_if_idle();
+  /// Open `stop_record_file` and come up latched unless the last kernel exited cleanly and
+  /// unlatched, none of `other_stop_records` says otherwise and this kernel can write its own
+  /// record. False (configure fails) only when another running kernel holds the record.
+  bool restore_stop();
+  /// Make the record say "running", and nothing more, which this kernel must have on disk before
+  /// it is unlatched, at every reset: a disk can fail later. A kernel that configures stopped notes
+  /// that stop with it (`stopped_by`); the reset or jog start that ends the stop writes it again
+  /// without. False with the reason in `why`: the latch must stay.
+  bool mark_record_running(const std::string& stopped_by, std::string& why);
+  /// Leave the record for the next kernel: clear, or stopped with its reason.
+  void record_stop_at_exit();
   void on_estop_reset(const std_srvs::srv::Trigger::Request::SharedPtr request,
                       const std_srvs::srv::Trigger::Response::SharedPtr response);
 
@@ -295,6 +307,10 @@ private:
   static std::string new_jog_session_id();
   // An accepted chunk to the HAL; under a jog step, its rows are played one per period.
   void publish_safe(const openral_msgs::msg::ActionChunk& chunk);
+  /// Measure a published joint-position chunk's steps against `joint_velocity_max` over
+  /// `step_row_period_s`: each row against the previous one, and the first row against the
+  /// measured joints. Observation only: it runs after the publish and refuses nothing.
+  void measure_steps(const openral_msgs::msg::ActionChunk& chunk) noexcept;
   void play_jog_row();
   void stop_jog_playback() noexcept;
   /// A stop (E-stop, force trip, any latch) ends the open session: logged, id cleared, its
@@ -1329,6 +1345,20 @@ private:
 
   // Latch + counters.
   bool fault_latch_{false};
+  // Step measurement (`measure_steps`): sized at configure, observation only.
+  double step_row_period_s_{0.0};  ///< 0 = off
+  std::vector<double> step_prev_;  ///< each joint's last commanded target
+  std::vector<std::uint8_t> step_prev_set_;
+  double step_ratio_{0.0};                   ///< last chunk: largest row-to-row ratio
+  double step_start_ratio_{0.0};             ///< last chunk: first row against measured
+  std::vector<double> step_ratio_by_joint_;  ///< largest since configure
+  std::vector<double> step_start_by_joint_;
+  std::uint64_t steps_over_limit_{0};
+  std::uint64_t step_starts_over_limit_{0};
+  StopRecord stop_record_;
+  std::vector<std::string> other_stops_;  ///< records of other names, forgotten at the reset
+  std::string latched_by_;  ///< what latched the present stop first, in any process; "" if none
+  std::string restored_detail_;  ///< why an earlier process's stop is latched; "" otherwise
   std::chrono::steady_clock::time_point last_estop_at_{};
   // ADR-0140: one count per /openral/estop message on the wire, seeded from the wall clock
   // (microseconds) at configure so a restarted kernel never counts below its predecessor.
