@@ -254,6 +254,8 @@ class _EvidenceReport:
     """Who pressed, sent once from the finisher. It never raises: the stop matters more."""
 
     def __init__(self, node: Any, press: LastPress) -> None:
+        from openral_msgs.msg import FailureTrigger
+
         from openral_safety_watchdog._qos import failure_qos
 
         self._node = node
@@ -263,7 +265,7 @@ class _EvidenceReport:
         node.get_logger().error(press.why)
         try:
             self._publisher = node.create_publisher(
-                type(press.evidence), "/openral/failure/safety", failure_qos()
+                FailureTrigger, "/openral/failure/safety", failure_qos()
             )
         except Exception as exc:  # reason: the repeats of the stop must go on
             self._failed(exc)

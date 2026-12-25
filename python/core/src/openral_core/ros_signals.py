@@ -42,7 +42,7 @@ def _handled_by(handler: Callable[[int, object], None]) -> Iterator[Callable[[],
     try:
         for signum in _HELD:
             earlier = signal.getsignal(signum)
-            if earlier not in (signal.SIG_IGN, None):
+            if earlier is not None and earlier != signal.SIG_IGN:
                 before[signum] = earlier
                 signal.signal(signum, handler)
         yield give_back
