@@ -698,7 +698,7 @@ def test_execute_skill_estop_aborts_goal() -> None:
     from rclpy.qos import QoSProfile, QoSReliabilityPolicy
     from std_msgs.msg import Empty
 
-    with _compose_harness() as (executor, runtime, _safety, _observed):
+    with _compose_harness() as (executor, runtime, _safety, observed):
         client = ActionClient(
             runtime.skill_runner_node,
             ExecuteRskill,
@@ -732,6 +732,11 @@ def test_execute_skill_estop_aborts_goal() -> None:
         goal_handle = send_future.result()
         assert goal_handle is not None and goal_handle.accepted
 
+        # The skill must be running: an e-stop before its first step ends the goal just the same.
+        deadline = time.monotonic() + 3.0
+        while not observed["candidate"] and time.monotonic() < deadline:
+            executor.spin_once(timeout_sec=0.02)
+        assert observed["candidate"], "the skill never ran a step"
         estop_pub.publish(Empty())
 
         result_future = goal_handle.get_result_async()
