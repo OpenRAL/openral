@@ -567,28 +567,20 @@ class _LingBotSidecar:
     def shutdown(self) -> None: ...
 
 
-def test_a_goal_whose_policy_cannot_be_reset_is_aborted_before_it_moves() -> None:
-    """The LingBot adapter swallowed the error: the goal ran on from the last one's state."""
+def _lingbot_resolver(sidecar: _LingBotSidecar, built: list[Any], on_step: Any) -> Any:
+    """The real LingBot policy skill on ``sidecar``; ``on_step`` gets the prompt of each step."""
     import numpy as np
     from openral_core import RobotDescription, VLASpec
-    from openral_core.exceptions import ROSRuntimeError
-    from openral_msgs.action import ExecuteRskill
     from openral_rskill.loader import load_rskill_manifest
     from openral_rskill_ros.rskill_runner_node import _make_policy_adapter_skill
     from openral_sim.policies.lingbot_vla2 import _LingBotVla2Adapter
-    from rclpy.action import ActionClient
-
-    prompts: list[str] = []
 
     class _SixJoints(_LingBotVla2Adapter):
         """The real adapter, but for its two-arm step: the composed robot has one arm."""
 
         def step(self, observation: Any, instruction: str) -> Any:
-            prompts.append(instruction)
+            on_step(instruction)
             return np.zeros(6, dtype=np.float32)
-
-    sidecar = _LingBotSidecar()
-    built: list[Any] = []
 
     def _resolver(**kwargs: Any) -> Any:
         manifest = load_rskill_manifest(str(_REPO / "rskills" / "molmoact2-so101-nf4"))
@@ -610,7 +602,20 @@ def test_a_goal_whose_policy_cannot_be_reset_is_aborted_before_it_moves() -> Non
         )
         return built[-1]
 
-    with _compose_harness(resolver=_resolver) as (executor, runtime, _safety, observed):
+    return _resolver
+
+
+def test_a_goal_whose_policy_cannot_be_reset_is_aborted_before_it_moves() -> None:
+    """The LingBot adapter swallowed the error: the goal ran on from the last one's state."""
+    from openral_core.exceptions import ROSRuntimeError
+    from openral_msgs.action import ExecuteRskill
+    from rclpy.action import ActionClient
+
+    prompts: list[str] = []
+    sidecar = _LingBotSidecar()
+    built: list[Any] = []
+    resolver = _lingbot_resolver(sidecar, built, prompts.append)
+    with _compose_harness(resolver=resolver) as (executor, runtime, _safety, observed):
         client = ActionClient(runtime.skill_runner_node, ExecuteRskill, "/openral/execute_rskill")
         _spin_for(executor, 0.3)
         assert client.wait_for_server(timeout_sec=5.0)
@@ -639,6 +644,75 @@ def test_a_goal_whose_policy_cannot_be_reset_is_aborted_before_it_moves() -> Non
         assert third.failure_kind == ExecuteRskill.Result.FAILURE_DEADLINE_MISSED, third
         assert actions > 0 and prompts[-1] == "third"
         assert len(built) == 1  # the loaded policy went on, without a reload
+
+
+def test_a_graded_placement_stays_a_success_when_the_retreat_cannot_reset_the_policy() -> None:
+    """The failed goal had the reasoner place again what was placed."""
+    import rclpy
+    from openral_core.exceptions import ROSRuntimeError
+    from openral_core.kinematics import hand_positions
+    from openral_msgs.action import ExecuteRskill
+    from rclpy.action import ActionClient
+    from sensor_msgs.msg import JointState
+    from std_msgs.msg import String
+
+    prompts: list[str] = []
+    sidecar = _LingBotSidecar()
+    steps = 4  # of the goal, until the scene grades it
+    in_all = steps + 1  # with the warm-up, which sends nothing
+    params = {"success_conditions_json": '{"arms home": {"arms_at_home": true}}'}
+
+    def _on_step(prompt: str) -> None:
+        prompts.append(prompt)
+        if len(prompts) != in_all:
+            return
+        # The scene grades the placement while the hand is in its box and the sidecar is gone.
+        node = runtime.skill_runner_node
+        hand = next(iter(hand_positions(node._description, dict.fromkeys(names, 0.0)).values()))
+        node._place_box = (tuple(map(float, hand)), (0.0, 0.0, 0.0, 1.0), (0.05, 0.05, 0.05))
+        sidecar.reset_error = ROSRuntimeError("sidecar did not answer 'reset' within 120 s")
+        grade = {"prompt": "place it", "grade": "complete", "score": 1.0, "require_released": True}
+        node._on_scene_grade(String(data=json.dumps(grade)))
+
+    resolver = _lingbot_resolver(sidecar, [], _on_step)
+    with _compose_harness(resolver=resolver, runner_parameters=params) as (
+        executor,
+        runtime,
+        _safety,
+        observed,
+    ):
+        names = [joint.name for joint in runtime.description.joints]
+        arm = rclpy.create_node("openral_retreat_test_arm")
+        states = arm.create_publisher(JointState, "/joint_states", 10)
+        clock = arm.get_clock()
+
+        def _at_zero() -> None:
+            msg = JointState(name=names, position=[0.0] * len(names))
+            msg.header.stamp = clock.now().to_msg()
+            states.publish(msg)
+
+        arm.create_timer(0.02, _at_zero)
+        executor.add_node(arm)
+        try:
+            client = ActionClient(
+                runtime.skill_runner_node, ExecuteRskill, "/openral/execute_rskill"
+            )
+            _spin_for(executor, 0.5)
+            assert client.wait_for_server(timeout_sec=5.0)
+            handle = _send_goal(client, executor, prompt="place it", deadline_s=20.0)
+            result = _await_result(handle, executor, timeout_s=30.0).result
+            _spin_for(executor, 0.3)  # what is still on its way
+        finally:
+            executor.remove_node(arm)
+            arm.destroy_node()
+
+    assert result.success, result.failure_reason
+    assert result.failure_kind == ExecuteRskill.Result.FAILURE_NONE
+    assert result.outcome_summary == f"retreat_not_started: ROSRuntimeError: {sidecar.reset_error}"
+    # No step after the grade, so no action from the policy that was not reset: the arm stays
+    # at the last one.
+    assert prompts == ["place it"] * in_all
+    assert len(observed["candidate"]) == steps
 
 
 def test_preload_prompt_is_only_a_warm_up_prompt() -> None:
