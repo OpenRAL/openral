@@ -54,7 +54,8 @@ sent once.
   callback (`openral_core.ros_signals.let_callbacks_finish`), and the pendant bridge and the human
   forwarder look once more for a press whose callback had not started: the bridge reads its device
   again, the forwarder waits 0.15 s for a message on its way. The finisher sends the
-  `FailureTrigger` for such a stop too. It sends it once, as the recorder and the reasoner would
+  `FailureTrigger` for such a stop too, and the one of a callback that the signal overtook between
+  its stop and its report (all three sources). It sends it once, as the recorder and the reasoner would
   take a second one for a second stop, and waits for the readers that the ended node knew: until
   1.5 s after the kernel confirmed the stop, or 4 s in all. It logs `safety.stop_evidence_lost` with
   the names of those that may not have it, also of a reader that DDS lists but never connects (it
@@ -73,7 +74,8 @@ sent once.
   stop. With no goal it ends at once and sends nothing, as do the two other sources. Ctrl+C on a
   whole deploy with a goal running therefore latches the kernel, if it is still there to hear it.
 - **A deadman that is deactivated or shut down while a goal runs** sends the stop too, and logs
-  `safety.deadman_disarmed_during_goal` at ERROR. The transition does not wait for the kernel: the
+  `safety.deadman_disarmed_during_goal` at ERROR, with a timeout `FailureTrigger` that names it as
+  its operation. The transition does not wait for the kernel: the
   node goes on repeating the stop until it is confirmed, also after a cleanup.
 - **What sends no stop:** SIGKILL and a crash of the Python interpreter itself. An uncaught Python
   exception does send it. In a deploy the launch ends the whole graph when the deadman process

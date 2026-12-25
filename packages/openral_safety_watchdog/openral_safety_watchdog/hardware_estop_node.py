@@ -290,8 +290,7 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
     def _fire_estop(self, reason: str = "pressed") -> None:
         """Stop, repeated until the kernel confirms it, + one FailureTrigger(KIND_HUMAN)."""
         assert self._stop is not None and self._failure_pub is not None
-        self._stop.stop()
-        self._failure_pub.publish(self._evidence(reason))
+        self._stop.stop(self._last_press(reason), self._failure_pub)
         self.get_logger().warning(
             f"safety.hardware_estop_fired channel={self._channel()!r} reason={reason!r}"
         )

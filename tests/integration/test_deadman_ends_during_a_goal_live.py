@@ -199,6 +199,7 @@ def test_a_deadman_that_leaves_a_running_goal_stops_the_robot(
     assert said, done.stdout + done.stderr
     left_alone = goal == "running"
     by_transition = isinstance(ended_by, str)
+    how = "disarmed" if by_transition else "ended"
     assert json.loads(said[0].partition("DEADMAN_END_RESULT ")[2]) == {
         "stopped_before": goal == "stopped",
         # Its main. Not the exit code: rclpy may raise out of spin() when its context closes.
@@ -206,7 +207,7 @@ def test_a_deadman_that_leaves_a_running_goal_stops_the_robot(
         **({"confirmed_before_the_signal": left_alone} if by_transition else {}),
         "kernel_counted_a_stop": left_alone,
         "stopped": left_alone or goal == "stopped",
-        "reported": ["deadman_ended_during_goal"] if left_alone and not by_transition else [],
+        "reported": [f"deadman_{how}_during_goal"] if left_alone else [],
         **({"reset": "estop cleared", "reset_holds": True} if left_alone else {}),
     }, done.stderr
     # Each line only where that stop really goes out.

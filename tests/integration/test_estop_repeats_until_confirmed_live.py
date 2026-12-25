@@ -358,8 +358,8 @@ make_node = make
 def make():
     node = make_node()
     send = node._stop.stop
-    def stop():
-        signal.raise_signal({signum}); time.sleep(0.1); send()
+    def stop(*press):
+        signal.raise_signal({signum}); time.sleep(0.1); send(*press)
     node._stop.stop = stop
     return node
 """
@@ -369,6 +369,47 @@ def make():
     )
     for signum, output in zip(signals, said, strict=True):
         assert "safety.stop_abandoned" in output, (signum.name, output)
+
+
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+@pytest.mark.parametrize("comes", ["before the stop", "before the report", "after the report"])
+@pytest.mark.parametrize("source", sorted(_SOURCES))
+def test_a_signal_inside_the_callback_that_stops_does_not_lose_who_stopped(
+    source: str, comes: str, rmw: str
+) -> None:
+    """The signal closes the ROS context, and the running callback can publish nothing more. The
+    stop goes on elsewhere; so must the report, and no reader may get it twice."""
+    _skip_without(rmw)
+    signal_comes = f"""
+import signal, time
+make_node = make
+def make():
+    node = make_node()
+    def ending(publish, first):
+        def both(*args):
+            while not node._failure_pub.get_subscription_count(): time.sleep(0.01)
+            time.sleep(0.3)  # the witness must have found this node too
+            if first: signal.raise_signal(signal.SIGTERM); time.sleep(0.3)
+            publish(*args)
+            if not first: signal.raise_signal(signal.SIGTERM); time.sleep(0.3)
+        return both
+    if {comes == "before the stop"}:
+        node._stop.stop = ending(node._stop.stop, True)
+    else:
+        first = {comes == "before the report"}
+        node._failure_pub.publish = ending(node._failure_pub.publish, first)
+    return node
+"""
+    with _evidence(rmw) as heard:
+        said = _say([_source_command(source, signal_comes)], rmw)[0]
+    assert "safety.stop_abandoned" in said, said
+    assert "safety.stop_evidence_lost" not in said, said
+    assert len(heard) == 1, (heard, said)
+    who = json.loads(heard[0].split(maxsplit=2)[2])
+    if source == "deadman watchdog":
+        assert (who["kind"], who["operation"]) == ("timeout", "first_chunk"), who
+    else:
+        assert who == _WHO_PRESSED[source]
 
 
 #: Sources that are pressed inside a callback of their own, which then holds the node up until

@@ -70,7 +70,7 @@ _LAST_ACK_S: Final[float] = 0.8
 
 
 class LastPress(NamedTuple):
-    """Why a source that is ending must still stop the robot, though it sent no stop yet."""
+    """Why a source stops the robot, and the report of it that goes out after the stop."""
 
     why: str  # for the log
     evidence: Callable[[], Any]  # builds the FailureTrigger that says who, after the stop is out
@@ -100,6 +100,8 @@ class StopRepeater:
         self._empty = Empty
         self._status = KernelStatus(0, False, 0)
         self._pending: StopAcknowledgement | None = None
+        #: The press behind the pending stop, while its evidence has not gone out.
+        self._untold: LastPress | None = None
         self._sent = 0
         self._skipped = False
         self._since = self._last_tick = self._next_log = 0.0
@@ -123,14 +125,25 @@ class StopRepeater:
         """Whether a stop was sent that the kernel has not confirmed yet."""
         return self._pending is not None
 
-    def stop(self) -> None:
-        """Send a stop now, and again until the kernel confirms this one."""
+    def stop(self, press: LastPress | None = None, to: Any = None) -> None:
+        """Send a stop now, and again until the kernel confirms this one.
+
+        Args:
+            press: Why. Its evidence is published once, after the stop.
+            to: The node's ``FailureTrigger`` publisher, for ``press``. When a signal has closed
+                the ROS context by then, neither goes out and this raises; ``finish_stop`` then
+                sends both.
+        """
+        self._untold = press
         now = time.monotonic()
         if self._pending is None:
             self._since, self._sent, self._next_log = now, 0, now + FIRST_LOG_S
         self._last_tick = now
         self._pending = StopAcknowledgement(self._status)
         self._publish()
+        if press is not None:
+            to.publish(press.evidence())
+            self._untold = None
 
     def close(self) -> None:
         """Release everything; a stop still unconfirmed is no longer repeated, and says so."""
@@ -233,6 +246,8 @@ def finish_stop(
             look = None
             if press is None and not repeater.pending:
                 return
+            if press is None:
+                press = repeater._untold  # the signal came between its stop and its evidence
             stop_through_signals(finish)
         except KeyboardInterrupt:  # one in 10 s: while it looked, or on the way to the stop
             if look is not None:

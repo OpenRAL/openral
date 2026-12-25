@@ -129,8 +129,8 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
     def _on_human_estop(self, _msg: object) -> None:
         """Stop, repeated until the kernel confirms it, + one HumanEvidence FailureTrigger."""
         assert self._stop is not None and self._failure_pub is not None
-        self._stop.stop()
-        self._failure_pub.publish(self._evidence())
+        why = "safety.human_estop_forwarded while ending"
+        self._stop.stop(LastPress(why, self._evidence), self._failure_pub)
         self.get_logger().warning(f"safety.human_estop_forwarded channel={self._channel()!r}")
 
     def last_look(self) -> LastPress | None:

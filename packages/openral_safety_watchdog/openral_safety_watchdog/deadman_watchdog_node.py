@@ -47,6 +47,7 @@ import json
 import os
 import sys
 import time
+from functools import partial
 from typing import Any
 
 import rclpy
@@ -436,23 +437,25 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             "safety.deadman_ended_during_goal: nobody watches the running goal any more; "
             "stopping the robot"
         )
-        return LastPress(why, self._evidence_of_the_end)
+        return LastPress(why, partial(self._evidence_of_the_end, "deadman_ended_during_goal"))
 
-    def _evidence_of_the_end(self) -> Any:
+    def _evidence_of_the_end(self, operation: str) -> Any:
         """No deadline was missed: it names the watch that ended and the last chunk's age."""
         age_s = (time.monotonic_ns() - self._last_safe_ns) / 1e9
         deadline = self.get_parameter("safe_action_deadline_s").get_parameter_value()
-        return self._evidence(age_s, deadline.double_value, "deadman_ended_during_goal")
+        return self._evidence(age_s, deadline.double_value, operation)
 
     def _disarm(self) -> None:
         """Stop watching. A goal that still runs is stopped, repeated until the kernel confirms."""
         if self.watches_a_running_goal():
-            assert self._stop is not None  # armed: configured
-            self._stop.stop()
-            self.get_logger().error(
+            assert self._stop is not None and self._failure_pub is not None  # armed: configured
+            why = (
                 "safety.deadman_disarmed_during_goal: a transition ended the watch over the "
                 "running goal; stopping the robot"
             )
+            evidence = partial(self._evidence_of_the_end, "deadman_disarmed_during_goal")
+            self._stop.stop(LastPress(why, evidence), self._failure_pub)
+            self.get_logger().error(why)
         self._armed = False
 
     # -- Callbacks -----------------------------------------------------------
@@ -686,8 +689,9 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         """Stop, repeated until the kernel confirms it, + one FailureTrigger; latch until reset."""
         self._latch()
         assert self._stop is not None and self._failure_pub is not None
-        self._stop.stop()
-        self._failure_pub.publish(self._evidence(age_s, deadline_s, operation, rskill_id))
+        why = f"safety.deadman_fired operation={operation} while ending"
+        evidence = partial(self._evidence, age_s, deadline_s, operation, rskill_id)
+        self._stop.stop(LastPress(why, evidence), self._failure_pub)
         self.get_logger().error(
             f"safety.deadman_fired operation={operation} "
             f"age_s={age_s:.3f} deadline_s={deadline_s:.3f}"
