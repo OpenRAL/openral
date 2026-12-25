@@ -4,7 +4,7 @@ CLAUDE.md §1.11 boundary double for the out-of-process torque watcher
 (``openral_hal.feetech_torque_watcher``): that watcher opens a serial *device
 path* in another process, so the double has to sit at the device boundary,
 not at lerobot's Python bus object (``fake_feetech_bus.py``). A thread answers
-Feetech protocol-0 ``WRITE`` (0x03) and ``READ`` (0x02) packets on the master
+Feetech protocol-0 ``PING``, ``READ``, ``WRITE`` and ``SYNC READ`` packets on the master
 side of a pty, keeps real per-servo register bytes, and records every write.
 """
 
@@ -17,8 +17,10 @@ import threading
 import tty
 from dataclasses import dataclass, field
 
+_INST_PING = 0x01
 _INST_READ = 0x02
 _INST_WRITE = 0x03
+_INST_SYNC_READ = 0x82
 TORQUE_ENABLE_ADDR = 40
 _NO_SERVO = 0xFD  # the id of the packet that `text_on_the_bus` sends
 
@@ -130,6 +132,11 @@ class FakeFeetechSerial:
         sid, inst, params = packet[2], packet[4], packet[5:-1]
         if sid == _NO_SERVO:
             self._read_all.set()
+        if inst == _INST_SYNC_READ:  # broadcast: each named servo answers in turn
+            return b"".join(self._reply(target, _INST_READ, params[:2]) for target in params[2:])
+        return self._reply(sid, inst, params)
+
+    def _reply(self, sid: int, inst: int, params: bytes) -> bytes:
         if sid not in self.servo_ids:
             return b""
         data = b""
@@ -142,7 +149,7 @@ class FakeFeetechSerial:
             elif inst == _INST_READ:
                 addr, n = params[0], params[1]
                 data = bytes(regs[addr : addr + n])
-            else:
+            elif inst != _INST_PING:
                 return b""
         body = bytes([sid, len(data) + 2, 0]) + data
         return b"\xff\xff" + body + bytes([_checksum(body)])

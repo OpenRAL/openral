@@ -726,7 +726,7 @@ const LAYERS = [
         title: "ROS pkg · hal_openarm (real bringup)",
         pkg: "packages/openral_hal_openarm",
         status: "yellow",
-        desc: "Bringup-only package — no HAL node of its own (OpenArm runs openral_hal_node). Ships launch/real_bringup.launch.py (a thin include of upstream openarm_bringup's bimanual ros2_control graph on the real CAN bus), the pinned vendor deps.repos and the CAN-interface xacro patch. robots/openarm/robot.yaml names it through hal.real_bringup: \"openral_hal_openarm:real_bringup.launch.py\"; deploy_e2e.launch.py includes it on hal_mode:=real. The real arm is then driven by openral_hal.openarm_real:OpenArmRealHAL through openarm_bringup's controllers.",
+        desc: "Bringup-only package — no HAL node of its own (OpenArm runs openral_hal_node). Ships launch/real_bringup.launch.py (a thin include of upstream openarm_bringup's bimanual ros2_control graph on the real CAN bus), the pinned vendor deps.repos and two vendor patches: 0001 forwards the CAN interface names, 0002 makes activation hold the present pose instead of moving both arms to zero (the launch refuses an unpatched openarm_hardware; untried on a real arm). robots/openarm/robot.yaml names it through hal.real_bringup: \"openral_hal_openarm:real_bringup.launch.py\"; deploy_e2e.launch.py includes it on hal_mode:=real. The real arm is then driven by openral_hal.openarm_real:OpenArmRealHAL through openarm_bringup's controllers.",
         inputs: ["hal.real_bringup (robot manifest)"],
         outputs: ["controller_manager + openarm_hardware (C++)", "/joint_states (joint_state_broadcaster)"],
       },

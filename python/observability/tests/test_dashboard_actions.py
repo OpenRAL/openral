@@ -336,6 +336,7 @@ async def test_an_estop_nothing_on_the_robot_hears_is_never_reported_as_a_stop(
     assert "ROS_DOMAIN_ID=5" in body["error"]
     assert "hardware E-stop" in body["error"]
     assert len(body["error"]) <= 200, "the console cuts an error at 200 characters"
+    assert "SROS2" in body["hint"], "the robot may be out of sight without its keys"
     assert safety["estopped"] is False
     assert store.estop_generation > before, "a release awaited across the press is still refused"
 

@@ -68,6 +68,7 @@ from openral_core import (
 )
 from openral_core.robot_ui import CORRELATION_ID_PATTERN
 from openral_core.ros_log_dir import writable_ros_log_dir
+from openral_core.ros_security import missing_keys_hint
 from openral_core.stop_epoch import StopAcknowledgement
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
@@ -913,7 +914,8 @@ def _estop_unconfirmed(receivers: list[str], missing: list[str]) -> JSONResponse
     Nothing missing: the kernel is subscribed, but its status never showed the stop.
 
     Never "failed": discovery may be slow and the stop may still land. What to do comes first:
-    the console cuts an error at 200 characters.
+    the console cuts an error at 200 characters. ``hint`` says that a robot under SROS2 may be
+    out of sight.
     """
     domain = os.environ.get("ROS_DOMAIN_ID", "").strip() or "0"
     return JSONResponse(
@@ -930,6 +932,7 @@ def _estop_unconfirmed(receivers: list[str], missing: list[str]) -> JSONResponse
                 if missing
                 else f"{KERNEL_NODE} is on ROS_DOMAIN_ID={domain} but did not report the stop."
             ),
+            "hint": missing_keys_hint(os.environ).strip() if missing else "",
         },
         status_code=503,
     )
@@ -1028,6 +1031,7 @@ async def _send_estop(
         domain=os.environ.get("ROS_DOMAIN_ID", ""),
         receivers=receivers,
         missing=missing,
+        hint=missing_keys_hint(os.environ).strip() if missing else "",
     )
     return _estop_unconfirmed(receivers, missing)
 

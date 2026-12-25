@@ -25,6 +25,9 @@ _A real `ros2_control` graph with only the motors left out — `controller_manag
 - `driver_node(name)` [contextmanager] — `(node, spin)` on a private rclpy context. (L254)
 - `wait_until(spin, predicate, timeout_s) -> bool` — Poll, never a bare sleep; DDS discovery takes a beat. (L286)
 
+### `tests/integration/openarm_hold/`
+_A C++ harness, not a Python helper: the vendor `openarm_hardware` plugin and `openarm_can` built from their pinned sources with only the SocketCAN socket replaced (`fake_can_bus.cpp`, eight simulated Damiao motors). `tests/integration/test_openarm_holds_on_activate.py` builds it with and without `packages/openral_hal_openarm/patches/0002-…`._
+
 ### `tests/integration/_ros_pkg.py`
 _The skip probe for pure-ament packages (an RMW, a vendor launch package) that have no Python module to `importorskip`. Shared by the integration `conftest.py` (MoveIt demo), `test_cumotion_moveit_franka.py`, `test_large_cloud_transport_live.py` and `test_sros2_enclaves_live.py`._
 

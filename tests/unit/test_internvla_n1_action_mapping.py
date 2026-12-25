@@ -40,6 +40,18 @@ _FWD = 0.25
 _TURN = math.radians(15.0)
 
 
+@pytest.fixture(autouse=True)
+def _hub_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No Hub access, whatever ran before, and nothing left offline after.
+
+    ``HF_HUB_OFFLINE`` is read once, when ``huggingface_hub`` is imported: setting the
+    variable does nothing if an earlier test imported it, and otherwise outlives the test.
+    """
+    from huggingface_hub import constants
+
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+
+
 @pytest.mark.parametrize(
     ("actions", "expected"),
     [

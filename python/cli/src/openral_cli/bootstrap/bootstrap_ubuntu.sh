@@ -81,6 +81,9 @@ fi
 sudo apt-get update
 sudo apt-get install -y "ros-${ROS_DISTRO}-ros-base" python3-colcon-common-extensions \
   "ros-${ROS_DISTRO}-rmw-cyclonedds-cpp" || true
+# `openral security init` (SROS2 keystores) runs both.
+sudo apt-get install -y "ros-${ROS_DISTRO}-sros2" openssl || \
+  echo "(sros2 or openssl not installed: \`openral security init\` will not work)"
 sudo apt-get install -y "ros-${ROS_DISTRO}-rmw-zenoh-cpp" || \
   echo "(rmw_zenoh may not be in the apt repo for this distro yet — install from source if needed)"
 
