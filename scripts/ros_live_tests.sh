@@ -501,6 +501,8 @@ ISOLATED_TARGETS=(
     tests/unit/test_vision_attachment_bridge.py
     tests/unit/test_vision_attachment_release_window.py
     tests/unit/test_workspace_contact.py
+    # Its last test needs rclpy; the rest also runs in the core lane.
+    tests/unit/test_ros_signals.py
 )
 # tests/unit/test_ros_live_targets.py asserts every OPENRAL_TEST_ROS_LIVE-gated
 # file under tests/integration/ appears above — a gated test missing from this
