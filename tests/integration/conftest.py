@@ -13,7 +13,6 @@ reaches the seeded palette.
 from __future__ import annotations
 
 import os
-import signal
 import subprocess
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -59,13 +58,6 @@ def _localhost_domain(domain: int) -> bool:
     finally:
         context.try_shutdown()
     return True
-
-
-@pytest.fixture(autouse=True, scope="session")
-def _children_hear_sigint() -> None:
-    """A shell script's ``&`` starts pytest with SIGINT ignored, and children inherit that."""
-    if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
-        signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
 @pytest.fixture
