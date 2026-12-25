@@ -318,8 +318,8 @@ class _EvidenceReport:
                 if not (self._found_all(confirmed) or last_chance) or not self._matched():
                     return False
                 self._served = self._readers  # once, also when it fails
-                # Not waited for: a healthy reader is connected when it is listed (within 0.03 ms,
-                # measured), one with another type or QoS never is, and the others would wait too.
+                # Not waited for: a healthy reader is connected about when it is listed (up to 1 ms
+                # later, measured), one with another type or QoS never, and the others would wait.
                 self._unmatched = len(self._served) - self._matched()
                 self._publisher.publish(self._evidence)
             wait = Duration(seconds=_LAST_ACK_S if last_chance else _ACK_POLL_S)
