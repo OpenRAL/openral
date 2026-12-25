@@ -528,6 +528,15 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             for entry in msg.status_list
             if entry.status in self._live_statuses
         )
+        # A server lists an ended goal as ended, for minutes. A running one that is missing had
+        # its runner replaced: nobody waits for it, and Nav2 may still drive to it. So it stays
+        # watched, and its silence counts on.
+        listed = {bytes(entry.goal_info.goal_id.uuid) for entry in msg.status_list}
+        live_ids |= {
+            goal
+            for goal in self._live_goal_ids - listed
+            if goal in self._repeats and self._repeats[goal][1] is not None
+        }
         result_only_ended = False
         for ended in self._live_goal_ids - live_ids:
             result_only_ended |= self._result_only.pop(ended, None) is not None

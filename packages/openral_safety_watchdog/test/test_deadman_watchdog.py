@@ -765,6 +765,52 @@ def test_a_result_only_goal_is_stopped_when_its_runner_falls_silent(
         harness.close()
 
 
+def test_another_goals_repeats_do_not_stand_for_a_silent_one(
+    ros_context: None, silence_s: float
+) -> None:
+    """Goal 1 drives and falls silent; only goal 2 is repeated."""
+    node = _result_only_node("deadman_other_goal")
+    harness = _ResultOnlyHarness(node, "deadman_other_goal")
+    try:
+        first, second = harness.announce(1, bound_s=50.0), harness.announce(2, bound_s=50.0)
+        both = (GoalStatus.STATUS_EXECUTING, GoalStatus.STATUS_ACCEPTED)
+        harness.arm_pub.publish(_status(*both, ids=(1, 2)))
+        harness.repeat(first, 0.3)
+        harness.repeat(second, 0.6 * silence_s)
+        assert harness.estop == []
+        harness.repeat(second, 1.4 * silence_s)
+        assert harness.estop, "goal 2's repeats kept a goal alive for which nobody waits"
+        trigger = _timeout_failures(harness.failures)[0]
+        assert json.loads(trigger.evidence_json)["operation"] == "result_only_runner_silent"
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_restarted_runners_new_goal_does_not_hide_the_old_one(
+    ros_context: None, silence_s: float, ended: bool
+) -> None:
+    """The new action server lists only its own goal 2; Nav2 still drives goal 1. A server that
+    ended goal 1 itself goes on listing it, as ended."""
+    node = _result_only_node("deadman_new_runner")
+    harness = _ResultOnlyHarness(node, "deadman_new_runner")
+    try:
+        first, second = harness.announce(1, bound_s=50.0), harness.announce(2, bound_s=50.0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.repeat(first, 0.3)
+        if ended:
+            both = (GoalStatus.STATUS_CANCELED, GoalStatus.STATUS_EXECUTING)
+            harness.arm_pub.publish(_status(*both, ids=(1, 2)))
+            harness.idle(0.3)  # and lists it for minutes, before only goal 2 is left
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING, ids=(2,)))
+        harness.repeat(second, 2.0 * silence_s)
+        operations = [json.loads(f.evidence_json)["operation"] for f in harness.failures]
+        assert operations == ([] if ended else ["result_only_runner_silent"])
+        assert bool(harness.estop) is not ended
+    finally:
+        harness.close()
+
+
 def test_a_runner_that_never_repeats_keeps_only_its_bound(
     ros_context: None, silence_s: float
 ) -> None:
