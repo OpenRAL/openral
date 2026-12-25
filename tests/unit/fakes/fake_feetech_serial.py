@@ -38,6 +38,7 @@ class FakeFeetechSerial:
     initial_torque: int = 1
     writes: list[tuple[int, int, int]] = field(default_factory=list)
     registers: dict[int, bytearray] = field(default_factory=dict)
+    stray: bytes = b""  # what arrived between the packets, such as log text
 
     def __post_init__(self) -> None:
         """Open the pty and start the responder thread."""
@@ -95,6 +96,7 @@ class FakeFeetechSerial:
                 end = start + 4 + length
                 if len(buf) < end:
                     break
+                self.stray += bytes(buf[:start])
                 packet = bytes(buf[start:end])
                 del buf[:end]
                 reply = self._handle(packet)
