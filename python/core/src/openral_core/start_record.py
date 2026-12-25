@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
+import stat
 from pathlib import Path
 from urllib.parse import quote
 
@@ -103,8 +104,13 @@ def other_stop_records(robot: str, serial: str | None) -> Path:
 
 
 def _says_clear(record: Path) -> bool:
+    def as_the_kernel(path: str, flags: int) -> int:
+        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
     try:
-        return record.read_bytes() == _KERNEL_CLEAR
+        with open(record, "rb", opener=as_the_kernel) as file:
+            is_file = stat.S_ISREG(os.fstat(file.fileno()).st_mode)
+            return is_file and file.read(len(_KERNEL_CLEAR) + 1) == _KERNEL_CLEAR
     except OSError:
         return False
 

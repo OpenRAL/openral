@@ -285,6 +285,28 @@ def test_a_stop_under_the_robots_other_name_counts(
     assert start_record.kernel_ended_stopped("so101", serial)
 
 
+@pytest.mark.parametrize("serial", ["A1", None], ids=["own record", "record of the other name"])
+@pytest.mark.parametrize("kind", ["symlink", "pipe", "folder"])
+def test_only_a_file_says_clear(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, serial: str | None, kind: str
+) -> None:
+    """The kernel follows no symbolic link either: it would start stopped, after a go."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    record = start_record.stop_record_path("so101", "A1")
+    record.parent.mkdir(parents=True)
+    for clear in (record, start_record.stop_record_path("so101", None)):
+        clear.write_text(_CLEAR)
+    assert not start_record.kernel_ended_stopped("so101", serial)
+    moved = record.rename(tmp_path / "moved.stop")
+    if kind == "symlink":
+        record.symlink_to(moved)
+    elif kind == "pipe":
+        os.mkfifo(record)
+    else:
+        record.mkdir()
+    assert start_record.kernel_ended_stopped("so101", serial)
+
+
 def test_two_units_never_share_a_record() -> None:
     """A dash is legal in both names, and so is an ``@`` in a robot's."""
     units = [("so101", "A1-B2"), ("so101-A1", "B2"), ("so101-A1-B2", None), ("so101@A1-B2", None)]
