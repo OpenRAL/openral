@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import pty
+import select
 import threading
 import tty
 from dataclasses import dataclass, field
@@ -19,6 +20,7 @@ from dataclasses import dataclass, field
 _INST_READ = 0x02
 _INST_WRITE = 0x03
 TORQUE_ENABLE_ADDR = 40
+_NO_SERVO = 0xFD  # the id of the packet that `text_on_the_bus` sends
 
 
 def _checksum(body: bytes) -> int:
@@ -49,6 +51,9 @@ class FakeFeetechSerial:
         tty.setraw(self._slave)  # no echo / line discipline before pyserial opens it
         self.path = os.ttyname(self._slave)
         self._lock = threading.Lock()
+        self._stray = b""  # what arrived outside a packet
+        self._read_all = threading.Event()
+        self._wake, self._stop = os.pipe()
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
 
@@ -56,6 +61,18 @@ class FakeFeetechSerial:
         """Current ``Torque_Enable`` byte of servo ``sid``."""
         with self._lock:
             return self.registers[sid][TORQUE_ENABLE_ADDR]
+
+    def text_on_the_bus(self) -> bytes:
+        """What reached the bus outside a packet, such as log text, also after the last packet.
+
+        Sends a packet to a servo that does not exist and waits until it was read:
+        everything written before it has then been read as well.
+        """
+        body = bytes([_NO_SERVO, 2, 1])
+        self._read_all.clear()
+        os.write(self._slave, b"\xff\xff" + body + bytes([_checksum(body)]))
+        assert self._read_all.wait(5.0), "the fake bus stopped reading"
+        return self._stray
 
     def release_exclusive(self) -> None:
         """Clear a ``TIOCEXCL`` another process set on the device (``TIOCNXCL``).
@@ -70,31 +87,39 @@ class FakeFeetechSerial:
         fcntl.ioctl(self._slave, termios.TIOCNXCL)
 
     def close(self) -> None:
-        """Close both pty ends (the responder thread then exits)."""
-        for fd in (self._slave, self._master):
-            try:
-                os.close(fd)
-            except OSError:  # reason: already closed
-                continue
+        """Stop the responder thread, then close the pty.
+
+        In this order: the next bus can get the same descriptor numbers, and a thread
+        that still reads them would take its packets.
+        """
+        if self._stop < 0:  # already closed
+            return
+        os.close(self._stop)
+        self._stop = -1
+        self._thread.join(5.0)
+        assert not self._thread.is_alive(), "the fake bus does not stop"
+        for fd in (self._slave, self._master, self._wake):
+            os.close(fd)
 
     def _serve(self) -> None:
         buf = bytearray()
         while True:
-            try:
-                chunk = os.read(self._master, 256)
-            except OSError:  # reason: pty closed -> stop serving
+            ready, _, _ = select.select([self._master, self._wake], [], [])
+            if self._wake in ready:  # `close` was called
                 return
-            if not chunk:
-                return
-            buf += chunk
+            buf += os.read(self._master, 256)
             while True:
                 start = buf.find(b"\xff\xff")
+                # No servo has id 0xFF: a third 0xFF means that the first one is stray.
+                while start >= 0 and buf[start + 2 : start + 3] == b"\xff":
+                    start += 1
                 if start < 0 or len(buf) < start + 4:
                     break
                 length = buf[start + 3]
                 end = start + 4 + length
                 if len(buf) < end:
                     break
+                self._stray += bytes(buf[:start])
                 packet = bytes(buf[start:end])
                 del buf[:end]
                 reply = self._handle(packet)
@@ -103,6 +128,8 @@ class FakeFeetechSerial:
 
     def _handle(self, packet: bytes) -> bytes:
         sid, inst, params = packet[2], packet[4], packet[5:-1]
+        if sid == _NO_SERVO:
+            self._read_all.set()
         if sid not in self.servo_ids:
             return b""
         data = b""
