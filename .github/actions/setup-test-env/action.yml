@@ -152,6 +152,7 @@ runs:
         import os
         import pathlib
         import re
+        import time
 
         missing: list[str] = []
 
@@ -176,22 +177,33 @@ runs:
                 missing.append(f"rd:{m}")
 
         # These schemes use OpenRAL's own fetchers + a separate cache
-        # (~/.cache/openral), not robot_descriptions — warm them too.
+        # (~/.cache/openral), not robot_descriptions — warm them too. Not the rest:
+        # file: is in the checkout, gym_aloha: and robosuite: come with a sim
+        # package, robotwin: and behavior: are large Hugging Face datasets that only
+        # their own lanes read. "Complete" below means: these.
         # DERIVED from the manifests and routed through resolve_asset, which
         # dispatches to the right fetcher: each openarm variant clones a
         # DIFFERENT upstream (bimanual → enactic/openarm_mujoco,
         # anvil_v2_bimanual → bensonlee5/anvil-openarm-mujoco + its mesh
         # submodule), so hand-listing one silently leaves the other racing.
+        import yaml
         from openral_core.assets import resolve_asset
 
+        schemes = ("openarm:", "unitree:", "galaxea:", "simpler:", "makermods:")
         own_refs: set[tuple[str, str]] = set()
-        for mf in manifests:
-            for key, ref in re.findall(
-                r'^ *(ref|mjcf): "((?:openarm|unitree|galaxea|simpler):[^"]+)"',
-                mf.read_text(),
-                flags=re.MULTILINE,
-            ):
-                own_refs.add((ref, "mjcf" if key == "mjcf" else "urdf"))  # ref: under urdf:
+
+        def collect(value: object, key: str = "") -> None:
+            if isinstance(value, dict):
+                for name, child in value.items():
+                    collect(child, str(name))
+            elif isinstance(value, list):
+                for child in value:
+                    collect(child, key)
+            elif isinstance(value, str) and key in ("ref", "mjcf") and value.startswith(schemes):
+                own_refs.add((value, "mjcf" if key == "mjcf" else "urdf"))  # ref: under urdf:
+
+        for mf in pathlib.Path("robots").glob("*/robot.yaml"):
+            collect(yaml.safe_load(mf.read_text()))
         for ref, kind in sorted(own_refs):
             try:
                 resolve_asset(ref, kind)
@@ -201,12 +213,27 @@ runs:
                 missing.append(ref)
 
         # The G1's walking controllers are no manifest refs: the HAL fetches them.
+        # Few tests need them, and a slow transfer has no limit of its own: both
+        # together get 3 minutes, so that the job still has time for its tests.
+        import signal
         from openral_hal._g1_gr00t_wbc import ensure_gr00t_wbc_assets
         from openral_hal._g1_walking import ensure_g1_walking_assets
 
+        class TookTooLongError(Exception):
+            pass
+
+        def give_up(*_: object) -> None:
+            raise TookTooLongError("no time left for the G1 controllers")
+
+        signal.signal(signal.SIGALRM, give_up)
+        end = time.monotonic() + 180
         for fetch in (ensure_g1_walking_assets, ensure_gr00t_wbc_assets):
             try:
-                fetch()
+                signal.setitimer(signal.ITIMER_REAL, max(end - time.monotonic(), 0.001))
+                try:
+                    fetch()
+                finally:
+                    signal.setitimer(signal.ITIMER_REAL, 0)
                 print(f"warmed {fetch.__name__}")
             except Exception as exc:  # noqa: BLE001 — best-effort warm
                 print(f"skip {fetch.__name__}: {exc}")
