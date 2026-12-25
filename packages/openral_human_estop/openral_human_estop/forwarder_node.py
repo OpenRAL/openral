@@ -20,7 +20,7 @@ from typing import Any, Final
 import rclpy
 from openral_core.ros_log_dir import writable_ros_log_dir
 from openral_core.ros_signals import hangup_as_terminate, let_callbacks_finish
-from openral_safety_watchdog.stop_repeater import StopRepeater, finish_stop
+from openral_safety_watchdog.stop_repeater import LastPress, StopRepeater, finish_stop
 from openral_safety_watchdog.transition_guard import refuse_unavailable_transitions
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
@@ -106,31 +106,34 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
         """Force cleanup."""
         return self.on_cleanup(state)
 
-    def _on_human_estop(self, _msg: object) -> None:
-        """Stop, repeated until the kernel confirms it, + one HumanEvidence FailureTrigger."""
+    def _channel(self) -> str:
+        label = self.get_parameter("channel_label").get_parameter_value().string_value
+        return label or "unknown_human_channel"
+
+    def _evidence(self) -> Any:
+        """The ``FailureTrigger(KIND_HUMAN)`` for one press."""
         from openral_msgs.msg import FailureTrigger
 
-        assert self._stop is not None and self._failure_pub is not None
-        self._stop.stop()
-
-        channel = (
-            self.get_parameter("channel_label").get_parameter_value().string_value
-            or "unknown_human_channel"
-        )
         trigger = FailureTrigger()
         trigger.header.stamp = self.get_clock().now().to_msg()
         trigger.kind = FailureTrigger.KIND_HUMAN
         trigger.severity = FailureTrigger.SEVERITY_ABORT
         # openral_core.HumanEvidence — actor is REQUIRED and the model forbids
         # extra keys, so the channel belongs in `actor`, not a `channel` key.
-        evidence = {"kind": "human", "actor": channel, "reason": "human_estop"}
+        evidence = {"kind": "human", "actor": self._channel(), "reason": "human_estop"}
         trigger.evidence_json = json.dumps(evidence)
         trigger.rskill_id = ""
         trigger.trace_id = ""
-        self._failure_pub.publish(trigger)
-        self.get_logger().warning(f"safety.human_estop_forwarded channel={channel!r}")
+        return trigger
 
-    def last_look(self) -> str:
+    def _on_human_estop(self, _msg: object) -> None:
+        """Stop, repeated until the kernel confirms it, + one HumanEvidence FailureTrigger."""
+        assert self._stop is not None and self._failure_pub is not None
+        self._stop.stop()
+        self._failure_pub.publish(self._evidence())
+        self.get_logger().warning(f"safety.human_estop_forwarded channel={self._channel()!r}")
+
+    def last_look(self) -> LastPress | None:
         """For ``finish_stop``: a press that had arrived, or was about to, when the signal came.
 
         DDS still delivers on a closed ROS context, and the message can still be taken.
@@ -140,11 +143,17 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
             sub = self._human_sub
             with sub.handle:
                 if sub.handle.take_message(sub.msg_type, sub.raw) is not None:
-                    return "safety.human_estop_forwarded while ending"
+                    return self.last_press()
             if time.monotonic() >= until:
                 break
             time.sleep(0.005)
-        return ""
+        return None
+
+    def last_press(self) -> LastPress | None:
+        """What ``last_look`` found; or may have taken, when a signal cut it off."""
+        if self._human_sub is None:
+            return None
+        return LastPress("safety.human_estop_forwarded while ending", self._evidence())
 
 
 def main(args: list[str] | None = None) -> int:
@@ -163,7 +172,9 @@ def main(args: list[str] | None = None) -> int:
                 pass  # context already shut down by the SIGINT handler
             finally:
                 # The kernel may not have the last stop yet, nor this node the last press.
-                finish_stop(node._stop, args, last_look=node.last_look)
+                finish_stop(
+                    node._stop, args, last_look=node.last_look, look_interrupted=node.last_press
+                )
                 node.destroy_node()
         finally:
             rclpy.try_shutdown()  # idempotent — no-op if already shut down

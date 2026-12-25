@@ -17,14 +17,17 @@ therefore latched by the first repeat it receives.
 
 **A signal that ends the node** does not end a stop that is still unconfirmed: ``finish_stop``
 goes on with it for up to ``FINISH_S``, and the node exits that much later. SIGHUP (a closed
-terminal) counts as one, see ``openral_core.ros_signals.hangup_as_terminate``.
+terminal) counts as one, see ``openral_core.ros_signals.hangup_as_terminate``. The finisher starts
+anew: it sends at once and does not wait to hear that the kernel had counted the stop. A reset
+granted while no repeat arrived, which takes longer than the cooldown, is therefore undone. That
+is the safe side: what the ended node knew cannot tell its own stop from another source's.
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from openral_core.ros_signals import stop_through_signals
 from openral_core.stop_epoch import KernelStatus, StopAcknowledgement
@@ -34,6 +37,7 @@ __all__ = [
     "FIRST_LOG_S",
     "LOG_PERIOD_S",
     "REPEAT_PERIOD_S",
+    "LastPress",
     "StopRepeater",
     "finish_stop",
 ]
@@ -46,6 +50,17 @@ LOG_PERIOD_S: Final[float] = 10.0
 #: With the set-up around it, about the 5 s after which ``ros2 launch`` and ``openral deploy``
 #: follow their SIGINT with a SIGTERM (ignored here), and well before the SIGKILL at 10 s.
 FINISH_S: Final[float] = 4.0
+#: No further reader of the evidence was found for this long: then all have been.
+_READERS_SETTLE_S: Final[float] = 0.5
+#: To hand the evidence over before the finisher's publisher goes away.
+_EVIDENCE_ACK_S: Final[float] = 0.2
+
+
+class LastPress(NamedTuple):
+    """Why a source that is ending must still stop the robot, though it sent no stop yet."""
+
+    why: str  # for the log
+    evidence: Any  # the FailureTrigger that says who
 
 
 class StopRepeater:
@@ -162,35 +177,51 @@ def finish_stop(
     repeater: StopRepeater | None,
     args: list[str] | None = None,
     *,
-    last_look: Callable[[], str] | None = None,
+    last_look: Callable[[], LastPress | None] | None = None,
+    look_interrupted: Callable[[], LastPress | None] = lambda: None,
 ) -> None:
     """Go on with a stop that is still unconfirmed when its node ends, for up to ``FINISH_S``.
 
-    For the ``finally`` around a stop source's ``rclpy.spin``. A signal has shut the node's ROS
-    context down by then, and a publisher on it sends nothing more. The stop therefore goes out
-    on a node and context of its own, until the kernel confirms it or, with an ERROR, until the
-    time is up. Does nothing when there is no stop to send.
+    For the ``finally`` around a stop source's ``rclpy.spin``, inside
+    ``openral_core.ros_signals.let_callbacks_finish``. A signal has shut the node's ROS context
+    down by then, and a publisher on it sends nothing more. The stop therefore goes out on a node
+    and context of its own, until the kernel confirms it or, with an ERROR, until the time is up.
+    Does nothing when there is no stop to send.
 
     Args:
         repeater: The node's own, or ``None`` when it never configured.
         args: What the process gave ``rclpy.init``: remaps and the security enclave apply here.
-        last_look: Asked when no stop is pending: why the robot must stop all the same, for
-            example a press whose callback had not started. ``""`` when there is no reason. It
-            runs with the ROS context closed and signals held, so it must be short.
+        last_look: Asked when no stop is pending: a press that the robot must still stop for,
+            for example one whose callback had not started, or ``None``. Should it hang, a signal
+            10 s after the first interrupts it.
+        look_interrupted: Asked in its place when ``last_look`` was interrupted, with whatever it
+            had found.
     """
     if repeater is None:
         return
+    look = last_look
+    press: LastPress | None = None
+    begun = False
 
     def finish() -> None:
-        why = last_look() if last_look is not None and not repeater.pending else ""
-        if repeater.pending or why:
-            _finish_stop(repeater._status_topic, args, why)
+        nonlocal begun
+        begun = True  # signals are held from here on
+        _finish_stop(repeater._status_topic, args, press)
 
-    if repeater.pending or last_look is not None:
-        stop_through_signals(finish)
+    while not begun:
+        try:
+            if look is not None and not repeater.pending:
+                press = look()
+            look = None
+            if press is None and not repeater.pending:
+                return
+            stop_through_signals(finish)
+        except KeyboardInterrupt:  # one in 10 s: while it looked, or on the way to the stop
+            if look is not None:
+                look = look_interrupted if press is None else None
 
 
-def _finish_stop(status_topic: str, args: list[str] | None, why: str) -> None:
+def _finish_stop(status_topic: str, args: list[str] | None, press: LastPress | None) -> None:
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
 
@@ -203,12 +234,58 @@ def _finish_stop(status_topic: str, args: list[str] | None, why: str) -> None:
         executor = SingleThreadedExecutor(context=context)
         executor.add_node(node)
         repeater.stop()
-        if why:
-            node.get_logger().error(why)
+        report = None if press is None else _EvidenceReport(node, press)
         deadline = time.monotonic() + FINISH_S
-        while repeater.pending and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
+            if report is not None and report.sent():
+                report = None
+            if report is None and not repeater.pending:
+                break
             executor.spin_once(timeout_sec=0.05)
+        if report is not None:
+            report.sent(anyway=True)
         repeater.close()  # says so when the kernel never confirmed it
         node.destroy_node()
     finally:
         context.try_shutdown()
+
+
+class _EvidenceReport:
+    """Who pressed, sent once from the finisher. It never raises: the stop matters more."""
+
+    def __init__(self, node: Any, press: LastPress) -> None:
+        from openral_safety_watchdog._qos import failure_qos
+
+        self._node = node
+        self._evidence = press.evidence
+        self._publisher: Any = None
+        self._readers, self._since = 0, time.monotonic()
+        node.get_logger().error(press.why)
+        try:
+            self._publisher = node.create_publisher(
+                type(press.evidence), "/openral/failure/safety", failure_qos()
+            )
+        except Exception as exc:  # reason: the repeats of the stop must go on
+            self._failed(exc)
+
+    def sent(self, *, anyway: bool = False) -> bool:
+        """Send it once the publisher has found its readers, or now if ``anyway``."""
+        from rclpy.duration import Duration
+
+        if self._publisher is None:
+            return True
+        try:
+            readers, now = self._publisher.get_subscription_count(), time.monotonic()
+            if readers != self._readers:
+                self._readers, self._since = readers, now
+            if not anyway and (readers == 0 or now - self._since < _READERS_SETTLE_S):
+                return False
+            self._publisher.publish(self._evidence)
+            self._publisher.wait_for_all_acked(Duration(seconds=_EVIDENCE_ACK_S))
+        except Exception as exc:  # reason: the repeats of the stop must go on
+            self._failed(exc)
+        return True
+
+    def _failed(self, exc: Exception) -> None:
+        self._publisher = None
+        self._node.get_logger().error(f"safety.stop_evidence_lost error={exc!r}")

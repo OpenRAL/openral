@@ -43,7 +43,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
 from openral_safety_watchdog._param_guard import install_parameter_guard
-from openral_safety_watchdog.stop_repeater import StopRepeater, finish_stop
+from openral_safety_watchdog.stop_repeater import LastPress, StopRepeater, finish_stop
 from openral_safety_watchdog.transition_guard import refuse_unavailable_transitions
 
 __all__ = ["DEFAULT_POLL_RATE_HZ", "HardwareEstopNode", "main"]
@@ -249,44 +249,51 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
             self._fire_estop()
         self._last_pressed = pressed
 
-    def last_look(self) -> str:
+    def last_look(self) -> LastPress | None:
         """For ``finish_stop``: read the pendant once more, for a press since the last poll."""
         if not self._active or self._read_failed or self._last_pressed:
-            return ""
+            return None
         try:
             pressed = self._read_pressed()
         except Exception as exc:  # reason: any driver fault -> unknown -> fail closed, as _poll
-            return f"safety.hardware_estop_fired reason='read_failed' error={exc!r} while ending"
-        return "safety.hardware_estop_fired reason='pressed' while ending" if pressed else ""
+            return self._last_press("read_failed", f" error={exc!r}")
+        return self._last_press("pressed") if pressed else None
 
-    def _hung_read(self) -> str:
+    def read_hung(self) -> LastPress | None:
         """In place of ``last_look`` once a read hung: it may hide a press -> fail closed."""
-        return "safety.hardware_estop_fired reason='read_hung' while ending" if self._active else ""
+        return self._last_press("read_hung") if self._active else None
 
-    def _fire_estop(self, reason: str = "pressed") -> None:
-        """Stop, repeated until the kernel confirms it, + one FailureTrigger(KIND_HUMAN)."""
+    def _last_press(self, reason: str, detail: str = "") -> LastPress:
+        why = f"safety.hardware_estop_fired reason={reason!r}{detail} while ending"
+        return LastPress(why, self._evidence(reason))
+
+    def _channel(self) -> str:
+        label = self.get_parameter("channel_label").get_parameter_value().string_value
+        return label or "hardware_pendant"
+
+    def _evidence(self, reason: str) -> Any:
+        """The ``FailureTrigger(KIND_HUMAN)`` for a stop of this pendant."""
         from openral_msgs.msg import FailureTrigger
 
-        assert self._stop is not None and self._failure_pub is not None
-        self._stop.stop()
-
-        channel = (
-            self.get_parameter("channel_label").get_parameter_value().string_value
-            or "hardware_pendant"
-        )
         trigger = FailureTrigger()
         trigger.header.stamp = self.get_clock().now().to_msg()
         trigger.kind = FailureTrigger.KIND_HUMAN
         trigger.severity = FailureTrigger.SEVERITY_ABORT
         # openral_core.HumanEvidence — actor is REQUIRED and the model forbids
         # extra keys, so the channel belongs in `actor`, not a `channel` key.
-        evidence = {"kind": "human", "actor": channel, "reason": reason}
+        evidence = {"kind": "human", "actor": self._channel(), "reason": reason}
         trigger.evidence_json = json.dumps(evidence)
         trigger.rskill_id = ""
         trigger.trace_id = ""
-        self._failure_pub.publish(trigger)
+        return trigger
+
+    def _fire_estop(self, reason: str = "pressed") -> None:
+        """Stop, repeated until the kernel confirms it, + one FailureTrigger(KIND_HUMAN)."""
+        assert self._stop is not None and self._failure_pub is not None
+        self._stop.stop()
+        self._failure_pub.publish(self._evidence(reason))
         self.get_logger().warning(
-            f"safety.hardware_estop_fired channel={channel!r} reason={reason!r}"
+            f"safety.hardware_estop_fired channel={self._channel()!r} reason={reason!r}"
         )
 
 
@@ -306,10 +313,10 @@ def main(args: list[str] | None = None) -> int:
             except ExternalShutdownException:
                 pass  # a signal closed the context
             except KeyboardInterrupt:
-                last_look = node._hung_read  # another read could hang for good
+                last_look = node.read_hung  # another read could hang for good
             finally:
                 # The kernel may not have the last stop yet, nor this node the last press.
-                finish_stop(node._stop, args, last_look=last_look)
+                finish_stop(node._stop, args, last_look=last_look, look_interrupted=node.read_hung)
                 node.destroy_node()
         finally:
             rclpy.try_shutdown()  # idempotent — no-op if already shut down

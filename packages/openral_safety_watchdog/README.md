@@ -47,13 +47,16 @@ sent once.
   most 4 s (`ros2 launch` sends SIGTERM 5 s after its SIGINT, and SIGKILL 5 s after that). Then
   `safety.stop_abandoned` is logged at ERROR. The node, and a graph that ends with it, therefore
   exits up to about 5 s later than without a stop pending. A kernel that comes up later still
-  is not latched.
+  is not latched. The finisher sends at once, without waiting to hear whether the kernel had counted
+  the stop: a reset granted in between, which takes a gap longer than the 0.5 s cooldown, is
+  undone and must be given again.
 - **A press at the moment of the signal** is not lost either. The signal does not cut off a running
   callback (`openral_core.ros_signals.let_callbacks_finish`), and the pendant bridge and the human
   forwarder look once more for a press whose callback had not started: the bridge reads its device
-  again, the forwarder waits 0.15 s for a message on its way. Such a stop goes out without its
-  `FailureTrigger`. A driver that hangs in a read holds up the end of the node. A signal more than
-  10 s after the first interrupts it, and the bridge then sends a stop without reading again
+  again, the forwarder waits 0.15 s for a message on its way. The finisher sends the
+  `FailureTrigger` for such a stop too, once it finds the topic's readers. A driver that hangs in a
+  read, this last one included, holds up the end of the node. A signal more than 10 s after the
+  first interrupts it, and the bridge then sends a stop without reading again
   (`reason='read_hung'`, at ERROR): the hung read may hide a press. `ros2 launch` sends SIGKILL
   after 10 s, and then no stop goes out.
 - **A source that ends with no stop pending** ends at once and sends none. Closing the terminal of a

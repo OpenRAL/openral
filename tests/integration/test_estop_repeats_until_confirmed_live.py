@@ -183,6 +183,14 @@ sys.stdout.write("ESTOP_REPEAT_RESULT " + json.dumps(seen) + "\\n"); sys.stdout.
 """
 
 
+def _skip_without(rmw: str) -> None:
+    pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    # Cyclone is OpenRAL's RMW: its lane fails, never skips, when the RMW is missing.
+    if rmw != "rmw_cyclonedds_cpp" and not ros_pkg_available(rmw):
+        pytest.skip(f"{rmw} is not installed")
+
+
 def _kernel_command() -> list[str]:
     ros2 = shutil.which("ros2")
     if ros2 is None or not ros_pkg_available("openral_safety_kernel"):
@@ -216,11 +224,7 @@ def _kernel_command() -> list[str]:
 def test_a_stop_sent_before_the_kernel_runs_latches_it_and_a_reset_holds(
     source: str, ended_by: signal.Signals | None, rmw: str
 ) -> None:
-    pytest.importorskip("rclpy")
-    pytest.importorskip("openral_msgs.msg")
-    # Cyclone is OpenRAL's RMW: its lane fails, never skips, when the RMW is missing.
-    if rmw != "rmw_cyclonedds_cpp" and not ros_pkg_available(rmw):
-        pytest.skip(f"{rmw} is not installed")
+    _skip_without(rmw)
     case = json.dumps([_source_command(source), _kernel_command(), ended_by])
     done = subprocess.run(
         [sys.executable, "-c", _DRIVER, case],
@@ -238,6 +242,7 @@ def test_a_stop_sent_before_the_kernel_runs_latches_it_and_a_reset_holds(
     }, done.stderr
 
 
+@pytest.mark.wall_clock  # how soon it ends: the quiet lane, after the shards
 def test_a_stop_that_no_kernel_confirms_does_not_hold_the_process_for_long() -> None:
     """``ros2 launch`` sends SIGTERM 5 s after its SIGINT, and SIGKILL 5 s later: the node says
     before that what is left open."""
@@ -245,25 +250,15 @@ def test_a_stop_that_no_kernel_confirms_does_not_hold_the_process_for_long() -> 
     pytest.importorskip("openral_msgs.msg")
     from openral_safety_watchdog.stop_repeater import FINISH_S
 
-    source = subprocess.Popen(
-        _source_command("hardware pendant"),
-        env=_env("rmw_cyclonedds_cpp"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )  # fmt: skip
-    try:
-        assert source.stdout is not None
-        said = ""
-        while "safety.stop_unconfirmed" not in said:  # it is stopping, and nobody answers
-            line = source.stdout.readline()
-            assert line, said
-            said += line
+    source = _start(_source_command("hardware pendant"), 0, "rmw_cyclonedds_cpp")
+    with _killed_after([source], 90.0):
+        said = _read_until(source, "safety.stop_unconfirmed")  # it is stopping, nobody answers
+        assert "safety.stop_unconfirmed" in said, said
         ended_at = time.monotonic()
         source.send_signal(signal.SIGINT)
         rest, _ = source.communicate(timeout=30)
         assert FINISH_S - 0.5 < time.monotonic() - ended_at < FINISH_S + 3.0
         assert "safety.stop_abandoned" in rest
-    finally:
-        source.kill()
-        source.wait()
 
 
 def _start(command: list[str], i: int, rmw: str) -> subprocess.Popen[str]:
@@ -301,12 +296,37 @@ def _killed_after(children: list[subprocess.Popen[str]], seconds: float) -> Iter
             child.wait()
 
 
+#: Hears who stopped the robot, as the recorder and the reasoner do.
+_WITNESS = """
+import rclpy
+from openral_msgs.msg import FailureTrigger
+from openral_safety_watchdog._qos import failure_qos
+rclpy.init(); node = rclpy.create_node("openral_witness")
+def heard(m): print("EVIDENCE", m.kind == m.KIND_HUMAN, m.evidence_json, flush=True)
+node.create_subscription(FailureTrigger, "/openral/failure/safety", heard, failure_qos())
+print("WITNESS READY", flush=True)
+rclpy.spin(node)
+"""
+
+
+@contextmanager
+def _evidence(rmw: str) -> Iterator[list[str]]:
+    """What a witness heard on ``/openral/failure/safety``: complete when the block has ended."""
+    heard: list[str] = []
+    witness = _start([sys.executable, "-c", _WITNESS], 0, rmw)
+    with _killed_after([witness], 120.0):
+        ready = _read_until(witness, "WITNESS READY")
+        assert "WITNESS READY" in ready, ready
+        yield heard
+        time.sleep(0.5)
+        witness.kill()
+        assert witness.stdout is not None
+        heard += [line for line in witness.stdout.read().splitlines() if "EVIDENCE" in line]
+
+
 def _say(commands: list[list[str]], rmw: str) -> list[str]:
     """What the sources print until their ``main`` ends, side by side and with no kernel."""
-    pytest.importorskip("rclpy")
-    pytest.importorskip("openral_msgs.msg")
-    if rmw != "rmw_cyclonedds_cpp" and not ros_pkg_available(rmw):
-        pytest.skip(f"{rmw} is not installed")
+    _skip_without(rmw)
     children = [_start(command, i, rmw) for i, command in enumerate(commands)]
     with _killed_after(children, 90.0):
         said = [_read_until(child, _MAIN_ENDED) for child in children]
@@ -370,15 +390,30 @@ node.create_timer(0.5, end)
 }
 
 
+_WHO_PRESSED = {
+    "hardware pendant": {"kind": "human", "actor": "hardware_pendant", "reason": "pressed"},
+    "human e-stop forwarder": {
+        "kind": "human",
+        "actor": "unknown_human_channel",
+        "reason": "human_estop",
+    },
+}
+
+
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
 @pytest.mark.parametrize("source", sorted(_PRESSED_AT_THE_END))
 def test_a_press_that_had_arrived_when_the_signal_came_still_stops(source: str, rmw: str) -> None:
     set_up = _PRESSED_AT_THE_END[source]
-    pressed, untouched = _say(
-        [_source_command(source, set_up=set_up.format(pressed=p)) for p in (True, False)], rmw
-    )
+    _skip_without(rmw)
+    with _evidence(rmw) as heard:
+        pressed, untouched = _say(
+            [_source_command(source, set_up=set_up.format(pressed=p)) for p in (True, False)], rmw
+        )
     assert "while ending" in pressed and "safety.stop_abandoned" in pressed, pressed
     assert "openral_stop_finisher" not in untouched, untouched
+    assert len(heard) == 1 and heard[0].startswith("EVIDENCE True"), (heard, pressed)
+    who = json.loads(heard[0].removeprefix("EVIDENCE True "))
+    assert who == _WHO_PRESSED[source]
 
 
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
@@ -404,17 +439,20 @@ def make():
 
 
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
-def test_ending_a_pendant_whose_driver_hangs_in_a_read_stops_the_robot(rmw: str) -> None:
+@pytest.mark.parametrize("hangs_in", ["a-poll", "the-last-look"])
+def test_ending_a_pendant_whose_driver_hangs_in_a_read_stops_the_robot(
+    hangs_in: str, rmw: str
+) -> None:
     """A signal 10 s (here 1 s) after the first ends it: a hung read may hide a press.
 
     So it stops, as for a read that raises, and does not read the driver again.
     """
-    pytest.importorskip("rclpy")
-    pytest.importorskip("openral_msgs.msg")
-    if rmw != "rmw_cyclonedds_cpp" and not ros_pkg_available(rmw):
-        pytest.skip(f"{rmw} is not installed")
-    hangs = """
+    _skip_without(rmw)
+    hangs = f"""
 def read():
+    if {hangs_in == "the-last-look"} and node.context.ok():
+        print("POLLED", flush=True)
+        return False
     print("READING", flush=True)
     time.sleep(600)
 node._read_pressed = read
@@ -423,9 +461,13 @@ node._read_pressed = read
     before_main = "import time\nfrom openral_core import ros_signals\nros_signals._HUNG_S = 1.0"
     pendant = _start(_source_command("hardware pendant", before_main, set_up), 0, rmw)
     with _killed_after([pendant], 30.0):
-        said = _read_until(pendant, "READING")
-        assert "READING" in said, said
+        first = "READING" if hangs_in == "a-poll" else "POLLED"
+        said = _read_until(pendant, first)
+        assert first in said, said
         pendant.send_signal(signal.SIGTERM)
+        if hangs_in == "the-last-look":
+            said = _read_until(pendant, "READING")
+            assert "READING" in said, said
         time.sleep(2.0)
         assert pendant.poll() is None
         pendant.send_signal(signal.SIGTERM)
@@ -450,10 +492,7 @@ def test_a_second_signal_right_behind_the_first_does_not_lose_the_stop(
     second one landed between the end of ``rclpy.spin`` and the finisher, and ended the process
     there. No kernel runs, so a source that goes on with its stop says at the end that nobody
     confirmed it."""
-    pytest.importorskip("rclpy")
-    pytest.importorskip("openral_msgs.msg")
-    if rmw != "rmw_cyclonedds_cpp" and not ros_pkg_available(rmw):
-        pytest.skip(f"{rmw} is not installed")
+    _skip_without(rmw)
     children = [_start(_source_command(source), i, rmw) for i in range(len(_GAPS_S))]
     lost = {}
     with _killed_after(children, 90.0):
