@@ -244,14 +244,14 @@ _C++ ros2_control plugin (`openral_hal_unitree/GuardedInferenceController`, issu
 ### `packages/openral_human_estop/openral_human_estop/forwarder_node.py`
 
 - `class HumanEstopForwarderNode(LifecycleNode)` (L34) — Subscribes `/openral/human_estop` and republishes onto `/openral/estop` plus a `FailureTrigger` on `/openral/failure/safety`. No in-repo node currently publishes `/openral/human_estop` — the dashboard stop button publishes `/openral/estop` directly.
-  - `HumanEstopForwarderNode.last_look() -> LastPress | None` (forwarder_node.py L136) — For `finish_stop`: takes a press that had arrived, or arrives within 0.15 s, after a signal closed the ROS context.
-  - `HumanEstopForwarderNode.look_interrupted() -> LastPress | None` (forwarder_node.py L152) — For `finish_stop` when a signal cut `last_look` off: it may have taken a press that nobody saw, so a configured node stops, with `reason='read_interrupted'`.
+  - `HumanEstopForwarderNode.last_look() -> LastPress | None` (forwarder_node.py L135) — For `finish_stop`: takes a press that had arrived, or arrives within 0.15 s, after a signal closed the ROS context.
+  - `HumanEstopForwarderNode.look_interrupted() -> LastPress | None` (forwarder_node.py L151) — For `finish_stop` when a signal cut `last_look` off: it may have taken a press that nobody saw, so a configured node stops, with `reason='read_interrupted'`.
   - `on_configure(state) -> TransitionCallbackReturn` (L55) — Opens the estop publisher, the `FailureTrigger` publisher, and the `/openral/human_estop` subscription.
   - `on_activate(state) -> TransitionCallbackReturn` (L81) — No additional resources to start.
   - `on_deactivate(state) -> TransitionCallbackReturn` (L86) — No additional resources to stop.
   - `on_cleanup(state) -> TransitionCallbackReturn` (L91) — Releases the subscription + publishers.
-  - `on_shutdown(state) -> TransitionCallbackReturn` (L105) — Forces cleanup (delegates to `on_cleanup`).
-- `main(args=None) -> int` (L163) — Entry point for `ros2 run openral_human_estop forwarder_node`.
+  - `on_shutdown(state) -> TransitionCallbackReturn` (L104) — Forces cleanup (delegates to `on_cleanup`).
+- `main(args=None) -> int` (L162) — Entry point for `ros2 run openral_human_estop forwarder_node`.
 
 ### `packages/openral_compliance/openral_compliance/recorder_node.py`
 
@@ -265,9 +265,9 @@ _C++ ros2_control plugin (`openral_hal_unitree/GuardedInferenceController`, issu
   - `on_activate(state) -> TransitionCallbackReturn` (L264) — Starts recording: a `SessionRecord` start plus a `SoftwareInventoryRecord`.
   - `on_deactivate(state) -> TransitionCallbackReturn` (L275) — Closes the session; with `stop_when_inactive` also publishes the stop.
   - `on_cleanup(state) -> TransitionCallbackReturn` (L284) — Releases subscriptions, publishers and the timer, and forgets the latch state.
-  - `on_shutdown(state) -> TransitionCallbackReturn` (L305) — Delegates to `on_cleanup`.
-  - `close_session() -> None` (L309) — Idempotent: records a stop or reset still waiting for its cause, then the session end. `main` calls it on SIGINT, where rclpy skips the shutdown transition.
-- `main(args=None) -> int` (L571) — Entry point for `ros2 run openral_compliance recorder_node.py`.
+  - `on_shutdown(state) -> TransitionCallbackReturn` (L304) — Delegates to `on_cleanup`.
+  - `close_session() -> None` (L308) — Idempotent: records a stop or reset still waiting for its cause, then the session end. `main` calls it on SIGINT, where rclpy skips the shutdown transition.
+- `main(args=None) -> int` (L570) — Entry point for `ros2 run openral_compliance recorder_node.py`.
 
 ### `packages/openral_safety_watchdog/openral_safety_watchdog/`
 
@@ -278,10 +278,11 @@ _C++ ros2_control plugin (`openral_hal_unitree/GuardedInferenceController`, issu
 - `status_qos() -> QoSProfile` (_qos.py L41) — QoS for `/openral/safety_status`: `RELIABLE` / `TRANSIENT_LOCAL` / `KEEP_LAST=1`.
 - `class StopRepeater(node, *, status_topic="/openral/safety_status")` (stop_repeater.py L79) — Sends `/openral/estop` until the kernel confirms the stop (`openral_core.stop_epoch.StopAcknowledgement`), every `REPEAT_PERIOD_S` on a steady clock; ends for good at the confirmation, so a later reset holds. Used by the deadman, the pendant bridge, the human forwarder and the compliance recorder.
   - `StopRepeater.stop() -> None` (stop_repeater.py L126) — Sends a stop now, and again until this one is confirmed.
-  - `StopRepeater.close() -> None` (stop_repeater.py L135) — Releases its publisher, subscriptions and timer; logs a stop still unconfirmed.
+  - `StopRepeater.after_cleanup() -> StopRepeater | None` (stop_repeater.py L135) — What a node keeps when it is cleaned up: this one until its stop is confirmed, else `None`, closed.
+  - `StopRepeater.close() -> None` (stop_repeater.py L145) — Releases its publisher, subscriptions and timer; logs a stop still unconfirmed.
   - **(property)** `StopRepeater.pending -> bool` (stop_repeater.py L122) — Whether a sent stop is not confirmed yet.
 - `class LastPress(why, evidence)` [NamedTuple] (stop_repeater.py L72) — Why a source that is ending must still stop the robot: the log line, and what builds the `FailureTrigger` that says who, called after the stop is out.
-- `finish_stop(repeater, args=None, *, last_look=None, look_interrupted=lambda: None) -> None` (stop_repeater.py L194) — For the `finally` around a stop source's `spin_until_signal`: goes on with a stop still unconfirmed on a node and context of its own, whatever signal arrives (`openral_core.ros_signals.stop_through_signals`), until the kernel confirms it or, with an ERROR, for `FINISH_S`. Nothing pending: does nothing. `last_look` is asked when no stop is pending: a `LastPress` to stop for all the same, whose evidence the finisher then publishes too, once, when it has found the readers that the ended node knew (by endpoint id; a missing one is waited for until 1.5 s after the kernel's confirmation), or `None`. A reader that may lack it is named in `safety.stop_evidence_lost`. A signal 10 s after the first interrupts a look that hangs; then `look_interrupted` is asked.
+- `finish_stop(repeater, args=None, *, last_look=None, look_interrupted=lambda: None) -> None` (stop_repeater.py L204) — For the `finally` around a stop source's `spin_until_signal`: goes on with a stop still unconfirmed on a node and context of its own, whatever signal arrives (`openral_core.ros_signals.stop_through_signals`), until the kernel confirms it or, with an ERROR, for `FINISH_S`. Nothing pending: does nothing. `last_look` is asked when no stop is pending: a `LastPress` to stop for all the same, whose evidence the finisher then publishes too, once, when it has found the readers that the ended node knew (by endpoint id; a missing one is waited for until 1.5 s after the kernel's confirmation), or `None`. A reader that may lack it is named in `safety.stop_evidence_lost`. A signal 10 s after the first interrupts a look that hangs; then `look_interrupted` is asked.
 - `prop REPEAT_PERIOD_S, FIRST_LOG_S, LOG_PERIOD_S, FINISH_S` (stop_repeater.py L48–54) — 0.2 s, 2 s, 10 s, 4 s. The kernel refuses an `estop_reset_cooldown_s` below the first (`kMinEstopResetCooldownS`, lifecycle_kernel.cpp).
 - `class DeadmanWatchdogNode(LifecycleNode)` (deadman_watchdog_node.py L137) — Fires `/openral/estop` plus a timeout `FailureTrigger` when `/openral/safe_action` dies, in its own process so a kernel crash still brakes. `arm_status_topic` gates the deadline to an active goal; the post-estop latch releases only on a genuine `SafetyStatus` transition to clear.
 - `prop DEFAULT_SAFE_ACTION_DEADLINE_S, DEFAULT_CHECK_PERIOD_S, DEFAULT_FIRST_CHUNK_DEADLINE_S, DEFAULT_SAFETY_STATUS_TOPIC, SAFETY_STATUS_LIVENESS_S` (deadman_watchdog_node.py L71–105) — Defaults for the safe-action deadline (0.2 s), the deadline-check timer period (50 ms), the goal-accepted→first-chunk grace (60 s), the latched `SafetyStatus` topic, and the HZ-0096-1 liveness window (3 s) past which a `SafetyStatus` sample is treated as unknown-not-safe.
@@ -291,18 +292,18 @@ _C++ ros2_control plugin (`openral_hal_unitree/GuardedInferenceController`, issu
   - `DeadmanWatchdogNode.on_activate(state) -> TransitionCallbackReturn` (deadman_watchdog_node.py L355) — Arms the deadline check; opens the execution window immediately when free-running, else waits for the first live goal status.
   - `DeadmanWatchdogNode.on_deactivate(state) -> TransitionCallbackReturn` (deadman_watchdog_node.py L370) — Disarms — deadline checks become no-ops until the next activate.
   - `DeadmanWatchdogNode.on_cleanup(state) -> TransitionCallbackReturn` (deadman_watchdog_node.py L376) — Releases the timer, subscriptions and publishers.
-  - `DeadmanWatchdogNode.on_shutdown(state) -> TransitionCallbackReturn` (deadman_watchdog_node.py L407) — Forces cleanup (delegates to `on_cleanup`).
-- `main(args=None) -> int` (deadman_watchdog_node.py L645) — Entry point for `ros2 run openral_safety_watchdog deadman_watchdog_node`.
+  - `DeadmanWatchdogNode.on_shutdown(state) -> TransitionCallbackReturn` (deadman_watchdog_node.py L406) — Forces cleanup (delegates to `on_cleanup`).
+- `main(args=None) -> int` (deadman_watchdog_node.py L644) — Entry point for `ros2 run openral_safety_watchdog deadman_watchdog_node`.
 - `class HardwareEstopNode(LifecycleNode)` (hardware_estop_node.py L55) — Polls a hardware E-stop source and publishes `/openral/estop` plus a `FailureTrigger` on the rising edge. With no device declared, `on_configure` refuses to activate rather than coming up ACTIVE over a stub; a read that raises latches as unknown-therefore-unsafe.
 - `DEFAULT_POLL_RATE_HZ` (hardware_estop_node.py L51) — `100.0`; how often to query the hardware estop state.
   - `HardwareEstopNode.on_configure(state) -> TransitionCallbackReturn` (hardware_estop_node.py L113) — Opens publishers and starts the polling timer only if a device is really there; returns `FAILURE` (leaving the node UNCONFIGURED) when this host has no hardware E-stop this node could read.
   - `HardwareEstopNode.on_activate(state) -> TransitionCallbackReturn` (hardware_estop_node.py L148) — Starts braking; a button already held at activation brakes on the first poll.
   - `HardwareEstopNode.on_deactivate(state) -> TransitionCallbackReturn` (hardware_estop_node.py L156) — Stops braking; the timer keeps running but `_poll` is a no-op.
   - `HardwareEstopNode.on_cleanup(state) -> TransitionCallbackReturn` (hardware_estop_node.py L162) — Releases the timer + publishers.
-  - `HardwareEstopNode.on_shutdown(state) -> TransitionCallbackReturn` (hardware_estop_node.py L177) — Forces cleanup (delegates to `on_cleanup`).
-  - `HardwareEstopNode.last_look() -> LastPress | None` (hardware_estop_node.py L252) — For `finish_stop`: reads the pendant once more, for a press since the last poll; a read that raises counts as pressed.
-  - `HardwareEstopNode.read_hung() -> LastPress | None` (hardware_estop_node.py L262) — For `finish_stop` when a signal cut off a read that hung: it may hide a press, so an active node stops (`reason='read_hung'`), without reading again.
-- `main(args=None) -> int` (hardware_estop_node.py L300) — Entry point for `ros2 run openral_safety_watchdog hardware_estop_node`.
+  - `HardwareEstopNode.on_shutdown(state) -> TransitionCallbackReturn` (hardware_estop_node.py L176) — Forces cleanup (delegates to `on_cleanup`).
+  - `HardwareEstopNode.last_look() -> LastPress | None` (hardware_estop_node.py L251) — For `finish_stop`: reads the pendant once more, for a press since the last poll; a read that raises counts as pressed.
+  - `HardwareEstopNode.read_hung() -> LastPress | None` (hardware_estop_node.py L261) — For `finish_stop` when a signal cut off a read that hung: it may hide a press, so an active node stops (`reason='read_hung'`), without reading again.
+- `main(args=None) -> int` (hardware_estop_node.py L299) — Entry point for `ros2 run openral_safety_watchdog hardware_estop_node`.
 
 ### `packages/openral_rskill_ros/openral_rskill_ros/`
 
@@ -564,6 +565,6 @@ _Compliance recorder lifecycle node (#467/#468). Turns what the graph already pu
   - `on_activate(state) -> TransitionCallbackReturn` (L264) — Opens the session and records the software inventory.
   - `on_deactivate(state) -> TransitionCallbackReturn` (L275) — Stops recording and closes the session; with `stop_when_inactive`, publishes the stop.
   - `on_cleanup(state) -> TransitionCallbackReturn` (L284) — Closes the session, releases subscriptions/publishers and forgets the latch state.
-  - `on_shutdown(state) -> TransitionCallbackReturn` (L305) — Closes an open session, then cleans up.
-  - `close_session() -> None` (L309) — Records a stop still waiting for its cause, then the session's end; stops recording. Idempotent; `main` calls it on SIGINT, where rclpy skips the shutdown transition.
-- `main(args: list[str] | None = None) -> int` (L571) — Entry point for `ros2 run openral_compliance recorder_node.py`; configures observability, spins, and closes the session on exit.
+  - `on_shutdown(state) -> TransitionCallbackReturn` (L304) — Closes an open session, then cleans up.
+  - `close_session() -> None` (L308) — Records a stop still waiting for its cause, then the session's end; stops recording. Idempotent; `main` calls it on SIGINT, where rclpy skips the shutdown transition.
+- `main(args: list[str] | None = None) -> int` (L570) — Entry point for `ros2 run openral_compliance recorder_node.py`; configures observability, spins, and closes the session on exit.

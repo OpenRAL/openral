@@ -3,7 +3,8 @@
 The deadman watchdog, the hardware pendant bridge, the human forwarder and the compliance
 recorder each stop while no kernel runs. The real C++ kernel is started seconds later and must
 latch, without a second press. A person's reset after that must hold: no old repeat may undo it.
-The same when Ctrl+C or a closed terminal ends the source meanwhile: it finishes the stop first.
+The same when the source is cleaned up meanwhile, and when Ctrl+C or a closed terminal ends it: it
+finishes the stop first.
 Real nodes in their own processes, run by their own ``main``, on both RMWs.
 """
 
@@ -97,6 +98,20 @@ once = node.create_timer(0.1, deactivate)
 """,
     ),
 }
+
+
+#: Added to a source's set-up: a cleanup, by a person or a launch, right after its stop.
+_CLEANED_UP = """
+def clean():
+    if node._stop is not None and node._stop.pending:
+        cleaner.cancel()
+        if node._state_machine.current_state[1] == "active":
+            node.trigger_deactivate()
+        assert node.trigger_cleanup() == TransitionCallbackReturn.SUCCESS
+        print("SOURCE CLEANED UP", flush=True)
+from rclpy.lifecycle import TransitionCallbackReturn
+cleaner = node.create_timer(0.05, clean)
+"""
 
 
 #: Printed when a source's ``main`` has ended. The process can outlive that: with Fast DDS 2.14 the
@@ -231,18 +246,21 @@ def _kernel_command() -> list[str]:
     [None, signal.SIGINT, signal.SIGHUP],
     ids=["running", "ended-by-a-signal", "ended-by-a-closed-terminal"],
 )
+@pytest.mark.parametrize("cleaned_up", [False, True], ids=["configured", "cleaned-up"])
 @pytest.mark.parametrize("source", sorted(_SOURCES))
 def test_a_stop_sent_before_the_kernel_runs_latches_it_and_a_reset_holds(
-    source: str, ended_by: signal.Signals | None, rmw: str
+    source: str, cleaned_up: bool, ended_by: signal.Signals | None, rmw: str
 ) -> None:
     _skip_without(rmw)
-    case = json.dumps([_source_command(source), _kernel_command(), ended_by])
+    set_up = _SOURCES[source][2] + _CLEANED_UP if cleaned_up else None
+    case = json.dumps([_source_command(source, set_up=set_up), _kernel_command(), ended_by])
     done = subprocess.run(
         [sys.executable, "-c", _DRIVER, case],
         env=_env(rmw), capture_output=True, text=True, timeout=120, check=False,
     )  # fmt: skip
     said = [line for line in done.stdout.splitlines() if "ESTOP_REPEAT_RESULT" in line]
     assert said, done.stdout + done.stderr
+    assert ("SOURCE CLEANED UP" in done.stdout) is cleaned_up, done.stdout + done.stderr
     assert json.loads(said[0].partition("ESTOP_REPEAT_RESULT ")[2]) == {
         "alone": True,
         "latched": True,

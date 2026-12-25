@@ -253,7 +253,7 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
             )
         )
         # The one thing the recorder publishes: a stop when it cannot keep the evidence.
-        self._stop = StopRepeater(self)
+        self._stop = self._stop or StopRepeater(self)
         self._failure_pub = self.create_publisher(
             FailureTrigger, topic_for(FailureSource.SAFETY), bus_qos
         )
@@ -289,8 +289,7 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
             self.destroy_subscription(sub)
         self._subs = []
         if self._stop is not None:
-            self._stop.close()
-            self._stop = None
+            self._stop = self._stop.after_cleanup()
         if self._failure_pub is not None:
             self.destroy_publisher(self._failure_pub)
             self._failure_pub = None
