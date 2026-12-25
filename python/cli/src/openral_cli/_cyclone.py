@@ -73,7 +73,7 @@ def missing_cyclone_settings(env: Mapping[str, str]) -> list[str]:
     """The settings of ``CYCLONE_CONFIG`` that ``env``'s own ``CYCLONEDDS_URI`` does not make.
 
     Reads inline XML and a comma-separated list of (``file://``) paths. A file that cannot be
-    read makes none.
+    read makes none. Looks for the names only: a value that is too small is not noticed.
 
     Example:
         >>> missing_cyclone_settings({"CYCLONEDDS_URI": "<SPDPInterval>1s</SPDPInterval>"})

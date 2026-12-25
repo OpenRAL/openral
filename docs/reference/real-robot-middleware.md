@@ -63,7 +63,8 @@ step 4. The cost is a little CPU: 50 idle nodes used 13 % of one core of a 2.1 G
 
     Without it the program may not start beside a large deploy. If it does start, it and the deploy
     hear each other. If you have a `CYCLONEDDS_URI` of your own, OpenRAL leaves it as it is: add
-    both settings to it. `openral deploy run` warns when one is missing.
+    both settings to it. `openral deploy run` warns when one is missing. It does not check
+    the values.
 
 Then start the deploy again. The line `dds_transport_ready: rmw=rmw_cyclonedds_cpp` confirms it.
 
