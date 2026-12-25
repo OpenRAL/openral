@@ -142,7 +142,22 @@ def test_megabyte_clouds_cross_the_real_self_filter(hz: float, tmp_path: pathlib
         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         start_new_session=True,
     )  # fmt: skip
+    # A process of its own, like a robot's HAL. When the cloud publisher sent the joints too, a
+    # moment without CPU left more than two periods between them, and the filter rightly refused
+    # the cloud ("joint gap" in its log): 7 of 100 on a busy host, no loss of the transport's.
+    joint_states = subprocess.Popen(
+        [
+            sys.executable, str(_PROBE), "joints", "--joint-topic", "/probe/joint_states",
+            "--joint", *joints,
+        ],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        start_new_session=True,
+    )  # fmt: skip
     try:
+        assert joint_states.stdout is not None
+        while '"role": "joints"' not in (line := joint_states.stdout.readline()):
+            assert line, "the joint state stream ended before the self-filter was found"
+        assert '"matched": true' in line, "the joint state stream never found the self-filter"
         assert sub.stdout is not None
         # Matched with the filter, not merely created: discovery can take seconds on a loaded
         # host, and the clouds the filter sends before it are no loss of the transport's.
@@ -152,12 +167,13 @@ def test_megabyte_clouds_cross_the_real_self_filter(hz: float, tmp_path: pathlib
             [
                 sys.executable, str(_PROBE), "pub", "--topic", "/probe/cloud",
                 "--count", str(count), "--hz", str(hz), "--points", str(_POINTS),
-                "--frame", root, "--joint-topic", "/probe/joint_states", "--joint", *joints,
+                "--frame", root,
             ],
             env=env, capture_output=True, text=True, timeout=count / hz + 60.0, check=False,
         )  # fmt: skip
         sub_out, _ = sub.communicate(timeout=60.0)
     finally:
+        terminate_kernel(joint_states)
         terminate_kernel(sub)
         terminate_kernel(self_filter)
     log_text = filter_log.read_text(encoding="utf-8", errors="replace")
