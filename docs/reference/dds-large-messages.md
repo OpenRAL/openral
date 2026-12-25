@@ -65,7 +65,7 @@ exceed the cliff, so the options below still apply.
 | (a) Fast DDS `FASTDDS_BUILTIN_TRANSPORTS=LARGE_DATA` (± `max_msg_size=4MB`) | 3/40, 2/40 | – | 4 ms | keeps the 512 KiB segment |
 | (b) RELIABLE publisher **and** subscriber, default Fast DDS | 40/40 | 19 ms | 4 ms | needs every reader changed |
 | (b) RELIABLE publisher, BEST_EFFORT subscriber | 2/40 | – | 4 ms | the reader's QoS decides |
-| (d) Cyclone DDS, best effort | 31/40 | 9 ms | 5 ms | lossy too |
+| (d) Cyclone DDS, best effort | 31/40 (socket buffer not noted) | 9 ms | 5 ms | lossy without a [larger buffer](real-robot-middleware.md) |
 | (d) Cyclone DDS, reliable both ends | 40/40 | 9 ms | 5 ms | needs every reader changed |
 
 Why not the others:
