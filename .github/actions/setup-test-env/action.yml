@@ -122,7 +122,7 @@ runs:
     # missing — incremental, not a full re-clone from empty.
     - name: Restore asset cache (robot_descriptions + openral)
       id: asset-cache
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
         path: |
           ~/.cache/robot_descriptions
@@ -139,15 +139,21 @@ runs:
     # partitions only ever read an already-populated cache. The rd: list is
     # DERIVED from the robot manifests (not hand-maintained) so it can never
     # drift behind a new ref. Warm failures are non-fatal — a missing extra
-    # just means that description isn't exercised this run.
+    # just means that description isn't exercised this run. But then nothing
+    # is saved: a cache with a gap would hit from then on, and every run would
+    # fetch the missing file again.
     - name: Pre-warm asset caches (robot_descriptions + openral)
+      id: asset-warm
       if: steps.asset-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         uv run python - <<'PY'
         import importlib
+        import os
         import pathlib
         import re
+
+        missing: list[str] = []
 
         # Every `rd:<module>` referenced by a robots/*/robot.yaml — URDF and
         # MJCF alike (panda_description AND panda_mj_description clone
@@ -167,6 +173,7 @@ runs:
                 print(f"warmed rd:{m}")
             except Exception as exc:  # noqa: BLE001 — best-effort warm
                 print(f"skip rd:{m}: {exc}")
+                missing.append(f"rd:{m}")
 
         # These schemes use OpenRAL's own fetchers + a separate cache
         # (~/.cache/openral), not robot_descriptions — warm them too.
@@ -191,6 +198,7 @@ runs:
                 print(f"warmed {ref} ({kind})")
             except Exception as exc:  # noqa: BLE001 — best-effort warm
                 print(f"skip {ref} ({kind}): {exc}")
+                missing.append(ref)
 
         # The G1's walking controllers are no manifest refs: the HAL fetches them.
         from openral_hal._g1_gr00t_wbc import ensure_gr00t_wbc_assets
@@ -202,4 +210,20 @@ runs:
                 print(f"warmed {fetch.__name__}")
             except Exception as exc:  # noqa: BLE001 — best-effort warm
                 print(f"skip {fetch.__name__}: {exc}")
+                missing.append(fetch.__name__)
+
+        if missing:
+            print(f"::warning::asset cache not saved, could not fetch {', '.join(missing)}")
+        else:
+            with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                out.write("complete=true\n")
         PY
+
+    - name: Save asset cache (only a complete one)
+      if: steps.asset-warm.outputs.complete == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: |
+          ~/.cache/robot_descriptions
+          ~/.cache/openral
+        key: ${{ steps.asset-cache.outputs.cache-primary-key }}
