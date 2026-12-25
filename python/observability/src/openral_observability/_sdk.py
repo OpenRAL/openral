@@ -27,7 +27,8 @@ import atexit
 import contextlib
 import os
 import threading
-from typing import Any, Literal
+import time
+from typing import Any, Final, Literal
 
 import structlog
 from openral_core.exceptions import ROSConfigError
@@ -62,6 +63,9 @@ _DEFAULT_METRIC_INTERVAL_MS = 5_000
 _ENV_SAMPLE_RATIO = "OPENRAL_OTEL_SAMPLE_RATIO"
 _ENV_SPAN_SCHEDULE_DELAY_MS = "OPENRAL_OTEL_SPAN_SCHEDULE_DELAY_MS"
 _DEFAULT_SPAN_SCHEDULE_DELAY_MS = 30
+
+#: `shutdown_observability` gives up once the collector has accepted nothing for this long.
+_FLUSH_SILENCE_S: Final = 1.5
 
 
 def _protocol() -> Literal["grpc", "http/protobuf"]:
@@ -126,7 +130,24 @@ _endpoint: str | None = None
 _tracer_provider: TracerProvider | None = None
 _meter_provider: MeterProvider | None = None
 _logger_provider: LoggerProvider | None = None
+_installed: list[TracerProvider | MeterProvider | LoggerProvider] = []  # not shut down yet
 _atexit_registered = False
+_last_accepted_at = 0.0  # time.monotonic(); written by the export threads
+
+
+def _note_accepted(exporter: Any) -> Any:  # reason: three exporter types without a common base
+    """Have ``exporter`` note when the collector last accepted a batch."""
+    export = exporter.export
+
+    def noting(*args: Any, **kwargs: Any) -> Any:  # reason: passed through
+        global _last_accepted_at
+        result = export(*args, **kwargs)
+        if result.name == "SUCCESS":
+            _last_accepted_at = time.monotonic()
+        return result
+
+    exporter.export = noting
+    return exporter
 
 
 def configure_observability(
@@ -190,16 +211,19 @@ def configure_observability(
         protocol = _protocol()
         span_exporter_cls, metric_exporter_cls, log_exporter_cls = _load_exporters(protocol)
         insecure = {"insecure": True} if protocol == "grpc" else {}
-        span_exporter = span_exporter_cls(
-            **exporter_kwargs(resolved, "traces", protocol), **insecure
+        span_exporter = _note_accepted(
+            span_exporter_cls(**exporter_kwargs(resolved, "traces", protocol), **insecure)
         )
-        metric_exporter = metric_exporter_cls(
-            **exporter_kwargs(resolved, "metrics", protocol), **insecure
+        metric_exporter = _note_accepted(
+            metric_exporter_cls(**exporter_kwargs(resolved, "metrics", protocol), **insecure)
         )
-        log_exporter = log_exporter_cls(**exporter_kwargs(resolved, "logs", protocol), **insecure)
+        log_exporter = _note_accepted(
+            log_exporter_cls(**exporter_kwargs(resolved, "logs", protocol), **insecure)
+        )
 
         sampler = _resolve_sampler(sample_ratio)
-        tracer_provider = TracerProvider(resource=resource, sampler=sampler)
+        # Not the providers' own exit handlers: each would wait for a dead collector again.
+        tracer_provider = TracerProvider(resource=resource, sampler=sampler, shutdown_on_exit=False)
         tracer_provider.add_span_processor(
             BatchSpanProcessor(
                 _FailureCountingSpanExporter(span_exporter),
@@ -210,6 +234,7 @@ def configure_observability(
 
         meter_provider = MeterProvider(
             resource=resource,
+            shutdown_on_exit=False,
             metric_readers=[
                 PeriodicExportingMetricReader(
                     metric_exporter,
@@ -219,7 +244,7 @@ def configure_observability(
         )
         metrics.set_meter_provider(meter_provider)
 
-        logger_provider = LoggerProvider(resource=resource)
+        logger_provider = LoggerProvider(resource=resource, shutdown_on_exit=False)
         logger_provider.add_log_record_processor(BatchLogRecordProcessor(log_exporter))
         set_logger_provider(logger_provider)
 
@@ -228,6 +253,7 @@ def configure_observability(
         _tracer_provider = tracer_provider
         _meter_provider = meter_provider
         _logger_provider = logger_provider
+        _installed.extend((tracer_provider, meter_provider, logger_provider))
 
         # Install the structlog→OTel log bridge once both providers exist.
         # Imported lazily to avoid a circular dep at module import time.
@@ -427,13 +453,17 @@ def shutdown_observability() -> None:
     BatchSpanProcessor, PeriodicExportingMetricReader, and
     BatchLogRecordProcessor queues so spans / metrics / logs reach the
     collector before the process exits.
+
+    A collector that accepts nothing for ``_FLUSH_SILENCE_S`` (it is gone, or hangs) is
+    given up with a warning: the exporters' own retries held the exit for about 20 s, and
+    ``ros2 launch`` kills after 10. One that goes on accepting gets everything.
     """
     global _tracer_provider, _meter_provider, _logger_provider
 
     with _lock:
-        tracer_provider = _tracer_provider
-        meter_provider = _meter_provider
-        logger_provider = _logger_provider
+        providers = list(_installed)
+        _installed.clear()
+        endpoint = _endpoint
         _tracer_provider = None
         _meter_provider = None
         _logger_provider = None
@@ -444,9 +474,25 @@ def shutdown_observability() -> None:
 
     stop_system_metrics_collector()
 
-    if tracer_provider is not None:
-        tracer_provider.shutdown()
-    if meter_provider is not None:
-        meter_provider.shutdown()
-    if logger_provider is not None:
-        logger_provider.shutdown()
+    if not providers:
+        return
+
+    def flush() -> None:
+        for provider in providers:
+            provider.shutdown()
+
+    began = time.monotonic()
+    # Daemon: the process may end while an exporter still retries.
+    thread = threading.Thread(target=flush, name="openral-otel-flush", daemon=True)
+    thread.start()
+    while thread.is_alive():
+        left_s = max(began, _last_accepted_at) + _FLUSH_SILENCE_S - time.monotonic()
+        if left_s <= 0.0:
+            structlog.get_logger(__name__).warning(
+                "observability.flush_abandoned",
+                endpoint=endpoint,
+                silent_s=_FLUSH_SILENCE_S,
+                detail="the collector accepts nothing; the last telemetry is lost",
+            )
+            return
+        thread.join(left_s)

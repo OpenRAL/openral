@@ -17,7 +17,7 @@ move in lockstep with the workspace SemVer version.
 | Module | Purpose |
 |---|---|
 | `semconv`, `metrics`, `tracing` | Normative span / event / metric names and span helpers (`rskill_span`, `inference_span`, `safety_span`, `reasoner_span`). Annotated index: [telemetry reference](https://github.com/OpenRAL/openral/blob/master/docs/reference/telemetry.md) |
-| `_sdk` | `configure_observability(service_name=...)`, `configure_worker_observability`, `shutdown_observability`. With no OTLP endpoint the whole SDK is a no-op |
+| `_sdk` | `configure_observability(service_name=...)`, `configure_worker_observability`, `shutdown_observability`. With no OTLP endpoint the whole SDK is a no-op. At exit the queues are flushed; a collector that accepts nothing for 1.5 s is given up (`observability.flush_abandoned`), one that goes on accepting gets everything |
 | `otlp` | gRPC or HTTP, and no proxy on loopback: one answer for the exporters, the dashboard probe and `openral compliance ship` |
 | `lifecycle`, `diagnostics`, `failure_bus` | `@log_lifecycle_errors`, the 1 Hz `/diagnostics` heartbeat, the `FailureTrigger` bus (`/openral/failure/*`) |
 | `compliance`, `compliance_log` | Typed compliance records as OTLP logs, and the on-robot hash-chained log. See the [compliance log](https://github.com/OpenRAL/openral/blob/master/docs/reference/compliance-log.md) |
