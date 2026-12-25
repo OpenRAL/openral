@@ -230,7 +230,7 @@ def _make_hal_bridge_node(hal_adapter: Any) -> Any:
 def _digital_twin_harness(
     resolver: Any = _local_skill_resolver,
     *,
-    runner_parameters: dict[str, Any] | None = None,
+    runner_parameters: dict[str, float] | None = None,
 ) -> Iterator[tuple[Any, Any, Any, Any, Any, list[Any], list[Any]]]:
     """Compose every F1/F5/F8 node + an SO-100 HAL bridge wrapping the twin.
 

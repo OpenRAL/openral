@@ -69,7 +69,7 @@ class _Peer:
         self._thread.start()
         assert all(c.wait_for_service(10.0) for c in (self._set, self._atomic, self._change))
 
-    def sets(self, name: str, value: Any, *, atomically: bool = False) -> bool:
+    def sets(self, name: str, value: object, *, atomically: bool = False) -> bool:
         from rclpy.parameter import Parameter
 
         client = self._atomic if atomically else self._set

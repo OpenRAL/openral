@@ -2577,7 +2577,7 @@ _ROUTE_REFUSED = "robot 'openamrobot_v2': its navigation would drive the real ba
     ids=["refused", "never_set", "never_set_opened_later", "refused_opened_later"],
 )
 def test_a_navigation_goal_the_kernel_would_not_see_is_refused(
-    parameters: dict[str, Any], opened_later: bool, reason: str
+    parameters: dict[str, str], opened_later: bool, reason: str
 ) -> None:
     """On a real base whose twist skips the kernel, the goal ends before the skill is built."""
     from openral_core import RSkillManifest
