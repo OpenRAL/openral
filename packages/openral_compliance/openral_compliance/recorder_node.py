@@ -195,6 +195,7 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
         # ``None`` until the first status sample: the TRANSIENT_LOCAL topic replays the
         # current latch on every (re)configure, and that latch may already be recorded.
         self._latched: bool | None = None
+        self._stop_epoch = 0  # the kernel's newest stop count (0: none heard yet)
         self._recent: deque[tuple[float, FailureRecord]] = deque(maxlen=32)
         self._pending: tuple[float, int, Any] | None = None  # (seen_at, ts_ns, status msg)
         self._pending_timer: Any = None
@@ -515,8 +516,13 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
             self._emit_pending_stop(cause=record)
 
     def _on_safety_status(self, msg: Any) -> None:  # reason: rclpy message
-        """A transition into ``latched`` is a safety stop; the latch clearing is not."""
+        """A transition into ``latched`` is a safety stop; the latch clearing is not.
+
+        A stop count that rose with no latch seen is one too: the stop and its reset both
+        happened while this node heard nothing.
+        """
         was_latched, self._latched = self._latched, bool(msg.latched)
+        known, self._stop_epoch = self._stop_epoch, int(msg.stop_epoch)
         if was_latched is None:
             if msg.latched:
                 self.get_logger().info(
@@ -525,6 +531,9 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
             return
         if was_latched and not msg.latched and self._active:
             self._on_latch_cleared()
+            return
+        if not msg.latched and self._active and 0 < known < msg.stop_epoch:
+            self._on_missed_stop(known, msg)
             return
         if was_latched or not msg.latched or not self._active:
             return
@@ -547,6 +556,30 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
         self._pending_timer = self.create_timer(
             STOP_EXPLAIN_WINDOW_S, lambda: self._emit_pending_stop(cause=None)
         )
+
+    def _on_missed_stop(self, known: int, msg: Any) -> None:  # reason: rclpy message
+        """Record a stop that only the kernel's count shows, and its reset if a person said so.
+
+        A restarted kernel counts higher too, so an unannounced reset is not made up.
+        """
+        detail = (
+            f"the kernel's stop count rose from {known} to {msg.stop_epoch} and no stop was heard: "
+            "the machine was stopped and reset, or the safety kernel restarted, while the "
+            "recorder was cut off; recorded when noticed"
+        )
+        self.get_logger().warning(f"compliance.missed_a_stop: {detail}")
+        # Its own stop may be the one that was reset: if this record fails too, stop again.
+        self._log_failure_stopped = False
+        self._record(
+            SafetyStopRecord,
+            trigger_source="kernel",
+            detail=detail,
+            latched=True,
+            rskill_id=msg.rskill_id or None,
+        )
+        now = time.monotonic()
+        if any(now - seen <= STOP_EXPLAIN_WINDOW_S for seen, _ in self._actions):
+            self._on_latch_cleared()
 
     def _emit_pending_stop(self, *, cause: FailureRecord | None) -> None:
         """Record the waiting latch, with its cause if one arrived in the window."""

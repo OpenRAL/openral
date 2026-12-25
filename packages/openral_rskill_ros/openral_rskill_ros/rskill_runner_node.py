@@ -5831,8 +5831,8 @@ if _ROS2_AVAILABLE:
         def _on_safety_status(self, msg: object) -> None:
             """Cache the newest ``/openral/safety_status`` (ADR-0096).
 
-            Store-only: the runner takes no action here. The value is read by
-            ``_safety_abort_reason`` when an apply-wait blocks. The
+            The value is read by ``_safety_abort_reason`` when an apply-wait blocks. The
+            stop count can latch the runner or end the running goal (ADR-0140). The
             receipt time is recorded on the monotonic clock alongside the
             message's own ``header.stamp`` so liveness survives a node whose
             ROS clock is sim-time.
@@ -5844,6 +5844,8 @@ if _ROS2_AVAILABLE:
             self._note_station_epoch(msg)
             if bool(getattr(msg, "latched", False)):
                 self._forget_commands("kernel latched")
+            if not bool(getattr(msg, "latched", False)):
+                self._end_goal_for_missed_stop(int(getattr(msg, "stop_epoch", 0)))
             # ADR-0140: a latched status names a stop a release must cover, and latches
             # this runner for a stop whose /openral/estop never reached it.
             if self._stop_gate.note_status(
@@ -6363,6 +6365,23 @@ if _ROS2_AVAILABLE:
             self._retract_place_declaration()
             self._retract_grasp_declaration()
 
+        def _end_goal_for_missed_stop(self, stop_epoch: int) -> None:
+            """End the running goal when the kernel's count shows a stop never heard here.
+
+            No latch: the kernel has already released the stop, so nothing would free it.
+            """
+            if self._estop_latched or not self._stop_gate.missed_stop(stop_epoch):
+                return
+            self._forget_commands("missed stop")
+            self._stops_latched += 1  # ``_goal_stopped``: a goal accepted before now ends
+            self.get_logger().error(
+                f"rskill_runner.missed_a_stop stop_epoch={stop_epoch}: the robot was stopped and "
+                "reset, or the safety kernel restarted, while this runner heard nothing; ending "
+                f"the running goal (rskill_id={self._active_skill_id!r}). Send it again."
+            )
+            self._retract_place_declaration()
+            self._retract_grasp_declaration()
+
         def _on_estop_cleared(self, msg: object) -> None:
             """Clear the runner latch on /openral/estop_cleared so a new goal runs.
 
@@ -6372,6 +6391,7 @@ if _ROS2_AVAILABLE:
             cover every stop this runner holds is refused (ADR-0140).
             """
             stop_epoch = int(getattr(msg, "stop_epoch", 0))
+            self._end_goal_for_missed_stop(stop_epoch)
             if not self._stop_gate.accept_release(stop_epoch):
                 self.get_logger().warning(
                     f"rskill_runner.estop_clear_refused stop_epoch={stop_epoch} "

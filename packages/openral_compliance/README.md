@@ -30,7 +30,10 @@ With `$OPENRAL_COMPLIANCE_DIR` set (always on `deploy run`), each record is also
 the on-robot, hash-chained log as writer `recorder`, and every activation records a
 `SoftwareInventoryRecord` (`docs/reference/compliance-log.md`). Each latch clearing is recorded as an `estop_reset` intervention, attributed by an
 `OperatorAction` on `/openral/operator_action` (published by `openral estop reset` and the
-dashboard) or recorded as unattributed. When a record cannot be written to the log, or the
+dashboard) or recorded as unattributed. A stop and reset the recorder never heard (it was cut off)
+show only in the kernel's stop count: the recorder then records one `SafetyStopRecord` that says
+so, when it notices. A restarted kernel counts higher too, so the reset is recorded only when
+somebody announced it. When a record cannot be written to the log, or the
 disk runs low, the recorder sends `/openral/estop` until the safety kernel confirms it, and for up to 4 s after a
 signal (Ctrl+C, a closed terminal) has ended the recorder, also when the signal arrives in the
 callback that stops. Its `FailureTrigger` goes out with it, and the node's own log has the reason

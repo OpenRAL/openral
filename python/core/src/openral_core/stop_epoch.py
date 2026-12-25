@@ -24,6 +24,11 @@ shows a count at least as high. The kernel raises its count to it and latches; i
 anything for it, and an older report changes nothing. The next reset then frees every node.
 This is also how the counts meet again after a kernel restart with the wall clock stepped back.
 
+A node cut off for longer misses a stop and its reset altogether. Only the count, higher on an
+unlatched status or on a release, shows it afterwards (``StopEpochGate.missed_stop``). Latching
+then would be wrong, as the kernel has nothing left to release; what ran before the stop must
+end.
+
 The same count tells whoever publishes a stop whether the kernel acted on it
 (``StopAcknowledgement``): the dashboard's E-STOP, ``openral jog start``, and the sources that
 repeat a stop until the kernel has it (deadman watchdog, hardware pendant, human forwarder).
@@ -118,6 +123,14 @@ class StopEpochGate:
         if not self._holds_stop:
             self._floor = max(self._floor, stop_epoch)
         return False
+
+    def missed_stop(self, stop_epoch: int) -> bool:
+        """Whether a release or an unlatched status shows a stop this node never heard.
+
+        Ask while the node is not latched, and before ``note_status`` or ``accept_release``.
+        The first count heard is only the baseline. A restarted kernel counts higher too.
+        """
+        return 0 < self._kernel < stop_epoch
 
     def accept_release(self, stop_epoch: int) -> bool:
         """Whether to honour a release granted at ``stop_epoch``; records it when honoured."""

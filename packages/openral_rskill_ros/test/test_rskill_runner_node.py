@@ -2875,6 +2875,126 @@ def test_a_goal_that_was_stopped_never_moves_after_the_reset(
     assert said.get(busy, "stopped while this goal was running") in result.failure_reason
 
 
+@pytest.mark.parametrize("heard", ["the release", "nothing"])
+def test_a_goal_ends_for_a_stop_and_reset_the_runner_never_heard(heard: str) -> None:
+    """The runner is cut off while the robot is stopped and reset; the goal must not go on.
+
+    The skill is busy in a long step meanwhile, so no dropped action ends the goal.
+
+    Only the kernel's stop count tells it afterwards, on the release or the next status. It
+    must not latch for it either: the kernel is not latched, so no release would free it.
+    """
+    import threading
+
+    from openral_core.schemas import Action, ControlMode
+    from openral_msgs.action import ExecuteRskill
+    from openral_msgs.msg import EstopCleared, SafetyStatus
+    from openral_rskill.base import rSkillBase
+    from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
+    from std_msgs.msg import Empty
+    from std_srvs.srv import Trigger
+
+    busy, go_on = threading.Event(), threading.Event()
+
+    class _EndlessSkill(rSkillBase):
+        def __init__(self) -> None:
+            super().__init__(
+                name="openral/test-endless-skill",
+                version="0.1.0",
+                role="s1",
+                embodiment_tags=["so100_follower"],
+            )
+
+        def _configure_impl(self) -> None:
+            pass
+
+        def _activate_impl(self) -> None:
+            pass
+
+        def _deactivate_impl(self) -> None:
+            pass
+
+        def _shutdown_impl(self) -> None:
+            pass
+
+        def _step_impl(self, _world_state: Any) -> Action:
+            busy.set()
+            go_on.wait(timeout=10.0)
+            return Action(
+                control_mode=ControlMode.JOINT_POSITION,
+                horizon=1,
+                joint_targets=[[0.1, 0.2, 0.3, 0.4, 0.5, 0.6]],
+            )
+
+    def _resolver(*_a: Any, **_k: Any) -> Any:
+        skill = _EndlessSkill()
+        skill.configure()
+        skill.activate()
+        return skill
+
+    goal = ExecuteRskill.Goal()
+    goal.rskill_id = "openral/test-endless-skill"
+    goal.prompt = "go"
+    goal.deadline_s = 20.0
+    reliable = QoSProfile(reliability=QoSReliabilityPolicy.RELIABLE, depth=10)
+    latest = QoSProfile(
+        reliability=QoSReliabilityPolicy.RELIABLE,
+        durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+        depth=1,
+    )
+    with _compose_harness(resolver=_resolver) as (executor, runtime, safety, observed):
+        rig = _EstopRig(executor, runtime)
+        runner = runtime.skill_runner_node
+        try:
+            handle = rig.send(goal)
+            assert handle.accepted
+            rig.spin_until(busy.is_set, 5.0, "the skill to be busy")
+            rig.spin_until(lambda: runner._safety_status is not None, 3.0, "the first status")
+            assert runner._stop_gate.floor > 0, "the kernel's count before the stop"
+
+            # The cut: a subscription that is gone hears nothing, and no copy waits for it.
+            runner.destroy_subscription(runner._estop_sub)
+            runner.destroy_subscription(runner._safety_status_sub)
+            if heard == "nothing":
+                runner.destroy_subscription(runner._estop_reset_sub)
+            rig.estop()
+            rig.spin_until(lambda: safety._status_latched, 3.0, "the safety node's latch")
+            reset = rig.helper.create_client(Trigger, "/openral/estop_reset")
+            assert reset.wait_for_service(timeout_sec=5.0)
+            _spin_for(executor, 0.6)  # the safety node's reset cooldown
+            reset.call_async(Trigger.Request())
+            rig.spin_until(lambda: not safety._status_latched, 3.0, "the reset")
+            assert not runner._estop_latched, "the runner heard the stop"
+            _spin_for(executor, 0.3)
+            if heard == "nothing":  # connected again after the release
+                runner._estop_reset_sub = runner.create_subscription(
+                    EstopCleared, "/openral/estop_cleared", runner._on_estop_cleared, reliable
+                )
+            runner._safety_status_sub = runner.create_subscription(
+                SafetyStatus, "/openral/safety_status", runner._on_safety_status, latest
+            )
+            runner._estop_sub = runner.create_subscription(
+                Empty, "/openral/estop", runner._on_estop, reliable
+            )
+            _spin_for(executor, 0.3)  # the kernel's standing status
+            go_on.set()
+            result = rig.result(handle, 5.0)
+            assert not observed["candidate"], "the stopped goal commanded the robot"
+            assert not runner._estop_latched, "nothing would release this latch"
+            again = rig.send(goal)  # a new goal, after the reset, is a new word
+            assert again.accepted
+            rig.spin_until(lambda: bool(observed["candidate"]), 5.0, "the new goal to move")
+            again.cancel_goal_async()
+            rig.result(again, 10.0)
+        finally:
+            go_on.set()
+            rig.close()
+
+    assert not result.success
+    assert result.failure_kind == ExecuteRskill.Result.FAILURE_SAFETY_ESTOP, result.failure_reason
+    assert "stopped while this goal was running" in result.failure_reason
+
+
 def test_a_nav2_goal_longer_than_the_first_chunk_window_is_not_braked() -> None:
     """The runner announces a result-only goal; the deadman bounds it by that, not 0.8 s.
 

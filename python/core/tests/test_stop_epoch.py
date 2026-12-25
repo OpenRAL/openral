@@ -120,6 +120,19 @@ def test_a_kernel_restarted_with_an_earlier_clock_still_acknowledges_a_stop() ->
     assert ack.by_release(101, "estop_reset")
 
 
+def test_a_count_that_moved_on_while_nothing_was_held_is_a_stop_the_node_missed() -> None:
+    gate = _gate()
+    assert not gate.missed_stop(BASE), "the 1 Hz republish"
+    assert gate.missed_stop(BASE + 3), "stopped and reset between two statuses"
+    gate.note_status(latched=False, stop_epoch=BASE + 3)
+    assert not gate.missed_stop(BASE + 3), "told once"
+    gate.note_stop()
+    assert gate.accept_release(BASE + 4)
+    assert not gate.missed_stop(BASE + 4), "this stop was heard"
+    assert not StopEpochGate().missed_stop(BASE), "the first count is only the baseline"
+    assert not gate.missed_stop(0), "a publisher without the field"
+
+
 def test_a_status_without_the_field_changes_nothing() -> None:
     gate = _gate()
     gate.note_stop()

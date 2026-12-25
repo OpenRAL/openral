@@ -102,6 +102,12 @@ workspace to come back confirmed, issue #866), `retreat_wait_s` (15: graph secon
 reconnecting runner reads the current state at once. Once a status has been seen, one silent
 for more than 3 s is reported as unknown, not safe.
 
+A runner that was cut off while the robot was stopped and reset learns of it from the kernel's stop
+count, on the release or the next status. It then ends the running goal as `FAILURE_SAFETY_ESTOP`
+(`rskill_runner.missed_a_stop`) and takes new goals at once: the kernel is not latched, so there is
+nothing to release. A goal sent in the second before the runner learns of it ends too; send it
+again. A restarted kernel counts higher and ends the running goal the same way.
+
 `_raise_if_safety_aborted(where)` is the one guard every blocking wait calls. It raises
 `ROSEStopRequested`, which ends the goal as `FAILURE_SAFETY_ESTOP`.
 
