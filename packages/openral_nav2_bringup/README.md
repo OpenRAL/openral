@@ -191,8 +191,8 @@ To route a platform, change its launch so that:
 5. it starts no motion on its own (automatic docking, for example). OpenRAL cannot see
    a stream that is not on `nav_twist_topic`.
 
-Both topics belong in the base part of `robot.yaml`. The deploy refuses a `nav_twist_topic` given
-with `--hal` or in a scene's `hal.defaults`: its relay reads the manifest.
+Both topics belong in the base part of `robot.yaml`. The deploy refuses `--hal`
+or a scene's `hal.defaults` when they add, change or drop them: its relay reads the manifest.
 
 Before the first drive, with the wheels off the ground, check points 2 and 3 with
 `ros2 topic info -v` on both topics, then kill the HAL process while the wheels
