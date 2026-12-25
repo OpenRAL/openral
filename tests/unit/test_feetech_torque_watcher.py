@@ -173,7 +173,16 @@ def test_torque_is_cut_when_nobody_reads_the_log(
     assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS)
     # No log text reached the servos either.
     assert {(addr, value) for _, addr, value in bus.writes} == {(TORQUE_ENABLE_ADDR, 0)}
-    assert bus.stray == b""
+    assert bus.text_on_the_bus() == b""
+
+
+def test_the_fake_bus_reports_text_after_the_last_packet(bus: FakeFeetechSerial) -> None:
+    """The watcher logs after the cut, so stray log text would come last."""
+    assert set(feetech_torque_watcher.cut_torque(bus.path, _IDS, _BAUD).values()) == {"torque_off"}
+    assert bus.text_on_the_bus() == b""
+    with open(bus.path, "wb", buffering=0) as port:
+        port.write(b"log\n")
+    assert bus.text_on_the_bus() == b"log\n"
 
 
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGQUIT, signal.SIGINT, signal.SIGHUP])

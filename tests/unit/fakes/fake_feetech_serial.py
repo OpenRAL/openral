@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 _INST_READ = 0x02
 _INST_WRITE = 0x03
 TORQUE_ENABLE_ADDR = 40
+_NO_SERVO = 0xFD  # the id of the packet that `text_on_the_bus` sends
 
 
 def _checksum(body: bytes) -> int:
@@ -38,7 +39,6 @@ class FakeFeetechSerial:
     initial_torque: int = 1
     writes: list[tuple[int, int, int]] = field(default_factory=list)
     registers: dict[int, bytearray] = field(default_factory=dict)
-    stray: bytes = b""  # what arrived between the packets, such as log text
 
     def __post_init__(self) -> None:
         """Open the pty and start the responder thread."""
@@ -50,6 +50,8 @@ class FakeFeetechSerial:
         tty.setraw(self._slave)  # no echo / line discipline before pyserial opens it
         self.path = os.ttyname(self._slave)
         self._lock = threading.Lock()
+        self._stray = b""  # what arrived outside a packet
+        self._read_all = threading.Event()
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
 
@@ -57,6 +59,18 @@ class FakeFeetechSerial:
         """Current ``Torque_Enable`` byte of servo ``sid``."""
         with self._lock:
             return self.registers[sid][TORQUE_ENABLE_ADDR]
+
+    def text_on_the_bus(self) -> bytes:
+        """What reached the bus outside a packet, such as log text, also after the last packet.
+
+        Sends a packet to a servo that does not exist and waits until it was read:
+        everything written before it has then been read as well.
+        """
+        body = bytes([_NO_SERVO, 2, 1])
+        self._read_all.clear()
+        os.write(self._slave, b"\xff\xff" + body + bytes([_checksum(body)]))
+        assert self._read_all.wait(5.0), "the fake bus stopped reading"
+        return self._stray
 
     def release_exclusive(self) -> None:
         """Clear a ``TIOCEXCL`` another process set on the device (``TIOCNXCL``).
@@ -96,7 +110,7 @@ class FakeFeetechSerial:
                 end = start + 4 + length
                 if len(buf) < end:
                     break
-                self.stray += bytes(buf[:start])
+                self._stray += bytes(buf[:start])
                 packet = bytes(buf[start:end])
                 del buf[:end]
                 reply = self._handle(packet)
@@ -105,6 +119,8 @@ class FakeFeetechSerial:
 
     def _handle(self, packet: bytes) -> bytes:
         sid, inst, params = packet[2], packet[4], packet[5:-1]
+        if sid == _NO_SERVO:
+            self._read_all.set()
         if sid not in self.servo_ids:
             return b""
         data = b""
