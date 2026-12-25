@@ -143,6 +143,23 @@ def test_deploy_run_refuses_a_scene_asking_for_openral_navigation(
         _resolve(_real_scene(tmp_path, f"  {key}: true\n"), "real")
 
 
+def test_the_platforms_twist_topic_is_set_in_the_manifest_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The relay to the kernel would not follow the HAL to another topic."""
+    monkeypatch.setenv("OPENRAL_UNIT_SERIAL", "AMR-TEST-0001")
+    parts = _routed(_robot("openamrobot_v2")).hal.parameters.defaults["parts"]
+    with pytest.raises(ROSConfigError, match="nav_twist_topic cannot be set"):
+        resolve_launch_invocation(
+            config=_real_scene(tmp_path),
+            robot_override=None,
+            dashboard_port=4318,
+            reset_to_pose_service=None,
+            hal_mode="real",
+            hal_param_overrides={"parts": parts},
+        )
+
+
 def test_deploy_sim_keeps_openral_slam_and_nav2() -> None:
     inv = _resolve(_REPO / "scenes" / "deploy" / "openamrobot_v2_walls.yaml", "sim")
     assert _launch_arg(inv, "enable_slam") == "true"

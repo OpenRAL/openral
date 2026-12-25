@@ -2051,6 +2051,15 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # Snapshot before the node-level knobs below are added: these are the HAL
     # constructor kwargs forwarded verbatim as `hal_transport_json`.
     hal_ctor_params = {k: v for k, v in hal_params.items() if v is not None}
+    if "nav_twist_topic" in json.dumps(hal_ctor_params, default=str):
+        # The relay to the safety kernel, and whether navigation is offered at all, go by the
+        # manifest (platform_nav_twist_topic): a HAL told otherwise would wait for a twist that
+        # nothing relays.
+        raise ROSConfigError(
+            "nav_twist_topic cannot be set with --hal or the scene's hal.defaults: the relay to "
+            "the safety kernel reads it from the robot manifest. Set it, with cmd_vel_topic, in "
+            "the params of the base part (hal.parameters.defaults.parts) of robot.yaml."
+        )
 
     # derive the /scan envelope from robot.yaml's lidar_2d
     # sensor (single source of truth) instead of hardcoding it in the
