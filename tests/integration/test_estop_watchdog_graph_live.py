@@ -343,9 +343,9 @@ def _clear_safety_status(probe: _Probe) -> Any:
     latched — a bare ``latched=False`` is what the kernel's 1 Hz liveness
     refresh looks like and must not release anything, and a sample older than
     its liveness window is ignored as unknown. So this publishes what the real
-    kernel emits: ``latched=True`` (the stop registered), then ``latched=False``
-    (the operator's ``/openral/estop_reset`` landed), each stamped now and with a stop count
-    past every earlier one, which is what ends the sources' repeats (``StopRepeater``).
+    kernel emits: ``latched=True`` (a restarted one, latched from its start), ``latched=True``
+    with a stop more (it got the sources' repeats, and that ends them: ``StopRepeater``), then
+    ``latched=False`` (the operator's ``/openral/estop_reset`` landed), each stamped now.
     """
     from openral_msgs.msg import SafetyStatus
     from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
@@ -362,12 +362,12 @@ def _clear_safety_status(probe: _Probe) -> Any:
     probe.matched(pub, others=3)  # the deadman listens twice, the forwarder once
     probe.spin_for(0.5)
     epoch = time.time_ns() // 1000  # seeded as the kernel does
-    for latched in (True, False):
+    for latched, stops in ((True, 0), (True, 1), (False, 1)):
         msg = SafetyStatus()
         msg.latched = latched
         msg.drop_reason = SafetyStatus.DROP_NONE
         msg.detail = "integration test recovery"
-        msg.stop_epoch = epoch
+        msg.stop_epoch = epoch + stops
         msg.header.stamp = probe.node.get_clock().now().to_msg()
         pub.publish(msg)
         probe.arrived(pub)
