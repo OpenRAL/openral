@@ -246,6 +246,8 @@ class SidecarClient:
     #: The sidecar process this client works with, from its first answer (``identity``); sent
     #: with every request, so that no other process carries one out.
     _instance: str | None = None
+    #: The ``_instance`` when ``connect`` returned: the one started or adopted there.
+    _connected: str | None = None
     #: The ``_instance`` of the sidecar this client started.
     _child_instance: str | None = None
 
@@ -260,6 +262,7 @@ class SidecarClient:
         # Another run's sidecar on this port raises here. It may be in the middle of that
         # run's work, so it is never ended: only a child of this client is.
         if self._try_ping():
+            self._connected = self._instance
             _log.info("sidecar_connected", sidecar=self.name, endpoint=endpoint, mode="existing")
             return
         if not self.auto_spawn:
@@ -284,6 +287,7 @@ class SidecarClient:
             if self.log_path is not None:  # "the sidecar stdout above" is in this file
                 raise ROSConfigError(f"{err} Sidecar output: {self.log_path}") from err
             raise err
+        self._connected = self._instance
         mode = "auto-spawned" if self._is_own_child() else "existing"  # another was faster
         _log.info("sidecar_connected", sidecar=self.name, endpoint=endpoint, mode=mode)
 
@@ -340,21 +344,32 @@ class SidecarClient:
         Every reply says what its sidecar loaded, and one from another sidecar raises
         ``ROSConfigError``: its actions or observations are never returned. Every request says
         which process it is for, and a sidecar that took over the port refuses it before it
-        does anything, one that loaded the same included. A run goes on with such a one from
-        its next ``reset``, never in the middle of an episode.
+        does anything, one that loaded the same included. Only a ``reset`` that such a one
+        carried out goes on with it, if it loaded what was asked for; until then it stays
+        refused, so an episode never goes on with a process that did not begin it.
 
         While the last reply did not pass the check (a timeout, an unreadable reply), a ping
         goes first, so that a stranger is not even sent the request. That ping waits as long as
         any request: the sidecar may still be busy with one that timed out, which it carries
         out all the same.
         """
+        if endpoint == "reset":
+            before, self._instance = self._instance, None
+            try:
+                self._ask("ping")
+                return self._ask(endpoint, data)
+            except BaseException:
+                self._instance = before
+                raise
+        if not self._checked and endpoint != "ping":
+            self._ask("ping")
+        return self._ask(endpoint, data)
+
+    def _ask(self, endpoint: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Send one request to ``_instance`` and check who replied; see ``call``."""
         import msgpack  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in sidecar group
         import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in sidecar group
 
-        if not self._checked and endpoint != "ping":
-            if endpoint == "reset":
-                self._instance = None
-            self.call("ping")
         self._checked = False
         payload = {**(data or {}), "robot": self.robot} if self.robot else (data or {})
         msg = {"endpoint": endpoint, "data": payload, "instance": self._instance}
@@ -401,13 +416,16 @@ class SidecarClient:
             self._socket = None
         self._terminate_child()
 
-    def shutdown(self) -> None:
+    def shutdown(self, *, adopted: bool = False) -> None:
         """End the sidecar if this client started it, then ``close``.
 
         An adopted one belongs to another run, or to the operator who started it. That may be
         so although this client started one too: another took the port first, or later.
+        ``adopted`` ends the one that ``connect`` adopted as well, which an earlier run kept
+        open for this one; never one that took the port since.
         """
-        if self._is_own_child():
+        met_at_connect = self._instance is not None and self._instance == self._connected
+        if self._is_own_child() or (adopted and met_at_connect):
             with contextlib.suppress(Exception):
                 self.call("close")
         self.close()

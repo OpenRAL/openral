@@ -58,8 +58,10 @@ not is refused.
   the run.
 - A request that timed out is still carried out when the sidecar was only slow. In simulation
   the scene can then be a step ahead of the policy. Restart the episode if that matters.
-- A sidecar that was replaced during an episode is refused for the rest of it. The run goes on
-  with the new one from the next episode's reset, or restart the run.
+- A sidecar that was replaced during an episode is refused for the rest of it. In a deploy the
+  goal fails, and the next goal uses the new sidecar after its reset; a simulated scene that
+  was replaced needs a restart of the deploy. `openral sim run` and `openral benchmark run` stop
+  with the error: start them again.
 
 A run that was killed can leave its sidecar on the port, and OpenRAL ends only sidecars it
 started itself. The next run with other weights is refused; the error names the port. The next

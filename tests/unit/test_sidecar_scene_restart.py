@@ -218,7 +218,7 @@ def test_a_run_whose_own_sidecar_is_gone_leaves_the_one_that_took_the_port(
     with _run(client.port) as other:
         if asked_before_the_end:
             with pytest.raises(ROSConfigError, match="another process"):
-                client.call("reset")
+                client.call("get_action", {"observation": {"takes_s": 0.0}})
         client.shutdown()
         _still_works(other, 0.0)
 
@@ -259,19 +259,82 @@ def test_a_sidecar_replaced_between_two_requests_does_not_carry_one_out() -> Non
         client.close()
 
 
-def test_a_reset_may_go_on_with_the_sidecar_that_replaced_the_old_one() -> None:
-    """An operator who restarted the sidecar starts the next episode, not the run."""
+@pytest.mark.parametrize("asked_before", [False, True])
+def test_a_reset_goes_on_with_the_sidecar_that_replaced_the_old_one(asked_before: bool) -> None:
+    """The next episode starts on it. Replaced during a pause, it refused the first reset too."""
     client = _client(_free_port())
     client.connect()
     _kill(client)
-    with _run(client.port):
-        with pytest.raises(ROSConfigError, match="another process"):
-            client.call("get_action", {"observation": {"takes_s": 0.0}})
+    with _run(client.port) as other:
+        if asked_before:
+            with pytest.raises(ROSConfigError, match="another process"):
+                client.call("get_action", {"observation": {"takes_s": 0.0}})
         client.call("reset")
         reply = client.call("get_action", {"observation": {"takes_s": 0.0}})
         assert reply["action"].shape == (1, 14)
+        assert other.process.stdout.readline() == "sidecar at work\n"  # that action
         client.shutdown()  # adopted: it stays
-        assert client._is_port_busy()
+        _still_works(other, 0.0)
+
+
+def test_a_reset_does_not_go_on_with_a_sidecar_that_loaded_something_else() -> None:
+    client = _client(_free_port())
+    client.connect()
+    _kill(client)
+    other = _client(client.port, launch=_SIDECAR.replace("org/lingbot", "org/another"))
+    other.expected_identity = {**_BRANCH, "model": "org/another"}
+    other.connect()
+    try:
+        for endpoint in ("reset", "reset", "get_action"):
+            with pytest.raises(ROSConfigError, match=r"serves .*org/another"):
+                client.call(endpoint)
+        client.shutdown()
+        assert other.call("ping")["ok"] is True
+    finally:
+        other.shutdown()
+
+
+def test_after_a_reset_that_failed_a_new_sidecar_still_needs_one() -> None:
+    """LingBot and XR-1 go on after a failed reset: the next action came from an unreset one."""
+    zmq = pytest.importorskip("zmq")
+    client = _client(_free_port())
+    client.timeout_ms = 3000
+    client.connect()
+    _kill(client)
+    with pytest.raises(zmq.Again):  # nobody is there
+        client.call("reset")
+    with _run(client.port) as other:
+        with pytest.raises(ROSConfigError, match="another process"):
+            client.call("get_action", {"observation": {"takes_s": 0.0}})
+        client.call("reset")
+        assert client.call("ping")["ok"] is True
+        client.shutdown()
+        _still_works(other, 0.0)
+
+
+def test_an_isaac_run_leaves_a_sidecar_that_it_met_at_a_reset() -> None:
+    """It ends the scene it adopted when it started, which an earlier run kept open for it."""
+    from openral_sim.backends.isaac_sim import _IsaacSimSidecar
+
+    def close(client: SidecarClient) -> None:
+        run = SimpleNamespace(_client=client, keep_alive=False)
+        _IsaacSimSidecar.close(run)  # type: ignore[arg-type]  # reason: all that close uses
+
+    client = _client(_free_port())
+    client.connect()
+    _kill(client)
+    with _run(client.port) as other:
+        client.call("reset")
+        close(client)
+        _still_works(other, 0.0)
+        adopted = _client(client.port)
+        adopted.connect()
+        close(adopted)
+        deadline = time.monotonic() + 10
+        while adopted._is_port_busy():
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        other.process.kill()  # it would wait for the answer of its own sidecar
 
 
 def test_a_run_whose_own_sidecar_loaded_something_else_says_so() -> None:

@@ -358,10 +358,10 @@ def test_a_late_reply_is_never_the_answer_to_the_next_request() -> None:
             # The late reply is on its way when these are asked, and has come before the last.
             assert client.call("get_action") == {"answer_to": "get_action"}
             time.sleep(0.4)
-            assert client.call("reset") == {"answer_to": "reset"}
+            assert client.call("get_action") == {"answer_to": "get_action"}
         finally:
             client.close()
-    assert asked == ["ping", "slow", "ping", "get_action", "reset"]
+    assert asked == ["ping", "slow", "ping", "get_action", "get_action"]
 
 
 def test_a_sidecar_that_took_the_port_after_a_timeout_gets_no_request() -> None:
