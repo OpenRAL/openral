@@ -26,6 +26,7 @@ from __future__ import annotations
 import math
 import os
 import time
+from collections.abc import Callable
 
 import typer
 
@@ -95,17 +96,23 @@ def _node(cmd: str, robot: str | None, wait_s: float) -> object:
     return node
 
 
-def _relatch_keeping_error(node: object, wait_s: float, cmd: str) -> None:
+def _relatch_keeping_error(
+    node: object, wait_s: float, cmd: str, on_done: Callable[[], None]
+) -> None:
     """Stop again while another error unwinds: a failed stop never replaces that error.
 
-    Nor does a signal end it (``stop_through_signals``), a second Ctrl+C included.
+    Nor does a signal end it (``stop_through_signals``), a second Ctrl+C included. ``on_done``
+    runs once it was tried, while signals are still held: one right after must not repeat it.
     """
     begun = False
 
     def stop() -> None:
         nonlocal begun
         begun = True  # signals are held from here on
-        _relatch(node, wait_s, cmd)
+        try:
+            _relatch(node, wait_s, cmd)
+        finally:
+            on_done()
 
     while not begun:
         try:
@@ -200,8 +207,7 @@ def jog_start_command(
 
         def stop_a_session_nobody_holds() -> None:
             if _start_may_have_opened(progress):
-                _relatch_keeping_error(node, wait_s, cmd)
-                progress.add("stopped")
+                _relatch_keeping_error(node, wait_s, cmd, lambda: progress.add("stopped"))
 
         try:
             # Opening a session clears the latch: the recorder files it as a reset.

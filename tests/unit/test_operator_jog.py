@@ -325,8 +325,40 @@ def test_a_failed_relatch_never_replaces_the_original_error(
     pytest.importorskip("rclpy")
     from openral_cli.jog import _relatch_keeping_error
 
-    _relatch_keeping_error(object(), 0.1, "test")  # no ROS node: the stop cannot be sent
+    tried: list[bool] = []
+    # No ROS node: the stop cannot be sent.
+    _relatch_keeping_error(object(), 0.1, "test", lambda: tried.append(True))
+    assert tried == [True]
     assert "press the independent E-STOP" in capsys.readouterr().err
+
+
+def test_a_signal_right_after_the_stop_does_not_cause_a_second_one(
+    ros_init: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ctrl+C with the request out, and once more when the stop has just gone out: the stop, 3 s
+    here since no kernel runs, must not start over. A real node; the interrupts come on cue."""
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    from openral_cli import jog
+
+    def interrupted_call(*_: object, progress: set[str]) -> None:
+        progress.add("dispatched")
+        raise KeyboardInterrupt
+
+    stop_again = jog._relatch_keeping_error
+
+    def interrupted_after_it(*args: Any) -> None:
+        stop_again(*args)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(jog, "_node", lambda *_: rclpy.create_node("openral_cli_jog"))
+    monkeypatch.setattr(jog, "announce_operator_action", lambda *_, **__: None)
+    monkeypatch.setattr(jog, "_session_call", interrupted_call)
+    monkeypatch.setattr(jog, "_relatch_keeping_error", interrupted_after_it)
+    monkeypatch.setattr(rclpy, "try_shutdown", lambda: None)  # the context is this module's
+    with pytest.raises(KeyboardInterrupt):
+        jog.jog_start_command(operator="test", robot=None, wait_s=0.1)
+    assert capsys.readouterr().err.count("Ctrl+C is ignored until then") == 1
 
 
 def test_a_start_stops_again_only_if_it_may_have_opened_a_session() -> None:
