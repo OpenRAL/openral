@@ -548,9 +548,53 @@ def test_who_pressed_reaches_a_reader_that_is_found_after_the_others(source: str
     assert [json.loads(line.split(maxsplit=2)[2]) for line in heard] == [_WHO_PRESSED[source]], said
 
 
+#: A person's button in a process of its own; SIGUSR1 presses it.
+_BUTTON = """
+import signal, time, rclpy
+from std_msgs.msg import Empty
+rclpy.init()
+button = rclpy.create_node("button").create_publisher(Empty, "/openral/human_estop", 10)
+signal.signal(signal.SIGUSR1, lambda *_: button.publish(Empty()))
+while not button.get_subscription_count(): time.sleep(0.02)
+time.sleep(1.0)  # both sides have matched
+print("BUTTON READY", flush=True)
+while True: time.sleep(0.1)
+"""
+
+
+@pytest.mark.wall_clock  # when it ends: the quiet lane, after the shards
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+def test_further_signals_neither_end_the_last_look_nor_lose_a_press_found_in_it(rmw: str) -> None:
+    """Ctrl+C twice, a press that arrives 3 s later, then the SIGTERM of ``ros2 launch`` while the
+    stop still goes out. No kernel answers, and yet it ends before launch or docker kills (10 s)."""
+    _skip_without(rmw)
+    source = "human e-stop forwarder"
+    set_up = "node.trigger_configure(); node.trigger_activate()\n"
+    with _evidence(rmw) as heard:
+        forwarder = _start(_source_command(source, set_up=set_up), 0, rmw)
+        button = _start([sys.executable, "-c", _BUTTON], 0, rmw)
+        with _killed_after([forwarder, button], 60.0):
+            assert "BUTTON READY" in _read_until(button, "BUTTON READY")
+            begun = time.monotonic()
+            for at, child, signum in (
+                (0.0, forwarder, signal.SIGINT),
+                (0.5, forwarder, signal.SIGINT),
+                (3.0, button, signal.SIGUSR1),
+                (5.0, forwarder, signal.SIGTERM),
+            ):
+                time.sleep(max(0.0, begun + at - time.monotonic()))
+                child.send_signal(signum)
+            said = _read_until(forwarder, _MAIN_ENDED)
+            took = time.monotonic() - begun
+    assert "safety.human_estop_forwarded while ending" in said, said
+    assert "safety.stop_abandoned" in said, said  # sent to the end, not cut off by SIGTERM
+    assert _MAIN_ENDED in said and took < 9.0, (took, said)
+    assert [json.loads(line.split(maxsplit=2)[2]) for line in heard] == [_WHO_PRESSED[source]], said
+
+
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
 def test_a_forwarder_whose_last_look_is_cut_off_does_not_claim_a_press(rmw: str) -> None:
-    """A signal more than 10 s (here 1 s) after the first ends the last look (0.15 s, here 60 s).
+    """A signal more than 10 s (here 1 s) after the first ends the last look (3.5 s, here 60 s).
     It may have taken a press, so the robot stops, but nobody saw one."""
     _skip_without(rmw)
     long_look = """

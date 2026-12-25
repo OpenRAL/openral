@@ -30,8 +30,13 @@ from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackRet
 
 __all__ = ["SAME_PRESS_S", "HumanEstopForwarderNode", "main"]
 
-_LAST_LOOK_S: Final[float] = 0.15
-"""How long a forwarder that is ending waits for a press still on its way."""
+_LAST_LOOK_S: Final[float] = 3.5
+"""How long a forwarder that is ending waits for a press still on its way.
+
+Fast DDS delivers a press sent just after the two sides connected late: up to 1.2 s measured, and
+it offers what is unconfirmed again every 3 s. A press ends the wait at once. With ``FINISH_S``
+the end stays below the 10 s after which ``ros2 launch`` kills.
+"""
 
 SAME_PRESS_S: Final[float] = 1.0
 """A message that comes later than this after the one before it is a new press."""

@@ -243,16 +243,16 @@ _C++ ros2_control plugin (`openral_hal_unitree/GuardedInferenceController`, issu
 
 ### `packages/openral_human_estop/openral_human_estop/forwarder_node.py`
 
-- `class HumanEstopForwarderNode(LifecycleNode)` (L40) — Subscribes `/openral/human_estop` and republishes onto `/openral/estop` plus one `FailureTrigger` per press on `/openral/failure/safety`: every message stops the robot, one within `SAME_PRESS_S` (1 s) of the last and with no release in between repeats that press. No in-repo node currently publishes `/openral/human_estop` — the dashboard stop button publishes `/openral/estop` directly.
-  - `HumanEstopForwarderNode.last_look() -> LastPress | None` (forwarder_node.py L154) — For `finish_stop`: takes a press that had arrived, or arrives within 0.15 s, after a signal closed the ROS context.
-  - `HumanEstopForwarderNode.look_interrupted() -> LastPress | None` (forwarder_node.py L170) — For `finish_stop` when a signal cut `last_look` off: it may have taken a press that nobody saw, so a configured node stops, with `reason='read_interrupted'`.
-  - `on_configure(state) -> TransitionCallbackReturn` (L62) — Opens the estop publisher, the `FailureTrigger` publisher, and the `/openral/human_estop` subscription.
-  - `on_activate(state) -> TransitionCallbackReturn` (L89) — No additional resources to start.
-  - `on_deactivate(state) -> TransitionCallbackReturn` (L94) — No additional resources to stop.
-  - `on_cleanup(state) -> TransitionCallbackReturn` (L99) — Releases the subscription + publishers.
-  - `on_shutdown(state) -> TransitionCallbackReturn` (L113) — Forces cleanup (delegates to `on_cleanup`).
-- `main(args=None) -> int` (L181) — Entry point for `ros2 run openral_human_estop forwarder_node`.
-- `prop SAME_PRESS_S` (forwarder_node.py L36) — 1 s. A message later than this after the one before it is a new press.
+- `class HumanEstopForwarderNode(LifecycleNode)` (L45) — Subscribes `/openral/human_estop` and republishes onto `/openral/estop` plus one `FailureTrigger` per press on `/openral/failure/safety`: every message stops the robot, one within `SAME_PRESS_S` (1 s) of the last and with no release in between repeats that press. No in-repo node currently publishes `/openral/human_estop` — the dashboard stop button publishes `/openral/estop` directly.
+  - `HumanEstopForwarderNode.last_look() -> LastPress | None` (forwarder_node.py L159) — For `finish_stop`: takes a press that had arrived, or arrives within 3.5 s, after a signal closed the ROS context.
+  - `HumanEstopForwarderNode.look_interrupted() -> LastPress | None` (forwarder_node.py L175) — For `finish_stop` when a signal cut `last_look` off: it may have taken a press that nobody saw, so a configured node stops, with `reason='read_interrupted'`.
+  - `on_configure(state) -> TransitionCallbackReturn` (L67) — Opens the estop publisher, the `FailureTrigger` publisher, and the `/openral/human_estop` subscription.
+  - `on_activate(state) -> TransitionCallbackReturn` (L94) — No additional resources to start.
+  - `on_deactivate(state) -> TransitionCallbackReturn` (L99) — No additional resources to stop.
+  - `on_cleanup(state) -> TransitionCallbackReturn` (L104) — Releases the subscription + publishers.
+  - `on_shutdown(state) -> TransitionCallbackReturn` (L118) — Forces cleanup (delegates to `on_cleanup`).
+- `main(args=None) -> int` (L186) — Entry point for `ros2 run openral_human_estop forwarder_node`.
+- `prop SAME_PRESS_S` (forwarder_node.py L41) — 1 s. A message later than this after the one before it is a new press.
 
 ### `packages/openral_compliance/openral_compliance/recorder_node.py`
 

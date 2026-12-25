@@ -9,6 +9,7 @@ configured ``channel_label``. No mocks (CLAUDE.md §1.11).
 from __future__ import annotations
 
 import json
+import threading
 import time
 from typing import Any
 
@@ -210,3 +211,32 @@ def test_repeats_of_one_press_all_stop_the_robot_and_are_reported_once(ros_conte
         executor.remove_node(helper)
         node.destroy_node()
         helper.destroy_node()
+
+
+def test_a_press_that_dds_delivers_late_still_stops_the_robot_of_an_ended_forwarder() -> None:
+    """Right after the two sides connect, Fast DDS took up to 1.2 s to deliver a press."""
+    alive = rclpy.Context()
+    alive.init()
+    rclpy.init()
+    node = HumanEstopForwarderNode(node_name="human_estop_late_press")
+    helper = rclpy.create_node("human_estop_late_press_helper", context=alive)
+    human_pub = helper.create_publisher(Empty, "/openral/human_estop", 10)
+    late = threading.Timer(1.3, human_pub.publish, [Empty()])
+    try:
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        deadline = time.monotonic() + 10.0
+        while not human_pub.get_subscription_count() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert human_pub.get_subscription_count()
+        time.sleep(1.0)  # both sides have matched
+        rclpy.shutdown()  # as a signal does
+        late.start()
+        assert node.last_look() is not None
+        assert node.last_look() is None  # one press, one report
+    finally:
+        late.cancel()
+        helper.destroy_node()
+        node.destroy_node()
+        alive.shutdown()
+        rclpy.try_shutdown()
