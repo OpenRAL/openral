@@ -38,7 +38,7 @@ from typing import Any
 
 import rclpy
 from openral_core.ros_log_dir import writable_ros_log_dir
-from openral_core.ros_signals import hangup_as_terminate, one_interrupt_per_burst
+from openral_core.ros_signals import hangup_as_terminate, let_callbacks_finish
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
@@ -249,6 +249,16 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
             self._fire_estop()
         self._last_pressed = pressed
 
+    def last_look(self) -> str:
+        """For ``finish_stop``: read the pendant once more, for a press since the last poll."""
+        if not self._active or self._read_failed or self._last_pressed:
+            return ""
+        try:
+            pressed = self._read_pressed()
+        except Exception as exc:  # reason: any driver fault -> unknown -> fail closed, as _poll
+            return f"safety.hardware_estop_fired reason='read_failed' error={exc!r} while ending"
+        return "safety.hardware_estop_fired reason='pressed' while ending" if pressed else ""
+
     def _fire_estop(self, reason: str = "pressed") -> None:
         """Stop, repeated until the kernel confirms it, + one FailureTrigger(KIND_HUMAN)."""
         from openral_msgs.msg import FailureTrigger
@@ -280,9 +290,10 @@ def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_safety_watchdog hardware_estop_node``."""
     os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
     hangup_as_terminate()  # a closed terminal: finish the stop, as after SIGTERM
-    # A second signal right behind the first must not end the process before the stop is out.
-    with one_interrupt_per_burst():
+    # A signal must not cut off the callback that sends a stop, nor a second one the finisher.
+    with let_callbacks_finish() as rclpy_handles_signals:
         rclpy.init(args=args)
+        rclpy_handles_signals()
         try:
             node = HardwareEstopNode()
             try:
@@ -290,7 +301,8 @@ def main(args: list[str] | None = None) -> int:
             except (KeyboardInterrupt, ExternalShutdownException):
                 pass  # context already shut down by the SIGINT handler
             finally:
-                finish_stop(node._stop, args)  # the kernel may not have the last stop yet
+                # The kernel may not have the last stop yet, nor this node the last press.
+                finish_stop(node._stop, args, last_look=node.last_look)
                 node.destroy_node()
         finally:
             rclpy.try_shutdown()  # idempotent — no-op if already shut down

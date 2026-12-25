@@ -23,6 +23,7 @@ terminal) counts as one, see ``openral_core.ros_signals.hangup_as_terminate``.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from typing import Any, Final
 
 from openral_core.ros_signals import stop_through_signals
@@ -157,23 +158,39 @@ class StopRepeater:
         )
 
 
-def finish_stop(repeater: StopRepeater | None, args: list[str] | None = None) -> None:
+def finish_stop(
+    repeater: StopRepeater | None,
+    args: list[str] | None = None,
+    *,
+    last_look: Callable[[], str] | None = None,
+) -> None:
     """Go on with a stop that is still unconfirmed when its node ends, for up to ``FINISH_S``.
 
     For the ``finally`` around a stop source's ``rclpy.spin``. A signal has shut the node's ROS
-    context down by then, and a publisher on it sends nothing more without saying so. The stop
-    therefore goes out on a node and context of its own, until the kernel confirms it or, with
-    an ERROR, until the time is up. Does nothing when no stop is pending.
+    context down by then, and a publisher on it sends nothing more. The stop therefore goes out
+    on a node and context of its own, until the kernel confirms it or, with an ERROR, until the
+    time is up. Does nothing when there is no stop to send.
 
     Args:
         repeater: The node's own, or ``None`` when it never configured.
         args: What the process gave ``rclpy.init``: remaps and the security enclave apply here.
+        last_look: Asked when no stop is pending: why the robot must stop all the same, for
+            example a press whose callback had not started. ``""`` when there is no reason. It
+            runs with the ROS context closed and signals held, so it must be short.
     """
-    if repeater is not None and repeater.pending:
-        stop_through_signals(lambda: _finish_stop(repeater._status_topic, args))
+    if repeater is None:
+        return
+
+    def finish() -> None:
+        why = last_look() if last_look is not None and not repeater.pending else ""
+        if repeater.pending or why:
+            _finish_stop(repeater._status_topic, args, why)
+
+    if repeater.pending or last_look is not None:
+        stop_through_signals(finish)
 
 
-def _finish_stop(status_topic: str, args: list[str] | None) -> None:
+def _finish_stop(status_topic: str, args: list[str] | None, why: str) -> None:
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
 
@@ -186,6 +203,8 @@ def _finish_stop(status_topic: str, args: list[str] | None) -> None:
         executor = SingleThreadedExecutor(context=context)
         executor.add_node(node)
         repeater.stop()
+        if why:
+            node.get_logger().warning(why)
         deadline = time.monotonic() + FINISH_S
         while repeater.pending and time.monotonic() < deadline:
             executor.spin_once(timeout_sec=0.05)

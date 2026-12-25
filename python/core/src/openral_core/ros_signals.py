@@ -13,6 +13,7 @@ from typing import Any, Final
 __all__ = [
     "SIGNAL_BURST_S",
     "hangup_as_terminate",
+    "let_callbacks_finish",
     "one_interrupt_per_burst",
     "stop_through_signals",
 ]
@@ -21,6 +22,67 @@ __all__ = [
 #: Ctrl+C on next to the terminal, or SIGINT followed by SIGTERM.
 SIGNAL_BURST_S: Final[float] = 1.0
 _HELD: Final = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+#: A node still there this long after its first signal hangs: then a signal interrupts it.
+_HUNG_S: Final[float] = 10.0
+
+
+@contextmanager
+def _handled_by(handler: Callable[[int, object], None]) -> Iterator[Callable[[], None]]:
+    """Put ``handler`` on the three signals; yields what puts the earlier ones back."""
+    before: dict[signal.Signals, Any] = {}
+
+    def give_back() -> None:
+        while before:
+            signum, earlier = before.popitem()
+            signal.signal(signum, earlier)
+
+    try:
+        for signum in _HELD:
+            earlier = signal.getsignal(signum)
+            if earlier not in (signal.SIG_IGN, None):
+                before[signum] = earlier
+                signal.signal(signum, handler)
+        yield give_back
+    finally:
+        give_back()
+
+
+@contextmanager
+def let_callbacks_finish() -> Iterator[Callable[[], None]]:
+    """Let SIGINT, SIGTERM and SIGHUP end a stop source's ``rclpy.spin``, but no callback of it.
+
+    Python's own handler raises ``KeyboardInterrupt`` wherever the node happens to be. In the
+    callback that sends a stop, before the stop is noted, that loses it without a word. Here a
+    signal raises nothing once rclpy handles signals: rclpy closes the ROS context, which ends
+    ``spin`` after the running callback. Before that, a signal raises ``KeyboardInterrupt`` and
+    so ends the start-up; and again 10 s after the first signal, when something must be hanging.
+
+    Enter it before ``rclpy.init()``. A signal the process was started to ignore (``nohup``)
+    stays ignored. Main thread only.
+
+    Yields:
+        Call it right after ``rclpy.init()``.
+
+    Example:
+        >>> with let_callbacks_finish() as rclpy_handles_signals:
+        ...     rclpy_handles_signals()  # after rclpy.init()
+    """
+    initialised = False
+    first_at: float | None = None
+
+    def note(_signum: int, _frame: object) -> None:
+        nonlocal first_at
+        now = time.monotonic()
+        first_at = now if first_at is None else first_at
+        if not initialised or now - first_at > _HUNG_S:
+            raise KeyboardInterrupt
+
+    def rclpy_handles_signals() -> None:
+        nonlocal initialised
+        initialised = True
+
+    with _handled_by(note):
+        yield rclpy_handles_signals
 
 
 @contextmanager
@@ -50,22 +112,8 @@ def one_interrupt_per_burst() -> Iterator[Callable[[], None]]:
             raised_at = now
             raise KeyboardInterrupt
 
-    before: dict[signal.Signals, Any] = {}
-
-    def give_back() -> None:
-        while before:
-            signum, handler = before.popitem()
-            signal.signal(signum, handler)
-
-    try:
-        for signum in _HELD:
-            handler = signal.getsignal(signum)
-            if handler not in (signal.SIG_IGN, None):
-                before[signum] = handler
-                signal.signal(signum, interrupt)
+    with _handled_by(interrupt) as give_back:
         yield give_back
-    finally:
-        give_back()
 
 
 def hangup_as_terminate() -> None:
@@ -106,9 +154,9 @@ def stop_through_signals(stop: Callable[[], None]) -> None:
 
     Removing them puts back what was there before ``rclpy.init()``. For SIGTERM that is the
     default, which kills, until this function holds the signal some microseconds later;
-    ``one_interrupt_per_burst`` closes that gap. **Off the main thread** Python allows no
-    handlers: no signal is held, and with rclpy's handling gone for the whole process a SIGTERM
-    kills it.
+    ``one_interrupt_per_burst`` and ``let_callbacks_finish`` close that gap. **Off the main
+    thread** Python allows no handlers: no signal is held, and with rclpy's handling gone for
+    the whole process a SIGTERM kills it.
 
     Args:
         stop: Sends the stop, and waits for its confirmation for a limited time.

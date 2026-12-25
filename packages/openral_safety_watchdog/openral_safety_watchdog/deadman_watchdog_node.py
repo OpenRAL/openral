@@ -47,7 +47,7 @@ from typing import Any
 
 import rclpy
 from openral_core.ros_log_dir import writable_ros_log_dir
-from openral_core.ros_signals import hangup_as_terminate, one_interrupt_per_burst
+from openral_core.ros_signals import hangup_as_terminate, let_callbacks_finish
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
@@ -646,9 +646,10 @@ def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_safety_watchdog deadman_watchdog_node``."""
     os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
     hangup_as_terminate()  # a closed terminal: finish the stop, as after SIGTERM
-    # A second signal right behind the first must not end the process before the stop is out.
-    with one_interrupt_per_burst():
+    # A signal must not cut off the callback that sends a stop, nor a second one the finisher.
+    with let_callbacks_finish() as rclpy_handles_signals:
         rclpy.init(args=args)
+        rclpy_handles_signals()
         try:
             node = DeadmanWatchdogNode()
             try:

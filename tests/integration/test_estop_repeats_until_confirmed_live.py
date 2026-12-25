@@ -83,9 +83,10 @@ node.create_timer(0.05, press)
 }
 
 
-def _source_command(source: str) -> list[str]:
+def _source_command(source: str, before_main: str = "", set_up: str | None = None) -> list[str]:
     """The source's own ``main``, on a node that sets itself up as ``_SOURCES`` says."""
-    module, node_class, set_up = _SOURCES[source]
+    module, node_class, usual = _SOURCES[source]
+    set_up = usual if set_up is None else set_up
     code = (
         f"import {module} as source\n"
         f"Node = source.{node_class}\n"
@@ -93,6 +94,7 @@ def _source_command(source: str) -> list[str]:
         "    node = Node()\n"
         f"{textwrap.indent(set_up, '    ')}"
         "    return node\n"
+        f"{before_main}\n"
         f"source.{node_class} = make\n"
         "raise SystemExit(source.main())\n"
     )
@@ -155,7 +157,8 @@ try:
     until(lambda: False, 1.5)
     seen["ended"] = len(stops) == settled
     if ended_by:
-        seen["source_exit"] = children[0].wait(10.0)
+        # Not its exit code: a callback raises when the signal closes its ROS context meanwhile.
+        seen["source_ended"] = children[0].wait(10.0) is not None
     seen["reset"] = call(reset, Trigger.Request()).message
     until(lambda: not statuses[-1][0], 10.0)
     epoch = statuses[-1][1]
@@ -220,7 +223,7 @@ def test_a_stop_sent_before_the_kernel_runs_latches_it_and_a_reset_holds(
         "ended": True,
         "reset": "estop cleared",
         "still_reset": True,
-        **({"source_exit": 0} if ended_by else {}),
+        **({"source_ended": True} if ended_by else {}),
     }, done.stderr
 
 
@@ -246,11 +249,122 @@ def test_a_stop_that_no_kernel_confirms_does_not_hold_the_process_for_long() -> 
         source.send_signal(signal.SIGINT)
         rest, _ = source.communicate(timeout=30)
         assert FINISH_S - 0.5 < time.monotonic() - ended_at < FINISH_S + 3.0
-        assert source.returncode == 0, rest
         assert "safety.stop_abandoned" in rest
     finally:
         source.kill()
         source.wait()
+
+
+def _say(commands: list[list[str]], rmw: str) -> list[str]:
+    """What the sources print until they end by themselves, side by side and with no kernel."""
+    pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    if rmw != "rmw_cyclonedds_cpp" and not ros_pkg_available(rmw):
+        pytest.skip(f"{rmw} is not installed")
+    children = [
+        subprocess.Popen(
+            # A goal and a stop of its own for each: a deadman that hears a stop does not fire.
+            [*command, "--ros-args",
+             "-r", f"/goal_status:=/goal_status_{i}", "-r", f"/openral/estop:=/estop_{i}",
+             "-r", f"/openral/human_estop:=/human_estop_{i}"],
+            env=_env(rmw), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        for i, command in enumerate(commands)
+    ]  # fmt: skip
+    try:
+        return [child.communicate(timeout=90)[0] for child in children]
+    finally:
+        for child in children:
+            child.kill()
+            child.wait()
+
+
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+@pytest.mark.parametrize("source", sorted(_SOURCES))
+def test_a_signal_inside_the_callback_that_stops_does_not_lose_the_stop(
+    source: str, rmw: str
+) -> None:
+    """The press is taken, and the node has not noted its stop yet: an interrupt raised there
+    leaves nothing that could be sent."""
+    in_the_callback = """
+import signal, time
+make_node = make
+def make():
+    node = make_node()
+    send = node._stop.stop
+    def stop():
+        signal.raise_signal({signum}); time.sleep(0.1); send()
+    node._stop.stop = stop
+    return node
+"""
+    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    said = _say(
+        [_source_command(source, in_the_callback.format(signum=int(s))) for s in signals], rmw
+    )
+    for signum, output in zip(signals, said, strict=True):
+        assert "safety.stop_abandoned" in output, (signum.name, output)
+
+
+#: Sources that are pressed inside a callback of their own, which then holds the node up until
+#: the signal has closed its ROS context: the press is there, its callback never starts.
+_PRESSED_AT_THE_END = {
+    "hardware pendant": """
+import signal, time
+from rclpy.parameter import Parameter
+pressed = []
+node.read_pressed_hook = lambda: bool(pressed)
+node.set_parameters([Parameter("device", value="/dev/null")])
+node.trigger_configure(); node.trigger_activate()
+def end():
+    if {pressed}: pressed.append(True)
+    signal.raise_signal(signal.SIGTERM); time.sleep(0.3)
+node.create_timer(1.0, end)
+""",
+    "human e-stop forwarder": """
+import signal, time
+from std_msgs.msg import Empty
+node.trigger_configure(); node.trigger_activate()
+button = node.create_publisher(Empty, "/openral/human_estop", 10)
+def end():
+    if button.get_subscription_count():
+        if {pressed}: button.publish(Empty())
+        signal.raise_signal(signal.SIGTERM); time.sleep(0.3)
+node.create_timer(0.5, end)
+""",
+}
+
+
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+@pytest.mark.parametrize("source", sorted(_PRESSED_AT_THE_END))
+def test_a_press_that_had_arrived_when_the_signal_came_still_stops(source: str, rmw: str) -> None:
+    set_up = _PRESSED_AT_THE_END[source]
+    pressed, untouched = _say(
+        [_source_command(source, set_up=set_up.format(pressed=p)) for p in (True, False)], rmw
+    )
+    assert "while ending" in pressed and "safety.stop_abandoned" in pressed, pressed
+    assert "openral_stop_finisher" not in untouched, untouched
+
+
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+@pytest.mark.parametrize("source", sorted(_SOURCES))
+def test_a_signal_during_the_start_ends_a_source(source: str, rmw: str) -> None:
+    """Before rclpy handles signals, and before ``spin``: it ends by itself, or ``_say`` fails."""
+    before_rclpy = """
+import rclpy, signal
+init = rclpy.init
+def late_init(**kwargs):
+    signal.raise_signal(signal.SIGTERM); init(**kwargs)
+rclpy.init = late_init
+"""
+    before_spin = """
+import signal, time
+make_node = make
+def make():
+    signal.raise_signal(signal.SIGTERM); time.sleep(0.3)
+    return make_node()
+"""
+    for output in _say([_source_command(source, s) for s in (before_rclpy, before_spin)], rmw):
+        assert "openral_stop_finisher" not in output, output
 
 
 #: Seconds between the two signals, around the moments at which a stop was lost: most between

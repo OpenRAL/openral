@@ -14,17 +14,21 @@ from __future__ import annotations
 import json
 import os
 import sys
-from typing import Any
+import time
+from typing import Any, Final
 
 import rclpy
 from openral_core.ros_log_dir import writable_ros_log_dir
-from openral_core.ros_signals import hangup_as_terminate, one_interrupt_per_burst
+from openral_core.ros_signals import hangup_as_terminate, let_callbacks_finish
 from openral_safety_watchdog.stop_repeater import StopRepeater, finish_stop
 from openral_safety_watchdog.transition_guard import refuse_unavailable_transitions
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
-__all__ = ["HumanEstopForwarderNode", "main"]
+__all__ = ["LAST_LOOK_S", "HumanEstopForwarderNode", "main"]
+
+LAST_LOOK_S: Final[float] = 0.15
+"""How long a forwarder that is ending waits for a press still on its way."""
 
 
 class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untyped
@@ -126,14 +130,31 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
         self._failure_pub.publish(trigger)
         self.get_logger().warning(f"safety.human_estop_forwarded channel={channel!r}")
 
+    def last_look(self) -> str:
+        """For ``finish_stop``: a press that had arrived, or was about to, when the signal came.
+
+        DDS still delivers on a closed ROS context, and the message can still be taken.
+        """
+        until = time.monotonic() + LAST_LOOK_S
+        while self._human_sub is not None:
+            sub = self._human_sub
+            with sub.handle:
+                if sub.handle.take_message(sub.msg_type, sub.raw) is not None:
+                    return "safety.human_estop_forwarded while ending"
+            if time.monotonic() >= until:
+                break
+            time.sleep(0.005)
+        return ""
+
 
 def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_human_estop forwarder_node``."""
     os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
     hangup_as_terminate()  # a closed terminal: finish the stop, as after SIGTERM
-    # A second signal right behind the first must not end the process before the stop is out.
-    with one_interrupt_per_burst():
+    # A signal must not cut off the callback that sends a stop, nor a second one the finisher.
+    with let_callbacks_finish() as rclpy_handles_signals:
         rclpy.init(args=args)
+        rclpy_handles_signals()
         try:
             node = HumanEstopForwarderNode()
             try:
@@ -141,7 +162,8 @@ def main(args: list[str] | None = None) -> int:
             except (KeyboardInterrupt, ExternalShutdownException):
                 pass  # context already shut down by the SIGINT handler
             finally:
-                finish_stop(node._stop, args)  # the kernel may not have the last stop yet
+                # The kernel may not have the last stop yet, nor this node the last press.
+                finish_stop(node._stop, args, last_look=node.last_look)
                 node.destroy_node()
         finally:
             rclpy.try_shutdown()  # idempotent — no-op if already shut down
