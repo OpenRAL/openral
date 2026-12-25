@@ -150,6 +150,8 @@ class _Graph:
         assert client.wait_for_service(timeout_sec=10.0)
         client.call_async(Trigger.Request())
         self.spin_until(lambda: self.latched is False)
+        # The reasoner hears it on its own, and holds a prompt that comes first, as it must.
+        self._reasoner_hears_the_kernel()
 
     def crash_reasoner(self) -> None:
         """The reasoner is gone without its clean end; every other node lives on."""
