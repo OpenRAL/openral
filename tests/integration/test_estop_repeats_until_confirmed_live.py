@@ -393,13 +393,19 @@ def test_a_signal_inside_the_callback_that_stops_does_not_lose_the_stop(
     """The press is taken, and the node has not noted its stop yet: an interrupt raised there
     leaves nothing that could be sent."""
     in_the_callback = """
-import signal, time
+import os, signal, time
 make_node = make
 def make():
     node = make_node()
     send = node._stop.stop
     def stop():
-        signal.raise_signal({signum}); time.sleep(0.1); send()
+        signal.raise_signal({signum})
+        until = time.monotonic() + 20.0
+        while node.context.ok():  # rclpy closes it on a thread of its own
+            if time.monotonic() > until:
+                print("THE SIGNAL NEVER CLOSED THE CONTEXT", flush=True); os._exit(1)
+            time.sleep(0.01)
+        send()
     node._stop.stop = stop
     return node
 """

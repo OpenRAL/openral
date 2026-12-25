@@ -21,6 +21,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -118,6 +119,9 @@ class _Rig:
         self.loads: list[str] = []
         self.reached_robot: list[Any] = []
         self.drives: list[str] = []
+        #: Whose statuses the runner handled, in its order: the kernel's, or the pass-through's.
+        self.handled: list[str] = []
+        self.after_a_kernel_status: Callable[[], None] = lambda: None
         self.runtime = compose_so100_runtime(skill_resolver=self._resolve)
         params: dict[str, float | str] = {
             "joint_state_staleness_limit_s": 0.5,
@@ -150,8 +154,33 @@ class _Rig:
         for node in (self.runtime.world_state_node, self.runner):
             assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
             assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        self._note_what_the_runner_handles()
         self._client = ActionClient(self._helper, ExecuteRskill, "/openral/execute_rskill")
         assert self._client.wait_for_server(10.0)
+
+    def _note_what_the_runner_handles(self) -> None:
+        from openral_core.stop_epoch import PASSTHROUGH_FRAME_ID
+
+        self.handled.clear()
+        subscription = self.runner._safety_status_sub
+        handle = subscription.callback
+
+        def note(msg: Any) -> None:
+            handle(msg)
+            passthrough = msg.header.frame_id == PASSTHROUGH_FRAME_ID
+            self.handled.append("pass-through" if passthrough else "kernel")
+            if not passthrough:
+                self.after_a_kernel_status()
+
+        subscription.callback = note
+
+    def answered_kernel_status(self) -> int:
+        """Wait for one more kernel status and the pass-through's after it; the kernel's so far."""
+        known = self.handled.count("kernel")
+        self.spin_until(
+            lambda: self.handled.count("kernel") > known and self.handled[-1] == "pass-through"
+        )
+        return self.handled.count("kernel")
 
     def _resolve(self, *, rskill_id: str, ros_node: Any = None, **kwargs: Any) -> Any:
         self.loads.append(rskill_id)
@@ -221,6 +250,7 @@ class _Rig:
     def restart_runner(self) -> None:
         for transition in ("deactivate", "cleanup", "configure", "activate"):
             getattr(self.runner, f"trigger_{transition}")()
+        self._note_what_the_runner_handles()
         self.spin_until(lambda: self.runner._safety_status is not None)
 
     def send(self, skill: str, deadline_s: float = 3.0) -> Any:
@@ -309,8 +339,12 @@ def test_no_kernel_refuses_every_goal(rig: Callable[..., _Rig], hal_mode: str | 
 
 
 @contextmanager
-def _pass_through(r: _Rig) -> Iterator[Any]:
-    """The Python pass-through beside whatever runs, for two of its 1 Hz statuses and more."""
+def _pass_through(r: _Rig, settle_s: float = 2.5) -> Iterator[Any]:
+    """The Python pass-through beside whatever runs, by default for two of its 1 Hz statuses.
+
+    It also repeats its status after each one of a kernel's that the runner has handled, so no two
+    of the kernel's follow each other, and the pass-through has the last word for about a second.
+    """
     pytest.importorskip("openral_safety")
     from openral_safety.supervisor_node import SafetyPassthroughNode
     from rclpy.lifecycle import TransitionCallbackReturn
@@ -320,9 +354,11 @@ def _pass_through(r: _Rig) -> Iterator[Any]:
         r._executor.add_node(safety)
         assert safety.trigger_configure() == TransitionCallbackReturn.SUCCESS
         assert safety.trigger_activate() == TransitionCallbackReturn.SUCCESS
-        r.spin(2.5)
+        r.after_a_kernel_status = safety._publish_safety_status_now
+        r.spin(settle_s)
         yield safety
     finally:
+        r.after_a_kernel_status = lambda: None
         r._executor.remove_node(safety)
         safety.trigger_deactivate()
         safety.trigger_cleanup()
@@ -344,23 +380,43 @@ def test_the_pass_through_does_not_hide_a_running_kernel(rig: Callable[..., _Rig
     r = rig()
     r.start_kernel()
     r.reset()
-    r.restart_runner()  # it has to find the kernel alive with the pass-through there
     with _pass_through(r):
+        r.restart_runner()  # it has to find the kernel alive with the pass-through there
+        r.spin_until(lambda: r.handled.count("kernel") >= 7)
+        # The last six span 5 s: longer than an earlier sign of life would count (3 s).
+        turns = r.handled[[i for i, who in enumerate(r.handled) if who == "kernel"][-6] :]
+        assert ("kernel", "kernel") not in pairwise(turns), turns
         r.run(_ARM_SKILL)
     assert r.reached_robot
 
 
 def test_the_pass_through_does_not_cover_the_kernels_latch(rig: Callable[..., _Rig]) -> None:
-    """Its "clear" and its release are not the kernel's: nothing runs until that is reset."""
+    """Its "clear" and its release are not the kernel's: nothing runs until that is reset.
+
+    The goal comes right after the pass-through's "clear" that followed the kernel's latch, before
+    the kernel says "latched" again, and while the kernel still counts as alive."""
     r = rig()
     r.start_kernel()  # latched
-    with _pass_through(r) as safety:
+    with _pass_through(r, settle_s=0.0) as safety:
         safety._publish_estop_cleared("not_latched")  # what it answers to a reset
         r.spin_until(lambda: not r.runner._estop_latched)
         for skill in r.skills:
-            result = r.run(skill)
-            assert not result.success
-            assert "the safety kernel is latched" in result.failure_reason
+            for _ in range(10):  # a loaded machine may need longer than the second in between
+                known = r.answered_kernel_status()
+                assert not safety._estopped
+                pending = r.send(skill)
+                assert pending is not None, "the runner rejected the goal"
+                r.spin(0.2)  # the runner looks for a kernel as soon as it has accepted the goal
+                in_time = r.handled.count("kernel") == known
+                r.spin_until(pending.done, 30.0)
+                result = pending.result().result
+                assert r.reached_robot == []
+                assert not result.success
+                assert "the safety kernel is latched" in result.failure_reason
+                if in_time:
+                    break
+            else:
+                pytest.fail("the kernel said that it is latched before every goal")
         assert (r.loads, r.reached_robot, r.drives) == ([], [], [])
 
 
