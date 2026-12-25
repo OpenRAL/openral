@@ -588,6 +588,31 @@ def test_a_liveness_refresh_cannot_release_the_latch_before_the_kernel_confirms_
         harness.close()
 
 
+@pytest.mark.parametrize("repeated", [False, True])
+def test_a_deadman_that_missed_a_stop_and_its_reset_watches_the_next_goal(
+    ros_context: None, repeated: bool
+) -> None:
+    """It hears the stop, but the status that said "latched" was replaced before it could read
+    it (depth 1). It then waited for that status for ever, and no later goal was watched. While
+    the stop is still repeated, the kernel has not taken it yet: then it goes on waiting."""
+    node = _gated_node("deadman_missed_latch", first_chunk_deadline_s=0.5)
+    harness = _Harness(node, "deadman_missed_latch")
+    try:
+        harness.activate()
+        foreign = harness.foreign_stop_source()
+        foreign.publish(Empty())
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        until = time.monotonic() + 4.0
+        while time.monotonic() < until and not _timeout_failures(harness.failures):
+            if repeated:
+                foreign.publish(Empty())
+            harness.status_pub.publish(_safety_status(harness.helper, latched=False, epoch=7))
+            harness.idle(0.2)
+        assert bool(_timeout_failures(harness.failures)) is not repeated
+    finally:
+        harness.close()
+
+
 @pytest.mark.wall_clock
 def test_a_stale_safety_status_is_unknown_and_cannot_release_the_latch(ros_context: None) -> None:
     """HZ-0096-1: a sample older than the liveness window is not evidence of anything."""

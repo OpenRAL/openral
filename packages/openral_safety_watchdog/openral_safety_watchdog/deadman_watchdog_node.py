@@ -101,6 +101,11 @@ RESULT_ONLY_SILENCE_S = 5.0
 """A result-only goal is stopped when its runner, which repeats the announcement every 0.5 s while
 it waits for the wrapped goal, has been silent this long: it died or hangs, and Nav2 drives on."""
 
+_RUNNER_GONE = (
+    ": the runner that would cancel this goal died or hangs, and Nav2 may still drive to it. A "
+    "reset does not hold: restart the whole deploy, not only the runner."
+)
+
 _OWN_GAP_S = 0.5
 """What one deadline check adds to that silence at most: when this node was itself frozen, the
 repeats of that time are still in its queue, and the time was not the runner's."""
@@ -121,6 +126,11 @@ SAFETY_STATUS_LIVENESS_S = 3.0
 """HZ-0096-1: a SafetyStatus whose ``header.stamp`` is older than this is
 UNKNOWN, not safe, and cannot release the latch. Same window the runner
 applies (``rskill_runner_node._SAFETY_STATUS_LIVENESS_S``)."""
+
+_MISSED_LATCH_S = 2.0
+"""A kernel that still says "not latched" this long after the last ``/openral/estop`` this node
+heard was reset while this node could not listen. A stop the kernel has not taken yet is repeated
+every 0.2 s, and at 1 Hz a status that says "latched" would have come."""
 
 # Names of the action_msgs/GoalStatus constants meaning "this goal is still
 # live". Resolved to values off the generated message class at configure time
@@ -251,6 +261,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         # Set once the safety layer has confirmed OUR latch (latched=True seen
         # while triggered). Only then does a latched=False mean "reset".
         self._kernel_latched_seen: bool = False
+        self._stop_heard_ns: int = 0
 
     # -- Lifecycle -----------------------------------------------------------
 
@@ -624,6 +635,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
 
     def _latch(self) -> None:
         """Enter the post-estop latch; a fresh cycle needs a fresh kernel confirmation."""
+        self._stop_heard_ns = time.monotonic_ns()
         if not self._triggered:
             self._triggered = True
             self._kernel_latched_seen = False
@@ -643,6 +655,10 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         duplicate FailureTrigger per race. Requiring an observed ``True`` first
         means a release is always the operator's reset, never a refresh.
 
+        A node that was frozen or not connected through the whole stop never gets that ``True``
+        (depth 1), and would watch no goal again. ``_MISSED_LATCH_S`` after the last stop
+        message a ``False`` is enough, unless this node's own stop is still unconfirmed.
+
         Per HZ-0096-1 a sample older than ``SAFETY_STATUS_LIVENESS_S`` is
         UNKNOWN and is ignored — it can neither confirm nor release.
         """
@@ -656,9 +672,15 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         if msg.latched:
             self._kernel_latched_seen = True
             return
-        if not self._kernel_latched_seen:
-            return
         now = time.monotonic_ns()
+        if not self._kernel_latched_seen:
+            unconfirmed = self._stop is not None and self._stop.pending
+            if unconfirmed or now - self._stop_heard_ns < int(_MISSED_LATCH_S * 1e9):
+                return
+            self.get_logger().warning(
+                "safety.deadman_missed_a_stop: the kernel was stopped and reset without this "
+                "node hearing it"
+            )
         self._triggered = False
         self._kernel_latched_seen = False
         self._last_safe_ns = now
@@ -747,6 +769,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self.get_logger().error(
             f"safety.deadman_fired operation={operation} "
             f"age_s={age_s:.3f} deadline_s={deadline_s:.3f}"
+            + (_RUNNER_GONE if operation == "result_only_runner_silent" else "")
         )
 
 

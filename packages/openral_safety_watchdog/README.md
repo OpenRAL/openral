@@ -123,7 +123,7 @@ activation would E-stop and latch on every boot, so the node has an explicit gat
 | `result_only_topic` | `/openral/result_only_goal` | `openral_msgs/ResultOnlyGoal` from the rskill runner: a goal that publishes no chunks (a wrapped result-only rSkill, Nav2), with the runner's own wall bound. Gated mode only; empty disables it, so every goal keeps the first-chunk window. |
 | `result_only_grace_s` | `30.0` | Added to an announced bound: the runner's goal-accept wait (up to 15 s, not stoppable) and its cancel of the wrapped goal (up to 5 s + 5 s) can run past its budget. Must be finite and > 0, else configure fails. |
 | `result_only_max_s` | `1800.0` | Ceiling on a result-only window, whatever bound the runner announces; a capped bound is logged as a warning. Must be finite and > 0, else configure fails. |
-| `safety_status_topic` | `/openral/safety_status` | Latched `SafetyStatus`. The post-estop latch is released only on a `latched=True` → `latched=False` **transition** observed after this node latched (see below); a sample older than `SAFETY_STATUS_LIVENESS_S` (3 s, HZ-0096-1) is ignored as unknown. Empty makes the node one-shot per activation. |
+| `safety_status_topic` | `/openral/safety_status` | Latched `SafetyStatus`. The post-estop latch is released on a `latched=True` → `latched=False` **transition** observed after this node latched, or when the kernel still reports `latched=False` 2 s after the last stop message (see below); a sample older than `SAFETY_STATUS_LIVENESS_S` (3 s, HZ-0096-1) is ignored as unknown. Empty makes the node one-shot per activation. |
 
 A `ResultOnlyGoal` with `ends_at_next_chunk` covers one blocking step of a goal, not the whole goal: the runner sends it before each MoveIt plan it makes (the moves home, the approach to a starting pose), with the plan's own bound. The step is held to that bound plus `result_only_grace_s`, and the goal's next chunk ends the window, so the stream deadline applies again (openral-pro#109: planning past 8 s on a loaded host e-stopped a healthy runner). A chunk received within 0.5 s of the announcement (or of a `warming` reopen) was in flight before it and ends neither.
 
@@ -182,6 +182,7 @@ When they stop for 5 s (`RESULT_ONLY_SILENCE_S`, not a parameter) the deadman st
 - After an operator's reset the deadman stops again as long as the silent runner's goal is open:
   Nav2 may still drive to it. Restart the whole deploy, not only the runner: the action server of a
   new runner lists only its own goals, and the deadman goes on watching the open goal missing there.
+  Its ERROR says so each time; `openral estop reset` itself reports only that the kernel released.
 - **A false stop** costs the goal: the kernel latches, the base stops hard where it is (an arm whose
   stop cuts the torque drops), and a person has to reset it.
 - **Not covered:** a runner that goes on repeating but would not cancel Nav2 when it should. If only
@@ -198,7 +199,11 @@ transition — i.e. the kernel registered the stop, then the operator's
 kernel republishes its *current* status at 1 Hz as a liveness refresh, and a
 refresh landing between this node's estop reaching the wire and the kernel's
 own estop callback would otherwise release the latch before the stop was even
-registered. Without any release the node would be one-shot: the first estop of a
+registered. A node that was frozen or not connected through the whole stop never sees
+that `latched=True`, and used to watch no goal again, without a word. So a `latched=False`
+also releases the latch 2 s after the last `/openral/estop` it heard, unless its own stop is
+still unconfirmed, with the warning `safety.deadman_missed_a_stop`: a stop the kernel has not
+taken yet is repeated every 0.2 s. Without any release the node would be one-shot: the first estop of a
 deploy, from any source including the dashboard stop button, would silence it
 for the life of the process, unnoticed.
 
@@ -263,8 +268,8 @@ other E-stop sources.
 * `test/test_deadman_watchdog.py` — real lifecycle node + real `openral_msgs`
   IDL: fires on silence, stays quiet under a live chunk stream and while a
   policy is still loading, suppresses itself behind an external estop, bounds
-  the arm→first-chunk wait, re-arms only on a genuine latched→cleared transition
-  (a 1 Hz liveness refresh cannot release it), ignores stale status, and gives a
+  the arm→first-chunk wait, re-arms on a genuine latched→cleared transition or
+  after a stop it missed (a 1 Hz liveness refresh right after the stop cannot release it), ignores stale status, and gives a
   second coalesced goal its own first-chunk budget.
 * `test/test_hardware_estop_node.py` — the not-ready refusals, the rising-edge
   publish through an injected device state source, the fail-closed brake on a
