@@ -139,6 +139,7 @@ def spin_until_signal(node: Any) -> None:  # noqa: ANN401  # reason: rclpy ships
         >>> spin_until_signal(node)  # doctest: +SKIP
     """
     from rclpy.executors import (  # noqa: PLC0415  # reason: core stays importable without ROS
+        ExternalShutdownException,
         SingleThreadedExecutor,
     )
     from rclpy.impl.implementation_singleton import (  # noqa: PLC0415  # reason: as above
@@ -151,7 +152,8 @@ def spin_until_signal(node: Any) -> None:  # noqa: ANN401  # reason: rclpy ships
         while node.context.ok():
             try:
                 executor.spin_once(timeout_sec=_LOOK_AGAIN_S)
-            except rclpy_implementation.RCLError:  # it closed while the wait was set up
+            # The context closed while the executor waited, or while it set up the wait.
+            except (ExternalShutdownException, rclpy_implementation.RCLError):
                 if node.context.ok():
                     raise
     finally:

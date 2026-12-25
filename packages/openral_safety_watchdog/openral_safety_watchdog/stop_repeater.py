@@ -182,7 +182,7 @@ def finish_stop(
 ) -> None:
     """Go on with a stop that is still unconfirmed when its node ends, for up to ``FINISH_S``.
 
-    For the ``finally`` around a stop source's ``rclpy.spin``, inside
+    For the ``finally`` around a stop source's ``spin_until_signal``, inside
     ``openral_core.ros_signals.let_callbacks_finish``. A signal has shut the node's ROS context
     down by then, and a publisher on it sends nothing more. The stop therefore goes out on a node
     and context of its own, until the kernel confirms it or, with an ERROR, until the time is up.

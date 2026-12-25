@@ -79,7 +79,7 @@ def test_a_node_without_timers_ends_when_its_context_closes(closes: str) -> None
     was quick to wait again was never woken: 31 of 240 nodes on a loaded machine."""
     rclpy = pytest.importorskip("rclpy")
 
-    class Context(rclpy.Context):  # type: ignore[misc]  # reason: rclpy ships no stubs
+    class Context(rclpy.Context):  # type: ignore[name-defined]  # reason: rclpy ships no stubs
         """Closes, as on a signal, without waking anybody: after ``ok`` said yes, if asked."""
 
         close_next = False
