@@ -413,8 +413,21 @@ def make():
         node._failure_pub.publish = ending(node._failure_pub.publish, first)
     return node
 """
+    set_up = None
+    if source == "compliance recorder":
+        # Once it has found its readers, the witness and itself: it reads that topic too.
+        # Stopped 0.1 s after its start it may not know them yet, and nobody waits for those.
+        set_up = _SOURCES[source][2].replace(
+            "def deactivate():",
+            """import time
+begun = time.monotonic()
+def deactivate():
+    if time.monotonic() < begun + 1.0 or len(node._stop._evidence_readers) < 2: return
+    stop_recording()
+def stop_recording():""",
+        )
     with _evidence(rmw) as heard:
-        said = _say([_source_command(source, signal_comes)], rmw)[0]
+        said = _say([_source_command(source, signal_comes, set_up)], rmw)[0]
     assert "safety.stop_abandoned" in said, said
     assert "safety.stop_evidence_lost" not in said, said
     assert len(heard) == 1, (heard, said)
