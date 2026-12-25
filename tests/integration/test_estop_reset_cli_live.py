@@ -10,7 +10,8 @@ real DDS graph with the real ``SafetyPassthroughNode`` (which serves the same
    refused (exit 1) and broadcasts nothing — the runner stays latched;
 2. a latched runner rejects a goal sent through a real action client AND says why at
    WARNING, naming the recovery command;
-3. after the cooldown the same command clears the kernel AND the runner.
+3. after the cooldown the same command clears the kernel AND the runner;
+4. when the answer never comes, it goes by the kernel's next status and never claims more.
 
 Gated on ``OPENRAL_TEST_ROS_LIVE=1``, listed in ``scripts/ros_live_tests.sh``.
 """
@@ -185,4 +186,67 @@ def test_estop_reset_cli_clears_kernel_then_runner_and_rejection_is_loud(
         runner.destroy_node()
         runtime.world_state_node.destroy_node()
         safety.destroy_node()
+        rclpy.try_shutdown()
+
+
+@pytest.mark.parametrize(
+    ("grants", "answers_after_s", "code", "says"),
+    [
+        (True, 3.5, 0, "the reset took effect, the robot can move"),
+        (False, 3.5, 3, "it is still stopped"),
+        (True, 9.0, 3, "Treat the robot as released and free to move"),
+    ],
+    ids=["released", "still-stopped", "unknown"],
+)
+def test_a_reset_without_an_answer_goes_by_the_kernels_next_status(
+    grants: bool, answers_after_s: float, code: int, says: str
+) -> None:
+    """The command waits 2 s here. A granted reset whose answer is lost has released the robot."""
+    rclpy = pytest.importorskip("rclpy")
+    from openral_safety.supervisor_node import SafetyPassthroughNode
+    from rclpy.executors import SingleThreadedExecutor
+    from std_msgs.msg import Empty
+
+    class _AnswersLate(SafetyPassthroughNode):  # type: ignore[misc]  # reason: rclpy base is Any
+        """The real node, held up between its decision and its answer."""
+
+        def _on_estop_reset(self, request: object, response: Any) -> Any:
+            if grants:
+                super()._on_estop_reset(request, response)
+            time.sleep(answers_after_s)
+            return response
+
+    rclpy.init()
+    safety = _AnswersLate(node_name="openral_estop_reset_late_kernel")
+    safety.set_parameters([rclpy.parameter.Parameter("estop_reset_cooldown_s", value=0.2)])
+    helper = rclpy.create_node("openral_estop_reset_late_helper")
+    press = helper.create_publisher(Empty, "/openral/estop", 10)
+    executor = SingleThreadedExecutor()
+    for node in (safety, helper):
+        executor.add_node(node)
+    stop = threading.Event()
+
+    def _spin() -> None:
+        while not stop.is_set():
+            executor.spin_once(timeout_sec=0.05)
+
+    spinner = threading.Thread(target=_spin, daemon=True)
+    try:
+        assert safety.trigger_configure() and safety.trigger_activate()
+        spinner.start()
+        assert _wait_until(lambda: press.publish(Empty()) or safety._estopped)
+        time.sleep(0.5)
+        done = _openral_estop_reset(service_timeout_s=2.0, discovery_wait_s=2.0)
+        assert done.returncode == code, done.stdout + done.stderr
+        assert says in done.stdout + done.stderr
+        assert "Nothing cleared" not in done.stderr
+        assert safety._estopped is not grants
+    finally:
+        stop.set()
+        spinner.join(timeout=12.0)
+        executor.shutdown()
+        safety.trigger_deactivate()
+        safety.trigger_cleanup()
+        for node in (safety, helper):
+            node.destroy_node()
         rclpy.try_shutdown()

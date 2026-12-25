@@ -635,6 +635,61 @@ async def test_estop_reset(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reports", "status", "says"),
+    [
+        ([True, False], 200, "the kernel reports the release"),
+        ([True, True], 504, "still stopped"),
+        ([False], 504, "Treat the robot as free to move"),  # the last word of a dead kernel
+        ([], 504, "Treat the robot as free to move"),
+    ],
+    ids=["released", "still-stopped", "silent-since", "never-heard"],
+)
+async def test_an_unanswered_reset_goes_by_the_kernels_next_status(
+    ros2: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    reports: list[bool],
+    status: int,
+    says: str,
+) -> None:
+    """The kernel can release the stop and its answer be lost: silence is no "still stopped"."""
+    from openral_observability.dashboard import app
+
+    monkeypatch.setattr(app, "_RESET_ANSWER_S", 0.5)
+    monkeypatch.setattr(app, "_RESET_STATUS_S", 1.0)
+    log = ros2("slow_ok")  # the answer comes after 1 s
+    store = TelemetryStore()
+
+    def report(latched: bool) -> None:
+        store.set_safety_status(
+            latched=latched,
+            drop_reason=106 if latched else 255,
+            drop_reason_label="external_estop" if latched else "none",
+            detail="",
+            rskill_id="",
+            trace_id="",
+            stamp_unix=time.time(),
+            stop_epoch=101,
+        )
+
+    if reports:
+        report(reports[0])
+    async with _client(store) as client:
+        await _with_manifest(client)
+        call = asyncio.create_task(client.post("/api/actions/estop_reset", json={"args": {}}))
+        await _until(lambda: any("/openral/estop_reset" in c for c in _calls(log)))
+        await asyncio.sleep(0.8)
+        for latched in reports[1:]:
+            report(latched)
+        resp = await call
+    assert resp.status_code == status, resp.text
+    assert says in resp.text
+    if status != 200:
+        assert len(resp.json()["error"]) <= 200, "the console cuts an error at 200 characters"
+    assert store.snapshot()["topics"]["safety"]["estopped"] is (reports[-1:] == [True])
+
+
+@pytest.mark.asyncio
 async def test_prompt_validates_args_then_publishes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

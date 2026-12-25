@@ -40,6 +40,7 @@ __all__ = [
     "KernelStatus",
     "StopAcknowledgement",
     "StopEpochGate",
+    "reset_took_effect",
 ]
 
 #: The ``header.frame_id`` in every ``SafetyStatus`` of the Python ``SafetyPassthroughNode``; the
@@ -172,6 +173,36 @@ class KernelStatus(NamedTuple):
         return (
             self.received > before.received and self.latched and self.stop_epoch > before.stop_epoch
         )
+
+
+def reset_took_effect(
+    asked: KernelStatus, timed_out: KernelStatus, now: KernelStatus
+) -> bool | None:
+    """What a reset did whose answer never came: released (True), still stopped, or unknown (None).
+
+    A kernel can grant the reset while its answer is lost: DDS drops an answer to a client that
+    the kernel's side has not connected to yet. Silence therefore never means "still stopped". Only
+    a status that came after the time ran out says anything; a live kernel sends one a second.
+    Take ``None`` for released: the robot may move.
+
+    Args:
+        asked: The newest status when the reset was sent.
+        timed_out: The newest one when the time for the answer was over.
+        now: The newest one now.
+
+    Example:
+        >>> asked = KernelStatus(4, True, 101)
+        >>> late = KernelStatus(19, False, 101)
+        >>> reset_took_effect(asked, late, late) is None  # nothing new: the kernel may be dead
+        True
+        >>> reset_took_effect(asked, late, KernelStatus(20, False, 101))
+        True
+    """
+    if now.received <= timed_out.received:
+        return None
+    if now.latched:
+        return False
+    return True if now.stop_epoch >= asked.stop_epoch else None
 
 
 class StopAcknowledgement:
