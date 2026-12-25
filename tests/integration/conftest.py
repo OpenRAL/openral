@@ -65,7 +65,8 @@ def ros_domain(monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
     """A private DDS domain on localhost for this test's graph.
 
     The one given out longest ago in this run, if at all: a node that an earlier test left behind
-    in this process is then not in it.
+    in this process is then not in it. It does not notice another process that uses the domain,
+    such as a second run on this computer.
     """
     monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
     monkeypatch.delenv("ROS_LOCALHOST_ONLY", raising=False)
