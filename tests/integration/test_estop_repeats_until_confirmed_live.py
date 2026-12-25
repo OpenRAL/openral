@@ -380,7 +380,7 @@ def make():
     )
     for signum, output in zip(signals, said, strict=True):
         assert "safety.stop_abandoned" in output, f"{signum.name}\n{output}"
-        if source == "compliance recorder":  # its report is lost with ROS: the log has the reason
+        if source == "compliance recorder":  # its log names the reason too
             assert "compliance.estop_published (inactive)" in output, f"{signum.name}\n{output}"
 
 
@@ -421,6 +421,8 @@ def make():
     who = json.loads(heard[0].split(maxsplit=2)[2])
     if source == "deadman watchdog":
         assert (who["kind"], who["operation"]) == ("timeout", "first_chunk"), who
+    elif source == "compliance recorder":
+        assert (who["kind"], who["state"]) == ("controller", "inactive"), who
     else:
         assert who == _WHO_PRESSED[source]
 

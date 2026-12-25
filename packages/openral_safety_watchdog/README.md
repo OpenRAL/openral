@@ -55,7 +55,7 @@ sent once.
   forwarder look once more for a press whose callback had not started: the bridge reads its device
   again, the forwarder waits 0.15 s for a message on its way. The finisher sends the
   `FailureTrigger` for such a stop too, and the one of a callback that the signal overtook between
-  its stop and its report (all three sources). It sends it once, as the recorder and the reasoner would
+  its stop and its report (every source). It sends it once, as the recorder and the reasoner would
   take a second one for a second stop, and waits for the readers that the ended node knew: until
   1.5 s after the kernel confirmed the stop, or 4 s in all. It logs `safety.stop_evidence_lost` with
   the names of those that may not have it, also of a reader that DDS lists but never connects (it
@@ -71,7 +71,7 @@ sent once.
   stop, repeated in the same way, because nobody would watch the goal any more. It logs
   `safety.deadman_ended_during_goal` at ERROR. "While a goal runs" is an open execution window
   (below; free-running: while the node is active) unless the kernel has already reported the
-  stop. With no goal it ends at once and sends nothing, as do the two other sources. Ctrl+C on a
+  stop. With no goal it ends at once and sends nothing, as do the other sources. Ctrl+C on a
   whole deploy with a goal running therefore latches the kernel, if it is still there to hear it.
 - **A deadman that is deactivated or shut down while a goal runs** sends the stop too, and logs
   `safety.deadman_disarmed_during_goal` at ERROR, with a timeout `FailureTrigger` that names it as

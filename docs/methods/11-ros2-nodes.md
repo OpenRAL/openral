@@ -267,7 +267,7 @@ _C++ ros2_control plugin (`openral_hal_unitree/GuardedInferenceController`, issu
   - `on_cleanup(state) -> TransitionCallbackReturn` (L284) — Releases subscriptions, publishers and the timer, and forgets the latch state.
   - `on_shutdown(state) -> TransitionCallbackReturn` (L305) — Delegates to `on_cleanup`.
   - `close_session() -> None` (L309) — Idempotent: records a stop or reset still waiting for its cause, then the session end. `main` calls it on SIGINT, where rclpy skips the shutdown transition.
-- `main(args=None) -> int` (L571) — Entry point for `ros2 run openral_compliance recorder_node.py`.
+- `main(args=None) -> int` (L575) — Entry point for `ros2 run openral_compliance recorder_node.py`.
 
 ### `packages/openral_safety_watchdog/openral_safety_watchdog/`
 
@@ -569,4 +569,4 @@ _Compliance recorder lifecycle node (#467/#468). Turns what the graph already pu
   - `on_cleanup(state) -> TransitionCallbackReturn` (L284) — Closes the session, releases subscriptions/publishers and forgets the latch state.
   - `on_shutdown(state) -> TransitionCallbackReturn` (L305) — Closes an open session, then cleans up.
   - `close_session() -> None` (L309) — Records a stop still waiting for its cause, then the session's end; stops recording. Idempotent; `main` calls it on SIGINT, where rclpy skips the shutdown transition.
-- `main(args: list[str] | None = None) -> int` (L571) — Entry point for `ros2 run openral_compliance recorder_node.py`; configures observability, spins, and closes the session on exit.
+- `main(args: list[str] | None = None) -> int` (L575) — Entry point for `ros2 run openral_compliance recorder_node.py`; configures observability, spins, and closes the session on exit.

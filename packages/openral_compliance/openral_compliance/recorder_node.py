@@ -64,7 +64,7 @@ from openral_observability import configure_observability
 from openral_observability.compliance import ComplianceEmitter, software_inventory
 from openral_observability.compliance_log import ComplianceLog
 from openral_observability.failure_bus import FailureSource, topic_for
-from openral_safety_watchdog.stop_repeater import StopRepeater, finish_stop
+from openral_safety_watchdog.stop_repeater import LastPress, StopRepeater, finish_stop
 from pydantic import TypeAdapter, ValidationError
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
@@ -363,8 +363,8 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
         if self._log_failure_stopped or self._stop is None or self._failure_pub is None:
             return
         self._log_failure_stopped = True
-        try:
-            self._stop.stop()
+
+        def evidence() -> FailureTrigger:
             trigger = FailureTrigger()
             trigger.header.stamp = self.get_clock().now().to_msg()
             trigger.kind = FailureTrigger.KIND_CONTROLLER
@@ -372,9 +372,13 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
             trigger.evidence_json = ControllerEvidence(
                 controller_name=self.get_name(), state=state, detail=detail[:200]
             ).model_dump_json()
-            self._failure_pub.publish(trigger)
-        finally:  # a signal can have closed ROS under us: then this line alone has the reason
-            self.get_logger().error(f"compliance.estop_published ({state}): {detail[:200]}")
+            return trigger
+
+        why = f"compliance.estop_published ({state}): {detail[:200]}"
+        try:
+            self._stop.stop(LastPress(why, evidence), self._failure_pub)
+        finally:  # a signal can have closed ROS under us: then ``finish_stop`` sends both
+            self.get_logger().error(why)
 
     def _check_disk(self) -> None:
         """Warn while the log's filesystem is below ``DISK_WARN_FREE_FRACTION`` free."""
