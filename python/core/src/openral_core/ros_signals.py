@@ -260,7 +260,9 @@ def stop_through_signals(stop: Callable[[], None]) -> None:
 
     Removing them puts back what was there before ``rclpy.init()``. For SIGTERM that is the
     default, which kills, until this function holds the signal some microseconds later;
-    ``one_interrupt_per_burst`` and ``let_callbacks_finish`` close that gap. **Off the main
+    ``one_interrupt_per_burst`` and ``let_callbacks_finish`` shorten that gap: rclpy itself sets
+    the default for a moment before it puts a handler back. Only a process without rclpy's
+    handlers (``SignalHandlerOptions.NO``, as the HAL node) has no such gap. **Off the main
     thread** Python allows no handlers: no signal is held, and with rclpy's handling gone for
     the whole process a SIGTERM kills it.
 
@@ -276,10 +278,14 @@ def stop_through_signals(stop: Callable[[], None]) -> None:
     while True:
         try:
             from rclpy.signals import (  # noqa: PLC0415  # reason: core stays importable without ROS
+                SignalHandlerOptions,
+                get_current_signal_handlers_options,
                 uninstall_signal_handlers,
             )
 
-            uninstall_signal_handlers()  # joins rclpy's signal thread
+            # Even with none installed it sets the default for a moment, and a signal then kills.
+            if get_current_signal_handlers_options() != SignalHandlerOptions.NO:
+                uninstall_signal_handlers()  # joins rclpy's signal thread
             for signum in held:
                 before.setdefault(signum, signal.getsignal(signum))
                 signal.signal(signum, lambda *_: None)
