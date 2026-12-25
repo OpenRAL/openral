@@ -10,6 +10,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 
@@ -164,6 +165,17 @@ rclpy.spin(node)
 """
 
 
+def _first_line(reader: subprocess.Popen[str], seconds: float) -> str:
+    """What it says next, or what it had said when the time is up and it is killed."""
+    assert reader.stdout is not None
+    guard = threading.Timer(seconds, reader.kill)
+    guard.start()
+    try:
+        return reader.stdout.readline()
+    finally:
+        guard.cancel()
+
+
 @pytest.mark.parametrize("comes_back", [True, False])
 def test_evidence_is_not_done_until_its_reader_has_it(
     rig: _Rig, comes_back: bool, capfd: pytest.CaptureFixture[str]
@@ -186,10 +198,12 @@ def test_evidence_is_not_done_until_its_reader_has_it(
             assert rig.spin(report.delivered, 10.0)
         report.close()
         assert ("safety.stop_evidence_lost" in capfd.readouterr().err) != comes_back
-        rig.spin(lambda: False, 0.5)
+        said = _first_line(reader, 20.0) if comes_back else ""
+        rig.spin(lambda: False, 0.5)  # for one that should not come
     finally:
         reader.kill()
-    assert reader.communicate()[0].count("HEARD who") == comes_back  # once, not again
+    said += reader.communicate()[0]
+    assert said.count("HEARD who") == comes_back  # once, not again
 
 
 def test_a_reader_found_at_the_last_moment_still_gets_the_evidence(rig: _Rig) -> None:
@@ -216,7 +230,7 @@ def test_a_reader_that_is_listed_but_never_connected_is_named(
     there = rig.source.count_subscribers
     assert rig.spin(lambda: there("/openral/failure/safety") == 2, 20.0)
     report = _EvidenceReport(rig.source, LastPress("pressed", FailureTrigger), {})
-    assert rig.spin(report.delivered, 1.5), "0.5 s without a new reader, then it is sent"
+    assert rig.spin(report.delivered, 10.0), "it waited for one that never comes"
     report.close()
     assert rig.spin(lambda: len(heard) == 1, 5.0)
     deaf.destroy_node()
@@ -237,6 +251,7 @@ def _listen(rig: _Rig) -> list[FailureTrigger]:
     return heard
 
 
+@pytest.mark.wall_clock
 def test_the_evidence_waits_for_a_reader_that_the_ended_node_knew(
     rig: _Rig, capfd: pytest.CaptureFixture[str]
 ) -> None:

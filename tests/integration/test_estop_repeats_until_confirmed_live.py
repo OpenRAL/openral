@@ -317,17 +317,21 @@ class _Heard(list[str]):
 
 @contextmanager
 def _evidence(rmw: str) -> Iterator[_Heard]:
-    """What a witness heard on ``/openral/failure/safety``: complete when the block has ended."""
+    """What a witness heard on ``/openral/failure/safety``: complete when the block has ended.
+
+    For a test that expects something there: it waits for the first line, then for one too many."""
     heard = _Heard()
     witness = heard.process = _start([sys.executable, "-c", _WITNESS], 0, rmw)
     with _killed_after([witness], 120.0):
         ready = _read_until(witness, "WITNESS READY")
         assert "WITNESS READY" in ready, ready
         yield heard
-        time.sleep(0.5)
-        witness.kill()
+        with _killed_after([witness], 20.0):
+            said = _read_until(witness, "EVIDENCE")
+            time.sleep(0.5)
         assert witness.stdout is not None
-        heard += [line for line in witness.stdout.read().splitlines() if "EVIDENCE" in line]
+        said += witness.stdout.read()
+        heard += [line for line in said.splitlines() if "EVIDENCE" in line]
 
 
 def _say(commands: list[list[str]], rmw: str) -> list[str]:
@@ -466,18 +470,28 @@ def end():
 
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
 def test_a_forwarder_whose_last_look_is_cut_off_does_not_claim_a_press(rmw: str) -> None:
-    """Ctrl+C lands in the last look's wait. It may have taken a press, so the robot stops, but
-    nobody saw one."""
+    """A signal more than 10 s (here 1 s) after the first ends the last look (0.15 s, here 60 s).
+    It may have taken a press, so the robot stops, but nobody saw one."""
     _skip_without(rmw)
-    cut_off = """
-from types import SimpleNamespace
-def ctrl_c(_): raise KeyboardInterrupt
-source.time = SimpleNamespace(monotonic=time.monotonic, sleep=ctrl_c)
+    long_look = """
+look = node.last_look
+def last_look():
+    print("LOOKING", flush=True)
+    return look()
+node.last_look = last_look
 """
+    before_main = "from openral_core import ros_signals\nros_signals._HUNG_S = 1.0\n"
+    before_main += "source._LAST_LOOK_S = 60.0"
     source = "human e-stop forwarder"
-    set_up = _PRESSED_AT_THE_END[source].format(pressed=False) + cut_off
+    set_up = _PRESSED_AT_THE_END[source].format(pressed=False) + long_look
     with _evidence(rmw) as heard:
-        said = _say([_source_command(source, set_up=set_up)], rmw)[0]
+        forwarder = _start(_source_command(source, before_main, set_up), 0, rmw)
+        with _killed_after([forwarder], 50.0):
+            said = _read_until(forwarder, "LOOKING")
+            assert "LOOKING" in said, said
+            time.sleep(1.5)
+            forwarder.send_signal(signal.SIGINT)
+            said += _read_until(forwarder, _MAIN_ENDED)
     assert "safety.stop_abandoned" in said, said
     assert len(heard) == 1, (heard, said)
     who = json.loads(heard[0].removeprefix("EVIDENCE True "))
