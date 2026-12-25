@@ -16,6 +16,7 @@ lazily so installing ``openral-sim`` never pulls them transitively.
 
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -26,6 +27,7 @@ from numpy.typing import NDArray
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
 from openral_rskill._diagnostics import phase_timer
 from openral_rskill._vla_core import (
+    _read_tokenizer_repo_from_preprocessor,
     apply_chunk_replay,
     build_chunk_executor,
     call_make_processors_cached_first,
@@ -494,7 +496,7 @@ class _SmolVLAAdapter:
 
 
 def _resolve_smolvla_processors(
-    manifest: Any, repo_id: str, policy: Any, make_pre_post_processors: Any
+    manifest: Any, repo_id: str, policy: Any, make_pre_post_processors: Any, backbone: str
 ) -> tuple[Any, Any]:
     """Build the lerobot pre/post processors for a SmolVLA policy.
 
@@ -509,6 +511,9 @@ def _resolve_smolvla_processors(
     the LeRobotDataset (v3 ``meta/stats.json`` or v2.1
     ``meta/episodes_stats.jsonl``). The resulting processors are functionally
     identical to what the trainer would have saved.
+
+    The pipeline loads its tokenizer from the backbone's Hub id, so from its ``main``.
+    ``backbone`` is the folder of the pinned one, taken instead; the Hub id when none is.
     """
     pretrained_path: str | None = None
     dataset_stats: dict[str, dict[str, Any]] | None = None
@@ -548,18 +553,23 @@ def _resolve_smolvla_processors(
             # so lerobot's unconditional `AutoTokenizer.from_pretrained`
             # doesn't fire 5 HEAD round-trips against a warm tokenizer
             # cache on every reload.
+            named = _read_tokenizer_repo_from_preprocessor(pretrained_path)
+            pinned = {"tokenizer_processor": {"tokenizer_name": backbone}}
             return call_make_processors_cached_first(
                 make_pre_post_processors,
                 policy.config,
                 pretrained_path=pretrained_path,
+                preprocessor_overrides=pinned if named == policy.config.vlm_model_name else None,
             )
         # Stats-fallback branch: no preprocessor JSON on disk → no
         # tokenizer step to warm-cache. Drop straight into the lerobot
         # factory so it builds the pipeline from scratch.
+        config = copy(policy.config)
+        config.vlm_model_name = backbone  # the factory takes the tokenizer from it
         return cast(
             "tuple[Any, Any]",
             make_pre_post_processors(
-                policy.config,
+                config,
                 dataset_stats=dataset_stats,
             ),
         )
@@ -567,6 +577,15 @@ def _resolve_smolvla_processors(
 
 # Every non-weight file of a backbone repo: config, tokenizer, processor, chat template.
 _BACKBONE_WEIGHT_PATTERNS = ("*.md", "*.safetensors", "*.bin", "*.pt", "*.pth", "*.onnx", "*.gguf")
+
+# The commit of each backbone repo that is loaded, whatever its ``main`` names by then.
+# To update one: list the repo's commits (``huggingface_hub.list_repo_commits(repo)``), compare
+# config.json and the tokenizer and processor files of the new commit with this one, run
+# test_smolvla_backbone_snapshot.py and one SmolVLA skill online, then put the full id here.
+# Robots fetch the new commit once; the weight file is not fetched again if it is the same.
+_BACKBONE_COMMITS = {
+    "HuggingFaceTB/SmolVLM2-500M-Video-Instruct": "7b375e1b73b11138ff12fe22c8f2822d8fe03467",
+}
 
 
 def _config_with_local_backbone(repo_id: str, revision: str | None) -> tuple[Any, str]:
@@ -577,26 +596,32 @@ def _config_with_local_backbone(repo_id: str, revision: str | None) -> tuple[Any
     every config / tokenizer / template file over the network one at a time:
     42 sequential Hub requests, ~3.4 s per load on a warm cache (SO-101
     eraser-place, RTX 5070 Laptop host). One ``local_snapshot_dir`` fetch of the
-    backbone's non-weight files gives the same files (same revision the per-file
-    calls resolve; processor, tokenizer and chat template compared equal) in
-    ~0.6 s. Skipped when the checkpoint loads the backbone's own weights
-    (``load_vlm_weights=True``), where transformers needs the weight files too.
+    backbone's files gives the same files (processor, tokenizer and chat template
+    compared equal) in ~0.6 s. The weights are fetched only for a checkpoint that
+    loads the backbone's own (``load_vlm_weights=True``).
     Returns ``(config, backbone_id)``: the caller puts the Hub id back after
     construction.
 
-    A checkpoint's config names its backbone without a revision, so the backbone's
-    config and tokenizer follow that repo's ``main`` even when the rSkill is pinned:
-    ``rskill.unpinned_weights`` says so on every load (CLAUDE.md §1.8).
+    A checkpoint's config names its backbone without a revision, so ``_BACKBONE_COMMITS``
+    pins the known ones. Any other follows that repo's ``main`` even when the rSkill is
+    pinned: ``rskill.unpinned_weights`` says so on every load (CLAUDE.md §1.8).
     """
     from lerobot.configs.policies import PreTrainedConfig
     from openral_rskill import local_snapshot_dir, split_repo_revision_or_main
 
     config = PreTrainedConfig.from_pretrained(repo_id, revision=revision)
     backbone = str(config.vlm_model_name)
-    split_repo_revision_or_main(backbone, what="SmolVLA backbone")  # warns: never pinned
-    if config.load_vlm_weights or Path(backbone).is_dir():
+    if Path(backbone).is_dir():
         return config, backbone
-    config.vlm_model_name = local_snapshot_dir(backbone, ignore_patterns=_BACKBONE_WEIGHT_PATTERNS)
+    commit = _BACKBONE_COMMITS.get(backbone)
+    ignored: tuple[str, ...] = _BACKBONE_WEIGHT_PATTERNS
+    if commit is None:
+        split_repo_revision_or_main(backbone, what="SmolVLA backbone")  # warns
+    if config.load_vlm_weights:
+        if commit is None:
+            return config, backbone
+        ignored = tuple(p for p in ignored if p != "*.safetensors")
+    config.vlm_model_name = local_snapshot_dir(backbone, revision=commit, ignore_patterns=ignored)
     _log.info("smolvla.backbone_snapshot", backbone=backbone, path=config.vlm_model_name)
     return config, backbone
 
@@ -678,6 +703,7 @@ def _build_smolvla(env_cfg: Any) -> _SmolVLAAdapter:
             with suppress_hf_weight_init(), stage_safetensors_on_host():
                 policy = SmolVLAPolicy.from_pretrained(repo_id, revision=revision, config=config)
             assert_all_parameters_finite(policy, repo_id=repo_id)
+            backbone = config.vlm_model_name if backbone_id in _BACKBONE_COMMITS else backbone_id
             # Keep the Hub id in the live config (it is what a saved config records).
             policy.config.vlm_model_name = backbone_id
         with _smolvla_phase("to_device", device=device):
@@ -752,7 +778,7 @@ def _build_smolvla(env_cfg: Any) -> _SmolVLAAdapter:
         maybe_compile_chunk_forward(policy, spec.extra, device, torch)
 
     preprocessor, postprocessor = _resolve_smolvla_processors(
-        manifest, repo_id, policy, make_pre_post_processors
+        manifest, repo_id, policy, make_pre_post_processors, backbone
     )
 
     # Manifest-first resolution (no auto-derive). LIBERO checkpoints whose

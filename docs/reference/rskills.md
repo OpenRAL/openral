@@ -38,7 +38,9 @@ Hugging Face client of 0.4.0 (1.13) did not store which files a repo has. Withou
 OpenRAL cannot tell whether a cached skill is complete, so it refuses the skill while the Hub
 cannot be reached (`rskill.hub_unavailable_cache_not_used` in the log). It does not matter
 whether the manifest names a branch or a commit. SmolVLA skills need this too: they read their
-backbone's tokenizer and settings from a second repo. π0.5 skills with a `processors:` block
+backbone's tokenizer and settings from a second repo, at a commit OpenRAL pins. A robot whose
+cache holds another commit of it does not start the skill offline, also not with
+`HF_HUB_OFFLINE=1`, until it was loaded online once. π0.5 skills with a `processors:` block
 do not. One load online stores the list; files already in the cache are not downloaded again.
 A robot without internet needs `HF_HUB_OFFLINE=1`, which loads the cache as it is, even if a
 file is missing.
