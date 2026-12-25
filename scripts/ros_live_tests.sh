@@ -223,6 +223,8 @@ TARGETS=(
     # asserts /openral/estop, /openral/safe_action, and other actuation
     # topics are NOT reachable through the Bucket-1 record patterns.
     packages/openral_foxglove_bringup/test/test_record_launch.py
+    # The root conftest's guard: no ROS node of one file reaches the next in this process.
+    tests/unit/test_ros_node_leak_guard.py
 )
 
 # Files that need rclpy, the colcon overlay, or the live gate and ran on NO CI
