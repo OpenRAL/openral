@@ -25,6 +25,7 @@ from openral_core import (
     BoxShape,
     DeployScene,
     GraspDeclaration,
+    IntrinsicsPinhole,
     PlaceRegion,
     Pose6D,
     RobotDescription,
@@ -2110,6 +2111,9 @@ def test_an_attachment_change_refreshes_the_other_hands_pre_handover_arming() ->
     pytest.importorskip("openral_msgs")
     from openral_msgs.msg import AttachmentState
 
+    # Taken first: it reads the whole robot manifest, which on a loaded host takes longer than
+    # an accepted region is held for (``freeze_ttl``).
+    released = _released_record()
     with _live_leg("test_grasp_target_attachment_change") as live:
         leg, bridge = live.leg, live.bridge
         _attachment_publisher(live)
@@ -2128,7 +2132,7 @@ def test_an_attachment_change_refreshes_the_other_hands_pre_handover_arming() ->
         assert leg.tracker.region == before
         # A real addition — the right hand ATTACHes something it grasped unarmed — while the
         # left hand is armed: not a change, the left arming is NOT refreshed.
-        right.attachment = _released_record().model_copy(
+        right.attachment = released.model_copy(
             update={"object_id": "cell:other", "attach_link": right.producer.attach_link}
         )
         bridge._publish_attachment()
@@ -3181,7 +3185,6 @@ def _oblique_capture() -> tuple[
     mask over both boxes (SAM sees the fingers too), and the base-frame points of the
     target's pixels only — what the robot self-filter lets through of this capture.
     """
-    from openral_core import IntrinsicsPinhole
 
     k = IntrinsicsPinhole(width=160, height=120, fx=200.0, fy=200.0, cx=80.0, cy=60.0)
     origin = np.array([0.0, 0.0, 0.50])
@@ -3634,10 +3637,31 @@ def test_a_margin_outside_its_bounds_is_refused_at_construction(margin: float) -
 # ── instances before contact: camera first, map-confirmed (issue #349) ───────────
 
 
-def _feed_instances(live: _LiveLeg, grid: VoxelLattice, *, source_ns: int, stamp_ns: int) -> None:
+#: ``(depth, labels, T_base_from_optical, intrinsics)``
+_Capture = tuple[
+    npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.float64], IntrinsicsPinhole
+]
+
+
+def _props_capture() -> _Capture:
+    """The head camera's ``(depth, labels, T_base_from_optical, intrinsics)`` of every prop.
+
+    Take it before the test publishes its first grid: it reads the whole robot manifest, which
+    on a loaded host takes longer than the leg accepts a grid for (``grid_max_age_s``).
+    """
+    from tests.unit._head_camera_render import head_camera, render
+    from tests.unit.test_object_primitives import _DECK, _PROPS_XY, _foot
+
+    t, k = head_camera()
+    return *render([*(_foot(x, y) for x, y in _PROPS_XY), _DECK], t, k), t, k
+
+
+def _feed_instances(
+    live: _LiveLeg, capture: _Capture, grid: VoxelLattice, *, source_ns: int, stamp_ns: int
+) -> None:
     """Pre-measurement replies for every warehouse prop, through the leg's reply path.
 
-    The props ray-cast into the manifest's head camera; each reply carries one prop's mask
+    ``capture`` is ``_props_capture()``; each reply carries one prop's mask
     (what a prompt on it returns), fitted, map-confirmed and tracked by
     ``_on_instance_reply`` exactly as a live ``SegmentInView`` answer would be.
     """
@@ -3647,14 +3671,12 @@ def _feed_instances(live: _LiveLeg, grid: VoxelLattice, *, source_ns: int, stamp
     from openral_msgs.srv import SegmentInView
     from sensor_msgs.msg import Image as ImageMsg
 
-    from tests.unit._head_camera_render import head_camera, render
-    from tests.unit.test_object_primitives import _DECK, _DECK_Z, _PROPS_XY, _foot
+    from tests.unit.test_object_primitives import _DECK_Z, _PROPS_XY
 
-    t, k = head_camera()
+    depth, labels, t, k = capture
     live.bridge._camera_info = camera_info_from_intrinsics(
         width=k.width, height=k.height, fx=k.fx, fy=k.fy, cx=k.cx, cy=k.cy, frame_id="cam"
     )
-    depth, labels = render([*(_foot(x, y) for x, y in _PROPS_XY), _DECK], t, k)
     for n in range(1, len(_PROPS_XY) + 1):
         image = ImageMsg(height=k.height, width=k.width, encoding="mono8", step=k.width)
         image.header.stamp.sec, image.header.stamp.nanosec = divmod(stamp_ns, _S)
@@ -3676,6 +3698,7 @@ def test_premeasured_instances_arm_the_region_with_no_segmenter_call() -> None:
     clearing its cells retracts it; instances not re-seen for a freeze are dropped."""
     from tests.unit.test_object_primitives import _DECK_Z, _HEIGHT, _PROPS_XY, _props
 
+    capture = _props_capture()
     with _live_leg("test_grasp_target_premeasure", grasp_target_premeasure=True) as live:
         leg = live.leg
         assert leg._instances is not None and leg._bridge._client is None
@@ -3697,7 +3720,7 @@ def test_premeasured_instances_arm_the_region_with_no_segmenter_call() -> None:
         px, py, pz = (float(v) for v in leg._premeasure_note[8:].split(")")[0].split(", "))
         assert abs(px - x) < 0.035 and abs(py - y) < 0.035 and pz == pytest.approx(top, abs=0.015)
 
-        _feed_instances(live, grid, source_ns=source_ns, stamp_ns=camera_ns)
+        _feed_instances(live, capture, grid, source_ns=source_ns, stamp_ns=camera_ns)
         instances = sorted(leg._instances.primitives, key=lambda p: p.region.pose.xyz[1])
         assert len(instances) == 3
         middle = instances[1]
@@ -3745,6 +3768,7 @@ def test_a_named_search_box_grounds_to_the_lone_instance_in_it() -> None:
     refused as ambiguous."""
     from tests.unit.test_object_primitives import _DECK_Z, _PROPS_XY, _props
 
+    capture = _props_capture()
     with _live_leg("test_grasp_target_premeasure_named", grasp_target_premeasure=True) as live:
         leg = live.leg
         now_ns = leg._now_ns()
@@ -3752,7 +3776,7 @@ def test_a_named_search_box_grounds_to_the_lone_instance_in_it() -> None:
         leg._bridge._grid = (grid, now_ns, time.monotonic())
         live.place("left", (0.20, 0.30, 0.40))  # the hands parked far from every prop
         live.place("right", (0.20, -0.30, 0.40))
-        _feed_instances(live, grid, source_ns=now_ns, stamp_ns=now_ns)
+        _feed_instances(live, capture, grid, source_ns=now_ns, stamp_ns=now_ns)
         x, y = _PROPS_XY[1]
 
         def declare(half_y: float) -> None:
@@ -3782,7 +3806,7 @@ def test_a_named_search_box_grounds_to_the_lone_instance_in_it() -> None:
         assert leg.tracker.region is None
         assert leg.tracker._status == "retracted:map_disagrees"
         leg._bridge._grid = (grid, now_ns + 2, time.monotonic())
-        _feed_instances(live, grid, source_ns=now_ns + 2, stamp_ns=now_ns + 2)
+        _feed_instances(live, capture, grid, source_ns=now_ns + 2, stamp_ns=now_ns + 2)
         declare(0.25)  # a box holding two props
         leg._tick()
         assert leg.tracker.region is None
@@ -3794,12 +3818,13 @@ def test_a_named_search_box_refuses_a_broad_fit_outside_its_target() -> None:
 
     from tests.unit.test_object_primitives import _DECK_Z, _PROPS_XY, _props
 
+    capture = _props_capture()
     with _live_leg("test_grasp_target_named_box_bounds", grasp_target_premeasure=True) as live:
         leg = live.leg
         now_ns = leg._now_ns()
         grid = _props()
         leg._bridge._grid = (grid, now_ns, time.monotonic())
-        _feed_instances(live, grid, source_ns=now_ns, stamp_ns=now_ns)
+        _feed_instances(live, capture, grid, source_ns=now_ns, stamp_ns=now_ns)
         x, y = _PROPS_XY[1]
         assert leg._instances is not None
         prop = min(leg._instances.primitives, key=lambda p: abs(p.region.pose.xyz[1] - y))

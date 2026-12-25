@@ -154,18 +154,33 @@ def test_relay_routes_cmd_vel_through_the_kernel(
 
         # In-bound: Nav2-style 10 Hz stream.
         vx, vy, wz = in_bound
+        # The counts above are this side's. On Fast DDS the relay or the kernel may find us later,
+        # and the first twist is then lost (3 of 28): count once one has come through both. These
+        # are slower, so that one still on its way is not taken for one of the five.
+        connecting = [vx / 2, vy / 2, 0.0, 0.0, 0.0, wz / 2]
+        deadline = time.monotonic() + 20.0
+        while not (candidates and safe) and time.monotonic() < deadline:
+            cmd_vel.publish(_twist(vx / 2, vy / 2, wz / 2))
+            spin(0.1)
+        assert candidates and safe, "no twist came through the relay and the kernel"
+        candidates.clear()
+        safe.clear()
         for _ in range(5):
             cmd_vel.publish(_twist(vx, vy, wz))
             spin(0.1)
         spin(0.05)
-        moving = [c for c in candidates if any(c.flat)]
+        moving = [
+            c for c in candidates if any(c.flat) and list(c.flat) != pytest.approx(connecting)
+        ]
         assert len(moving) == 5, [list(c.flat) for c in candidates]
         chunk = moving[0]
         assert chunk.control_mode == _BODY_TWIST
         assert (chunk.horizon, chunk.n_dof) == (1, 6)
         assert list(chunk.flat) == pytest.approx([vx, vy, 0.0, 0.0, 0.0, wz])
         assert chunk.frame_id == base_frame
-        assert any(any(c.flat) for c in safe), "in-bound twist must reach safe_action"
+        assert any(list(c.flat) == pytest.approx(list(chunk.flat)) for c in safe), (
+            "in-bound twist must reach safe_action"
+        )
         assert not estops
 
         # Nav2 goes silent: exactly one zero, and it too passes the kernel.

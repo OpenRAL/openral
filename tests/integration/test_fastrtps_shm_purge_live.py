@@ -20,18 +20,18 @@ import pytest
 from openral_cli.deploy_sim import _clean_stale_fastrtps_shm, _in_initial_pid_namespace
 
 _PUB = r"""
-import rclpy
+import sys, rclpy
 from std_msgs.msg import String
 rclpy.init()
 node = rclpy.create_node("shm_purge_probe_pub")
 pub = node.create_publisher(String, "shm_purge_probe", 10)
 node.create_timer(0.1, lambda: pub.publish(String(data="alive")))
-print("ready", flush=True)
+sys.stdout.write("ready\n"); sys.stdout.flush()  # one write, also with PYTHONUNBUFFERED=1
 rclpy.spin(node)
 """
 
 _SUB = r"""
-import rclpy
+import sys, rclpy
 from std_msgs.msg import String
 rclpy.init()
 node = rclpy.create_node("shm_purge_probe_sub")
@@ -39,7 +39,7 @@ got = []
 node.create_subscription(String, "shm_purge_probe", lambda m: got.append(m.data), 10)
 while not got:
     rclpy.spin_once(node, timeout_sec=0.5)
-print(got[0], flush=True)
+sys.stdout.write(got[0] + "\n"); sys.stdout.flush()
 """
 
 

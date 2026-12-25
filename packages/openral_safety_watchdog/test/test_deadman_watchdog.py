@@ -161,6 +161,13 @@ class _Harness:
         assert self.node.trigger_configure() == TransitionCallbackReturn.SUCCESS
         assert self.node.trigger_activate() == TransitionCallbackReturn.SUCCESS
 
+    def foreign_stop_source(self) -> Any:
+        """Another node's publisher on /openral/estop, once the watchdog listens to it."""
+        pub = self.helper.create_publisher(Empty, "/openral/estop", 10)
+        # The helper's own subscription is the first, the watchdog's the second.
+        assert _spin_until(self.executor, lambda: pub.get_subscription_count() >= 2)
+        return pub
+
     def stream(self, seconds: float) -> None:
         """Publish chunks at ~50 Hz for ``seconds``."""
         deadline = time.time() + seconds
@@ -173,6 +180,12 @@ class _Harness:
         deadline = time.time() + seconds
         while time.time() < deadline:
             self.executor.spin_once(timeout_sec=0.02)
+
+    def kernel_latches(self, epoch: int = 0) -> None:
+        """The kernel reports its latch, and the watchdog has read it: the topic keeps one
+        message, so a "cleared" right behind would replace it on a busy machine."""
+        self.status_pub.publish(_safety_status(self.helper, latched=True, epoch=epoch))
+        assert _spin_until(self.executor, lambda: self.node._kernel_latched_seen, timeout_s=10.0)
 
     def close(self) -> None:
         """Tear down both nodes."""
@@ -354,7 +367,7 @@ def test_external_estop_suppresses_double_publish(ros_context: None) -> None:
     harness = _Harness(_gated_node("deadman_no_storm"), "deadman_no_storm")
     try:
         harness.activate()
-        foreign = harness.helper.create_publisher(Empty, "/openral/estop", 10)
+        foreign = harness.foreign_stop_source()
         harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
         harness.stream(0.15)
         foreign.publish(Empty())
@@ -378,7 +391,7 @@ def test_the_latch_is_released_when_safety_status_reports_recovery(ros_context: 
     harness = _Harness(_gated_node("deadman_rearm"), "deadman_rearm")
     try:
         harness.activate()
-        foreign = harness.helper.create_publisher(Empty, "/openral/estop", 10)
+        foreign = harness.foreign_stop_source()
 
         # Somebody else brakes; the watchdog latches behind them.
         foreign.publish(Empty())
@@ -386,8 +399,7 @@ def test_the_latch_is_released_when_safety_status_reports_recovery(ros_context: 
         assert _timeout_failures(harness.failures) == []
 
         # Operator resets: the kernel republishes SafetyStatus(latched=False).
-        harness.status_pub.publish(_safety_status(harness.helper, latched=True))
-        harness.idle(0.1)
+        harness.kernel_latches()
         harness.status_pub.publish(_safety_status(harness.helper, latched=False))
         harness.idle(0.2)
 
@@ -407,12 +419,11 @@ def test_a_still_latched_safety_status_does_not_release_the_latch(ros_context: N
     harness = _Harness(_gated_node("deadman_rearm_denied"), "deadman_rearm_denied")
     try:
         harness.activate()
-        foreign = harness.helper.create_publisher(Empty, "/openral/estop", 10)
+        foreign = harness.foreign_stop_source()
         foreign.publish(Empty())
         harness.idle(0.2)
 
-        harness.status_pub.publish(_safety_status(harness.helper, latched=True))
-        harness.idle(0.2)
+        harness.kernel_latches()
 
         harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
         harness.stream(0.15)
@@ -483,8 +494,7 @@ def test_a_liveness_refresh_cannot_release_the_latch_before_the_kernel_confirms_
         assert len(harness.estop) > 1
 
         # Now the kernel confirms the latch, then the operator clears it: release.
-        harness.status_pub.publish(_safety_status(harness.helper, latched=True, epoch=101))
-        harness.idle(0.1)
+        harness.kernel_latches(epoch=101)
         harness.status_pub.publish(_safety_status(harness.helper, latched=False, epoch=101))
         harness.idle(0.1)
         harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING, ids=(7,)))
@@ -503,7 +513,7 @@ def test_a_stale_safety_status_is_unknown_and_cannot_release_the_latch(ros_conte
     harness = _Harness(_gated_node("deadman_stale_status"), "deadman_stale_status")
     try:
         harness.activate()
-        foreign = harness.helper.create_publisher(Empty, "/openral/estop", 10)
+        foreign = harness.foreign_stop_source()
         foreign.publish(Empty())
         harness.idle(0.2)
 

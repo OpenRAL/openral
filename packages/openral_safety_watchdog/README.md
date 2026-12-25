@@ -41,6 +41,34 @@ sent once.
   after a deactivate. `safety.stop_unconfirmed` is logged at ERROR after 2 s and then every 10 s,
   with the number of subscribers and kernel statuses. A kernel that comes back is latched by the
   first repeat it receives.
+- **A signal that ends the node** (Ctrl+C, the launch going down, a closed terminal) does not end
+  a stop still unconfirmed. ROS is shut down in the process by then, so `stop_repeater.finish_stop` repeats
+  it from a context of its own, ignoring further signals, until the kernel confirms it, for at
+  most 4 s (`ros2 launch` sends SIGTERM 5 s after its SIGINT, and SIGKILL 5 s after that). Then
+  `safety.stop_abandoned` is logged at ERROR. The node, and a graph that ends with it, therefore
+  exits up to about 5 s later than without a stop pending. A kernel that comes up later still
+  is not latched. The finisher sends at once, without waiting to hear whether the kernel had counted
+  the stop: a reset granted in between, which takes a gap longer than the 0.5 s cooldown, is
+  undone and must be given again.
+- **A press at the moment of the signal** is not lost either. The signal does not cut off a running
+  callback (`openral_core.ros_signals.let_callbacks_finish`), and the pendant bridge and the human
+  forwarder look once more for a press whose callback had not started: the bridge reads its device
+  again, the forwarder waits 0.15 s for a message on its way. The finisher sends the
+  `FailureTrigger` for such a stop too. It sends it once, as the recorder and the reasoner would
+  take a second one for a second stop, and waits for the readers that the ended node knew: until
+  1.5 s after the kernel confirmed the stop, or 4 s in all. It logs `safety.stop_evidence_lost` with
+  the names of those that may not have it, also of a reader that DDS lists but never connects (it
+  asks for another QoS or type); it does not wait for such a one. When one of them had died, the others can get it more
+  than 2 s after the latch (Fast DDS: 7 of 14): the compliance recorder then writes the stop without
+  a cause and the person as a separate record. A driver that hangs in a
+  read, this last one included, holds up the end of the node. A signal more than 10 s after the
+  first interrupts it, and the bridge then sends a stop without reading again
+  (`reason='read_hung'`, at ERROR): the hung read may hide a press. The forwarder does the same with
+  `reason='read_interrupted'` when a signal cuts off its last look. `ros2 launch` sends SIGKILL
+  after 10 s, and then no stop goes out.
+- **A source that ends with no stop pending** ends at once and sends none. Closing the terminal of a
+  deadman started by hand therefore ends its watch, also while a goal runs: the arm goes on and
+  nobody watches it. `nohup` keeps it running. In a deploy the whole graph goes down with it.
 
 This needs `openral_core` importable (the workspace venv, as for every deploy); without it the
 nodes do not start, and the deploy refuses to run without its deadman.
@@ -213,7 +241,9 @@ other E-stop sources.
 * `test/test_stop_repeater.py` — the repeat ends only at a latched, newer epoch; a restarted
   kernel does not end it; a source that was held up does not undo a reset.
 * `tests/integration/test_estop_repeats_until_confirmed_live.py` — all three sources stop before
-  the real kernel runs; it latches when it comes up, and a reset then holds (both RMWs).
+  the real kernel runs; it latches when it comes up, and a reset then holds (both RMWs). The same with
+  the source ended by Ctrl+C or a closed terminal before the kernel can hear it; with no kernel, it
+  ends in time.
 * `test/test_parameter_guard.py` — a peer's `set_parameters` on a configured
   deadman is refused over the real service and the deadlines stay put, also
   across cleanup → configure; a failed hardware-estop configure locks too; a

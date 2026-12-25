@@ -29,6 +29,7 @@ import gc
 import logging
 import os
 import pathlib
+import signal
 import sys
 import warnings
 from collections.abc import Iterator
@@ -155,6 +156,18 @@ def _live_dds_threads() -> list[str]:
         if name in _DDS_THREAD_NAMES:
             names.append(name)
     return names
+
+
+def pytest_configure() -> None:
+    """Let the processes that tests start hear SIGINT and SIGHUP, however pytest was started.
+
+    A shell script's ``&`` starts it with SIGINT ignored, ``nohup`` with SIGHUP, and children
+    inherit that: the tests that end a node with one waited for ever. A handler is not inherited.
+    This one does nothing, so pytest itself goes on ignoring the signal.
+    """
+    for signum in (signal.SIGINT, signal.SIGHUP):
+        if signal.getsignal(signum) is signal.SIG_IGN:
+            signal.signal(signum, lambda *_: None)
 
 
 @pytest.hookimpl(trylast=True)

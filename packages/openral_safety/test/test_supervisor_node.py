@@ -289,7 +289,7 @@ def test_external_estop_latches_node(ros_context: None) -> None:
     try:
         assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
         assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
-        executor.spin_once(timeout_sec=0.1)
+        assert _spin_until(executor, lambda: estop_pub.get_subscription_count() >= 1)
         # Fire external estop.
         estop_pub.publish(Empty())
         assert _spin_until(executor, lambda: node._estopped is True)
@@ -555,7 +555,7 @@ def test_late_subscriber_receives_latched_safety_status(ros_context: None) -> No
     try:
         assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
         assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
-        executor.spin_once(timeout_sec=0.1)
+        assert _spin_until(executor, lambda: estop_pub.get_subscription_count() >= 1)
         estop_pub.publish(Empty())
         assert _spin_until(executor, lambda: node._estopped is True)
 

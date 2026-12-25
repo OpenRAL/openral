@@ -64,6 +64,7 @@ def test_the_kernel_releases_a_sim_hal_by_stop_number() -> None:
     from openral_core import RobotDescription
     from openral_hal.lifecycle import ManifestHALLifecycleNode
     from openral_msgs.msg import EstopCleared, SafetyStatus
+    from rclpy.duration import Duration
     from rclpy.executors import MultiThreadedExecutor
     from rclpy.parameter import Parameter
     from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
@@ -146,17 +147,38 @@ def test_the_kernel_releases_a_sim_hal_by_stop_number() -> None:
                 time.sleep(seconds)
                 return sim_ns() == t0
 
+            def counted_alike() -> bool:
+                """The HAL has counted the stop itself, and it and the kernel hold one number.
+
+                A busy HAL can latch for the kernel's status and count its own copy of the stop
+                seconds later, after its stop report. A release from before that is refused, as
+                it must be, and takes a second reset.
+                """
+                gate = node._stop_gate
+                return bool(gate._holds_stop and gate.floor == statuses[-1].stop_epoch)
+
             assert reset.wait_for_service(timeout_sec=10.0)
             assert _until(lambda: estop_pub.get_subscription_count() >= 2), "kernel + HAL"
             assert _until(lambda: bool(statuses) and statuses[-1].stop_epoch > 0)
             assert _until(lambda: node._stop_gate.floor == statuses[-1].stop_epoch)
 
-            # 1. A stop latches the kernel and the HAL; physics freezes.
-            estop_pub.publish(Empty())
+            # 1. A stop latches the kernel and the HAL; physics freezes. One sent before the
+            # kernel has found this node is lost, hence the repeats.
+            deadline = time.monotonic() + 30.0
+            while not statuses[-1].latched and time.monotonic() < deadline:
+                estop_pub.publish(Empty())
+                _until(lambda: bool(statuses[-1].latched), 5.0)
+            assert statuses[-1].latched
+            # A repeat may still be on its way to the kernel's callback, and it counts every stop.
+            # Acknowledged, it is ahead of the kernel's next 1 Hz statuses; the first two that
+            # arrive may be older ones.
+            assert estop_pub.wait_for_all_acked(Duration(seconds=10)), "a stop is still on its way"
+            seen = len(statuses)
+            assert _until(lambda: len(statuses) >= seen + 3)
             assert _until(lambda: bool(node._estopped))
-            assert _until(lambda: bool(statuses[-1].latched))
-            first_stop = statuses[-1].stop_epoch
             assert frozen_for(0.5), "physics kept stepping through the stop"
+            assert _until(counted_alike)
+            first_stop = statuses[-1].stop_epoch
 
             # 2. The kernel's own release frees the HAL; nobody else published one.
             assert call_reset()
@@ -179,6 +201,7 @@ def test_the_kernel_releases_a_sim_hal_by_stop_number() -> None:
             assert _until(lambda: len(releases) == 2)  # the late copy was delivered
             assert frozen_for(0.5), "a late release of an older stop moved the twin"
             assert node._estopped, "a late release of an older stop cleared a newer one"
+            assert _until(counted_alike)
 
             assert call_reset()
             assert _until(lambda: len(releases) == 3)

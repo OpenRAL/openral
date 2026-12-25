@@ -103,6 +103,8 @@ TARGETS=(
     tests/integration/test_estop_watchdog_graph_live.py
     # ADR-0140: a stop sent before the kernel runs is repeated until it latches, on both RMWs.
     tests/integration/test_estop_repeats_until_confirmed_live.py
+    # An interrupted `openral jog start` leaves no session open: signal pairs, the real kernel.
+    tests/integration/test_jog_start_interrupted_live.py
     # One reset frees kernel, HAL and runner after a stop whose copies the kernel missed.
     tests/integration/test_stop_counts_meet_live.py
     # A stop goes out when ROS has no log folder and the disk is full.
@@ -499,6 +501,8 @@ ISOLATED_TARGETS=(
     tests/unit/test_vision_attachment_bridge.py
     tests/unit/test_vision_attachment_release_window.py
     tests/unit/test_workspace_contact.py
+    # Its last test needs rclpy; the rest also runs in the core lane.
+    tests/unit/test_ros_signals.py
 )
 # tests/unit/test_ros_live_targets.py asserts every OPENRAL_TEST_ROS_LIVE-gated
 # file under tests/integration/ appears above — a gated test missing from this

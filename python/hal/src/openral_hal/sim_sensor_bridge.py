@@ -86,8 +86,9 @@ _NEAREST_PROBE_MAX_PAIRS = 32
 # remaining pairs are no longer solved: a pair the window test cannot reject is
 # recorded ``method="solve-skipped"`` (uncertified, only its lower bound) and counted
 # in ``solve_skipped_pairs``, so the omission is visible, never read as "nothing
-# was near". The bound on the stall is this budget plus one in-flight solve (an
-# overlapping pair is capped at ``convex_distance._MAX_SAT_AXES`` axes).
+# was near". An overlapping pair still being solved then is given up too (18 s for one
+# so100 pair on a loaded CPU, which held a person's reset back): it is recorded as
+# overlapping, ``method="gjk-overlap"``, uncertified, its depth not measured.
 _SNAPSHOT_SOLVE_BUDGET_S = 2.0
 # Voxel-backing probe: rays per cube axis, per side. The cube is sampled by
 # three orthogonal `rays_per_axis**2` ray fans (one per base-frame axis), so
@@ -900,6 +901,7 @@ def _nearest_pair_records(
             distmax_m=float(distmax_m),
             # Past the snapshot's time budget only the cheap window rejection runs.
             exact=solve_deadline is None or time.monotonic() < solve_deadline,
+            deadline=solve_deadline,  # nor does the pair being solved then run on
         )
         if measured.method == "beyond-window":
             continue  # PROVABLY nothing within the probe window for this pair
@@ -2449,8 +2451,9 @@ def estop_ground_truth_snapshot(
         solve_budget_s: wall-time budget for the exact solves of the whole
             snapshot (every probe). Past it, pairs the window test cannot reject
             are reported ``method="solve-skipped"`` (uncertified) and counted in
-            each probe's ``solve_skipped_pairs``; this bounds how long the snapshot
-            holds the HAL executor (and so ``/openral/estop_cleared``).
+            each probe's ``solve_skipped_pairs``, and an overlapping pair still being
+            solved is reported without its depth (``"gjk-overlap"``); this bounds how
+            long the snapshot holds the HAL executor (and so ``/openral/estop_cleared``).
         max_calls: cap on exact distance solves per probe. The
             prefilter ranks candidates by proximity first and spends the
             budget round-robin across the probed geoms, so this truncates the

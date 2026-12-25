@@ -198,6 +198,38 @@ class _Probe:
         while time.monotonic() < deadline:
             self.executor.spin_once(timeout_sec=0.02)
 
+    def matched(self, *endpoints: Any, others: int = 1) -> None:
+        """Wait until each publisher or subscription has found ``others`` counterparts."""
+        for end in endpoints:
+            count = getattr(end, "get_subscription_count", None) or end.get_publisher_count
+            assert self.spin_until(lambda count=count: count() >= others, timeout_s=20.0), (
+                f"{end.topic_name}: {count()} of {others} found"
+            )
+
+    def arrived(self, publisher: Any) -> None:
+        """Wait until every reader has what ``publisher`` sent."""
+        from rclpy.duration import Duration
+
+        assert publisher.wait_for_all_acked(Duration(seconds=10)), publisher.topic_name
+
+    def press_until_forwarded(self, button: Any, failures: list[Any]) -> bool:
+        """Press ``button`` every 0.2 s until the forwarder reports a person's stop.
+
+        A press sent before the forwarder has found this node is lost, however long discovery
+        was given. The report is what says that the press arrived: a stop alone may be the
+        deadman's.
+        """
+        from openral_msgs.msg import FailureTrigger
+        from std_msgs.msg import Empty
+
+        for _ in range(50):
+            button.publish(Empty())
+            if self.spin_until(
+                lambda: any(f.kind == FailureTrigger.KIND_HUMAN for f in failures), timeout_s=0.2
+            ):
+                return True
+        return False
+
     def spin_until(self, predicate: Any, *, timeout_s: float) -> bool:
         """Spin until ``predicate()`` holds or the timeout expires."""
         deadline = time.monotonic() + timeout_s
@@ -272,6 +304,24 @@ def _arm_publisher(probe: _Probe) -> Any:
     )
 
 
+def _hear_the_stops(probe: _Probe) -> tuple[list[Any], list[Any]]:
+    """The e-stops and safety failures from here on; the deadman and the forwarder are found."""
+    from openral_msgs.msg import FailureTrigger
+    from std_msgs.msg import Empty
+
+    stops: list[Any] = []
+    failures: list[Any] = []
+    probe.matched(
+        probe.node.create_subscription(Empty, "/openral/estop", stops.append, _qos(10)),
+        probe.node.create_subscription(
+            FailureTrigger, "/openral/failure/safety", failures.append, _qos(50)
+        ),
+        others=2,
+    )
+    probe.spin_for(2.0)  # and they have found this node, which nothing here can see
+    return stops, failures
+
+
 def _close_any_open_window(probe: _Probe, arm_pub: Any) -> None:
     """Publish a terminal goal status, closing any window a prior test left.
 
@@ -280,7 +330,9 @@ def _close_any_open_window(probe: _Probe, arm_pub: Any) -> None:
     subscribe. Leaving it EXECUTING means the next test starts inside an open
     window, where the first-chunk budget is already running.
     """
+    probe.matched(arm_pub)
     arm_pub.publish(_status_array(live=False))
+    probe.arrived(arm_pub)
     probe.spin_for(0.5)
 
 
@@ -307,7 +359,8 @@ def _clear_safety_status(probe: _Probe) -> Any:
             depth=1,
         ),
     )
-    probe.spin_for(0.5)  # let the deadman's subscription match
+    probe.matched(pub, others=3)  # the deadman listens twice, the forwarder once
+    probe.spin_for(0.5)
     epoch = time.time_ns() // 1000  # seeded as the kernel does
     for latched in (True, False):
         msg = SafetyStatus()
@@ -317,6 +370,7 @@ def _clear_safety_status(probe: _Probe) -> Any:
         msg.stop_epoch = epoch
         msg.header.stamp = probe.node.get_clock().now().to_msg()
         pub.publish(msg)
+        probe.arrived(pub)
         probe.spin_for(0.3)
     return pub
 
@@ -365,7 +419,6 @@ def test_deadman_fires_after_the_in_band_safety_node_is_killed(
     to end.
     """
     from openral_msgs.msg import ActionChunk, FailureTrigger
-    from std_msgs.msg import Empty
 
     probe = _Probe()
     try:
@@ -377,16 +430,10 @@ def test_deadman_fires_after_the_in_band_safety_node_is_killed(
         )
         arm_pub = _arm_publisher(probe)
         safe_seen: list[Any] = []
-        estop_seen: list[Any] = []
-        failures: list[Any] = []
         probe.node.create_subscription(
             ActionChunk, "/openral/safe_action", safe_seen.append, _qos(1)
         )
-        probe.node.create_subscription(Empty, "/openral/estop", estop_seen.append, _qos(10))
-        probe.node.create_subscription(
-            FailureTrigger, "/openral/failure/safety", failures.append, _qos(50)
-        )
-        probe.spin_for(2.0)  # publisher/subscriber matching
+        estop_seen, failures = _hear_the_stops(probe)
 
         arm_pub.publish(_status_array(live=True))
 
@@ -440,7 +487,6 @@ def test_deadman_fires_when_safe_action_goes_silent_inside_an_open_window(
     withdrawn, which is the deadline contract in isolation.
     """
     from openral_msgs.msg import ActionChunk, FailureTrigger
-    from std_msgs.msg import Empty
 
     del estop_graph  # the module-scoped graph is already up; nothing to read
     probe = _Probe()
@@ -455,13 +501,7 @@ def test_deadman_fires_when_safe_action_goes_silent_inside_an_open_window(
         _clear_safety_status(probe)
         probe.spin_for(1.0)
         safe_pub = probe.node.create_publisher(ActionChunk, "/openral/safe_action", _qos(1))
-        estop_seen: list[Any] = []
-        failures: list[Any] = []
-        probe.node.create_subscription(Empty, "/openral/estop", estop_seen.append, _qos(10))
-        probe.node.create_subscription(
-            FailureTrigger, "/openral/failure/safety", failures.append, _qos(50)
-        )
-        probe.spin_for(2.0)
+        estop_seen, failures = _hear_the_stops(probe)
 
         arm_pub.publish(_status_array(live=True))
 
@@ -495,22 +535,14 @@ def test_human_forwarder_brakes_from_its_own_process(estop_graph: dict[str, Any]
     probe = _Probe()
     try:
         human_pub = probe.node.create_publisher(Empty, "/openral/human_estop", _qos(10))
-        estop_seen: list[Any] = []
-        failures: list[Any] = []
-        probe.node.create_subscription(Empty, "/openral/estop", estop_seen.append, _qos(10))
-        probe.node.create_subscription(
-            FailureTrigger, "/openral/failure/safety", failures.append, _qos(50)
-        )
-        probe.spin_for(2.0)
+        estop_seen, failures = _hear_the_stops(probe)
 
-        human_pub.publish(Empty())
+        assert probe.press_until_forwarded(human_pub, failures), (
+            "no FailureTrigger(KIND_HUMAN) accompanied the forwarded estop"
+        )
         assert probe.spin_until(lambda: bool(estop_seen), timeout_s=10.0), (
             "/openral/human_estop was not forwarded onto /openral/estop"
         )
-        assert probe.spin_until(
-            lambda: any(f.kind == FailureTrigger.KIND_HUMAN for f in failures),
-            timeout_s=5.0,
-        ), "no FailureTrigger(KIND_HUMAN) accompanied the forwarded estop"
         trigger = next(f for f in failures if f.kind == FailureTrigger.KIND_HUMAN)
         assert trigger.severity == FailureTrigger.SEVERITY_ABORT
         assert json.loads(trigger.evidence_json) == {
@@ -518,6 +550,24 @@ def test_human_forwarder_brakes_from_its_own_process(estop_graph: dict[str, Any]
             "actor": _CHANNEL_LABEL,
             "reason": "human_estop",
         }
+
+        # The forwarder has this button now, so one press must do. Confirm the first stop,
+        # which ends its repeats, and see that nobody stops the robot any more: no goal is
+        # left that the deadman, armed again, would find without chunks.
+        _close_any_open_window(probe, _arm_publisher(probe))
+        _clear_safety_status(probe)
+        probe.spin_for(1.0)
+        estop_seen.clear()
+        failures.clear()
+        probe.spin_for(1.0)
+        assert not estop_seen
+        assert not failures
+        human_pub.publish(Empty())
+        assert probe.spin_until(lambda: bool(estop_seen and failures), timeout_s=10.0), (
+            "one press was not forwarded"
+        )
+        probe.spin_for(1.0)
+        assert [f.kind for f in failures] == [FailureTrigger.KIND_HUMAN]
     finally:
         probe.close()
 
@@ -541,17 +591,13 @@ def test_the_deadman_rearms_after_an_estop_is_cleared(estop_graph: dict[str, Any
         arm_pub = _arm_publisher(probe)
         safe_pub = probe.node.create_publisher(ActionChunk, "/openral/safe_action", _qos(1))
         human_pub = probe.node.create_publisher(Empty, "/openral/human_estop", _qos(10))
-        estop_seen: list[Any] = []
-        failures: list[Any] = []
-        probe.node.create_subscription(Empty, "/openral/estop", estop_seen.append, _qos(10))
-        probe.node.create_subscription(
-            FailureTrigger, "/openral/failure/safety", failures.append, _qos(50)
-        )
-        probe.spin_for(2.0)
+        estop_seen, failures = _hear_the_stops(probe)
         _close_any_open_window(probe, arm_pub)
 
         # An operator stops the robot. The deadman latches behind that estop.
-        human_pub.publish(Empty())
+        assert probe.press_until_forwarded(human_pub, failures), (
+            "the human forwarder never reported a press, so this test never reached its premise"
+        )
         assert probe.spin_until(lambda: bool(estop_seen), timeout_s=10.0), (
             "the human forwarder never braked, so this test never reached its premise"
         )

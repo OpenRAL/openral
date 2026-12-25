@@ -218,7 +218,7 @@ def test_sigint_to_a_node_spinning_through_a_busy_subscription_exits_zero() -> N
     import time
 
     script = (
-        "import rclpy\n"
+        "import sys, rclpy\n"
         "from std_msgs.msg import Empty\n"
         "from openral_observability.rclpy_spin import spin_node_until_shutdown\n"
         "rclpy.init()\n"
@@ -226,7 +226,8 @@ def test_sigint_to_a_node_spinning_through_a_busy_subscription_exits_zero() -> N
         "pub = node.create_publisher(Empty, '/test_sigint_busy_spin', 100)\n"
         "node.create_subscription(Empty, '/test_sigint_busy_spin', lambda m: None, 100)\n"
         "node.create_timer(0.001, lambda: [pub.publish(Empty()) for _ in range(50)])\n"
-        "print('ready', flush=True)\n"
+        # One write, also with PYTHONUNBUFFERED=1: no DDS log line gets between.
+        "sys.stdout.write('ready\\n'); sys.stdout.flush()\n"
         "try:\n"
         "    spin_node_until_shutdown(node)\n"
         "finally:\n"

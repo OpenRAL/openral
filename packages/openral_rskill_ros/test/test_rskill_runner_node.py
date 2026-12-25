@@ -26,11 +26,14 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from opentelemetry import trace
@@ -38,12 +41,51 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+if TYPE_CHECKING:
+    from rclpy.executors import Executor
+    from rclpy.publisher import Publisher
+
 _ROS2_AVAILABLE = bool(os.environ.get("ROS_DISTRO"))
 
 pytestmark = pytest.mark.skipif(
     not _ROS2_AVAILABLE,
     reason="ROS_DISTRO not set — these tests require a sourced ROS 2 installation.",
 )
+
+
+@pytest.mark.parametrize("checkout", [True, False], ids=["checkout", "no-checkout"])
+def test_an_installed_copy_composes_from_the_checkouts_manifest(
+    tmp_path: Path, checkout: bool
+) -> None:
+    """A colcon install copies the package out of the source tree, so nothing may be looked up
+    relative to it: the SO-100 manifest comes from the checkout, or the error says that there
+    is none (then the rSkill loader is a copy as well)."""
+    site = tmp_path / "install/lib/python3.12/site-packages"
+    shutil.copytree(
+        _REPO / "packages/openral_rskill_ros/openral_rskill_ros", site / "openral_rskill_ros"
+    )
+    if not checkout:
+        shutil.copytree(_REPO / "python/rskill/src/openral_rskill", site / "openral_rskill")
+    code = (
+        "import openral_rskill_ros.compose as compose, rclpy\n"
+        "from openral_core.exceptions import ROSConfigError\n"
+        "print(compose.__file__)\n"
+        "rclpy.init()\n"
+        "try: print('composed', compose.compose_so100_runtime().description.name)\n"
+        "except ROSConfigError as exc: print('refused', exc)\n"
+        "rclpy.shutdown()\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "OPENRAL_REPO_ROOT"}
+    env["PYTHONPATH"] = os.pathsep.join([str(site), env.get("PYTHONPATH", "")])
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120, check=False,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert str(site) in done.stdout, done.stderr
+    assert ("composed so100_follower" if checkout else "OPENRAL_REPO_ROOT") in done.stdout, (
+        done.stdout + done.stderr
+    )
 
 
 # ── Test fixtures ───────────────────────────────────────────────────────────
@@ -236,6 +278,14 @@ def _spin_for(executor: Any, duration_s: float) -> None:
     """Spin ``executor`` for ``duration_s`` seconds."""
     deadline = time.monotonic() + duration_s
     while time.monotonic() < deadline:
+        executor.spin_once(timeout_sec=0.02)
+
+
+def _until_heard(executor: Executor, estop_pub: Publisher) -> None:
+    """Spin until the runner and the safety node both listen to ``estop_pub``."""
+    deadline = time.monotonic() + 5.0
+    while estop_pub.get_subscription_count() < 2:
+        assert time.monotonic() < deadline, "nobody listens to /openral/estop"
         executor.spin_once(timeout_sec=0.02)
 
 
@@ -648,7 +698,7 @@ def test_execute_skill_estop_aborts_goal() -> None:
     from rclpy.qos import QoSProfile, QoSReliabilityPolicy
     from std_msgs.msg import Empty
 
-    with _compose_harness() as (executor, runtime, _safety, _observed):
+    with _compose_harness() as (executor, runtime, _safety, observed):
         client = ActionClient(
             runtime.skill_runner_node,
             ExecuteRskill,
@@ -656,6 +706,16 @@ def test_execute_skill_estop_aborts_goal() -> None:
         )
         _spin_for(executor, 0.3)
         assert client.wait_for_server(timeout_sec=2.0)
+
+        # Heard before the goal starts: finding the listeners must not use up its deadline.
+        helper = rclpy.create_node("openral_skill_runner_estop_test")
+        executor.add_node(helper)
+        estop_qos = QoSProfile(
+            reliability=QoSReliabilityPolicy.RELIABLE,
+            depth=10,
+        )
+        estop_pub = helper.create_publisher(Empty, "/openral/estop", estop_qos)
+        _until_heard(executor, estop_pub)
 
         # Long deadline so the estop arrives well before completion.
         goal = ExecuteRskill.Goal()
@@ -672,15 +732,11 @@ def test_execute_skill_estop_aborts_goal() -> None:
         goal_handle = send_future.result()
         assert goal_handle is not None and goal_handle.accepted
 
-        # Helper node publishes the estop after a brief delay.
-        helper = rclpy.create_node("openral_skill_runner_estop_test")
-        executor.add_node(helper)
-        estop_qos = QoSProfile(
-            reliability=QoSReliabilityPolicy.RELIABLE,
-            depth=10,
-        )
-        estop_pub = helper.create_publisher(Empty, "/openral/estop", estop_qos)
-        _spin_for(executor, 0.3)
+        # The skill must be running: an e-stop before its first step ends the goal just the same.
+        deadline = time.monotonic() + 3.0
+        while not observed["candidate"] and time.monotonic() < deadline:
+            executor.spin_once(timeout_sec=0.02)
+        assert observed["candidate"], "the skill never ran a step"
         estop_pub.publish(Empty())
 
         result_future = goal_handle.get_result_async()
@@ -1120,6 +1176,7 @@ def test_a_collision_stop_keeps_its_evidence_when_the_report_arrives_after_the_l
         estop_pub = helper.create_publisher(Empty, "/openral/estop", reliable)
         client = ActionClient(runner, ExecuteRskill, "/openral/execute_rskill")
         _spin_for(executor, 0.3)
+        _until_heard(executor, estop_pub)
         assert client.wait_for_server(timeout_sec=2.0)
         handle = _send_goal(client, executor, prompt="late report", deadline_s=10.0)
         _spin_for(executor, 0.4)
@@ -1241,7 +1298,8 @@ def test_safety_loss_aborts_ungrouped_dispatch_instead_of_the_deadline() -> None
     # The safety layer is named, and named as the CAUSE.
     assert reason.startswith("safety_estop:"), reason
     assert "/openral/safety_status:stale" in reason, reason
-    assert "inference tick" in reason, reason
+    # Noticed before the next tick is sent, or, when the HAL is slow, while this one is applied.
+    assert "inference tick" in reason or "waiting for action tick" in reason, reason
     # The budget is emphatically not the story any more.
     assert "deadline_exceeded" not in reason, reason
     assert result_msg.result.failure_kind == ExecuteRskill.Result.FAILURE_SAFETY_ESTOP, (

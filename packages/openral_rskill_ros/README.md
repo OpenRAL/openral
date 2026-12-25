@@ -297,10 +297,13 @@ in-process. The `runtime_node` script is the entry point:
 ```python
 from openral_rskill_ros import compose_so100_runtime
 
-runtime = compose_so100_runtime(robot_name="so100")
+runtime = compose_so100_runtime()  # after rclpy.init()
 # runtime.aggregator is runtime.world_state_node._aggregator
-# runtime.aggregator is runtime.rskill_runner_node._aggregator
+# runtime.aggregator is runtime.skill_runner_node._aggregator
 ```
+
+`compose_so100_runtime` reads the SO-100 manifest from the OpenRAL checkout, from an installed
+copy of the package too; outside a checkout it needs `$OPENRAL_REPO_ROOT`.
 
 The default resolver is a `ManifestSkillResolver` (`make_default_skill_resolver`): it
 resolves the goal's manifest (in-tree by name, else the HF Hub manifest alone), runs

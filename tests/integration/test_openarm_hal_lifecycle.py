@@ -20,7 +20,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -136,17 +136,24 @@ def _lifecycle_harness() -> Iterator[tuple[Any, Any, dict[str, list[Any]]]]:
         rclpy.shutdown()
 
 
-def _spin_for(executor: Any, duration_s: float) -> None:
-    """Spin ``executor`` for ``duration_s`` seconds of wall time."""
-    deadline = time.monotonic() + duration_s
-    while time.monotonic() < deadline:
+def _spin_until(executor: Any, ready: Callable[[], object], timeout_s: float = 60.0) -> bool:
+    """Spin ``executor`` until ``ready()`` holds; False when it never did.
+
+    The camera and depth timers share this single-threaded executor, so on a loaded host
+    one tick outlasts any short fixed spin. The limit is for something that never comes.
+    """
+    deadline = time.monotonic() + timeout_s
+    while not ready():
+        if time.monotonic() > deadline:
+            return False
         executor.spin_once(timeout_sec=0.02)
+    return True
 
 
 def test_activate_publishes_sixteen_dof_joint_states() -> None:
     """The HAL's read_state → /joint_states wiring publishes 16-DoF samples after activate."""
     with _lifecycle_harness() as (executor, _node, observed):
-        _spin_for(executor, 0.5)
+        _spin_until(executor, lambda: observed["joint_states"])
 
     assert observed["joint_states"], "no /joint_states message was published after activate"
     msg = observed["joint_states"][0]
@@ -175,11 +182,7 @@ def test_cameras_publish_rgb_frames() -> None:
         )
         sub_node.create_subscription(RosImage, "/openral/cameras/top/image", frames.append, qos)
         executor.add_node(sub_node)
-        # The first frame needs the GL context and a render, which software GL takes
-        # seconds over; what is asserted is that one arrives.
-        deadline = time.monotonic() + 30.0
-        while not frames and time.monotonic() < deadline:
-            executor.spin_once(timeout_sec=0.02)
+        _spin_until(executor, lambda: frames)
         sub_node.destroy_node()
 
     assert frames, "no frame published on /openral/cameras/top/image"
@@ -200,8 +203,9 @@ def test_safe_action_drives_hal_send_action() -> None:
     from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 
     with _lifecycle_harness() as (executor, _node, observed):
-        _spin_for(executor, 0.3)
-        assert observed["joint_states"], "no baseline /joint_states message"
+        assert _spin_until(executor, lambda: observed["joint_states"]), (
+            "no baseline /joint_states message"
+        )
         baseline = list(observed["joint_states"][-1].position)
 
         pub_node = rclpy.create_node("openral_hal_openarm_test_publisher")
@@ -212,6 +216,8 @@ def test_safe_action_drives_hal_send_action() -> None:
             depth=1,
         )
         pub = pub_node.create_publisher(ActionChunk, "/openral/safe_action", chunk_qos)
+        # VOLATILE: a chunk sent before the HAL's subscription is matched is lost.
+        assert _spin_until(executor, lambda: pub.get_subscription_count() >= 1)
 
         # Drive every joint to baseline + 0.2 rad and let the v2 position
         # actuators converge for a couple of HAL settle steps.
@@ -223,10 +229,12 @@ def test_safe_action_drives_hal_send_action() -> None:
         chunk.rskill_id = "openral/test-openarm-lifecycle"
         pub.publish(chunk)
 
-        _spin_for(executor, 1.5)
+        def moved() -> list[float]:
+            post = list(observed["joint_states"][-1].position)
+            return [abs(p - b) for p, b in zip(post, baseline, strict=True)]
 
-        post = list(observed["joint_states"][-1].position)
-        deltas = [abs(p - b) for p, b in zip(post, baseline, strict=True)]
+        _spin_until(executor, lambda: max(moved()) > 0.02)
+        deltas = moved()
         # The contract under test is "safe_action reaches the HAL and the
         # twin actuates"; per-joint convergence speed depends on each
         # actuator's PD class (DM8009 / DM4340 / DM4310 / fingers) and is
@@ -244,7 +252,10 @@ def test_publish_joint_state_emits_hal_read_state_span(
 ) -> None:
     """Each timer tick emits an OTel ``hal.read_state`` span with joint reality attrs."""
     with _lifecycle_harness() as (executor, _node, _observed):
-        _spin_for(executor, 0.3)
+        _spin_until(
+            executor,
+            lambda: any(s.name == "hal.read_state" for s in captured_spans.get_finished_spans()),
+        )
     spans = [s for s in captured_spans.get_finished_spans() if s.name == "hal.read_state"]
     assert spans, "no hal.read_state span emitted by openral_hal_openarm timer"
     attrs: dict[str, Any] = dict(spans[0].attributes or {})
@@ -268,7 +279,7 @@ def test_on_safe_action_emits_hal_send_action_span(
     from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 
     with _lifecycle_harness() as (executor, _node, observed):
-        _spin_for(executor, 0.2)
+        assert _spin_until(executor, lambda: observed["joint_states"])
         baseline = list(observed["joint_states"][-1].position)
         pub_node = rclpy.create_node("openral_hal_openarm_test_span_pub")
         executor.add_node(pub_node)
@@ -281,23 +292,17 @@ def test_on_safe_action_emits_hal_send_action_span(
         # Wait for the HAL's /openral/safe_action subscriber to discover this
         # publisher before publishing; VOLATILE durability drops messages sent
         # before the DDS match completes (observed flake on loaded CI hosts).
-        discovery_deadline = time.monotonic() + 2.0
-        while pub.get_subscription_count() < 1 and time.monotonic() < discovery_deadline:
-            executor.spin_once(timeout_sec=0.02)
+        assert _spin_until(executor, lambda: pub.get_subscription_count() >= 1)
         chunk = ActionChunk()
         chunk.n_dof = 16
         chunk.horizon = 1
         chunk.flat = [float(v) + 0.1 for v in baseline]
         chunk.rskill_id = "openral/test-openarm-spans"
         pub.publish(chunk)
-        # Wait on the span, not a fixed spin: the head_zed depth cast (~0.45 s per
-        # 1920x1080/4 frame on a dev host) shares this single-threaded executor,
-        # so one tick can outlast a 0.5 s window before the callback runs.
-        span_deadline = time.monotonic() + 3.0
-        while time.monotonic() < span_deadline and not any(
-            s.name == "hal.send_action" for s in captured_spans.get_finished_spans()
-        ):
-            executor.spin_once(timeout_sec=0.02)
+        _spin_until(
+            executor,
+            lambda: any(s.name == "hal.send_action" for s in captured_spans.get_finished_spans()),
+        )
 
     spans = [s for s in captured_spans.get_finished_spans() if s.name == "hal.send_action"]
     assert spans, "no hal.send_action span emitted after /openral/safe_action publish"
@@ -320,8 +325,9 @@ def test_estop_latch_blocks_subsequent_safe_action(
     from std_msgs.msg import Empty
 
     with _lifecycle_harness() as (executor, node, observed):
-        _spin_for(executor, 0.3)
-        assert observed["joint_states"], "no baseline /joint_states message"
+        assert _spin_until(executor, lambda: observed["joint_states"]), (
+            "no baseline /joint_states message"
+        )
 
         pub_node = rclpy.create_node("openral_hal_openarm_test_estop_publisher")
         executor.add_node(pub_node)
@@ -340,18 +346,15 @@ def test_estop_latch_blocks_subsequent_safe_action(
 
         # Wait for DDS discovery before publishing; VOLATILE durability drops
         # messages sent before the subscriber match completes.
-        discovery_deadline = time.monotonic() + 2.0
-        while (
-            estop_pub.get_subscription_count() < 1 or action_pub.get_subscription_count() < 1
-        ) and time.monotonic() < discovery_deadline:
-            executor.spin_once(timeout_sec=0.02)
+        assert _spin_until(
+            executor,
+            lambda: (
+                estop_pub.get_subscription_count() >= 1 and action_pub.get_subscription_count() >= 1
+            ),
+        )
 
         estop_pub.publish(Empty())
-        # Wait on the latch, not a fixed spin: the camera/depth timers share this
-        # single-threaded executor, and a CPU-rendered tick (no GPU) outlasts 0.2 s.
-        latch_deadline = time.monotonic() + 2.0
-        while not node._estopped and time.monotonic() < latch_deadline:
-            executor.spin_once(timeout_sec=0.02)
+        _spin_until(executor, lambda: node._estopped)
         assert node._estopped is True, "estop latch did not engage"
 
         baseline = list(observed["joint_states"][-1].position)
@@ -361,9 +364,17 @@ def test_estop_latch_blocks_subsequent_safe_action(
         chunk.horizon = 1
         chunk.flat = [float(v) + 0.3 for v in baseline]
         chunk.rskill_id = "openral/test-openarm-lifecycle"
-        action_pub.publish(chunk)
+        # Nothing is sent, so the event is the HAL's own callback, run to its end.
+        (safe_action,) = [s for s in node.subscriptions if s.topic_name == "/openral/safe_action"]
+        handle, handled = safe_action.callback, []
 
-        _spin_for(executor, 0.5)
+        def handle_and_note(msg: Any) -> None:
+            handle(msg)
+            handled.append(msg)
+
+        safe_action.callback = handle_and_note
+        action_pub.publish(chunk)
+        assert _spin_until(executor, lambda: handled), "the chunk never reached the HAL"
 
     send_spans = [s for s in captured_spans.get_finished_spans() if s.name == "hal.send_action"]
     assert not send_spans, "estop latch let /openral/safe_action reach HAL send_action"

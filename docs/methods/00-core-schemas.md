@@ -783,6 +783,15 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
 
 - `writable_ros_log_dir() -> dict[str, str]` (L11) — `ROS_LOG_DIR` for a process that must be able to stop the robot when ROS's own log folder cannot take a file, else empty: `rcl` refuses to initialise without one. Called before `rclpy.init()` by the dashboard's E-STOP, the deadman, the pendant, the human forwarder, the compliance recorder and the passthrough node.
 
+### `python/core/src/openral_core/ros_signals.py`
+
+- `SIGNAL_BURST_S: Final[float]` (L25) — 1 s: signals this soon after the one that interrupted are ignored.
+- `spin_until_signal(node) -> None` (L127) — `rclpy.spin(node)` for a stop source's `main`, with `let_callbacks_finish`: it looks every 0.2 s whether the context is still open. rclpy wakes its executors before it closes the context on a signal, so `rclpy.spin` can go on waiting until a second signal when the node has no timer.
+- `let_callbacks_finish() -> ContextManager[Callable[[], None]]` (L57) — For a stop source's `main`, entered before `rclpy.init()`; call what it yields right after it. From then on SIGINT, SIGTERM and SIGHUP raise nothing: rclpy closes the context and `spin` ends after the running callback, so none is cut off before it noted its stop. Earlier, and once more 10 s after the first signal (a hanging node), they raise `KeyboardInterrupt`. Used by the deadman watchdog, the pendant bridge and the human forwarder.
+- `one_interrupt_per_burst() -> ContextManager[Callable[[], None]]` (L97) — Entered before `rclpy.init()`: SIGINT, SIGTERM and SIGHUP raise one `KeyboardInterrupt` per burst, so a second signal cannot lose the stop on its way to `stop_through_signals`, and rclpy gives these handlers back instead of the SIGTERM default that kills. Yields what puts the earlier handlers back. Used by `openral jog start`.
+- `hangup_as_terminate() -> None` (L163) — Called before `rclpy.init()`: a thread passes SIGHUP on as SIGTERM, so a closed terminal ends a stop source through `finish_stop` instead of killing it. Used by the deadman watchdog, the pendant bridge and the human forwarder.
+- `stop_through_signals(stop: Callable[[], None]) -> None` (L189) — Runs `stop`, which must be bounded in time, to its end whatever SIGINT, SIGTERM or SIGHUP arrives: rclpy's handlers are removed first (its signal thread is joined, so no ROS context can close in the middle of the stop), then the signals are ignored until it returns. Main thread only: elsewhere no signal is held. Used by `openral jog start` stopping again and by `finish_stop`.
+
 ### `python/core/src/openral_core/stop_epoch.py`
 
 - `STOP_HELD_TOPIC: Final[str]` (L46) — `/openral/stop_held` (`std_msgs/UInt64`): the stop count a latched HAL or runner holds and the kernel has not shown; the kernel latches and takes it.

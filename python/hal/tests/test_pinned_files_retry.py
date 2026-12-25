@@ -10,9 +10,12 @@ import datetime
 import email.utils
 import hashlib
 import http.server
+import signal
+import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -66,17 +69,15 @@ def _hang_up(handler: http.server.BaseHTTPRequestHandler) -> None:
     """Close without an answer."""
 
 
-def _trickle(handler: http.server.BaseHTTPRequestHandler) -> None:
-    """One byte every 20 ms: every read brings something, the file never ends."""
+def _slowly(handler: http.server.BaseHTTPRequestHandler) -> None:
+    """The whole file in ten pieces, 0.1 s apart."""
     handler.send_response(200)
     handler.send_header("Content-Length", str(len(_BODY)))
     handler.end_headers()
-    try:
-        for i in range(len(_BODY)):
-            handler.wfile.write(_BODY[i : i + 1])
-            time.sleep(0.02)
-    except OSError:
-        pass  # the client gave up, as it should
+    piece = len(_BODY) // 10
+    for start in range(0, len(_BODY), piece):
+        handler.wfile.write(_BODY[start : start + piece])
+        time.sleep(0.1)
 
 
 class _Origin:
@@ -205,35 +206,124 @@ def test_a_wrong_digest_is_not_downloaded_again(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_a_silent_server_times_out_and_is_asked_again(
-    tmp_path: Path, serve: Callable[..., _Origin], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("before", [_hang_up, _cut], ids=["no_answer", "half_the_file"])
+def test_a_server_that_goes_silent_is_asked_again(
+    tmp_path: Path, serve: Callable[..., _Origin], monkeypatch: pytest.MonkeyPatch, before: Answer
 ) -> None:
     monkeypatch.setattr(_pinned_files, "_SOCKET_TIMEOUT_S", 0.5)
     release = threading.Event()
 
-    def silent(_: http.server.BaseHTTPRequestHandler) -> None:
+    def silent(handler: http.server.BaseHTTPRequestHandler) -> None:
+        before(handler)
         release.wait(30)
 
     origin = serve(silent, _file)
     dest = tmp_path / "mesh.stl"
     try:
-        fetch_pinned_file(origin.url, _SHA, dest, what="H2 mesh")
+        with capture_logs() as logs:
+            fetch_pinned_file(origin.url, _SHA, dest, what="H2 mesh")
     finally:
         release.set()
     assert dest.read_bytes() == _BODY
+    assert ["timed out" in entry["reason"] for entry in logs] == [True]
 
 
-def test_the_time_limit_holds_for_the_whole_file(
+def test_a_connection_that_is_never_made_is_final(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Behind a firewall that drops packets, four attempts would wait four times in full."""
+    monkeypatch.setattr(_pinned_files, "_SOCKET_TIMEOUT_S", 0.5)
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    waiting: list[socket.socket] = []
+    with socket.create_server(("127.0.0.1", 0), backlog=0) as full:
+        # Linux drops the SYN of a client that finds the queue of a listener full.
+        try:
+            while len(waiting) < 16:
+                waiting.append(socket.create_connection(full.getsockname(), timeout=0.5))
+            pytest.fail("the listener took 16 clients, its queue is not limited")
+        except TimeoutError:
+            pass
+        url = f"http://127.0.0.1:{full.getsockname()[1]}/mesh.stl"
+        with (
+            capture_logs() as logs,
+            pytest.raises(ROSConfigError, match=r"after 1 attempt: .*timed out") as caught,
+        ):
+            fetch_pinned_file(url, _SHA, tmp_path / "mesh.stl", what="H2 mesh")
+    for client in waiting:
+        client.close()
+    assert logs == []
+    assert is_download_failure(caught.value)
+
+
+def test_a_slow_download_may_take_its_time(
+    tmp_path: Path, serve: Callable[..., _Origin], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a transfer that stands still ends: this one takes twice the timeout."""
+    monkeypatch.setattr(_pinned_files, "_SOCKET_TIMEOUT_S", 0.5)
+    origin = serve(_slowly)
+    dest = tmp_path / "mesh.stl"
+    fetch_pinned_file(origin.url, _SHA, dest, what="H2 mesh")
+    assert dest.read_bytes() == _BODY
+    assert origin.requests == 1
+
+
+def test_an_interrupted_download_leaves_no_temporary_file(
     tmp_path: Path, serve: Callable[..., _Origin]
 ) -> None:
-    """A server that always sends a little more never hits the socket timeout."""
-    origin = serve(_trickle)
-    began = time.monotonic()
-    with pytest.raises(ROSConfigError, match=r"no time left for another.*time limit") as caught:
-        fetch_pinned_file(origin.url, _SHA, tmp_path / "mesh.stl", what="H2 mesh", time_limit_s=0.5)
-    assert time.monotonic() - began < 30.0  # the whole file would take 440 s
-    assert origin.requests == 1
-    assert is_download_failure(caught.value)
+    """Ctrl+C half way through the file."""
+    release = threading.Event()
+
+    def half_then_ctrl_c(handler: http.server.BaseHTTPRequestHandler) -> None:
+        _cut(handler)
+        while not any(p.stat().st_size for p in tmp_path.iterdir()):
+            time.sleep(0.01)
+        signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
+        release.wait(30)
+
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)  # CI's "&" ignores it
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            fetch_pinned_file(
+                serve(half_then_ctrl_c).url, _SHA, tmp_path / "mesh.stl", what="H2 mesh"
+            )
+    finally:
+        release.set()
+        signal.signal(signal.SIGINT, before)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_two_fetches_of_one_file_do_not_share_a_temporary_file(
+    tmp_path: Path, serve: Callable[..., _Origin]
+) -> None:
+    """Two threads, or two containers with equal pids on one cache: the second fetch starts and
+    ends while the first is half way."""
+    half_way, second_done = threading.Event(), threading.Event()
+
+    def in_two_halves(handler: http.server.BaseHTTPRequestHandler) -> None:
+        _cut(handler)
+        half_way.set()
+        second_done.wait(30)
+        handler.wfile.write(_BODY[len(_BODY) // 2 :])
+
+    origin = serve(in_two_halves, _file)
+    dest = tmp_path / "mesh.stl"
+
+    def fetch() -> None:
+        fetch_pinned_file(origin.url, _SHA, dest, what="H2 mesh")
+
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(fetch)
+        try:
+            assert half_way.wait(30)
+            # Until the first half is on disk, a shared file would not be noticed.
+            while not any(p.stat().st_size for p in tmp_path.iterdir()):
+                time.sleep(0.01)
+            fetch()
+        finally:
+            second_done.set()
+        first.result(timeout=30)
+    assert dest.read_bytes() == _BODY
+    assert [p.name for p in tmp_path.iterdir()] == ["mesh.stl"]
 
 
 def _http_date(seconds_from_now: float) -> str:

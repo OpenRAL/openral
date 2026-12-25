@@ -544,8 +544,8 @@ _Package and publish a local rSkill directory to the HF Hub._
 ### `tools/cloud_transport_probe.py`
 
 - `run_pub(args) -> dict[str, Any]` (L74) — publisher role: `--count` xyz-float32 `PointCloud2` of `--points` at `--hz` under the sim bridge's depth-cloud QoS (BEST_EFFORT, KEEP_LAST 5; `--reliable` flips it), optionally streaming `--joint` joint states for a chain node such as `robot_self_filter`; reports `publish()` call cost, the RMW and the Fast DDS profile.
-- `run_sub(args) -> dict[str, Any]` (L128) — subscriber role: counts distinct clouds by capture stamp (`--depth` KEEP_LAST), reports delivery ratio and publish→receive latency.
-- `main() -> None` (L165) — CLI: `python tools/cloud_transport_probe.py pub|sub [...]`, one JSON line each; run the roles as separate processes. Needs a sourced ROS 2 overlay.
+- `run_sub(args) -> dict[str, Any]` (L128) — subscriber role: counts distinct clouds by capture stamp (`--depth` KEEP_LAST), prints a `matched` line once a publisher is found (what is sent before is lost), then reports delivery ratio and publish→receive latency.
+- `main() -> None` (L169) — CLI: `python tools/cloud_transport_probe.py pub|sub [...]`, one JSON line each; run the roles as separate processes. Needs a sourced ROS 2 overlay.
 
 Measures whether megabyte best-effort clouds arrive; the evidence behind the deploy's Fast DDS large-data profile ([`docs/reference/dds-large-messages.md`](../reference/dds-large-messages.md)). `tests/integration/test_large_cloud_transport_live.py` drives it through the real self-filter.
 

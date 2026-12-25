@@ -25,12 +25,13 @@ pytestmark = pytest.mark.skipif(
     reason="live rclpy graph — set OPENRAL_TEST_ROS_LIVE=1 and source install/setup.bash first.",
 )
 
+#: Both sources stop when the driver closes their stdin, not after a time: on a busy machine
+#: Fast DDS took longer than the 2 s that this once allowed for being found.
 _REPEATER = """
-import rclpy, time
+import rclpy, select, sys, time
 from openral_safety_watchdog.stop_repeater import StopRepeater
 rclpy.init(); node = rclpy.create_node("stop_source"); source = StopRepeater(node)
-end = time.monotonic() + 2.0
-while time.monotonic() < end: rclpy.spin_once(node, timeout_sec=0.05)
+while not select.select([sys.stdin], [], [], 0)[0]: rclpy.spin_once(node, timeout_sec=0.05)
 source.stop()
 end = time.monotonic() + 20.0
 while source.pending and time.monotonic() < end: rclpy.spin_once(node, timeout_sec=0.05)
@@ -41,14 +42,17 @@ from openral_cli.estop import _relatch
 rclpy.init(); _relatch(rclpy.create_node("openral_cli_jog"), 3.0, "jog")
 """
 _ONE_STOP = """
-import rclpy, time
+import rclpy, sys, time
+from rclpy.duration import Duration
 from std_msgs.msg import Empty
 rclpy.init(); node = rclpy.create_node("stop_source")
 pub = node.create_publisher(Empty, "/openral/estop", 10)
-end = time.monotonic() + 5.0
-while pub.get_subscription_count() < 2 and time.monotonic() < end:
+end = time.monotonic() + 60.0
+while pub.get_subscription_count() < 2:
+    assert time.monotonic() < end, "the HAL and the runner were not found"
     rclpy.spin_once(node, timeout_sec=0.05)
-time.sleep(0.5); pub.publish(Empty()); time.sleep(0.5)
+sys.stdin.read()  # until the HAL and the runner have found this node too: before, a stop is lost
+pub.publish(Empty()); assert pub.wait_for_all_acked(Duration(seconds=10))
 """
 _SOURCES = {"stalled": _REPEATER, "jog": _JOG_RELATCH, "no_kernel": _ONE_STOP}
 
@@ -102,17 +106,33 @@ try:
         kernel = kernel_up()
         assert until(lambda: "epoch" in state, 15.0)
         pause(1.0)
-    stop = subprocess.Popen([sys.executable, "-c", source], stderr=subprocess.DEVNULL)
-    if case == "stalled":
-        pause(1.5)
-        os.killpg(kernel.pid, signal.SIGSTOP); pause(5.0); os.killpg(kernel.pid, signal.SIGCONT)
+    listeners = (hal._estop_sub, runner._estop_sub)
+    # The HAL publishes stops too, and so does the kernel. Until both are matched, one of them
+    # could pass for the source below.
+    own = 1 if case == "no_kernel" else 2
+    def heard(count): return all(sub.get_publisher_count() == count for sub in listeners)
+    assert until(lambda: heard(own), 60.0), [
+        f"{who.node_namespace}{who.node_name}"
+        for who in helper.get_publishers_info_by_topic("/openral/estop")]
+    stop = subprocess.Popen(
+        [sys.executable, "-c", source], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if case == "stalled":  # the source is found, and stops with the kernel held up
+        assert until(lambda: heard(own + 1), 60.0)
+        pause(0.5)
+        os.killpg(kernel.pid, signal.SIGSTOP)
+        stop.stdin.close()
+        assert until(lambda: hal._estopped and runner._estop_latched, 60.0)
+        pause(4.0)
+        os.killpg(kernel.pid, signal.SIGCONT)
     if case == "no_kernel":
-        seen["hal_stopped_alone"] = until(lambda: hal._estopped and runner._estop_latched, 15.0)
+        assert until(lambda: heard(own + 1), 60.0)
+        stop.stdin.close()
+        seen["hal_stopped_alone"] = until(lambda: hal._estopped and runner._estop_latched, 40.0)
     until(lambda: stop.poll() is not None, 30.0)
     if case == "no_kernel":
         kernel = kernel_up()
     seen["latched"] = until(
-        lambda: state.get("latched") and hal._estopped and runner._estop_latched, 10.0)
+        lambda: state.get("latched") and hal._estopped and runner._estop_latched, 30.0)
     pause(2.0)
     def one_reset():
         future = reset.call_async(Trigger.Request())
@@ -124,14 +144,17 @@ try:
     seen["stopped_after"] = [state["latched"], hal._estopped, runner._estop_latched]
 finally:
     if kernel is not None: terminate_kernel(kernel)
-print("STOP_COUNT_RESULT " + json.dumps(seen), flush=True)
+# One write: under PYTHONUNBUFFERED=1 print() makes two, and a DDS log line gets between them.
+sys.stdout.write("STOP_COUNT_RESULT " + json.dumps(seen) + "\\n"); sys.stdout.flush()
 os._exit(0)
 """
 
 
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
 @pytest.mark.parametrize("case", sorted(_SOURCES))
-def test_one_reset_frees_kernel_hal_and_runner(case: str, rmw: str, tmp_path: object) -> None:
+def test_one_reset_frees_kernel_hal_and_runner(
+    case: str, rmw: str, tmp_path: object, ros_domain: int
+) -> None:
     pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
     if not ros_pkg_available("openral_safety_kernel"):
@@ -141,12 +164,10 @@ def test_one_reset_frees_kernel_hal_and_runner(case: str, rmw: str, tmp_path: ob
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ROS_SECURITY_", "ROS_STATIC"))}
     env.update(
         RMW_IMPLEMENTATION=rmw,
-        ROS_DOMAIN_ID=str(50 + os.getpid() % 50),
-        ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST",
     )
     done = subprocess.run(
         [sys.executable, "-c", _DRIVER, case, _SOURCES[case], f"{tmp_path}/kernel.log"],
-        env=env, capture_output=True, text=True, timeout=180, check=False,
+        env=env, capture_output=True, text=True, timeout=400, check=False,
     )  # fmt: skip
     said = [line for line in done.stdout.splitlines() if "STOP_COUNT_RESULT" in line]
     assert said, done.stdout[-2000:] + done.stderr[-4000:]

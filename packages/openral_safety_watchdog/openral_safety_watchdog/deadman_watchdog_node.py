@@ -47,11 +47,12 @@ from typing import Any
 
 import rclpy
 from openral_core.ros_log_dir import writable_ros_log_dir
+from openral_core.ros_signals import hangup_as_terminate, let_callbacks_finish, spin_until_signal
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
 from openral_safety_watchdog._param_guard import install_parameter_guard
-from openral_safety_watchdog.stop_repeater import StopRepeater
+from openral_safety_watchdog.stop_repeater import StopRepeater, finish_stop
 from openral_safety_watchdog.transition_guard import refuse_unavailable_transitions
 
 __all__ = [
@@ -644,17 +645,22 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
 def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_safety_watchdog deadman_watchdog_node``."""
     os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
-    rclpy.init(args=args)
-    try:
-        node = DeadmanWatchdogNode()
+    hangup_as_terminate()  # a closed terminal: finish the stop, as after SIGTERM
+    # A signal must not cut off the callback that sends a stop, nor a second one the finisher.
+    with let_callbacks_finish() as rclpy_handles_signals:
+        rclpy.init(args=args)
+        rclpy_handles_signals()
         try:
-            rclpy.spin(node)
-        except (KeyboardInterrupt, ExternalShutdownException):
-            pass  # context already shut down by the SIGINT handler
+            node = DeadmanWatchdogNode()
+            try:
+                spin_until_signal(node)
+            except (KeyboardInterrupt, ExternalShutdownException):
+                pass  # context already shut down by the SIGINT handler
+            finally:
+                finish_stop(node._stop, args)  # the kernel may not have the last stop yet
+                node.destroy_node()
         finally:
-            node.destroy_node()
-    finally:
-        rclpy.try_shutdown()  # idempotent — no-op if already shut down
+            rclpy.try_shutdown()  # idempotent — no-op if already shut down
     return 0
 
 
