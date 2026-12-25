@@ -64,7 +64,7 @@ from launch.actions import (
     Shutdown,
     TimerAction,
 )
-from launch.event_handlers import OnProcessExit, OnProcessStart
+from launch.event_handlers import OnProcessExit, OnProcessIO, OnProcessStart
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import LifecycleNode, Node
 from launch_ros.event_handlers import OnStateTransition
@@ -2361,8 +2361,57 @@ def _after_hal_active(
     )
 
 
+class _StartGate:
+    """Holds the robot's driver back until every node that must be able to stop it is ACTIVE.
+
+    A node that does not get there ends the graph, with exit code 1 and one FATAL line that names
+    it and repeats its own last error. Once ACTIVE it is no longer this gate's matter: ending the
+    graph then could drop an arm that holds its pose.
+    """
+
+    def __init__(self, then: LaunchDescriptionEntity) -> None:
+        self._then = then
+        self._waits_for: set[str] = set()
+
+    def node(
+        self, process: LifecycleNode, name: str, what: str, *, transition_timeout_s: float
+    ) -> list[LaunchDescriptionEntity]:
+        """Bring ``process``, the node ``name``, to ACTIVE; the entities to launch for it."""
+        self._waits_for.add(name)
+        autostart = _poll_autostart(name, transition_timeout_s, required=True)
+        errors: dict[object, str] = {}
+
+        def note(event: Any) -> None:
+            for line in event.text.decode(errors="replace").splitlines():
+                if re.search(r"error|fatal|lifecycle-autostart", line, re.IGNORECASE):
+                    errors[event.action] = line.strip()
+
+        def ended(event: Any, context: LaunchContext) -> list[LaunchDescriptionEntity]:
+            if context.is_shutdown or name not in self._waits_for:
+                return []
+            if event.action is autostart and event.returncode == 0:
+                self._waits_for.discard(name)
+                return [] if self._waits_for else [self._then]
+            said = errors.get(process) or errors.get(autostart) or "it said nothing"
+            raise RuntimeError(
+                f"FATAL: {what} (/{name}) did not start (exit code {event.returncode}): {said} "
+                "-- without it the robot could not be stopped safely, so this deploy ends before "
+                "the robot's driver is started."
+            )
+
+        watched = (process, autostart)
+        return [
+            autostart,
+            *(
+                RegisterEventHandler(OnProcessIO(target_action=p, on_stdout=note, on_stderr=note))
+                for p in watched
+            ),
+            *(RegisterEventHandler(OnProcessExit(target_action=p, on_exit=ended)) for p in watched),
+        ]
+
+
 def _poll_autostart(
-    node_name: str, transition_timeout_s: float, *, target: str = "active"
+    node_name: str, transition_timeout_s: float, *, target: str = "active", required: bool = False
 ) -> ExecuteProcess:
     """Drive ``/<node_name>`` to ``target`` (ACTIVE, or INACTIVE = configured only) by polling.
 
@@ -2376,6 +2425,7 @@ def _poll_autostart(
     ACTIVATE). Seen on Spark as a segmenter and an object tracker left INACTIVE for a
     whole #418 trial. The poll tool reads ``get_state`` instead of trusting the reply.
     ``output="screen"`` puts a failure in the deploy log rather than a hidden file.
+    ``required``: a node that is not there at all is a failure too.
     """
     return ExecuteProcess(
         cmd=[
@@ -2385,6 +2435,7 @@ def _poll_autostart(
             f"/{node_name}",
             "--target",
             target,
+            *(["--required"] if required else []),
             "--service-timeout-s",
             "60.0",
             "--transition-timeout-s",
@@ -5063,6 +5114,13 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 # the reasoner's dispatch watchdog clears it exactly when the
                 # runner dies — which would silence this node's headline case.
                 "arm_status_topic": _EXECUTE_RSKILL_STATUS_TOPIC,
+                # One that dies while the deploy runs stops the robot.
+                "stop_sources": ",".join(
+                    [
+                        "openral_human_estop_forwarder",
+                        *(["openral_hardware_estop"] if hardware_estop_device else []),
+                    ]
+                ),
                 # Gap between two consecutive chunks is one VLA inference, not
                 # the node's 0.2 s standalone default. Reuses the horizon the
                 # actuation path already applies to this stream
@@ -5530,8 +5588,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                     hal_mode=hal_mode,
                     estimated_camera=estimated_depth_camera,
                 ),
-                # The runner refuses every goal on "real" until it hears a live kernel.
+                # The runner refuses every goal until it hears a live kernel, in sim too.
                 "hal_mode": hal_mode,
+                "graph_has_kernel": True,
                 # Opt-in object-memory persistence (issue #636); "" = off.
                 "object_memory_path": LaunchConfiguration("object_memory_path").perform(context),
                 # 512 px RoboCasa renders can arrive at ~0.6 Hz wall time while
@@ -5726,60 +5785,59 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     )
 
     autostart: list[LaunchDescriptionEntity] = []
-    # The safety_kernel MUST reliably reach ACTIVE: if it stays INACTIVE it
-    # publishes neither /openral/safe_action (so the HAL never steps the sim →
-    # the runner feeds the policy a FROZEN observation.state → blind open-loop
-    # arm fold) nor /openral/estop (so no E-stop fires). The launch_ros
-    # ``OnStateTransition`` matcher hits the same Jazzy race documented for the
-    # HAL below and intermittently drops the ACTIVATE on slow first-boots, so
-    # route the kernel through the active-polling ``tools/lifecycle_autostart.py``
-    # exactly like the HAL — a missed transition event can no longer leave the
-    # safety kernel (and therefore the whole graph) running unprotected.
-    _kernel_autostart_path = str(_REPO_ROOT / "tools" / "lifecycle_autostart.py")
-    autostart.append(
-        ExecuteProcess(
-            cmd=[
-                sys.executable,
-                _kernel_autostart_path,
-                "--node",
-                "/openral_safety_kernel",
-                "--target",
-                "active",
-                "--service-timeout-s",
-                "60.0",
-                "--transition-timeout-s",
-                "120.0",
-            ],
-            output="log",
-        )
-    )
-    # The E-stop sources take the same poll-based autostart path as the kernel:
-    # a dropped ACTIVATE would leave a brake source sitting in INACTIVE, i.e.
-    # silently absent, which is the exact failure this wiring removes.
+    # Nothing may drive the robot before everything that can stop it is ACTIVE: the kernel (without
+    # it no command and no stop passes), the deadman, a declared pendant, and on a real robot the
+    # human forwarder. The HAL is brought up by the last of them (``_StartGate``). They wait for
+    # nothing of the HAL's, so this closes no circle.
     #
-    # The deadman is REQUIRED. --required makes an absent node a non-zero exit
-    # (the default treats "service never appeared" as informational), and the
-    # OnProcessExit below turns that into a graph shutdown. A deploy that
-    # cannot arm its only independent watchdog must refuse to run rather than
-    # run unprotected.
-    deadman_autostart = ExecuteProcess(
+    # The poll-based path, not launch_ros's ``OnStateTransition``: that one hits the Jazzy race
+    # documented for the HAL below and drops the ACTIVATE on slow first boots now and then.
+    _kernel_autostart_path = str(_REPO_ROOT / "tools" / "lifecycle_autostart.py")
+    from openral_hal.sim_bringup import hal_transition_timeout_s
+
+    # HAL autostart goes through ``tools/lifecycle_autostart.py`` rather than
+    # ``_autostart_lifecycle`` because launch_ros's ``lifecycle_event_manager`` race on Jazzy
+    # (same one as slam_toolbox below) silently swallows ACTIVATE on robocasa-kitchen
+    # first-boots: HAL's ``on_configure`` takes ~6 s (MuJoCo + robosuite import + env.reset),
+    # and by the time the FSM publishes ``transition_event(inactive)``, the
+    # ``OnStateTransition(goal_state="inactive")`` handler's ``EmitEvent(ChangeState=ACTIVATE)``
+    # is dropped. End-state: HAL stuck in INACTIVE, no ``on_activate``, no /joint_states, no
+    # /odom, no /openral/cameras/*/image publishers — Nav2 + dashboard cameras can't come up.
+    # Mirrors the slam_toolbox workaround.
+    hal_autostart = ExecuteProcess(
         cmd=[
             sys.executable,
             _kernel_autostart_path,
             "--node",
-            "/openral_deadman_watchdog",
+            f"/{hal_node_name}",
             "--target",
             "active",
-            "--required",
             "--service-timeout-s",
             "60.0",
+            # Derived from the scene, not fixed: a sidecar backend boots
+            # inside ``on_configure`` and a measured cold Isaac Sim boot
+            # runs past the old 300 s literal. See
+            # ``openral_hal.sim_bringup.hal_transition_timeout_s``.
             "--transition-timeout-s",
-            "30.0",
+            hal_transition_timeout_s(deploy_config),
+            # An absent HAL must exit non-zero: a zero exit releases the Nav2 gate
+            # (_after_hal_active), which needs an ACTIVE HAL and its odom TF.
+            "--required",
         ],
-        output="log",
+        # On screen: why the HAL never reached ACTIVE (a transition that timed out, a
+        # service that never appeared) is printed by the autostart, not the HAL.
+        output="screen",
     )
-    autostart.append(deadman_autostart)
-
+    gate = _StartGate(hal_autostart)
+    autostart += gate.node(
+        safety_kernel, "openral_safety_kernel", "the safety kernel", transition_timeout_s=120.0
+    )
+    autostart += gate.node(
+        deadman_watchdog,
+        "openral_deadman_watchdog",
+        "the deadman watchdog",
+        transition_timeout_s=30.0,
+    )
     no_deadman = (
         "This graph has no independent E-stop source, so it is shutting down instead "
         "of running unprotected (CLAUDE.md section 3)."
@@ -5804,19 +5862,8 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
 
         return _on_exit
 
-    # Gate the graph on the deadman ARMING (the autostart) and on it STAYING
-    # ALIVE (the node itself, on any exit). Without the second, a watchdog that
-    # crashed or was stopped at t+60 s left the graph running unprotected and silent.
-    autostart.append(
-        RegisterEventHandler(
-            OnProcessExit(
-                target_action=deadman_autostart,
-                on_exit=_shutdown_on_exit(
-                    "the deadman watchdog autostart", no_deadman, clean_exit_ok=True
-                ),
-            )
-        )
-    )
+    # The deadman must also STAY ALIVE: a watchdog that crashed or was stopped at t+60 s left
+    # the graph running unprotected and silent.
     autostart.append(
         RegisterEventHandler(
             OnProcessExit(
@@ -5827,25 +5874,31 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             )
         )
     )
-    # The human forwarder has no in-repo producer, so its absence is not a
-    # safety regression: autostart it, but do not gate the graph on it.
-    autostart.append(
-        ExecuteProcess(
-            cmd=[
-                sys.executable,
-                _kernel_autostart_path,
-                "--node",
-                "/openral_human_estop_forwarder",
-                "--target",
-                "active",
-                "--service-timeout-s",
-                "60.0",
-                "--transition-timeout-s",
-                "30.0",
-            ],
-            output="log",
+    # The human forwarder. While the deploy runs the deadman stops the robot when it dies.
+    if hal_mode == "real":
+        autostart += gate.node(
+            human_estop_forwarder,
+            "openral_human_estop_forwarder",
+            "the human E-stop forwarder",
+            transition_timeout_s=30.0,
         )
-    )
+    else:
+        forwarder_autostart = _poll_autostart("openral_human_estop_forwarder", 30.0, required=True)
+
+        def _no_forwarder(event: object, context: LaunchContext) -> None:
+            if getattr(event, "returncode", None) != 0 and not context.is_shutdown:
+                structlog.get_logger("deploy_e2e").error(
+                    "deploy.human_estop_forwarder_missing",
+                    effect="presses on "
+                    "/openral/human_estop do nothing; a real robot would not start",
+                )
+
+        autostart += [
+            forwarder_autostart,
+            RegisterEventHandler(
+                OnProcessExit(target_action=forwarder_autostart, on_exit=_no_forwarder)
+            ),
+        ]
     # The compliance recorder (issue #467/#468). On real hardware it is REQUIRED, like the
     # deadman: a machine whose recorder cannot arm, or dies, keeps no evidence of its stops
     # and resets and cannot latch when its log fails, so the graph refuses to run without it
@@ -5898,22 +5951,11 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # deploy, and that routine traceback is exactly the noise a REAL E-stop
     # source failure would hide behind.
     if hardware_estop_device:
-        autostart.append(
-            ExecuteProcess(
-                cmd=[
-                    sys.executable,
-                    _kernel_autostart_path,
-                    "--node",
-                    "/openral_hardware_estop",
-                    "--target",
-                    "active",
-                    "--service-timeout-s",
-                    "60.0",
-                    "--transition-timeout-s",
-                    "30.0",
-                ],
-                output="log",
-            )
+        autostart += gate.node(
+            hardware_estop,
+            "openral_hardware_estop",
+            "the declared hardware E-stop",
+            transition_timeout_s=30.0,
         )
 
     # Reasoner AND prompt_router both use the robust script-based autostart
@@ -5973,43 +6015,6 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 output="log",
             )
         )
-    # HAL autostart goes through ``tools/lifecycle_autostart.py`` rather than
-    # ``_autostart_lifecycle`` because launch_ros's ``lifecycle_event_manager`` race on Jazzy
-    # (same one as slam_toolbox below) silently swallows ACTIVATE on robocasa-kitchen
-    # first-boots: HAL's ``on_configure`` takes ~6 s (MuJoCo + robosuite import + env.reset),
-    # and by the time the FSM publishes ``transition_event(inactive)``, the
-    # ``OnStateTransition(goal_state="inactive")`` handler's ``EmitEvent(ChangeState=ACTIVATE)``
-    # is dropped. End-state: HAL stuck in INACTIVE, no ``on_activate``, no /joint_states, no
-    # /odom, no /openral/cameras/*/image publishers — Nav2 + dashboard cameras can't come up.
-    # Mirrors the slam_toolbox workaround.
-    hal_autostart_path = str(_REPO_ROOT / "tools" / "lifecycle_autostart.py")
-    from openral_hal.sim_bringup import hal_transition_timeout_s
-
-    hal_autostart = ExecuteProcess(
-        cmd=[
-            sys.executable,
-            hal_autostart_path,
-            "--node",
-            f"/{hal_node_name}",
-            "--target",
-            "active",
-            "--service-timeout-s",
-            "60.0",
-            # Derived from the scene, not fixed: a sidecar backend boots
-            # inside ``on_configure`` and a measured cold Isaac Sim boot
-            # runs past the old 300 s literal. See
-            # ``openral_hal.sim_bringup.hal_transition_timeout_s``.
-            "--transition-timeout-s",
-            hal_transition_timeout_s(deploy_config),
-            # An absent HAL must exit non-zero: a zero exit releases the Nav2 gate
-            # (_after_hal_active), which needs an ACTIVE HAL and its odom TF.
-            "--required",
-        ],
-        # On screen: why the HAL never reached ACTIVE (a transition that timed out, a
-        # service that never appeared) is printed by the autostart, not the HAL.
-        output="screen",
-    )
-    autostart.append(hal_autostart)
     if hal_mode == "sim":
         # A sim HAL that never reaches ACTIVE (its configure refused, e.g. the Isaac
         # reset-hold guard refusing a robot jammed at spawn), or whose node dies, ends the

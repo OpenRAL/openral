@@ -96,21 +96,27 @@ Both nodes are spawned by `packages/openral_rskill_ros/launch/deploy_e2e.launch.
 `hal_mode:=real`. Node names on the graph:
 `/openral_deadman_watchdog`, `/openral_hardware_estop`.
 
-The deadman is driven to ACTIVE by `tools/lifecycle_autostart.py --required`,
-and **the graph shuts down if it does not get there, or if the node later
-exits for any reason.** Both the autostart and the node itself carry an
-`OnProcessExit` handler, so a crash after arming, or a SIGINT to the watchdog alone
-(which exits 0), ends the deploy rather than leaving it running unprotected. The poll-based path is
-the one the safety kernel uses, because a dropped `ACTIVATE` would leave a
-brake source silently in INACTIVE. `--required` turns "the node was never there"
-(an overlay built without this package) into a non-zero exit, which the
-`OnProcessExit` handler turns into a refusal to run: a deploy that cannot arm its
-only independent watchdog must not come up.
+**The robot's driver starts last.** The launch first brings up everything that can stop the robot:
+the safety kernel, the deadman, the pendant when `hardware_estop_device` is set, and on a real robot
+the human forwarder. Only when all of them are ACTIVE does it configure and activate the HAL. If
+one does not get there, the deploy ends with exit code 1 and one `FATAL` line that names the node
+and repeats its last error. In simulation a missing forwarder is only an ERROR, as nothing real
+would miss its stop.
 
-The pendant is only autostarted when `hardware_estop_device` is non-empty. With
-no device declared its configure failure is *expected*, and emitting that
-failure on every deploy would train an operator to ignore the one log line that
-also means "the deadman failed to activate".
+**What happens when one dies later:**
+
+| It dies | What happens |
+|---|---|
+| the deadman | the whole deploy ends |
+| the pendant bridge or the human forwarder | the deadman stops the robot (`operation=stop_source_gone`), and again after every reset, until the deploy is restarted |
+| the safety kernel | no command passes any more. The deadman logs `safety.kernel_silent` at ERROR every 5 s. The deploy stays up, because ending it could drop an arm. Nothing restarts the kernel by itself |
+
+The deadman notices a killed source only when DDS drops it: after about 10 s on Cyclone DDS and 20 s
+on Fast DDS. It does not notice one that hangs. The parameter `stop_sources` names the nodes; a node
+that never appeared does not stop anything.
+
+The pendant is only started when `hardware_estop_device` is set. Without a device its configure
+fails as expected, and that failure on every deploy would hide a real one.
 
 ## Deadman: the execution window
 

@@ -1283,3 +1283,64 @@ def test_a_forward_clock_step_is_not_a_lost_stream(
         assert harness.estop == []
     finally:
         harness.close()
+
+
+def _with_stop_sources(node: Any, names: str) -> Any:
+    from rclpy.parameter import Parameter
+
+    node.set_parameters([Parameter("stop_sources", Parameter.Type.STRING, names)])
+    return node
+
+
+def test_a_stop_source_that_dies_stops_the_robot_and_again_after_a_reset(
+    ros_context: None,
+) -> None:
+    """A press on it would do nothing, also while no goal runs."""
+    node = _with_stop_sources(_gated_node("deadman_source_dies"), "a_pendant, never_started")
+    harness = _Harness(node, "deadman_source_dies")
+    pendant = rclpy.create_node("a_pendant")
+    pendant.create_publisher(Empty, "/openral/estop", 10)
+    try:
+        harness.activate()
+        harness.status_pub.publish(_safety_status(harness.helper, latched=False))
+        harness.idle(3.5)
+        assert harness.estop == [], "a source that is there, or never was, stops nothing"
+
+        pendant.destroy_node()
+        assert _spin_until(harness.executor, lambda: bool(harness.estop), timeout_s=10.0)
+        assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
+        evidence = json.loads(_timeout_failures(harness.failures)[0].evidence_json)
+        assert evidence["operation"] == "stop_source_gone"
+
+        harness.kernel_latches(epoch=1)
+        harness.idle(0.5)  # repeats sent before the kernel's answer
+        harness.estop.clear()
+        harness.idle(1.5)
+        assert harness.estop == [], "one stop until the reset"
+        harness.status_pub.publish(_safety_status(harness.helper, latched=False, epoch=1))
+        assert _spin_until(harness.executor, lambda: bool(harness.estop), timeout_s=10.0)
+    finally:
+        harness.close()
+
+
+def test_a_silent_kernel_is_reported_again_and_again_and_stops_nothing(
+    ros_context: None, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    from openral_safety_watchdog import deadman_watchdog_node as deadman
+
+    monkeypatch.setattr(deadman, "SAFETY_STATUS_LIVENESS_S", 1.0)
+    monkeypatch.setattr(deadman, "KERNEL_SILENT_REPORT_S", 1.0)
+    harness = _Harness(_gated_node("deadman_kernel_silent"), "deadman_kernel_silent")
+    try:
+        harness.activate()
+        harness.idle(2.5)
+        assert "safety.kernel_silent" not in capfd.readouterr().err, "it was never heard"
+
+        harness.status_pub.publish(_safety_status(harness.helper, latched=False))
+        harness.idle(5.0)
+        said = capfd.readouterr().err
+        assert said.count("safety.kernel_silent") >= 2, said
+        assert "restart the deploy" in said
+        assert harness.estop == []
+    finally:
+        harness.close()

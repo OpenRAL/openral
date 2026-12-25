@@ -823,6 +823,9 @@ if _ROS2_AVAILABLE:
             # safety kernel (`_require_kernel`); only "sim" runs without one. Read once, at
             # configure, so setting it later cannot lift the refusal.
             self.declare_parameter("hal_mode", "real")
+            # The graph has a safety kernel, so a simulation needs a live one too. `deploy_e2e`
+            # sets it; a simulation composed by hand (`compose.py`) may have none.
+            self.declare_parameter("graph_has_kernel", False)
             # Speed (rad/s) and arrival tolerance (rad) of the kernel-checked move from
             # the live pose to an rSkill's starting_pose, for NON-prismatic joints only.
             # 0 = the manifest's safety.starting_pose_max_joint_speed_rad_s /
@@ -1196,9 +1199,10 @@ if _ROS2_AVAILABLE:
                     "(use compose_so100_runtime)."
                 )
                 return TransitionCallbackReturn.FAILURE
-            self._needs_kernel = self.get_parameter("hal_mode").value != "sim"
+            simulated = self.get_parameter("hal_mode").value == "sim"
+            self._needs_kernel = not simulated or bool(self.get_parameter("graph_has_kernel").value)
             self._base_motion_refusal = str(self.get_parameter("base_motion_refusal").value)
-            if not self._needs_kernel and self._base_motion_refusal == BASE_MOTION_NOT_STATED:
+            if simulated and self._base_motion_refusal == BASE_MOTION_NOT_STATED:
                 self._base_motion_refusal = ""
             tracking = (
                 self.get_parameter("object_tracking").get_parameter_value().string_value or "off"
@@ -6208,7 +6212,9 @@ if _ROS2_AVAILABLE:
             return result
 
         def _require_kernel(self) -> None:
-            """Refuse a goal on a real robot unless a live, unstopped safety kernel is heard.
+            """Refuse a goal unless a live, unstopped safety kernel is heard.
+
+            Always on a real robot; in a simulation when the graph has one (``graph_has_kernel``).
 
             Before anything is loaded or moved. An arm's action would only wait for a kernel
             that never answers, or move the robot when one comes up later; a wrapped goal
@@ -6248,7 +6254,7 @@ if _ROS2_AVAILABLE:
                 return
             heard = "was not heard alive" if alive is None else f"was last heard {age_s:.1f} s ago"
             detail = (
-                f"the safety kernel {heard} on {_SAFETY_STATUS_TOPIC}; a real robot does not "
+                f"the safety kernel {heard} on {_SAFETY_STATUS_TOPIC}; the robot does not "
                 "move without it. Start it (`openral deploy run` does; it must reach ACTIVE: "
                 "`ros2 lifecycle get /openral_safety_kernel`), then send the goal again"
             )

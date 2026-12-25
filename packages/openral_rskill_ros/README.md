@@ -111,9 +111,9 @@ again. A restarted kernel counts higher and ends the running goal the same way.
 `_raise_if_safety_aborted(where)` is the one guard every blocking wait calls. It raises
 `ROSEStopRequested`, which ends the goal as `FAILURE_SAFETY_ESTOP`.
 
-On a real robot (`hal_mode` anything but `sim`, read once at configure) the runner refuses
-every goal, before loading or moving anything, until it hears a live safety kernel: a status
-no older than 3 s that is not latched (`_require_kernel`) and carries a newer stamp than the one
+On a real robot (`hal_mode` anything but `sim`, read once at configure), and in every simulation
+that `openral deploy` starts (`graph_has_kernel`), the runner refuses every goal, before loading
+or moving anything, until it hears a live safety kernel: a status no older than 3 s that is not latched (`_require_kernel`) and carries a newer stamp than the one
 before it. The first status alone is no proof, because DDS also delivers the last word of a kernel
 that was deactivated; a goal that comes right after it waits up to 1.5 s for the next. The goal ends
 `FAILURE_RUNTIME_ERROR` with `ControllerEvidence` state `safety_kernel_absent` and says what to
