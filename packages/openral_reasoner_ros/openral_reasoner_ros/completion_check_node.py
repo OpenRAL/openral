@@ -57,7 +57,7 @@ import threading
 from typing import Any
 
 import rclpy
-from openral_observability.rclpy_spin import spin_executor_until_shutdown
+from openral_observability.rclpy_spin import multi_threaded_executor, spin_executor_until_shutdown
 from openral_reasoner.completion import (
     COMPLETION_QUESTION,
     CompletionTrigger,
@@ -311,11 +311,9 @@ def _question(task: str) -> str:
 
 def main(args: Any = None) -> None:
     """Entry point: init ROS, spin the completion check node, shut down cleanly."""
-    from rclpy.executors import MultiThreadedExecutor
-
     rclpy.init(args=args)
     node = CompletionCheckNode()
-    executor = MultiThreadedExecutor(num_threads=2)
+    executor = multi_threaded_executor(2)
     executor.add_node(node)
     try:
         try:

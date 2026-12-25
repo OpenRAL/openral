@@ -1,7 +1,7 @@
 """Unit tests for ``openral_runner.ROSPublishingHAL``.
 
 Replaces a motor-driving HAL with a publisher of ``openral_msgs/ActionChunk`` on
-``/openral/candidate_action``, keeping ``DeployRunner._tick_impl``'s contract intact.
+``/openral/candidate_action``, behind the same ``HAL`` contract.
 
 Two tiers (mirrors ``tests/unit/test_diagnostics_heartbeat.py``):
 

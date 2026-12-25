@@ -1,7 +1,6 @@
 """``openral deploy sim`` — boot the full ROS graph against a digital-twin HAL.
 
-Sibling of ``openral deploy run``: where ``deploy run`` drives a tight Python
-tick loop against a HAL + ``SafetyClient``, ``deploy sim`` shells
+Sibling of ``openral deploy run``, which boots the same graph on real hardware: both shell
 ``ros2 launch openral_rskill_ros deploy_e2e.launch.py`` so the operator gets
 dashboard + C++ safety kernel + reasoner + prompt router + runtime
 (world_state + skill_runner) + HAL in one command, against the HAL's

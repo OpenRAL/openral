@@ -712,6 +712,7 @@ class TelemetryStore:
             self._topics["safety"]["estopped"] = bool(value)
             if value:
                 self._count_stop()
+                self._forget_kernel_count()
             payload = self._snapshot_locked()
         self._publish(payload)
 
@@ -744,6 +745,13 @@ class TelemetryStore:
         """
         with self._lock:
             self._count_stop()
+            self._forget_kernel_count()
+
+    def _forget_kernel_count(self) -> None:
+        """A stop the last status may not count yet: no count until the next one (lock held)."""
+        status = self._topics.get("safety_status")
+        if status:
+            status["stop_epoch"] = None
 
     def _count_stop(self) -> None:
         """One more stop, now (lock held)."""
@@ -876,6 +884,7 @@ class TelemetryStore:
                 "rskill_id": str(rskill_id),
                 "trace_id": str(trace_id),
                 "stamp_unix": float(stamp_unix),
+                "stop_epoch": int(stop_epoch),
                 # When the dashboard received it, on the same clock the rest of
                 # the snapshot uses — the publisher's stamp can be sim-time.
                 "ts_unix": now,
@@ -1609,9 +1618,9 @@ class TelemetryStore:
             # `warn` while latched (:461), `violation` on a drop (:583, :748);
             # the Python passthrough supervisor matches it. A pass from a real
             # kernel proves not-latched (`fault_latch_` gates it, returning
-            # `estop_latched` early). The null client is excluded (emits
-            # "info" unconditionally, runner/safety.py) so it can't be
-            # mistaken for evidence of a clear.
+            # `estop_latched` early). A "null" kernel is excluded: older OpenRAL
+            # versions emitted it from a check that always passed, so it is no
+            # evidence of a clear.
             # Spans arrive in batches, seconds late: a pass whose check began before the
             # newest stop never clears it.
             began_unix = ts_unix - duration_ms / 1000.0
@@ -1913,8 +1922,8 @@ _IDENTITY_KEYS: frozenset[str] = frozenset(
         "rskill.id",
         "rskill.role",
         # Safety kernel label rides on `safety.check` spans as
-        # `safety.kernel` (semconv.SAFETY_KERNEL); the C++ kernel will emit
-        # "cpp", the Python NullSafetyClient emits "null".
+        # `safety.kernel` (semconv.SAFETY_KERNEL); the C++ kernel emits
+        # "cpp", the Python passthrough node "passthrough".
         "safety.kernel",
         "inference.engine",
         "inference.device",

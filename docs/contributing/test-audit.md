@@ -62,9 +62,8 @@ _None — no test is silently shadowed by a later redefinition._
 
 ## Duplicate-body groups (dedup / parametrize candidates)
 
-- 4 identical bodies:
+- 3 identical bodies:
     - `packages/openral_human_estop/test/test_forwarder_node_sigint_shape.py::test_except_does_not_catch_broad_exceptions`
-    - `packages/openral_safety/test/test_supervisor_node_sigint_shape.py::test_except_does_not_catch_broad_exceptions`
     - `packages/openral_safety_watchdog/test/test_deadman_watchdog_node_sigint_shape.py::test_except_does_not_catch_broad_exceptions`
     - `packages/openral_safety_watchdog/test/test_hardware_estop_node_sigint_shape.py::test_except_does_not_catch_broad_exceptions`
 - 2 identical bodies:
@@ -193,7 +192,6 @@ These neither `assert` nor make a recognised validation call. Some are real (a s
 - `tests/unit/test_rskill_loader.py::TestCheckCompatibility.test_passes_when_both_tags_and_sensors_match` (line 956)
 - `tests/unit/test_rskill_publisher.py::test_main_public_dry_run_accepts_non_commercial_skill` (line 318)
 - `tests/unit/test_rskill_publisher.py::test_main_gated_dry_run_accepts_non_commercial_skill` (line 544)
-- `tests/unit/test_runner_safety.py::test_null_safety_client_returns_none_on_check` (line 52)
 - `tests/unit/test_runtime.py::TestNullRuntime.test_quantize_is_noop` (line 126)
 - `tests/unit/test_runtime.py::TestNullRuntime.test_warmup_is_noop` (line 130)
 - `tests/unit/test_schemas_fuzz.py::test_fuzz_clock_authority` (line 671)

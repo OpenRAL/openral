@@ -1,5 +1,8 @@
-#!/usr/bin/env python3
-"""Day-1 safety_node pass-through (Python).
+"""Python stand-in for the C++ safety kernel, for tests.
+
+Not installed as an executable and started by no launch file: it checks less than
+the kernel (``cpp/openral_safety_kernel``), and running it in the kernel's place
+would drive a robot past the missing checks.
 
 Owns the chunk-rate safety boundary on the OpenRAL graph:
 
@@ -40,15 +43,10 @@ the C++ kernel (``cpp/openral_safety_kernel``), not here.
 from __future__ import annotations
 
 import math
-import os
-import sys
 import time
 from typing import Any, Protocol
 
-import rclpy
-from openral_core.ros_log_dir import writable_ros_log_dir
 from openral_observability import refuse_unavailable_transitions, safety_span, semconv
-from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
 # Identity label surfaced as ``safety.kernel`` on every safety.check span.
@@ -64,7 +62,6 @@ __all__ = [
     "SAFETY_STATUS_TOPIC",
     "SafetyPassthroughNode",
     "SafetySupervisorNode",
-    "main",
 ]
 
 # ADR-0096 — the latched current-safety-state topic this node publishes
@@ -930,31 +927,3 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
 
 # Back-compat alias — the original skeleton class name still imports.
 SafetySupervisorNode = SafetyPassthroughNode
-
-
-def main(args: list[str] | None = None) -> int:
-    """Entry point for ``ros2 run openral_safety supervisor_node``."""
-    from openral_observability import configure_observability
-
-    # Idempotent + no-op when OTEL_EXPORTER_OTLP_ENDPOINT is unset.
-    # Drives the safety.check spans onto the same OTLP collector the
-    # rest of the graph is publishing to.
-    configure_observability(service_name="openral.safety")
-
-    os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
-    rclpy.init(args=args)
-    try:
-        node = SafetyPassthroughNode()
-        try:
-            rclpy.spin(node)
-        except (KeyboardInterrupt, ExternalShutdownException):
-            pass  # context already shut down by the SIGINT handler
-        finally:
-            node.destroy_node()
-    finally:
-        rclpy.try_shutdown()  # idempotent — no-op if already shut down
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

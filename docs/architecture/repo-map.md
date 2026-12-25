@@ -14,7 +14,7 @@ openral/
 │  ├─ rskill/         openral_rskill          rSkill loader, runtimes, quantization gate
 │  ├─ state_adapter/  openral_state_adapter   per-checkpoint state-vector layouts
 │  ├─ sim/            openral_sim             SimRunner, scene registry, policy adapters
-│  ├─ runner/         openral_runner          InferenceRunner, DeployRunner
+│  ├─ runner/         openral_runner          InferenceRunner, ROSPublishingHAL
 │  ├─ reasoner/       openral_reasoner        S2 ReasonerCore, tool palette, replanning
 │  ├─ dataset/        openral_dataset         rosbag2 / LeRobotDataset v3 bridge
 │  └─ observability/  openral_observability   OTel, dashboard server

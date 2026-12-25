@@ -1,9 +1,9 @@
 """Inference runner Protocol.
 
 The ``InferenceRunner`` Protocol is the contract every runner shape
-satisfies — today the sim path (``openral_sim``-backed shim, future PR)
-and the hardware path (``openral_runner.deploy_runner.DeployRunner``,
-PR F). The Protocol is intentionally narrow so subclasses or shims only
+satisfies; today that is ``openral_sim.SimRunner``. Real robots run the ROS deploy
+graph (``rskill_runner_node``), whose actions pass the C++ safety kernel. The Protocol
+is intentionally narrow so subclasses or shims only
 have to honour ``activate / tick / run / deactivate``; everything else
 (rate-limited loop, OTel parent span, latency budget enforcement) lives
 in ``openral_runner.base.InferenceRunnerBase``.

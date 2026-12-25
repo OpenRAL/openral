@@ -626,10 +626,20 @@ async def test_estop_reset(
     log = ros2(mode)
     store = TelemetryStore()
     store.set_estopped(True)
+    store.set_safety_status(
+        latched=True,
+        drop_reason=106,
+        drop_reason_label="drop_external_estop",
+        detail="latched at start: no stop record",
+        rskill_id="",
+        trace_id="",
+        stamp_unix=0.0,
+    )
     async with _client(store) as client:
         await _with_manifest(client)
         resp = await client.post("/api/actions/estop_reset", json={"args": {}})
     assert resp.status_code == status, resp.text
+    assert resp.json()["stopped_by"] == "drop_external_estop: latched at start: no stop record"
     assert store.snapshot()["topics"]["safety"]["estopped"] is latched
     assert [a["action"] for a in _announced(log)] == ["estop_reset"]
 

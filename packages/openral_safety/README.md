@@ -1,13 +1,14 @@
 # openral_safety
 
-Day-1 Python pass-through node plus the Python helpers the C++ safety kernel
-uses at configure time. The real-time enforcer is `cpp/openral_safety_kernel/`;
+The Python helpers the C++ safety kernel uses at configure time, plus a Python
+stand-in for the kernel that tests use. The real-time enforcer is `cpp/openral_safety_kernel/`;
 this package is the Python seam around it.
 
 ## Contents
 
 * **`SafetyPassthroughNode`** (`openral_safety/supervisor_node.py`) —
-  Day-1 lifecycle node that locks the topic contract.
+  test stand-in for the kernel, on the same topics. **Not installed as an
+  executable**: it checks less than the kernel, so it must never run on a robot.
   Subscribes `/openral/candidate_action`, gates to
   `/openral/safe_action`, fires `/openral/estop` on stub envelope
   violation (n_dof + per-joint position), and serves
@@ -137,9 +138,8 @@ requires:
 
 ## Layer
 
-CLAUDE.md §3 Layer 5 (Safety). The in-process tick-time gate the
-`DeployRunner` calls is the `SafetyClient` Protocol in
-`python/runner/src/openral_runner/safety.py` (`NullSafetyClient`). This
+CLAUDE.md §3 Layer 5 (Safety). There is no in-process Python check: every action
+that reaches hardware passes the C++ kernel. This
 package is the **chunk-rate topic boundary** the `rskill_runner_node` and
 `<robot>_hal_node` peer with.
 
@@ -200,13 +200,12 @@ On envelope violation:
    elapsed. `ROSEStopRequested` (CLAUDE.md §5) is never
    auto-cleared.
 
-## Production vs Day-1
+## The kernel and its test stand-in
 
-The C++ safety kernel is a **process swap** behind the same topic contract
-(same publishers, subscribers and `/openral/estop_reset` service). The deploy
-launch (`deploy_e2e.launch.py`) starts only the C++ kernel. `SafetyPassthroughNode`
-is never a second check in front of it: tests and development graphs run it in
-the kernel's place.
+Every deploy runs the C++ safety kernel; no launch file can select the Python
+node. It has the same publishers, subscribers and `/openral/estop_reset`
+service, so tests can use it where the kernel is not built.
+It is never a second check in front of the kernel.
 
 ```python
 from openral_safety.supervisor_node import SafetyPassthroughNode
@@ -237,9 +236,5 @@ in production.
 * `packages/openral_safety_watchdog/` — deadman + hardware-estop
   watchdog nodes.
 * `packages/openral_human_estop/` — human estop forwarder.
-* `python/runner/src/openral_runner/safety.py` — in-process
-  `SafetyClient` Protocol + `NullSafetyClient` (the in-process seam
-  the runner calls every tick). Independent of the topic boundary
-  surfaced here.
 * CLAUDE.md §1.1, §3, §5 (`ROSSafetyViolation` /
   `ROSEStopRequested`).

@@ -48,8 +48,8 @@ _INSTALLED = False
 _LOG_LEVEL_ENV = "OPENRAL_LOG_LEVEL"
 # INFO, not DEBUG: every record clearing this floor is JSON-rendered and
 # OTLP-exported; below it, the stdlib check short-circuits first. ~73 DEBUG
-# call sites fire per control tick (`world_state.*.updated` x7, `skill.step`,
-# `safety.null_check`) — a DEBUG floor at 30 Hz costs serialisation + export
+# call sites fire per control tick (`world_state.*.updated` x7, `skill.step`)
+# — a DEBUG floor at 30 Hz costs serialisation + export
 # on the same GIL the camera readers and the VLA weight load contend for
 # (this stretched a 23 s import to 8+ min on the SO-101 bench).
 # Set OPENRAL_LOG_LEVEL=DEBUG to restore them. Dashboard span rows are

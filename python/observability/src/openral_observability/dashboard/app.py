@@ -614,8 +614,16 @@ def _released_since(store: Any, generation: int | None) -> bool:
     return generation is None or store is None or store.estop_generation == generation
 
 
+def _stopped_by(store: Any) -> str:
+    """Why the safety kernel is stopped, in its own words; ``""`` when it is not or never said."""
+    status = store.snapshot()["topics"].get("safety_status") or {}
+    if not status.get("latched"):
+        return ""
+    return f"{status['drop_reason_label']}: {status['latch_detail'] or status['detail']}"
+
+
 async def _estop_reset_response(
-    estop: Any = None, store: Any = None, generation: int | None = None
+    estop: Any = None, store: Any = None, generation: int | None = None, stopped_by: str = ""
 ) -> JSONResponse:
     """Clear a latched safety e-stop via the kernel's ``/openral/estop_reset``.
 
@@ -628,7 +636,8 @@ async def _estop_reset_response(
     releases the HAL and runner on ``/openral/estop_cleared``, naming the newest stop it
     covers (ADR-0140). Re-prompt once this succeeds. With ``generation`` (read from
     ``store.estop_generation`` before the call), a stop recorded while the call was awaited
-    stops the kernel again and answers 409.
+    stops the kernel again and answers 409. The answer carries ``stopped_by``, what the reset
+    was for.
     """
     ros2 = shutil.which("ros2")
     if ros2 is None:
@@ -669,6 +678,7 @@ async def _estop_reset_response(
         {
             "ok": accepted,
             "accepted": accepted,
+            "stopped_by": stopped_by,
             "stdout": stdout,
             **({} if accepted else {"error": "the kernel refused the reset (cooldown?)"}),
         },
@@ -1775,8 +1785,9 @@ async def _run_action(  # noqa: PLR0911, PLR0912  # reason: one branch per actio
         return absent
     if action.kind == "estop_reset":
         generation = app_state.store.estop_generation
+        stopped_by = _stopped_by(app_state.store)  # before the reset clears it
         await _announce_operator_action("estop_reset", principal, client_ip)
-        resp = await _estop_reset_response(app_state.estop, app_state.store, generation)
+        resp = await _estop_reset_response(app_state.estop, app_state.store, generation, stopped_by)
         # Clear the latch flag only when the kernel accepted the reset (a cooldown
         # rejection, 409, leaves the robot latched) and no E-STOP came in meanwhile.
         if resp.status_code == http.HTTPStatus.OK:
@@ -1820,8 +1831,8 @@ def mission_view(snapshot: dict[str, Any]) -> dict[str, Any]:
         >>> v = mission_view({"topics": {"safety_status": {"latched": True}}})
         >>> v["mission"], v["stopped"], v["latched"], v["estopped"], v["latch_detail"]
         (None, True, True, False, None)
-        >>> "world_pose" in v
-        False
+        >>> "world_pose" in v, v["stop_epoch"]
+        (False, None)
     """
     topics = snapshot.get("topics") or {}
     reasoner = topics.get("reasoner") or {}
@@ -1845,6 +1856,8 @@ def mission_view(snapshot: dict[str, Any]) -> dict[str, Any]:
         isinstance(v, dict) and v.get("estopped") for v in (topics.get("hal_estop") or {}).values()
     )
     latched = status.get("latched") is True
+    status_age_s = (snapshot.get("now_unix") or 0.0) - (status.get("ts_unix") or 0.0)
+    kernel_heard = bool(status) and abs(status_age_s) <= _KERNEL_STATUS_STALE_S
     view: dict[str, Any] = {
         "mission": mission,
         "reasoner": {
@@ -1866,6 +1879,11 @@ def mission_view(snapshot: dict[str, Any]) -> dict[str, Any]:
         # link, other, depth_m}``, so a person can judge a reset. ``None`` while not latched,
         # or when no kernel stop came with the latch (an operator E-STOP).
         "latch_detail": status.get("latch_detail") if latched else None,
+        # The kernel's count of stops (``SafetyStatus.stop_epoch``). The same number before and
+        # after a gap in watching: no stop between, and no restart of the kernel, which seeds it
+        # from the clock. From the same status as ``latched``. ``None``: no fresh status, none
+        # yet since a stop seen another way, or a publisher that does not count.
+        "stop_epoch": (status.get("stop_epoch") or None) if kernel_heard else None,
     }
     # A robot of a scene with several robots (openral-pro#99): where its map sits in the
     # scene's shared ``world``, ``{x, y, yaw, frame: "world"}``. Absent for one robot.
@@ -2559,6 +2577,8 @@ def create_app(  # noqa: PLR0915  # reason: flat FastAPI route-registration tabl
     return app
 
 
+# The kernel repeats its status at 1 Hz; older than this, its stop count is not known.
+_KERNEL_STATUS_STALE_S: float = 3.0
 # An SSE stream sends something at least this often, so proxies keep it open.
 _SSE_KEEPALIVE_S = 15.0
 
@@ -2575,7 +2595,8 @@ async def _sse_stream(
     waiting for the next ingest, then every delta from the store's subscription
     queue, with a ``: keepalive`` comment every 15 s. ``images=False`` drops the
     camera thumbnails. With ``view`` (``mission_view``) each frame is that view of
-    the snapshot, sent only when it differs from the last one sent. On the remote
+    the snapshot, sent only when it differs from the last one sent; it is looked at again
+    before each keepalive, when nothing was ingested. On the remote
     listener the stream ends at the token's ``exp``: the client reconnects with a
     fresh token.
     """
@@ -2612,7 +2633,8 @@ async def _sse_stream(
             except TimeoutError:
                 if deadline is not None and deadline - time.time() <= 0:
                     return
-                yield b": keepalive\n\n"
+                # A view may change with time alone: a kernel that fell silent.
+                yield (frame(store.snapshot()) if view else b"") or b": keepalive\n\n"
                 sent_at = time.monotonic()
                 continue
             if data := frame(payload):
