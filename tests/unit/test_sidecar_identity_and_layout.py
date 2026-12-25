@@ -455,7 +455,7 @@ def test_the_gr00t_family_client_goes_on_after_a_timeout(
         adapter = _Gr00tFamilySidecarAdapter.__new__(_Gr00tFamilySidecarAdapter)
         adapter._ctx, adapter._socket = zmq.Context.instance(), None
         adapter.host, adapter.port, adapter.timeout_ms = "127.0.0.1", port, 400
-        adapter.model_id = "org/asked"
+        adapter.model_id, adapter._record = "org/asked", {}
         adapter._init_socket()
         try:
             with pytest.raises(zmq.Again):

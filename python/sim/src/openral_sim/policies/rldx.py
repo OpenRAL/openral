@@ -600,8 +600,8 @@ class _Gr00tFamilySidecarAdapter:
     _video_keys: tuple[str, ...] = ()
     _ctx: Any = None
     _socket: Any = None
-    # The last request was not answered: another sidecar may have the port by now.
-    _unanswered: bool = False
+    # The launcher's record of the sidecar on the port when it was last compared; `{}`: not yet.
+    _record: dict[str, str] | None = field(default_factory=dict)
     # PID we forked; None if we connected to a pre-existing sidecar.
     # close() only tears down what we spawned ourselves.
     _child: subprocess.Popen[bytes] | None = None
@@ -715,6 +715,8 @@ class _Gr00tFamilySidecarAdapter:
         self._sticky_gripper_lock = 0
         try:
             reply = self._call("reset", {"options": None})
+        except ROSConfigError:
+            raise  # another model has the port: the message says so
         except Exception as exc:  # reason: any transport fault means it may not be reset
             raise ROSRuntimeError(
                 f"{self.family} sidecar on {self.host}:{self.port} did not answer 'reset' "
@@ -853,6 +855,7 @@ class _Gr00tFamilySidecarAdapter:
                 port=self.port,
                 reason="no identity record on disk; trusting pre-existing sidecar",
             )
+            self._record = None
             return
         want = {
             "family": self.family,
@@ -875,12 +878,20 @@ class _Gr00tFamilySidecarAdapter:
                 "By default each checkpoint derives its own port, so this "
                 "usually means two runs pinned the same port explicitly."
             )
+        self._record = recorded
         _log.info(
             "rldx_sidecar_identity_verified",
             endpoint=endpoint,
             family=self.family,
             model=recorded.get("model"),
         )
+
+    def _verify_changed_identity(self) -> None:
+        """Compare the launcher's record again if it is not the one compared last."""
+        from openral_sim._sidecar_common import read_sidecar_identity
+
+        if read_sidecar_identity(self.port) != self._record:
+            self._verify_existing_identity(f"tcp://{self.host}:{self.port}")
 
     def _spawn_sidecar(self) -> None:
         """Fork ``tools/rldx_sidecar.py`` for the rSkill's checkpoint.
@@ -1087,24 +1098,27 @@ class _Gr00tFamilySidecarAdapter:
 
         A request that is not answered in time reopens the REQ socket, which else refuses every
         later one (EFSM); the late reply goes to the closed socket. The upstream server does not
-        say in its replies what it loaded, so before the next request the record of its launcher
-        is compared again.
+        say in its replies what it loaded, so its launcher's record is compared again when it
+        changed, before a request and after the answer: a request waits for whoever binds the
+        port next.
+
+        Raises:
+            ROSConfigError: The record names another model. Its answer is not used.
         """
         import msgpack  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in rldx group
         import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in rldx group
 
-        polling = endpoint == "ping"  # at boot: nobody has answered yet
-        if self._unanswered and not polling:
-            self._verify_existing_identity(f"tcp://{self.host}:{self.port}")
+        if endpoint != "ping":  # at boot there may be no sidecar yet
+            self._verify_changed_identity()
         msg = {"endpoint": endpoint, "data": data, "api_token": None}
         try:
             self._socket.send(msgpack.packb(msg, default=_encode_ndarray, use_bin_type=True))
             raw = self._socket.recv()
         except zmq.ZMQError:
             self._init_socket()
-            self._unanswered = not polling
             raise
-        self._unanswered = False
+        if endpoint != "ping":
+            self._verify_changed_identity()
         return msgpack.unpackb(raw, object_hook=_decode_ndarray, raw=False)
 
     def _refill_chunk(self, observation: Observation, instruction: str) -> None:

@@ -416,6 +416,58 @@ def test_an_rldx_skill_goes_on_once_its_sidecar_answers_again() -> None:
         server.stdout.close()
 
 
+#: Another model's launcher: it waits, writes its record as every launcher does, and serves.
+_ANOTHER_RLDX = f"""
+import sys, time
+sys.path[:0] = {sys.path!r}
+from openral_sim._sidecar_common import write_sidecar_identity
+import msgpack, zmq
+port = int(sys.argv[1])
+print("started", flush=True)
+time.sleep(1.0)
+write_sidecar_identity(
+    port=port, family="rldx", model="org/another", embodiment_tag="GENERAL_EMBODIMENT",
+    quantization="nf4",
+)
+sock = zmq.Context().socket(zmq.REP)
+sock.bind(f"tcp://127.0.0.1:{{port}}")
+while True:
+    print(msgpack.unpackb(sock.recv())["endpoint"], flush=True)
+    sock.send(msgpack.packb({{"cleared_sessions": []}}))
+"""
+
+
+def test_the_answer_of_a_model_that_took_the_port_while_a_request_waited_is_not_used() -> None:
+    """The request waits for whoever binds the port next, and the reply names nobody."""
+    port = _free_port()
+    first = subprocess.Popen(
+        [sys.executable, "-c", _RLDX_SERVER, str(port)], stdout=subprocess.PIPE, text=True
+    )
+    assert first.stdout is not None and first.stdout.readline() == "serving\n"
+    another = None
+    try:
+        adapter = _adapter("rldx", _second_run(port))
+        adapter.reset()
+        first.kill()
+        first.wait(timeout=10)
+        another = subprocess.Popen(
+            [sys.executable, "-c", _ANOTHER_RLDX, str(port)], stdout=subprocess.PIPE, text=True
+        )
+        assert another.stdout is not None and another.stdout.readline() == "started\n"
+        for _ in range(2):  # the second one is not sent
+            with pytest.raises(ROSConfigError, match="org/another"):
+                adapter.reset()
+        adapter.close()
+        another.kill()
+        assert another.stdout.read() == "reset\n"
+    finally:
+        for server in (first, another):
+            if server is not None and server.stdout is not None:
+                server.kill()
+                server.wait(timeout=10)
+                server.stdout.close()
+
+
 def _lingbot_skill(client: SidecarClient) -> Any:
     """The skill as the runner builds and activates it."""
     from openral_rskill.loader import load_rskill_manifest
