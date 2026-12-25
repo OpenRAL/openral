@@ -12,7 +12,8 @@ publishes and emits typed `openral_core.ComplianceRecord`s as OTLP log records t
 
 Only an ACTIVE node records. The first `safety_status` sample after configure only syncs
 the latch state: the topic is TRANSIENT_LOCAL, so a restart replays a latch that may
-already be recorded.
+already be recorded. From then on it reads every sample, not only the newest: a stop and its
+reset that both came while the recorder was held up are still recorded (up to 50 samples).
 
 ```
 /openral/failure/* ─┐
@@ -57,6 +58,8 @@ whose cause is known is written at once.
 own clock. DDS also says when that computer sent the message, so the difference is known and taken
 out. A clock behind looks the same as a message that came late. When the recorder itself was held
 up, by a slow disk say, it notices that and trusts the stamp. What is left:
+- During such a hold-up and for 1 s after it, a clock behind by up to the hold-up plus 1 s is not
+  corrected.
 - A clock *behind by up to 1 s* is not corrected: a stop that soon after a reset can be recorded
   without a cause, or a late trigger can name it wrongly.
 - A message that came more than 1 s late for another reason, a slow network or many short delays in

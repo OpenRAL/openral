@@ -423,6 +423,39 @@ def test_a_recorder_that_was_held_up_does_not_take_that_for_another_clock(
     assert "compliance.clock_differs" not in capfd.readouterr().err
 
 
+def test_two_stops_and_the_reset_between_them_are_recorded_after_a_hold_up(
+    ros_context: None,
+) -> None:
+    """All three came while the recorder waited for the disk. The last status alone would hide the
+    first stop and the reset."""
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_whole_stop")
+
+    def stop(kind: int, evidence_json: str = "") -> None:
+        g.publish_failure(kind, evidence_json, sent=g.now())
+        send(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+
+    def send(**status: Any) -> None:
+        msg = SafetyStatus(**status)
+        msg.header.stamp = g.now().to_msg()
+        g.status.publish(msg)
+        time.sleep(0.4)  # the recorder takes nothing meanwhile
+
+    try:
+        g.bring_up()
+        g.publish_status(latched=False)
+        stop(FailureTrigger.KIND_HUMAN, _HUMAN)
+        send(latched=False)
+        stop(FailureTrigger.KIND_TIMEOUT)
+        time.sleep(0.3)
+        assert _spin_until(g.executor, lambda: len(_stops()) == 2), _stops()
+        assert [s.trigger_source for s in _stops()] == ["human", "deadman"]
+        assert _spin_until(g.executor, lambda: len(_interventions()) == 1)
+        assert _interventions()[0].intervention_kind == "estop_reset"
+    finally:
+        g.close()
+
+
 def test_a_stop_and_a_reset_are_recorded_while_the_clock_stands_still(ros_context: None) -> None:
     """A paused simulation, or a wall clock that was set back: the wait must still end."""
     from rclpy.parameter import Parameter

@@ -97,6 +97,9 @@ DISK_WARN_FREE_FRACTION = 0.2
 """Below this much free space under the log, the recorder warns (it stops when writes fail)."""
 
 _STATUS_TOPIC = "/openral/safety_status"
+_STATUS_DEPTH = 50
+"""Every other reader wants only the newest status. The record needs each stop and reset, also those
+that came while the recorder waited for the disk."""
 _MAX_CLOCK_WARNINGS = 16
 
 _HEX = re.compile(r"[0-9a-f]{64}")
@@ -271,7 +274,7 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
         status_qos = QoSProfile(
             reliability=QoSReliabilityPolicy.RELIABLE,
             durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
-            depth=1,
+            depth=_STATUS_DEPTH,
         )
         for source in FailureSource:
             self._subs.append(
