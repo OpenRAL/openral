@@ -1345,6 +1345,7 @@ def test_a_stop_or_its_release_forgets_the_last_command(event: str) -> None:
     from types import SimpleNamespace
 
     from openral_core import Action, ControlMode
+    from openral_msgs.msg import SafetyStatus
 
     parameters = {"hold_unnamed_joints": True}
     with _compose_harness(runner_parameters=parameters) as (_executor, runtime, _safety, _seen):
@@ -1360,7 +1361,7 @@ def test_a_stop_or_its_release_forgets_the_last_command(event: str) -> None:
         elif event == "released":
             node._on_estop_cleared(SimpleNamespace(stop_epoch=node._stop_gate.floor))
         else:
-            node._on_safety_status(SimpleNamespace(latched=True, stop_epoch=0, drop_reason=0))
+            node._on_safety_status(SafetyStatus(latched=True))
         assert not held._commanded
 
 
