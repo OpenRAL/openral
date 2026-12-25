@@ -89,6 +89,8 @@ To add a live-ROS test:
 
 A skip in CI fails the shard unless `[ros_live_gaps]` or `[capability_gaps]` in [`tools/test_selection.toml`](https://github.com/OpenRAL/openral/blob/master/tools/test_selection.toml) declares it (except `ros`: the image has ROS). Each shard ends with what it skipped and why. Local runs are not judged; set `OPENRAL_LIVE_REPORT=1` to get the same check.
 
+`rclpy.shutdown()` does not end a node's DDS participant; `destroy_node()` does. After each test file the root `conftest.py` destroys the nodes that the file has shut down, so they cannot reach the next file in the process, and fails the file for a node that still runs (`leaves ROS nodes running in this process`). Destroy that node in the test's teardown.
+
 If a run prints `DDS threads still alive at session end`, a test leaked an rclpy node or context. Fix that test's teardown; the repo-root `conftest.py` already shuts rclpy down at session end.
 
 Tests that assert a VLA reaches the reasoner's palette use the `require_policy_runtime` fixture (`tests/integration/conftest.py`). Locally they skip, naming the missing `just sync --group`; CI sets `OPENRAL_TEST_REQUIRE_POLICY_RUNTIMES=1`, which turns that skip into a failure.
