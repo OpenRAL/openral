@@ -3425,9 +3425,10 @@ DDS_TRANSPORT_READY_MARKER: Final[str] = "dds_transport_ready:"
 The orphan reap and the stale ``/dev/shm/fastrtps_*`` purge have run by the
 time this line appears, and ``ros2 launch`` has not been spawned yet. The line
 reads ``dds_transport_ready: rmw=<rmw> shm_purged=<N> shm_kept_live=<M>
-fastdds_profile=<path>`` (``n/a`` for both counts and the profile when Cyclone/Zenoh
-is selected; the profile is ``apply_fastdds_large_data_profile``'s, or the
-operator's own). The purge only
+fastdds_profile=<path> cyclonedds_uri=<openral|operator|n/a>`` (``n/a`` for both counts and
+the profile when Cyclone/Zenoh is selected; the profile is
+``apply_fastdds_large_data_profile``'s, or the operator's own; ``cyclonedds_uri`` says whose
+Cyclone config is used, ``apply_cyclone_rediscovery``). The purge only
 unlinks files no live process uses, so a participant that joined earlier keeps
 working; the validation matrix's evidence monitor still waits for this line so
 it attaches to the graph ``ros2 launch`` is about to build, not a leftover one.
@@ -3465,6 +3466,7 @@ def _apply_rmw_default(env: dict[str, str]) -> None:
     On Fast-DDS it also exports the large-data profile
     (``apply_fastdds_large_data_profile``) and names it on that line, so a run
     whose depth clouds crossed the graph under a different transport says so.
+    On Cyclone it exports ``CYCLONE_REDISCOVERY`` (``apply_cyclone_rediscovery``).
     """
     rmw = env.get("RMW_IMPLEMENTATION", "")
     opted_out = "rmw_cyclonedds" in rmw or "rmw_zenoh" in rmw
@@ -3474,8 +3476,10 @@ def _apply_rmw_default(env: dict[str, str]) -> None:
         purged, kept = _clean_stale_fastrtps_shm()
         counts = f"shm_purged={purged} shm_kept_live={kept}"
     profile = "n/a" if opted_out else apply_fastdds_large_data_profile(env)
+    cyclone = apply_cyclone_rediscovery(env) if "rmw_cyclonedds" in rmw else "n/a"
     _console.print(
-        f"  {DDS_TRANSPORT_READY_MARKER} rmw={rmw or 'default'} {counts} fastdds_profile={profile}"
+        f"  {DDS_TRANSPORT_READY_MARKER} rmw={rmw or 'default'} {counts} "
+        f"fastdds_profile={profile} cyclonedds_uri={cyclone}"
     )
     # A waiter reads this line out of a redirected stdout, so it must not sit
     # in a block buffer while the graph comes up around it.
@@ -3525,6 +3529,44 @@ def apply_fastdds_large_data_profile(env: dict[str, str]) -> str:
     if not env.get(FASTDDS_PROFILES_ENV):
         env[FASTDDS_PROFILES_ENV] = str(FASTDDS_LARGE_DATA_PROFILE)
     return env[FASTDDS_PROFILES_ENV]
+
+
+#: The env var Cyclone DDS reads its configuration from: inline XML or file paths.
+CYCLONEDDS_URI_ENV: Final[str] = "CYCLONEDDS_URI"
+#: Announce every participant once a second. Cyclone's own interval is 8 s.
+CYCLONE_REDISCOVERY: Final[str] = (
+    "<CycloneDDS><Domain><Discovery><SPDPInterval>1s</SPDPInterval></Discovery></Domain></CycloneDDS>"
+)
+
+
+def apply_cyclone_rediscovery(env: dict[str, str]) -> str:
+    """Let Cyclone nodes that lost each other find each other within a second.
+
+    Two processes that hear nothing of each other for 10 s (a cable out, a machine that hangs)
+    drop each other, and meet again only with the next announcement. At Cyclone's 8 s an
+    E-STOP pressed after such a cut was unheard for up to 7 s while the arm moved on; at 1 s
+    it was heard at once (``docs/reference/ros-graph-security.md``). One side announcing
+    that often is enough, so a stop device started by hand elsewhere needs no setting.
+
+    An operator's own (non-empty) ``CYCLONEDDS_URI`` is left as it is.
+
+    Args:
+        env: The launch environment, updated in place.
+
+    Returns:
+        Whose configuration the graph will use: ``"openral"`` or ``"operator"``.
+
+    Example:
+        >>> env: dict[str, str] = {}
+        >>> apply_cyclone_rediscovery(env), "SPDPInterval" in env["CYCLONEDDS_URI"]
+        ('openral', True)
+        >>> apply_cyclone_rediscovery({"CYCLONEDDS_URI": "file:///etc/mine.xml"})
+        'operator'
+    """
+    if env.get(CYCLONEDDS_URI_ENV, "").strip():
+        return "operator"
+    env[CYCLONEDDS_URI_ENV] = CYCLONE_REDISCOVERY
+    return "openral"
 
 
 #: Fast-DDS shm file prefixes: ``SHM_MANAGER_DOMAIN`` is ``"fastrtps"`` through 2.x and
