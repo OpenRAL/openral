@@ -10,6 +10,7 @@ import datetime
 import email.utils
 import hashlib
 import http.server
+import signal
 import socket
 import threading
 import time
@@ -264,6 +265,31 @@ def test_a_slow_download_may_take_its_time(
     fetch_pinned_file(origin.url, _SHA, dest, what="H2 mesh")
     assert dest.read_bytes() == _BODY
     assert origin.requests == 1
+
+
+def test_an_interrupted_download_leaves_no_temporary_file(
+    tmp_path: Path, serve: Callable[..., _Origin]
+) -> None:
+    """Ctrl+C half way through the file."""
+    release = threading.Event()
+
+    def half_then_ctrl_c(handler: http.server.BaseHTTPRequestHandler) -> None:
+        _cut(handler)
+        while not any(p.stat().st_size for p in tmp_path.iterdir()):
+            time.sleep(0.01)
+        signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
+        release.wait(30)
+
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)  # CI's "&" ignores it
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            fetch_pinned_file(
+                serve(half_then_ctrl_c).url, _SHA, tmp_path / "mesh.stl", what="H2 mesh"
+            )
+    finally:
+        release.set()
+        signal.signal(signal.SIGINT, before)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_two_fetches_of_one_file_do_not_share_a_temporary_file(

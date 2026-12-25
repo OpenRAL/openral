@@ -116,18 +116,20 @@ def fetch_pinned_file(
         destination.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise ROSConfigError(f"Cannot create the cache directory for {what}: {exc}") from exc
-    _download(request, temporary, what=what)
-    actual_sha256 = sha256_file(temporary)
-    if actual_sha256 != expected_sha256:
-        _discard_temporary(temporary)
-        raise ROSConfigError(
-            f"{what} failed SHA-256 verification: expected {expected_sha256}, got {actual_sha256}."
-        )
     try:
-        os.replace(temporary, destination)
-    except OSError as exc:
+        _download(request, temporary, what=what)
+        actual_sha256 = sha256_file(temporary)
+        if actual_sha256 != expected_sha256:
+            raise ROSConfigError(
+                f"{what} failed SHA-256 verification: expected {expected_sha256}, "
+                f"got {actual_sha256}."
+            )
+        try:
+            os.replace(temporary, destination)
+        except OSError as exc:
+            raise ROSConfigError(f"Cannot install verified {what} into the cache: {exc}") from exc
+    finally:  # Ctrl+C too
         _discard_temporary(temporary)
-        raise ROSConfigError(f"Cannot install verified {what} into the cache: {exc}") from exc
 
 
 def _download(request: urllib.request.Request, temporary: Path, *, what: str) -> None:
@@ -138,7 +140,6 @@ def _download(request: urllib.request.Request, temporary: Path, *, what: str) ->
             return
         except (OSError, http.client.HTTPException) as exc:
             if attempt == _MAX_ATTEMPTS or not _is_transient(exc):
-                _discard_temporary(temporary)
                 tried = "1 attempt" if attempt == 1 else f"{attempt} attempts"
                 raise ROSConfigError(
                     f"Could not download pinned {what} after {tried}: {exc}"
@@ -204,12 +205,12 @@ def _pause_s(exc: BaseException, attempt: int) -> float:
 
 
 def _discard_temporary(temporary: Path) -> None:
-    """Best-effort removal of a partial download; never masks the caller's typed error.
+    """Best-effort removal of a partial download; never masks the caller's error.
 
-    Runs while a ``ROSConfigError`` is about to be raised. If the cache directory
+    Runs however the fetch ends; after a success the file is gone already. If the cache directory
     turned read-only, ``unlink`` itself fails: that is logged (the stray
     ``.<name>.<uuid>.tmp`` is harmless — it is never read as a verified file) and
-    the caller still raises its own typed error.
+    the caller still raises its own error.
     """
     try:
         temporary.unlink(missing_ok=True)
