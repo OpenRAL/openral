@@ -614,6 +614,9 @@ class ROSActionRskill(rSkillBase):
         # instead raise ``ROSEStopRequested`` for a safety stop, which reaches the runner
         # typed (after the same cancel), not as a deadline message.
         self.stop_check: Callable[[], str | None] | None = None
+        # Set by the runner: called on every poll of a wrapped wait, also one that cannot be
+        # stopped (the goal's acceptance, its cancel). It shows that this goal is waited for.
+        self.while_waiting: Callable[[], None] | None = None
         # The result future of a wrapped goal whose cancel the server rejected or never
         # confirmed: it may still be driving the robot. The runner refuses new goals until
         # it is done.
@@ -1511,6 +1514,8 @@ class ROSActionRskill(rSkillBase):
         """
         budget = node_execution_budget(self._node, deadline_s, graph_clock=graph_clock)
         while not future.done():
+            if self.while_waiting is not None:
+                self.while_waiting()
             stopped = self.stop_check() if stoppable and self.stop_check is not None else None
             if stopped is not None:
                 raise ROSDeadlineMissed(

@@ -683,7 +683,7 @@ class _ResultOnlyHarness(_Harness):
 
     def announce(
         self, goal: int, bound_s: float, *, started_s_ago: float = 0.0, step: bool = False
-    ) -> None:
+    ) -> Any:
         """Publish the runner's ``ResultOnlyGoal`` for goal id ``goal`` (as ``_status`` ids)."""
         from openral_msgs.msg import ResultOnlyGoal
 
@@ -697,6 +697,14 @@ class _ResultOnlyHarness(_Harness):
         self.result_only_pub.publish(msg)
         # Delivered before the goal goes live, so no test races discovery.
         self.idle(0.1)
+        return msg
+
+    def repeat(self, msg: Any, seconds: float) -> None:
+        """The runner waits for the wrapped goal: it repeats the announcement."""
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            self.result_only_pub.publish(msg)
+            self.idle(0.1)
 
 
 def test_a_result_only_goal_is_bounded_by_its_announced_bound_not_the_first_chunk(
@@ -722,6 +730,105 @@ def test_a_result_only_goal_is_bounded_by_its_announced_bound_not_the_first_chun
         trigger = _timeout_failures(harness.failures)[0]
         assert json.loads(trigger.evidence_json)["operation"] == "result_only_goal"
         assert trigger.rskill_id == _NAV2
+    finally:
+        harness.close()
+
+
+@pytest.fixture
+def silence_s(monkeypatch: pytest.MonkeyPatch) -> float:
+    """A shorter limit than the real 5 s, which the live test uses."""
+    from openral_safety_watchdog import deadman_watchdog_node
+
+    monkeypatch.setattr(deadman_watchdog_node, "RESULT_ONLY_SILENCE_S", 1.0)
+    return 1.0
+
+
+def test_a_result_only_goal_is_stopped_when_its_runner_falls_silent(
+    ros_context: None, silence_s: float
+) -> None:
+    """Nav2 drives on without the runner that would cancel it; the bound is minutes away."""
+    node = _result_only_node("deadman_runner_silent")
+    harness = _ResultOnlyHarness(node, "deadman_runner_silent")
+    try:
+        msg = harness.announce(1, bound_s=50.0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.repeat(msg, 2.0 * silence_s)
+        assert harness.estop == [], "stopped a goal whose runner waits for it"
+        silent = time.monotonic()
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1, timeout_s=5.0)
+        assert time.monotonic() - silent > silence_s - 0.2
+        assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
+        trigger = _timeout_failures(harness.failures)[0]
+        assert json.loads(trigger.evidence_json)["operation"] == "result_only_runner_silent"
+        assert trigger.rskill_id == _NAV2
+    finally:
+        harness.close()
+
+
+def test_a_runner_that_never_repeats_keeps_only_its_bound(
+    ros_context: None, silence_s: float
+) -> None:
+    """A runner from before the repeats is not stopped for its silence, but still at its bound."""
+    node = _result_only_node("deadman_no_repeats")
+    harness = _ResultOnlyHarness(node, "deadman_no_repeats")
+    try:
+        harness.announce(1, bound_s=2.0 * silence_s)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.idle(1.5 * silence_s)
+        assert harness.estop == []
+        assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
+        evidence = json.loads(_timeout_failures(harness.failures)[0].evidence_json)
+        assert evidence["operation"] == "result_only_goal"
+    finally:
+        harness.close()
+
+
+def test_a_repeat_after_the_goals_end_opens_nothing(ros_context: None, silence_s: float) -> None:
+    node = _result_only_node("deadman_late_repeat")
+    harness = _ResultOnlyHarness(node, "deadman_late_repeat")
+    try:
+        msg = harness.announce(1, bound_s=50.0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.repeat(msg, 0.3)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_SUCCEEDED))
+        harness.idle(0.2)
+        harness.repeat(msg, 0.3)
+        assert not node.watches_a_running_goal()
+        harness.idle(2.0 * silence_s)
+        assert harness.estop == []
+    finally:
+        harness.close()
+
+
+def test_the_deadmans_own_pause_is_not_the_runners_silence(
+    ros_context: None, silence_s: float
+) -> None:
+    """A frozen deadman finds the repeats of that time in its queue, after its overdue timer."""
+    node = _result_only_node("deadman_own_pause")
+    harness = _ResultOnlyHarness(node, "deadman_own_pause")
+    try:
+        msg = harness.announce(1, bound_s=50.0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.repeat(msg, 0.3)
+        time.sleep(3.0 * silence_s)
+        harness.repeat(msg, 0.3)
+        assert harness.estop == []
+    finally:
+        harness.close()
+
+
+def test_an_ignored_announcement_stays_ignored_when_repeated(ros_context: None) -> None:
+    """It names a start in the future: its goal keeps the first-chunk window, also once that
+    moment has come."""
+    node = _result_only_node("deadman_ignored_repeat", first_chunk_s=0.8)
+    harness = _ResultOnlyHarness(node, "deadman_ignored_repeat")
+    try:
+        msg = harness.announce(1, bound_s=50.0, started_s_ago=-0.4)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.repeat(msg, 1.5)
+        assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
+        evidence = json.loads(_timeout_failures(harness.failures)[0].evidence_json)
+        assert evidence["operation"] == "first_chunk"
     finally:
         harness.close()
 

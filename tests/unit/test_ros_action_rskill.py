@@ -1182,6 +1182,27 @@ def test_result_wait_stops_and_cancels_when_the_enclosing_goal_ends(
     assert terminal == ["canceled"], "the wrapped goal must have ended before we returned"
 
 
+def test_every_wait_for_the_wrapped_goal_shows_that_it_waits(fibonacci_server: Any) -> None:
+    """The deadman stops the robot when ``while_waiting`` falls silent, so no wait may leave it
+    out: neither the result's nor the cancel's, which cannot be stopped."""
+    node, name, terminal = fibonacci_server("accept")
+    skill = _skill_on_real_server(node, name)
+    waits: list[float] = []
+    stopping: list[int] = []
+
+    def stop() -> str | None:
+        if len(waits) > 20:
+            stopping.append(len(waits))
+        return "cancel requested" if stopping else None
+
+    skill.stop_check = stop
+    skill.while_waiting = lambda: waits.append(time.monotonic())
+    with pytest.raises(ROSDeadlineMissed, match="cancel requested"):
+        skill._send_action_goal_and_await_result()
+    assert terminal == ["canceled"]
+    assert stopping[0] < len(waits), "the wait for the cancel showed nothing"
+
+
 def test_rejected_cancel_fails_the_goal_loudly(fibonacci_server: Any) -> None:
     from openral_core.exceptions import ROSRuntimeError
 

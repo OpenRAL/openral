@@ -685,6 +685,10 @@ def ungrounded_target_queries(queries: Any, tracked: Any, key: str) -> list[str]
 _RESULT_ONLY_GOAL_TOPIC = "/openral/result_only_goal"
 """Runner -> deadman watchdog: a goal that publishes no chunks (``ResultOnlyGoal``)."""
 
+_RESULT_ONLY_REPEAT_S = 0.5
+"""How often a result-only goal's announcement is repeated while the runner waits for the wrapped
+goal. The deadman stops the robot when the repeats end (its ``RESULT_ONLY_SILENCE_S``)."""
+
 
 def _failure_kind_for_exception(exc: BaseException) -> int:
     """Map a caught exception onto an ``ExecuteRskill.Result.failure_kind``.
@@ -2908,8 +2912,9 @@ if _ROS2_AVAILABLE:
                     return None if miss is None else f"{miss.kind}: {miss.detail}"
 
                 skill.stop_check = _goal_ended
+                skill.while_waiting = None
                 if skill.result_only:
-                    self._announce_result_only_goal(
+                    skill.while_waiting = self._announce_result_only_goal(
                         goal_handle,
                         str(skill.name),
                         float(budget.wall_bound_s),
@@ -3748,7 +3753,7 @@ if _ROS2_AVAILABLE:
             *,
             wall_start_ns: int,
             until_next_chunk: bool = False,
-        ) -> None:
+        ) -> Callable[[], None] | None:
             """Tell the deadman watchdog this goal publishes no chunks, and its wall bound.
 
             Without it the watchdog's first-chunk window e-stops every Nav2 goal longer
@@ -3756,9 +3761,13 @@ if _ROS2_AVAILABLE:
             (``ExecutionBudget.wall_bound_s``); a disabled budget announces nothing, so the
             goal keeps the first-chunk window. ``until_next_chunk``: only one blocking
             step publishes none (a MoveIt plan), and the window ends at the next chunk.
+
+            Returns what repeats the announcement, at most every ``_RESULT_ONLY_REPEAT_S``:
+            the wait for the wrapped goal calls it (``ROSActionRskill.while_waiting``), so the
+            repeats end when nobody waits any more. ``None`` when nothing was announced.
             """
             if self._result_only_pub is None or bound_s <= 0.0:
-                return
+                return None
             from openral_msgs.msg import ResultOnlyGoal
 
             msg = ResultOnlyGoal()
@@ -3774,6 +3783,24 @@ if _ROS2_AVAILABLE:
                     + (" until its plan returns" if until_next_chunk else "")
                     + f"; deadman bound {bound_s:.1f} s wall"
                 )
+            publisher, repeated_at = self._result_only_pub, -math.inf
+
+            def _repeat() -> None:
+                nonlocal repeated_at
+                now = time.monotonic()
+                if now - repeated_at < _RESULT_ONLY_REPEAT_S:
+                    return
+                repeated_at = now
+                try:
+                    self._publish_unless_shut_down(publisher, msg, "result-only goal")
+                except (InvalidHandle, RCLError) as exc:
+                    # Never out of the wait: it could not cancel the wrapped goal any more.
+                    self.get_logger().error(
+                        f"rskill_runner.result_only_repeat_failed error={exc!r}: without "
+                        "repeats the deadman stops the robot"
+                    )
+
+            return _repeat
 
         def _publish_episode_marker(self, *, phase: int, task_string: str, success: bool) -> None:
             """Publish one ``openral_msgs/Episode`` boundary marker; bump idx on END."""

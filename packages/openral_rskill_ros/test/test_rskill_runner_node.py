@@ -2858,7 +2858,9 @@ def test_a_nav2_goal_longer_than_the_first_chunk_window_is_not_braked() -> None:
     assert estops == [], "the deadman braked a Nav2 goal that was still driving"
     assert result.success, result.failure_reason
     assert outcomes == ["executing", "succeeded"]
-    assert len(announced) == 1
+    # Repeated unchanged while the runner waits, every 0.5 s, for the deadman's silence limit.
+    assert 4 <= len(announced) <= 8
+    assert all(msg == announced[0] for msg in announced)
     assert bytes(announced[0].goal_uuid) == bytes(handle.goal_id.uuid)
     assert announced[0].wall_bound_s == pytest.approx(10.0)
 

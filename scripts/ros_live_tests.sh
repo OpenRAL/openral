@@ -105,6 +105,8 @@ TARGETS=(
     tests/integration/test_estop_repeats_until_confirmed_live.py
     # A deadman that a signal ends while a goal runs stops the robot first.
     tests/integration/test_deadman_ends_during_a_goal_live.py
+    # A navigation goal whose runner dies or hangs is stopped within seconds.
+    tests/integration/test_result_only_runner_silent_live.py
     # An interrupted `openral jog start` leaves no session open: signal pairs, the real kernel.
     tests/integration/test_jog_start_interrupted_live.py
     # One reset frees kernel, HAL and runner after a stop whose copies the kernel missed.
