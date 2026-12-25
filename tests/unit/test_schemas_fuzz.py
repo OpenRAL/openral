@@ -298,7 +298,6 @@ _safety_st = st.builds(
     max_force_n=_pos_float,
     max_torque_nm=_pos_float,
     contact_force_threshold_n=_pos_float,
-    cycle_time_violation_threshold_ms=_pos_float,
 )
 
 # `check_code_ref` admits only "module.path:attribute" in an openral_* package.

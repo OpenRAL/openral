@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import difflib
 import hashlib
 import hmac
 import itertools
@@ -49,6 +50,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_core import InitErrorDetails, PydanticCustomError
 
 # ROSConfigError lives in the sibling `exceptions` module and is the
 # canonical exception family for any configuration-level failure (see
@@ -65,10 +67,70 @@ def _repeated(names: Iterable[str]) -> list[str]:
     return sorted(n for n, count in Counter(names).items() if count > 1)
 
 
-def _load_yaml_model(
-    model: type[_ModelT], path: str, *, context: dict[str, Any] | None = None
-) -> _ModelT:
-    """Load ``path`` as YAML and validate it against ``model`` (with ``context``).
+#: ``type`` of the validation error for a key that is not a setting (``_StrictKeys``).
+UNKNOWN_KEY_ERROR: Final = "unknown_key"
+
+
+def _refuse_retired_keys(data: object, retired: Mapping[str, object], why: str) -> object:
+    """Drop retired keys that hold their old default; refuse any other value.
+
+    ``retired`` maps each removed field to the default it had. ``model_dump()`` wrote those
+    defaults into saved files, where they never asked for anything, so they still load.
+
+    Raises:
+        ValueError: A retired key holds another value, so its author expects an effect
+            that does not exist.
+    """
+    if not isinstance(data, Mapping):
+        return data
+    asked = [key for key in retired if key in data and data[key] != retired[key]]
+    if asked:
+        raise ValueError(f"{', '.join(asked)}: {why}")
+    return {key: value for key, value in data.items() if key not in retired}
+
+
+def _source_file(info: ValidationInfo) -> str:
+    """The file being validated, as ``_load_yaml_model`` recorded it; empty when unknown."""
+    return str((info.context or {}).get("manifest_path", ""))
+
+
+class _StrictKeys(BaseModel):
+    """Base of the hand-written settings blocks: an unknown key is refused, never ignored.
+
+    Pydantic's own refusal names the key and its path; this one adds the file and the closest
+    real name, since a misspelling is the usual cause.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_unknown_keys(cls, data: object, info: ValidationInfo) -> object:
+        if not isinstance(data, Mapping):
+            return data
+        path, known = _source_file(info), list(cls.model_fields)
+        wrong: list[InitErrorDetails] = []
+        for key, value in data.items():
+            if key in cls.model_fields:
+                continue
+            near = difflib.get_close_matches(str(key), known, n=1)
+            hint = f"did you mean `{near[0]}`?" if near else f"the settings are {known}."
+            message = (
+                f"{f'{path}: ' if path else ''}`{key}` is not a setting of {cls.__name__}, so it "
+                f"would do nothing; {hint} Correct the key or delete it."
+            )
+            error = PydanticCustomError(UNKNOWN_KEY_ERROR, "{message}", {"message": message})
+            wrong.append(InitErrorDetails(type=error, loc=(str(key),), input=value))
+        if wrong:  # pydantic puts the path of this block in front of each key
+            raise ValidationError.from_exception_data(cls.__name__, wrong)
+        return data
+
+
+def _load_yaml_model(model: type[_ModelT], path: str) -> _ModelT:
+    """Load ``path`` as YAML and validate it against ``model``.
+
+    Validators read the path from the context (``manifest_path``): to name the file in an
+    error, and to resolve what sits beside it.
 
     Shared body for every ``from_yaml`` classmethod in this module
     (docs/methods/14-duplication-watch.md — "from_yaml classmethods").
@@ -78,7 +140,7 @@ def _load_yaml_model(
 
     with open(path, encoding="utf-8") as fh:
         data = safe_load(fh)
-    return model.model_validate(data, context=context)
+    return model.model_validate(data, context={"manifest_path": Path(path)})
 
 
 # ─── Enums ─────────────────────────────────────────────────────────────────────
@@ -329,7 +391,7 @@ class Hand(str, Enum):
 # ─── Sensors ───────────────────────────────────────────────────────────────────
 
 
-class IntrinsicsPinhole(BaseModel):
+class IntrinsicsPinhole(_StrictKeys):
     """Pinhole camera intrinsics.
 
     Attributes:
@@ -461,7 +523,7 @@ class CameraSimPlacement(BaseModel):
     fovy_deg: float | None = None
 
 
-class SensorSpec(BaseModel):
+class SensorSpec(_StrictKeys):
     """Generalizable sensor descriptor — covers all modalities.
 
     Attributes:
@@ -666,7 +728,7 @@ def camera_topic(
     return f"{prefix}/{name}/{kind.value}"
 
 
-class SensorBundle(BaseModel):
+class SensorBundle(_StrictKeys):
     """Multi-modal sensor group, e.g. RealSense D455 = (RGB, depth, IMU).
 
     Attributes:
@@ -1790,7 +1852,7 @@ _Limit = Annotated[float, AfterValidator(_refuse_nan_or_negative)]
 """A safety ceiling. The kernel tests ``value > limit``, which a NaN limit never trips."""
 
 
-class JointSpec(BaseModel):
+class JointSpec(_StrictKeys):
     """URDF-derived joint specification.
 
     Attributes:
@@ -2086,7 +2148,7 @@ GRIPPER_CONVENTION_ENDS: Mapping[str, tuple[float, float]] = MappingProxyType(
 )
 
 
-class EndEffectorSpec(BaseModel):
+class EndEffectorSpec(_StrictKeys):
     """End-effector specification.
 
     Attributes:
@@ -2094,8 +2156,10 @@ class EndEffectorSpec(BaseModel):
         kind: Type of end-effector.
         hand: Laterality.
         n_dof: Number of controllable degrees of freedom.
-        max_grip_force_n: Maximum grip force in Newtons.
-        max_payload_kg: Maximum payload in kg.
+        max_grip_force_n: Maximum grip force in Newtons, from the datasheet.
+            Information only: no component limits a grip by it.
+        max_payload_kg: Maximum payload in kg, from the datasheet. Information
+            only: no component refuses a heavier object.
         workspace_radius_m: Reach radius in meters.
         tactile_sensors: List of tactile SensorSpec names attached to this EE.
         actuated: Whether the end-effector is driven by an actuator.
@@ -2215,7 +2279,7 @@ def _cuda_major(version: str) -> int | None:
         return None
 
 
-class ComputeSpec(BaseModel):
+class ComputeSpec(_StrictKeys):
     """Compute profile for one deployment tier — runtime inference and GPU capabilities.
 
     Used for all three deployment tiers:
@@ -2308,7 +2372,7 @@ class ComputeSpec(BaseModel):
         return self.gpu_vram_gb >= _CUMOTION_MIN_VRAM_GIB
 
 
-class RobotCapabilities(BaseModel):
+class RobotCapabilities(_StrictKeys):
     """Physical capability flags for a robot body.
 
     Describes what the *robot* can do (sensors, actuation, embodiment tags).
@@ -2356,36 +2420,34 @@ class RobotCapabilities(BaseModel):
 # ─── Safety ────────────────────────────────────────────────────────────────────
 
 
-#: ``SafetyEnvelope`` fields no runtime component reads; setting one warns at load.
-_UNENFORCED_SAFETY_FIELDS = (
-    "no_go_zones",
-    "human_in_loop_required",
-    "e_stop_topic",
-    "cycle_time_violation_threshold_ms",
-)
+#: Removed ``SafetyEnvelope`` fields and their old defaults. No component ever read one.
+RETIRED_SAFETY_FIELDS: Mapping[str, object] = {
+    "no_go_zones": [],
+    "human_in_loop_required": [],
+    "e_stop_topic": "/safety/e_stop",
+    "e_stop_qos": "reliable",
+    "cycle_time_violation_threshold_ms": 5.0,
+}
 
 
-class SafetyEnvelope(BaseModel):
+class SafetyEnvelope(_StrictKeys):
     """Safety constraints handed to the C++ safety kernel.
 
-    Not every field is enforced yet. Several are **declared, not yet enforced
-    by the kernel**: ``max_force_n`` (the enforced contact bound is per joint,
-    ``max_external_joint_torque_nm``, issue #373), ``max_ee_accel_m_s2`` and
-    ``deadman_required`` are passed to the kernel as ROS parameters but no check
-    consults them, and ``no_go_zones``, ``e_stop_topic``, ``e_stop_qos``,
-    ``cycle_time_violation_threshold_ms``
-    and ``human_in_loop_required`` are not read by any runtime component
-    (setting one of these to a non-default value warns at load).
-    Each attribute below says which case it is in.
+    Three fields are **declared, not yet enforced by the kernel**: ``max_force_n``
+    (the enforced contact bound is per joint, ``max_external_joint_torque_nm``, issue
+    #373), ``max_ee_accel_m_s2`` and ``deadman_required`` are passed to the kernel as ROS
+    parameters but no check consults them. Each attribute below says so.
+
+    ``no_go_zones``, ``human_in_loop_required``, ``e_stop_topic``, ``e_stop_qos`` and
+    ``cycle_time_violation_threshold_ms`` were removed: nothing read them. A file that still
+    sets one is refused, unless it holds the old default. Any other unknown key is refused
+    too: a misspelled limit would otherwise leave the default in force.
 
     Attributes:
         workspace_box_min_xyz: Lower corner of allowed workspace (m). The
             kernel checks it only against CARTESIAN_POSE chunk positions.
         workspace_box_max_xyz: Upper corner of allowed workspace (m). Same
             scope as ``workspace_box_min_xyz``.
-        no_go_zones: List of polygon definitions (dicts with 'vertices').
-            **Declared, not yet enforced**: not passed to the kernel and
-            not read by any runtime component.
         max_ee_speed_m_s: Maximum end-effector linear speed in m/s.
             Also the C++ safety kernel's CARTESIAN_TWIST linear bound.
         max_ee_accel_m_s2: Maximum end-effector acceleration in m/s².
@@ -2404,19 +2466,11 @@ class SafetyEnvelope(BaseModel):
             **Declared, not yet enforced by the kernel**: passed as a ROS
             parameter but never consulted. The deploy launch starts the
             deadman watchdog unconditionally, whatever this says.
-        e_stop_topic: ROS 2 topic for E-stop commands. **Declared, not
-            read**: the kernel latches on its hardcoded ``/openral/estop``
-            topic.
-        e_stop_qos: QoS profile for E-stop topic. **Declared, not read.**
         contact_force_threshold_n: Robot ceiling on the additive place-force
             refusal: the kernel uses the smaller of this and the live place
             declaration's positive threshold. Requires a fresh calibrated
             payload-to-target witness; not a general contact monitor or a
             permission to make contact.
-        cycle_time_violation_threshold_ms: Control cycle time violation
-            threshold. **Declared, not read** by any runtime component.
-        human_in_loop_required: rSkill names requiring human supervision.
-            **Declared, not read** by any runtime component.
         max_cartesian_step_m: Per-control-mode bound the C++ safety
             kernel enforces — per-step magnitude bound on
             CARTESIAN_DELTA's xyz triplet (Euclidean, after
@@ -2491,18 +2545,13 @@ class SafetyEnvelope(BaseModel):
 
     workspace_box_min_xyz: tuple[_Finite, _Finite, _Finite] | None = None
     workspace_box_max_xyz: tuple[_Finite, _Finite, _Finite] | None = None
-    no_go_zones: list[dict[str, object]] = Field(default_factory=list)
     max_ee_speed_m_s: _Limit = 0.5
     max_ee_accel_m_s2: _Limit = 1.0
     max_joint_speed_factor: _Limit = 0.7
     max_force_n: _Limit = 50.0
     max_torque_nm: _Limit = 10.0
     deadman_required: bool = True
-    e_stop_topic: str = "/safety/e_stop"
-    e_stop_qos: Literal["reliable"] = "reliable"
     contact_force_threshold_n: _Limit = 30.0
-    cycle_time_violation_threshold_ms: float = 5.0
-    human_in_loop_required: list[str] = Field(default_factory=list)
     # Per-control-mode bounds the C++ safety kernel enforces. None =
     # "not declared": the kernel treats the bound as +inf for that robot.
     max_cartesian_step_m: _Limit | None = None
@@ -2521,29 +2570,20 @@ class SafetyEnvelope(BaseModel):
         str, Annotated[float, Field(gt=0.0, allow_inf_nan=False)]
     ] = Field(default_factory=dict)
 
-    @model_validator(mode="after")
-    def _warn_unenforced_fields(self) -> SafetyEnvelope:
-        """Say loudly that a declared protection does not exist.
-
-        A ``FutureWarning`` for the reason given in
-        ``ObservationSpec._warn_deprecated_image_flip_180``. Only values that differ from
-        the default warn, so ``model_dump()`` round-trips stay quiet.
-        """
-        declared = [
-            f"safety.{name}"
-            for name in _UNENFORCED_SAFETY_FIELDS
-            if getattr(self, name)
-            != type(self).model_fields[name].get_default(call_default_factory=True)
-        ]
-        if declared:
-            warnings.warn(
-                f"NOT ENFORCED: {', '.join(declared)}. No OpenRAL component reads this, so it "
-                "protects nothing: guard the cell by other means. The e-stop topic is always "
-                "/openral/estop.",
-                FutureWarning,
-                stacklevel=2,
-            )
-        return self
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_retired_fields(cls, data: object, info: ValidationInfo) -> object:
+        """Refuse a file that asks for a protection that does not exist."""
+        path = _source_file(info)
+        where = f"{path}: " if path else ""
+        return _refuse_retired_keys(
+            data,
+            RETIRED_SAFETY_FIELDS,
+            f"{where}removed from the safety settings. It never did anything, so it protects "
+            "nothing: guard the cell by other means (the e-stop topic is always "
+            f"/openral/estop). Run `openral robot convert {path or '<file>'}` to update the "
+            "file, or delete the key.",
+        )
 
 
 # ─── VLA observation / action specs ────────────────────────────────────────────
@@ -2650,7 +2690,7 @@ class RSkillAction(str, Enum):
     PLAN = "plan"
 
 
-class ObservationSpec(BaseModel):
+class ObservationSpec(_StrictKeys):
     """VLA observation configuration for this robot.
 
     Attributes:
@@ -2692,7 +2732,7 @@ class ObservationSpec(BaseModel):
         return v
 
 
-class ActionSpec(BaseModel):
+class ActionSpec(_StrictKeys):
     """VLA action configuration for this robot.
 
     Attributes:
@@ -3928,6 +3968,69 @@ class HalEntrypoints(BaseModel):
             raise ValueError(str(exc)) from exc
 
 
+#: Keys that robot files shipped with OpenRAL 0.1.0 to 0.4.0 held although nothing read them,
+#: per block, with what to do about each. A copy of such a file must keep its robot starting,
+#: so a ``"0.2"`` manifest loads without them, with a warning. ``"0.3"`` refuses them.
+SHIPPED_IGNORED_KEYS: Mapping[str, Mapping[str, str]] = {
+    "capabilities": {"has_humanoid_balance": "there is no such setting."},
+    "end_effectors": {
+        "grasp_force_n": "the datasheet field is `max_grip_force_n`; set it if you know it.",
+        "origin_xyz": "the joint of this name holds the mount.",
+        "origin_rpy": "the joint of this name holds the mount.",
+        "axis_xyz": "the joint of this name holds the axis.",
+    },
+}
+
+
+#: Values that robot files written or shipped by OpenRAL 0.1.0 to 0.4.0 held and that were
+#: replaced since: block, then key, then old value to the new one, which means the same. A
+#: ``"0.2"`` manifest loads with the new value and a warning. ``"0.3"`` refuses the old one.
+SHIPPED_REPLACED_VALUES: Mapping[str, Mapping[str, Mapping[str, str]]] = {
+    # The same MuJoCo Menagerie model; the `menagerie:` scheme never resolved a file.
+    "assets": {"mjcf": {"menagerie:trossen_wx250s": "rd:widow_mj_description"}},
+}
+
+
+def _migrate_shipped_manifest(data: Mapping[str, Any], path: str) -> dict[str, Any]:
+    """A ``"0.2"`` manifest as ``"0.3"``; warns per ignored key and per replaced value."""
+    out = {**data, "schema_version": "0.3"}
+    for block, keys in SHIPPED_REPLACED_VALUES.items():
+        for key, values in keys.items():
+            entry = out.get(block)
+            old = entry.get(key) if isinstance(entry, Mapping) else None
+            if isinstance(entry, Mapping) and isinstance(old, str) and old in values:
+                warnings.warn(
+                    f"{path or 'robot manifest'}: `{block}.{key}: {old}` is read as "
+                    f"`{values[old]}`, which replaced it. schema_version 0.3 refuses the old "
+                    f"value. Run `openral robot convert {path or '<file>'}`.",
+                    FutureWarning,
+                    stacklevel=2,
+                )
+                out[block] = {**entry, key: values[old]}
+    for block, ignored in SHIPPED_IGNORED_KEYS.items():
+        entries = out.get(block)
+        several = isinstance(entries, list)
+        items: list[Any] = entries if isinstance(entries, list) else [entries]
+        kept = []
+        for index, entry in enumerate(items):
+            if not isinstance(entry, Mapping):
+                kept.append(entry)
+                continue
+            where = f"{block}.{index}" if several else block
+            for key in (key for key in ignored if key in entry):
+                warnings.warn(
+                    f"{path or 'robot manifest'}: `{where}.{key}` never did anything and is "
+                    f"ignored; {ignored[key]} schema_version 0.3 refuses it. Run `openral robot "
+                    f"convert {path or '<file>'}`.",
+                    FutureWarning,
+                    stacklevel=2,
+                )
+            kept.append({key: value for key, value in entry.items() if key not in ignored})
+        if block in out:
+            out[block] = kept if several else kept[0]
+    return out
+
+
 class RobotDescription(BaseModel):
     """Top-level robot manifest — one per robot, published to HuggingFace Hub.
 
@@ -3979,8 +4082,10 @@ class RobotDescription(BaseModel):
             when ``None``.
         compute_local: Compute spec for the attached workstation / laptop.
         compute_cloud: Optional remote compute endpoint (SSH or HTTPS).
-        schema_version: On-disk schema version; only ``"0.2"`` loads. Any other
-            version (including ``"0.1"``) is refused with a ``ROSConfigError``.
+        schema_version: On-disk schema version. ``"0.3"`` refuses an unknown key
+            in every block. A ``"0.2"`` manifest without one means the same and loads as
+            ``"0.3"``; ``SHIPPED_IGNORED_KEYS`` in it only warn. ``"0.1"`` is refused until
+            ``openral robot convert`` updates it.
 
     Example:
         >>> desc = RobotDescription(
@@ -4088,10 +4193,10 @@ class RobotDescription(BaseModel):
     compute_cloud: ComputeSpec | None = None
     # Current on-disk format. "0.2": staleness is the typed
     # safety.joint_state_staleness_limit_s (not hal.parameters.defaults) and a
-    # real manifest declares every REAL_HARDWARE_SAFETY_FIELDS value. Any other
-    # version is refused (_refuse_old_schema_version); a manifest without this
-    # field loads as current.
-    schema_version: Literal["0.2"] = "0.2"
+    # real manifest declares every REAL_HARDWARE_SAFETY_FIELDS value. "0.3": an
+    # unknown key is refused. See _migrate_schema_version; a manifest
+    # without this field loads as current.
+    schema_version: Literal["0.3"] = "0.3"
 
     #: `SafetyEnvelope` fields the safety kernel's envelope loader reads and
     #: that carry a schema default. A real robot must declare every one of them
@@ -4140,14 +4245,14 @@ class RobotDescription(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _refuse_old_schema_version(cls, data: object) -> object:
-        """Refuse any ``schema_version`` but ``"0.2"``; there is no migration path.
+    def _migrate_schema_version(cls, data: object, info: ValidationInfo) -> object:
+        """Read a ``"0.2"`` manifest as ``"0.3"``; refuse every other version.
 
         Also refuses the retired ``home_pose`` key: it was renamed ``arms_down_pose``, and
         dropped silently the runner would skip lowering the arms before a drive.
 
         Raises:
-            ROSConfigError: ``schema_version`` is not ``"0.2"``, or ``home_pose`` is set.
+            ROSConfigError: ``schema_version`` is neither, or ``home_pose`` is set.
         """
         if not isinstance(data, Mapping):
             return data
@@ -4157,15 +4262,16 @@ class RobotDescription(BaseModel):
                 "`arms_down_pose` (where the runner parks the arms before a drive); "
                 "`arms_home_pose` is where a policy's home prompt leaves them. Rename the key."
             )
-        version = str(data.get("schema_version", "0.2"))
-        if version != "0.2":
+        version = str(data.get("schema_version", "0.3"))
+        if version == "0.2":
+            return _migrate_shipped_manifest(data, _source_file(info))
+        if version != "0.3":
+            path = _source_file(info) or "<file>"
             raise ROSConfigError(
-                f"robot manifest {data.get('name')!r}: schema_version {version!r} is not "
-                "supported; only '0.2' loads. Update the manifest: move "
-                "hal.parameters.defaults.staleness_limit_s to "
-                "safety.joint_state_staleness_limit_s, declare every real-hardware safety "
-                "field measured on this rig (see robots/README.md), and set "
-                'schema_version: "0.2".'
+                f"robot manifest {data.get('name')!r} ({path}): schema_version {version!r} is "
+                f"not supported; '0.3' and '0.2' load. Run `openral robot convert {path}` to "
+                "update a '0.1' file. It cannot supply the safety values a real robot must "
+                "have measured (robots/README.md); it lists the ones still missing."
             )
         return data
 
@@ -4752,7 +4858,7 @@ class RobotDescription(BaseModel):
         Example:
             >>> # RobotDescription.from_yaml("robots/franka_panda/robot.yaml")
         """
-        return _load_yaml_model(cls, path, context={"manifest_path": Path(path)})
+        return _load_yaml_model(cls, path)
 
     def validate_for_e2e_pipeline(self) -> None:
         """Assert this manifest carries every field the e2e ROS graph needs.
@@ -7816,7 +7922,6 @@ class Action(BaseModel):
             its replay watermark on ``(runner_session_id, tick_index)`` because
             ``tick_index`` restarts with every runner process. ``0`` = unknown
             (session-less producer), which keeps the tick-only replay heuristic.
-        safety_overrides: Operator-approved safety override tokens.
     """
 
     control_mode: ControlMode
@@ -7853,7 +7958,16 @@ class Action(BaseModel):
     tick_index: int = Field(default=0, ge=0)
     tick_group_size: int = Field(default=1, ge=1)
     runner_session_id: int = Field(default=0, ge=0, le=2**64 - 1)
-    safety_overrides: dict[str, object] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_safety_overrides(cls, data: object) -> object:
+        """An action never carries a way around a safety check."""
+        return _refuse_retired_keys(
+            data,
+            {"safety_overrides": {}},
+            "removed; no component ever read it, and an action cannot override a safety check.",
+        )
 
     @model_validator(mode="after")
     def _validate_cartesian_delta_scale(self) -> Action:
@@ -11180,6 +11294,9 @@ class RSkillManifest(BaseModel):
             current; ``"0.2"`` made ``role`` derived from ``kind``. ``"0.1"`` files
             still load: a declared role that disagrees with the kind is migrated to
             the kind's slot with a ``UserWarning`` (see ``_derive_role``).
+            Refusing unknown ``envelope`` keys did not raise it: OpenRAL 0.4.0
+            refuses a version it does not know, so robots on it could not load a
+            newly published skill, and no published skill has an ``envelope``.
         name: HF Hub identifier ``<owner>/<repo>``, e.g. ``"openral/rskill-pick-cube-so100"``.
         version: SemVer string of the rSkill package (not the wrapped weights).
         license: License posture surfaced at install time; drives ``is_commercial_use_allowed``.
@@ -14956,6 +15073,10 @@ class DeployScene(BaseModel):
     is rejected before launch. ``extra_allowed_collision_pairs`` is the only
     sanctioned collision loosening: additive per-pair ACM entries, never a global
     self-collision disable.
+
+    The file carries no ``schema_version``. ``safety`` refusing unknown keys did not
+    add one: OpenRAL 0.4.0 refuses any unknown top-level key, so it could not load a
+    scene that has it.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -15237,7 +15358,9 @@ class DeployScene(BaseModel):
         with open(path, encoding="utf-8") as fh:
             data = safe_load(fh)
         # Relative asset paths resolve beside the scene file first (scene_paths.py).
-        scene = cls.model_validate(anchor_scene_paths(data, Path(path).parent))
+        scene = cls.model_validate(
+            anchor_scene_paths(data, Path(path).parent), context={"manifest_path": Path(path)}
+        )
         if scene.grasp_declaration is not None and scene.grasp_declaration.search_box is not None:
             # FutureWarning, as `image_flip_180`'s: scene authors are end users, and Python
             # hides (Pending)DeprecationWarning outside __main__. stacklevel=2 names the caller.
@@ -17973,9 +18096,6 @@ class ExecuteRskillTool(_ReasonerToolBase):
         patience_s: Task-adaptive execution ceiling override (short for a
             quick grab, long for a precise insertion). ``None`` → use the
             reward model's ``default_patience_s``.
-        progress_tolerance: Override the reward model's ``plateau_tolerance``
-            when a task misbehaves (e.g. a noisy critic). ``None`` → use the
-            model default.
         grasp_target: Optional pin on the object this goal grasps
             (``GraspTargetRef``); the reasoner grounds it to a
             ``GraspDeclaration`` search box at dispatch, or refuses the goal.
@@ -18031,14 +18151,6 @@ class ExecuteRskillTool(_ReasonerToolBase):
             "insertion. Null = the reward model's default."
         ),
     )
-    progress_tolerance: float | None = Field(
-        default=None,
-        ge=0.0,
-        description=(
-            "Override the reward model's plateau tolerance when progress is noisy. "
-            "Null = its default."
-        ),
-    )
     grasp_target: GraspTargetRef | None = Field(
         default=None,
         description=(
@@ -18076,6 +18188,14 @@ class ExecuteRskillTool(_ReasonerToolBase):
             "a home pose."
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_progress_tolerance(cls, data: object) -> object:
+        """Decode a call recorded while the field existed; refuse a value for it."""
+        return _refuse_retired_keys(
+            data, {"progress_tolerance": None}, "removed; the reasoner never read it."
+        )
 
 
 class ReloadGstPipelineTool(_ReasonerToolBase):

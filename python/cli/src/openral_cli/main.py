@@ -3909,6 +3909,49 @@ def robot_vendor_urdf(
     typer.echo(f"Wrote {written}")
 
 
+@robot_app.command("convert")
+def robot_convert(
+    files: list[Path] = typer.Argument(
+        ..., exists=True, dir_okay=False, help="robot.yaml, deploy scene or rskill.yaml files."
+    ),
+    write: bool = typer.Option(
+        False, "--write", help="Update each file; the original is kept as <file>.bak."
+    ),
+) -> None:
+    """Update old robot, scene and rSkill files to the current format.
+
+    Shows every change; writes only with --write. Never changes a limit and keeps comments.
+    Exits 1 when a file still needs values only you can supply, 2 when one cannot be converted.
+    """
+    from openral_cli.convert import ConvertError, convert_file
+
+    exit_code = 0
+    for path in files:
+        try:
+            done, diff = convert_file(path, write=write)
+        except ConvertError as exc:
+            typer.echo(f"{path}: {exc}", err=True)
+            exit_code = 2
+            continue
+        if not done.changes:
+            if not done.remaining:
+                typer.echo(f"{path}: already current.")
+        else:
+            typer.echo(diff)
+            for change in done.changes:
+                typer.echo(f"{path}: {change}")
+            typer.echo(
+                f"{path}: updated; the original is {path}.bak."
+                if write
+                else f"{path}: not written; run again with --write to update it."
+            )
+        if done.remaining:
+            typer.echo(f"{path}: still needs your input:\n{done.remaining}", err=True)
+            exit_code = max(exit_code, 1)
+    if exit_code:
+        raise typer.Exit(code=exit_code)
+
+
 @robot_app.command("link")
 def robot_link(
     code: str = typer.Argument(

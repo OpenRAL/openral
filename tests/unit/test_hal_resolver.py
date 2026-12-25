@@ -22,6 +22,7 @@ import pytest
 from openral_core import HalEntrypoints, RobotDescription
 from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
 from openral_hal import build_hal
+from openral_hal.resolver import HalMode, refuse_unknown_hal_defaults
 from pydantic import ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -88,6 +89,47 @@ class TestSimMode:
         hal = build_hal(_load("anvil_openarm_v2"), mode="sim")
         assert hal._twin.settle_steps_pinned is None  # type: ignore[attr-defined] # reason: sim-only introspection
         assert hal._twin.gravity_enabled is False  # type: ignore[attr-defined] # reason: sim-only introspection
+
+
+class TestUnknownDriverSettings:
+    """A ``hal.parameters.defaults`` key that neither of the robot's HALs takes is refused."""
+
+    @pytest.mark.parametrize("mode", ["sim", "real"])
+    @pytest.mark.parametrize(
+        "robot_id", ["so101_follower", "ur5e", "openarm", "galaxea_a1", "aloha_bimanual"]
+    )
+    def test_a_misspelled_key_is_named_with_the_closest_real_one(
+        self, robot_id: str, mode: HalMode
+    ) -> None:
+        robot = _load(robot_id)
+        robot.hal.parameters.defaults["staleness_limt_s"] = 0.2
+        with pytest.raises(ROSConfigError) as refused:
+            build_hal(robot, mode=mode)
+        message = str(refused.value)
+        assert robot.name in message
+        assert "hal.parameters.defaults" in message
+        assert "`staleness_limt_s`" in message
+        assert "did you mean `staleness_limit_s`?" in message
+
+    def test_a_key_like_no_other_is_answered_with_the_drivers_settings(self) -> None:
+        robot = _load("so101_follower")
+        robot.hal.parameters.defaults["made_up"] = 1
+        with pytest.raises(ROSConfigError, match=r"calibrate_on_connect.*max_relative.*port"):
+            refuse_unknown_hal_defaults(robot)
+
+    def test_a_composed_robot_takes_only_what_one_of_its_parts_takes(self) -> None:
+        robot = _load("openamrobot_v2")
+        robot.hal.parameters.defaults["left_can_interface"] = "can0"  # its OpenArm part's
+        refuse_unknown_hal_defaults(robot)
+        robot.hal.parameters.defaults["left_can_interfce"] = "can0"
+        with pytest.raises(ROSConfigError, match="did you mean `left_can_interface`"):
+            refuse_unknown_hal_defaults(robot)
+
+    @pytest.mark.parametrize(
+        "robot_id", sorted(p.parent.name for p in (REPO_ROOT / "robots").glob("*/robot.yaml"))
+    )
+    def test_every_shipped_robot_holds_only_settings_a_hal_takes(self, robot_id: str) -> None:
+        refuse_unknown_hal_defaults(_load(robot_id))
 
 
 class TestRealMode:

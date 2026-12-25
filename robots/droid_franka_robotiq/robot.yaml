@@ -369,7 +369,7 @@ mimic_joints:
     origin_xyz: [0.0, 0.0061, 0.0471]
     origin_rpy: [0.0, 0.0, 0.0]
 
-schema_version: "0.2"
+schema_version: "0.3"
 
 # Arm + Robotiq base: the `openral collision lower` output (`--tight-link` on every
 # link), unchanged. The eight Robotiq 2F-85 linkage links after it are the same

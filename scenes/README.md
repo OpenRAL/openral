@@ -84,6 +84,8 @@ A lowered `--n-episodes` is for iteration, not paper numbers. Recipes: `just sim
 | `SimScene` | A `DeployScene` with a required `task:` and optional `n_episodes`, `record_video`, `save_dir`, `metadata`. It runs one robot: `robots:` is refused. |
 | `BenchmarkScene` | A `SimScene` with `metadata: BenchmarkMetadata` (`paper`, `honest_scope`), `seed` and `n_episodes` required |
 
+An unknown key is refused, also inside each `sensors` entry, its `intrinsics` and `safety`. The error names the file and the path of the key, and the closest real name when there is one. Scenes have no format version and no converter for cameras: correct the key or delete it.
+
 Semantics of `success_conditions`, `place_zones`, `nav_goals` and `composition` are in the [reference page](../docs/reference/sim-environments.md#deploy-scene-fields). A YAML that carries a `vla:` block raises `ROSConfigError`: the policy always comes from `--rskill`.
 
 Relative paths in a scene (`scene.assets_uri`, `backend_options.objects[].usd`, `runtime.static_geometry_file`, `runtime.vision_attachment.segmenter_manifest`) resolve beside the scene YAML first, then under the repo root, then the working directory. `scene.backend_options` is opaque to the tier schemas: each backend validates it with its own `options_model` (`SCENES.validate_options`), so a bad key fails at load naming the scene id and the field.
