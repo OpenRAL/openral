@@ -423,6 +423,24 @@ def test_a_recorder_that_was_held_up_does_not_take_that_for_another_clock(
     assert "compliance.clock_differs" not in capfd.readouterr().err
 
 
+def test_a_stop_and_a_reset_are_recorded_while_the_clock_stands_still(ros_context: None) -> None:
+    """A paused simulation, or a wall clock that was set back: the wait must still end."""
+    from rclpy.parameter import Parameter
+
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_clock_stands")
+    try:
+        g.node.set_parameters([Parameter("use_sim_time", value=True)])  # and nobody has a /clock
+        g.bring_up()
+        g.publish_status(latched=False)
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        g.publish_status(latched=False)
+        assert _spin_until(g.executor, lambda: _stops() and _interventions(), timeout_s=8.0)
+        assert _stops()[0].trigger_source == "kernel"
+    finally:
+        g.close()
+
+
 def test_an_unrelated_recent_failure_is_not_the_cause(ros_context: None) -> None:
     """A workspace warning just before a collision latch is not its cause."""
     _EXPORTER.clear()

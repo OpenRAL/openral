@@ -42,6 +42,7 @@ import shutil
 import sys
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -71,6 +72,7 @@ from openral_observability.compliance_log import ComplianceLog
 from openral_observability.failure_bus import CLOCK_SLACK_NS, FailureSource, SendTimes, topic_for
 from openral_safety_watchdog.stop_repeater import StopRepeater, finish_stop
 from pydantic import TypeAdapter, ValidationError
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
@@ -477,6 +479,10 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
         else:
             self._actions.append((time.monotonic(), msg))
 
+    def _after(self, seconds: float, then: Callable[[], None]) -> Any:  # reason: rclpy timer
+        """A timer on the steady clock: a wall or sim clock that stops must not hold a record."""
+        return self.create_timer(seconds, then, clock=Clock(clock_type=ClockType.STEADY_TIME))
+
     def _on_latch_cleared(self) -> None:
         """A latch cleared: a reset happened. Attribute it, or wait briefly for who did it.
 
@@ -493,7 +499,7 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
             self._emit_reset(action=None)
         timer = None
         if action is None:
-            timer = self.create_timer(STOP_EXPLAIN_WINDOW_S, lambda: self._emit_reset(action=None))
+            timer = self._after(STOP_EXPLAIN_WINDOW_S, lambda: self._emit_reset(action=None))
         self._pending_reset = (time.time_ns(), timer)
         if action is not None:
             self._actions.clear()
@@ -634,7 +640,7 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
             return
         self._waiting.append(stop)
         wait_s = ESTOP_EXPLAIN_WINDOW_S if stop.external else STOP_EXPLAIN_WINDOW_S
-        stop.timer = self.create_timer(wait_s, lambda: self._emit_stop(stop, cause=None))
+        stop.timer = self._after(wait_s, lambda: self._emit_stop(stop, cause=None))
 
     def _emit_stop(self, stop: _Stop, *, cause: FailureRecord | None) -> None:
         """Record a latch, with its cause if one was found."""
