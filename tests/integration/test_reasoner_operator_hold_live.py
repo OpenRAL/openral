@@ -721,8 +721,19 @@ def kernel() -> Iterator[_Kernel]:
     kernel.leave()
 
 
-def _later(delay_s: float, act: Callable[[], None]) -> None:
-    threading.Timer(delay_s, act).start()
+@pytest.fixture
+def later(kernel: _Kernel) -> Iterator[Callable[[float, Callable[[], None]], None]]:
+    """Do something with the ``kernel`` after a delay, unless the test has ended by then."""
+    timers: list[threading.Timer] = []
+
+    def _later(delay_s: float, act: Callable[[], None]) -> None:
+        timers.append(threading.Timer(delay_s, act))
+        timers[-1].start()
+
+    yield _later
+    for timer in timers:
+        timer.cancel()
+        timer.join()  # it may be in the middle of it
 
 
 @pytest.mark.parametrize(
@@ -734,30 +745,30 @@ def _later(delay_s: float, act: Callable[[], None]) -> None:
     ],
 )
 def test_the_record_says_ended_only_on_a_robot_that_is_not_stopped(
-    kernel: _Kernel, start: Any, latched: bool, drop: str, word: str
+    kernel: _Kernel, later: Any, start: Any, latched: bool, drop: str, word: str
 ) -> None:
     node = start("running")
     kernel.heard_by(node)
-    _later(0.2, lambda: kernel.say(latched=latched, drop=drop))
+    later(0.2, lambda: kernel.say(latched=latched, drop=drop))
     node.note_clean_end()
     assert node.record.read_text().strip() == word
 
 
 def test_a_kernel_that_leaves_in_good_order_has_said_its_last_word(
-    kernel: _Kernel, start: Any
+    kernel: _Kernel, later: Any, start: Any
 ) -> None:
     """Ctrl-C ends both at once: the free kernel's last status is all there will be."""
     node = start("running")
     kernel.heard_by(node)
     kernel.say()
-    _later(0.2, kernel.leave)
+    later(0.2, kernel.leave)
     node.note_clean_end()
     assert node.record.read_text().strip() == "ended"
 
 
 @pytest.mark.parametrize("stopped_after_s", [None, 0.8])
 def test_silence_after_the_request_is_no_proof_of_a_clean_end(
-    kernel: _Kernel, start: Any, stopped_after_s: float | None
+    kernel: _Kernel, later: Any, start: Any, stopped_after_s: float | None
 ) -> None:
     """The kernel was free when last heard; a stop since then is late, or never arrives."""
     node = start("running")
@@ -765,7 +776,7 @@ def test_silence_after_the_request_is_no_proof_of_a_clean_end(
     kernel.say()
     kernel.arrived()
     if stopped_after_s:
-        _later(stopped_after_s, lambda: kernel.say(latched=True, epoch=_EPOCH + 1))
+        later(stopped_after_s, lambda: kernel.say(latched=True, epoch=_EPOCH + 1))
     node.note_clean_end()
     assert node.record.read_text().strip() == "running"
 
@@ -840,7 +851,7 @@ def test_no_kernel_heard_is_no_clean_end(start: Any) -> None:
 
 @pytest.mark.parametrize("doing", ["a skill runs", "stopped and reset, nobody answered"])
 def test_an_end_in_the_middle_of_something_is_not_clean(
-    kernel: _Kernel, start: Any, doing: str
+    kernel: _Kernel, later: Any, start: Any, doing: str
 ) -> None:
     node = start("running")
     kernel.heard_by(node)
@@ -848,7 +859,7 @@ def test_an_end_in_the_middle_of_something_is_not_clean(
         node._rskill_inflight = True
     else:
         _stop_and_reset(node)
-    _later(0.2, lambda: kernel.say(epoch=_EPOCH + 1))
+    later(0.2, lambda: kernel.say(epoch=_EPOCH + 1))
     node.note_clean_end()
     assert node.record.read_text().strip() == "running"
 
