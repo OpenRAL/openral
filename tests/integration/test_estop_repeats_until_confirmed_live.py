@@ -18,6 +18,8 @@ import sys
 import textwrap
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -83,6 +85,11 @@ node.create_timer(0.05, press)
 }
 
 
+#: Printed when a source's ``main`` has ended. The process can outlive that: with Fast DDS 2.14 the
+#: interpreter's end can deadlock in ``destroy_participant`` while other participants disappear.
+_MAIN_ENDED = "SOURCE MAIN ENDED"
+
+
 def _source_command(source: str, before_main: str = "", set_up: str | None = None) -> list[str]:
     """The source's own ``main``, on a node that sets itself up as ``_SOURCES`` says."""
     module, node_class, usual = _SOURCES[source]
@@ -96,7 +103,11 @@ def _source_command(source: str, before_main: str = "", set_up: str | None = Non
         "    return node\n"
         f"{before_main}\n"
         f"source.{node_class} = make\n"
-        "raise SystemExit(source.main())\n"
+        "try:\n"
+        "    code = source.main()\n"
+        "finally:\n"
+        f"    print({_MAIN_ENDED!r}, flush=True)\n"
+        "raise SystemExit(code)\n"
     )
     return [sys.executable, "-c", code]
 
@@ -255,28 +266,53 @@ def test_a_stop_that_no_kernel_confirms_does_not_hold_the_process_for_long() -> 
         source.wait()
 
 
+def _start(command: list[str], i: int, rmw: str) -> subprocess.Popen[str]:
+    """A source with a goal and a stop of its own: a deadman that hears a stop does not fire."""
+    names = ("/goal_status", "/openral/estop", "/openral/human_estop")
+    remaps = [arg for name in names for arg in ("-r", f"{name}:={name}_{i}")]
+    return subprocess.Popen(
+        [*command, "--ros-args", *remaps],
+        env=_env(rmw), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )  # fmt: skip
+
+
+def _read_until(child: subprocess.Popen[str], what: str) -> str:
+    """The child's output up to and with ``what``, or all of it when that never comes."""
+    assert child.stdout is not None
+    said = ""
+    while what not in said and (line := child.stdout.readline()):
+        said += line
+    return said
+
+
+@contextmanager
+def _killed_after(children: list[subprocess.Popen[str]], seconds: float) -> Iterator[None]:
+    """Kill the children at the end, or after ``seconds``, which ends every read of them."""
+    guards = [threading.Timer(seconds, child.kill) for child in children]
+    try:
+        for guard in guards:
+            guard.start()
+        yield
+    finally:
+        for guard in guards:
+            guard.cancel()
+        for child in children:
+            child.kill()
+            child.wait()
+
+
 def _say(commands: list[list[str]], rmw: str) -> list[str]:
-    """What the sources print until they end by themselves, side by side and with no kernel."""
+    """What the sources print until their ``main`` ends, side by side and with no kernel."""
     pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
     if rmw != "rmw_cyclonedds_cpp" and not ros_pkg_available(rmw):
         pytest.skip(f"{rmw} is not installed")
-    children = [
-        subprocess.Popen(
-            # A goal and a stop of its own for each: a deadman that hears a stop does not fire.
-            [*command, "--ros-args",
-             "-r", f"/goal_status:=/goal_status_{i}", "-r", f"/openral/estop:=/estop_{i}",
-             "-r", f"/openral/human_estop:=/human_estop_{i}"],
-            env=_env(rmw), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        )
-        for i, command in enumerate(commands)
-    ]  # fmt: skip
-    try:
-        return [child.communicate(timeout=90)[0] for child in children]
-    finally:
-        for child in children:
-            child.kill()
-            child.wait()
+    children = [_start(command, i, rmw) for i, command in enumerate(commands)]
+    with _killed_after(children, 90.0):
+        said = [_read_until(child, _MAIN_ENDED) for child in children]
+    for output in said:
+        assert _MAIN_ENDED in output, output
+    return said
 
 
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
@@ -386,28 +422,12 @@ def test_a_second_signal_right_behind_the_first_does_not_lose_the_stop(
     pytest.importorskip("openral_msgs.msg")
     if rmw != "rmw_cyclonedds_cpp" and not ros_pkg_available(rmw):
         pytest.skip(f"{rmw} is not installed")
-    children = [
-        subprocess.Popen(
-            # A goal and a stop of its own for each: a deadman that hears a stop does not fire.
-            [*_source_command(source), "--ros-args",
-             "-r", f"/goal_status:=/goal_status_{i}", "-r", f"/openral/estop:=/estop_{i}"],
-            env=_env(rmw), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        )
-        for i in range(len(_GAPS_S))
-    ]  # fmt: skip
+    children = [_start(_source_command(source), i, rmw) for i in range(len(_GAPS_S))]
     lost = {}
-    # A source that never stops is killed, which ends the reading below.
-    guards = [threading.Timer(90.0, child.kill) for child in children]
-    try:
-        for guard in guards:
-            guard.start()
-        said = [""] * len(children)
-        for i, child in enumerate(children):
-            assert child.stdout is not None
-            while "safety.stop_unconfirmed" not in said[i]:  # it is stopping, and nobody answers
-                line = child.stdout.readline()
-                assert line, said[i]
-                said[i] += line
+    with _killed_after(children, 90.0):
+        for child in children:  # it is stopping, and nobody answers
+            said = _read_until(child, "safety.stop_unconfirmed")
+            assert "safety.stop_unconfirmed" in said, said
         for child, gap_s in zip(children, _GAPS_S, strict=True):
             child.send_signal(signal.SIGINT)
             due = time.perf_counter() + gap_s
@@ -415,13 +435,7 @@ def test_a_second_signal_right_behind_the_first_does_not_lose_the_stop(
                 pass
             child.send_signal(second)
         for child, gap_s in zip(children, _GAPS_S, strict=True):
-            rest, _ = child.communicate(timeout=60)
-            # Not the exit code: rclpy may raise out of spin() when the signal closes its context.
+            rest = _read_until(child, _MAIN_ENDED)
             if "safety.stop_abandoned" not in rest:
-                lost[gap_s] = (child.returncode, rest[-1500:])
-    finally:
-        for guard, child in zip(guards, children, strict=True):
-            guard.cancel()
-            child.kill()
-            child.wait()
+                lost[gap_s] = (child.poll(), rest[-400:])
     assert not lost
