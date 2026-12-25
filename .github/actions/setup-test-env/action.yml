@@ -115,9 +115,10 @@ runs:
     # a run that finds them here does not ask raw.githubusercontent.com, whose
     # 503s failed the merge queue. Key on the manifests that determine which
     # refs are needed and on the modules that hold the pins (a cache that hits
-    # is never saved again, so new files need a new key), and fall back to
-    # the latest cache under the same prefix on a key miss (any manifest
-    # edit): `cache-hit` is then false so the pre-warm step below still runs
+    # is never saved again, so new files need a new key), and on this file,
+    # which says what is fetched. Fall back to the latest cache under the
+    # same prefix on a key miss (any manifest edit): `cache-hit` is then
+    # false so the pre-warm step below still runs
     # and resolves whichever refs the restored (possibly stale) cache is
     # missing — incremental, not a full re-clone from empty.
     - name: Restore asset cache (robot_descriptions + openral)
@@ -127,7 +128,7 @@ runs:
         path: |
           ~/.cache/robot_descriptions
           ~/.cache/openral
-        key: test-selective-assets-${{ hashFiles('robots/**/robot.yaml', 'robots/**/*.urdf', 'python/hal/src/openral_hal/_*_assets.py', 'python/hal/src/openral_hal/_g1_*.py') }}
+        key: test-selective-assets-${{ hashFiles('robots/**/robot.yaml', 'robots/**/*.urdf', 'python/hal/src/openral_hal/_*_assets.py', 'python/hal/src/openral_hal/_g1_*.py', '.github/actions/setup-test-env/action.yml') }}
         restore-keys: |
           test-selective-assets-
 
@@ -147,12 +148,15 @@ runs:
       if: steps.asset-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        uv run python - <<'PY'
+        # A slow transfer has no limit of its own, so everything here together gets 5 minutes and
+        # the job still has time for its tests, which fetch what they miss. `timeout` ends the
+        # git children too.
+        rc=0
+        PYTHONUNBUFFERED=1 timeout --kill-after=10 300 uv run python - <<'PY' || rc=$?
         import importlib
         import os
         import pathlib
         import re
-        import time
 
         missing: list[str] = []
 
@@ -213,27 +217,12 @@ runs:
                 missing.append(ref)
 
         # The G1's walking controllers are no manifest refs: the HAL fetches them.
-        # Few tests need them, and a slow transfer has no limit of its own: both
-        # together get 3 minutes, so that the job still has time for its tests.
-        import signal
         from openral_hal._g1_gr00t_wbc import ensure_gr00t_wbc_assets
         from openral_hal._g1_walking import ensure_g1_walking_assets
 
-        class TookTooLongError(Exception):
-            pass
-
-        def give_up(*_: object) -> None:
-            raise TookTooLongError("no time left for the G1 controllers")
-
-        signal.signal(signal.SIGALRM, give_up)
-        end = time.monotonic() + 180
         for fetch in (ensure_g1_walking_assets, ensure_gr00t_wbc_assets):
             try:
-                signal.setitimer(signal.ITIMER_REAL, max(end - time.monotonic(), 0.001))
-                try:
-                    fetch()
-                finally:
-                    signal.setitimer(signal.ITIMER_REAL, 0)
+                fetch()
                 print(f"warmed {fetch.__name__}")
             except Exception as exc:  # noqa: BLE001 — best-effort warm
                 print(f"skip {fetch.__name__}: {exc}")
@@ -245,6 +234,11 @@ runs:
             with open(os.environ["GITHUB_OUTPUT"], "a") as out:
                 out.write("complete=true\n")
         PY
+        if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+          echo "::warning::asset cache not saved, the pre-warm ran out of time"
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"
+        fi
 
     - name: Save asset cache (only a complete one)
       if: steps.asset-warm.outputs.complete == 'true'
