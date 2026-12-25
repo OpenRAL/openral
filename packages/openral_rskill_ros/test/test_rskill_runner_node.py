@@ -553,6 +553,94 @@ def test_prompt_change_rebuilds_a_skill_that_bakes_the_prompt_in() -> None:
         assert len(built) == 2, "a skill that cannot retarget must be rebuilt"
 
 
+class _LingBotSidecar:
+    """The LingBot sidecar at its process boundary (``SidecarClient``); its reset can fail."""
+
+    reset_error: Exception | None = None
+
+    def call(self, endpoint: str, _data: dict[str, Any] | None = None) -> dict[str, Any]:
+        assert endpoint == "reset"
+        if self.reset_error is not None:
+            raise self.reset_error
+        return {"ok": True}
+
+    def shutdown(self) -> None: ...
+
+
+def test_a_goal_whose_policy_cannot_be_reset_is_aborted_before_it_moves() -> None:
+    """The LingBot adapter swallowed the error: the goal ran on from the last one's state."""
+    import numpy as np
+    from openral_core import RobotDescription, VLASpec
+    from openral_core.exceptions import ROSRuntimeError
+    from openral_msgs.action import ExecuteRskill
+    from openral_rskill.loader import load_rskill_manifest
+    from openral_rskill_ros.rskill_runner_node import _make_policy_adapter_skill
+    from openral_sim.policies.lingbot_vla2 import _LingBotVla2Adapter
+    from rclpy.action import ActionClient
+
+    prompts: list[str] = []
+
+    class _SixJoints(_LingBotVla2Adapter):
+        """The real adapter, but for its two-arm step: the composed robot has one arm."""
+
+        def step(self, observation: Any, instruction: str) -> Any:
+            prompts.append(instruction)
+            return np.zeros(6, dtype=np.float32)
+
+    sidecar = _LingBotSidecar()
+    built: list[Any] = []
+
+    def _resolver(**kwargs: Any) -> Any:
+        manifest = load_rskill_manifest(str(_REPO / "rskills" / "molmoact2-so101-nf4"))
+        built.append(
+            _make_policy_adapter_skill(
+                # The composed robot has no cameras; the policy here needs none.
+                manifest=manifest.model_copy(update={"sensors_required": []}),
+                adapter=_SixJoints(
+                    VLASpec(id="lingbot_vla", weights_uri=manifest.name),
+                    "cpu",
+                    sidecar,  # type: ignore[arg-type]  # reason: the double at its boundary
+                    _camera_keys=(),
+                ),
+                prompt=kwargs["prompt"],
+                description=RobotDescription.from_yaml(
+                    str(_REPO / "robots" / "so100_follower" / "robot.yaml")
+                ),
+            )
+        )
+        return built[-1]
+
+    with _compose_harness(resolver=_resolver) as (executor, runtime, _safety, observed):
+        client = ActionClient(runtime.skill_runner_node, ExecuteRskill, "/openral/execute_rskill")
+        _spin_for(executor, 0.3)
+        assert client.wait_for_server(timeout_sec=5.0)
+
+        def _run(prompt: str) -> tuple[Any, int]:
+            """The goal's result and how many actions it published."""
+            before = len(observed["candidate"])
+            handle = _send_goal(client, executor, prompt=prompt, deadline_s=0.5)
+            result = _await_result(handle, executor).result
+            _spin_for(executor, 0.3)  # what is still on its way
+            return result, len(observed["candidate"]) - before
+
+        first, actions = _run("first")
+        assert first.failure_kind == ExecuteRskill.Result.FAILURE_DEADLINE_MISSED, first
+        assert actions > 0  # it ran for its whole budget: a policy never ends by itself
+
+        sidecar.reset_error = ROSRuntimeError("sidecar did not answer 'reset' within 120 s")
+        refused, actions = _run("second")
+        assert not refused.success
+        assert refused.failure_reason == f"ROSRuntimeError: {sidecar.reset_error}"
+        assert refused.failure_kind == ExecuteRskill.Result.FAILURE_RUNTIME_ERROR
+        assert actions == 0 and "second" not in prompts
+
+        sidecar.reset_error = None
+        third, actions = _run("third")
+        assert third.failure_kind == ExecuteRskill.Result.FAILURE_DEADLINE_MISSED, third
+        assert actions > 0 and prompts[-1] == "third"
+        assert len(built) == 1  # the loaded policy went on, without a reload
+
+
 def test_preload_prompt_is_only_a_warm_up_prompt() -> None:
     """A goal whose prompt differs from ``preload_prompt`` reuses the preloaded policy."""
     built: list[Any] = []
