@@ -259,7 +259,7 @@ def test_a_stop_that_no_kernel_confirms_does_not_hold_the_process_for_long() -> 
     before that what is left open."""
     pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
-    from openral_safety_watchdog.stop_repeater import FINISH_S
+    from openral_safety_watchdog.stop_repeater import FINISH_BY_S
 
     source = _start(_source_command("hardware pendant"), 0, "rmw_cyclonedds_cpp")
     with _killed_after([source], 90.0):
@@ -268,7 +268,7 @@ def test_a_stop_that_no_kernel_confirms_does_not_hold_the_process_for_long() -> 
         ended_at = time.monotonic()
         source.send_signal(signal.SIGINT)
         rest, _ = source.communicate(timeout=30)
-        assert FINISH_S - 0.5 < time.monotonic() - ended_at < FINISH_S + 3.0
+        assert FINISH_BY_S - 0.5 < time.monotonic() - ended_at < 10.0
         assert "safety.stop_abandoned" in rest
 
 
@@ -588,7 +588,7 @@ def test_further_signals_neither_end_the_last_look_nor_lose_a_press_found_in_it(
             took = time.monotonic() - begun
     assert "safety.human_estop_forwarded while ending" in said, said
     assert "safety.stop_abandoned" in said, said  # sent to the end, not cut off by SIGTERM
-    assert _MAIN_ENDED in said and took < 9.0, (took, said)
+    assert _MAIN_ENDED in said and took < 10.0, (took, said)
     assert [json.loads(line.split(maxsplit=2)[2]) for line in heard] == [_WHO_PRESSED[source]], said
 
 

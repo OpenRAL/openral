@@ -20,6 +20,7 @@ rclpy = pytest.importorskip("rclpy")
 pytest.importorskip("openral_msgs")
 
 from openral_msgs.msg import EstopCleared, FailureTrigger, SafetyStatus
+from openral_safety_watchdog import stop_repeater
 from openral_safety_watchdog._qos import estop_qos, failure_qos, status_qos
 from openral_safety_watchdog.stop_repeater import (
     REPEAT_PERIOD_S,
@@ -305,3 +306,49 @@ def test_a_source_notes_who_reads_the_evidence_while_no_stop_is_pending(rig: _Ri
     _listen(rig)
     there = [f"/{rig.kernel.get_name()}"]
     assert rig.spin(lambda: list(rig.repeater._evidence_readers.values()) == there, 5.0)
+
+
+@pytest.mark.parametrize("budget_s", [None, 1.0], ids=["slow-to-connect", "budget-used-up"])
+def test_a_kernel_that_is_slow_to_connect_still_gets_the_stop_of_an_ended_source(
+    rig: _Rig,
+    budget_s: float | None,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """On a loaded host the finisher took up to 4.12 s to reach the kernel. When what came before
+    it (a last look that hung) has used up the shared budget, it keeps its own few seconds."""
+    if budget_s is not None:
+        monkeypatch.setattr(stop_repeater, "FINISH_BY_S", budget_s)
+    connects_after_s = 5.0 if budget_s is None else 2.5
+    context = rclpy.Context()
+    context.init()
+    kernel = rclpy.create_node("slow_kernel", context=context)
+    executor = SingleThreadedExecutor(context=context)
+    executor.add_node(kernel)
+    stops: list[float] = []
+
+    def run() -> None:
+        time.sleep(connects_after_s)
+        status = kernel.create_publisher(SafetyStatus, "/openral/safety_status", status_qos())
+
+        def on_stop(_: Empty) -> None:
+            stops.append(time.monotonic())  # the real kernel counts every repeat too
+            status.publish(SafetyStatus(latched=True, stop_epoch=100 + len(stops)))
+
+        kernel.create_subscription(Empty, "/openral/estop", on_stop, estop_qos())
+        while thread_runs.is_set():
+            executor.spin_once(timeout_sec=0.05)
+
+    thread_runs = threading.Event()
+    thread_runs.set()
+    thread = threading.Thread(target=run)
+    thread.start()
+    try:
+        finish_stop(rig.repeater, last_look=lambda: LastPress("pressed while ending", lambda: None))
+        assert stops, "the kernel never got the stop"
+        assert "safety.stop_abandoned" not in capfd.readouterr().err
+    finally:
+        thread_runs.clear()
+        thread.join()
+        kernel.destroy_node()
+        context.shutdown()

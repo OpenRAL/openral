@@ -16,7 +16,7 @@ ERROR after ``FIRST_LOG_S`` and then every ``LOG_PERIOD_S``. A kernel that comes
 therefore latched by the first repeat it receives.
 
 **A signal that ends the node** does not end a stop that is still unconfirmed: ``finish_stop``
-goes on with it for up to ``FINISH_S``, and the node exits that much later. The deadman also
+goes on with it until ``FINISH_BY_S``, and the node exits that much later. The deadman also
 sends one there when it leaves a running goal unwatched. SIGHUP (a closed terminal) counts as
 such a signal, see ``openral_core.ros_signals.hangup_as_terminate``. The finisher starts anew:
 it sends at once and does not wait to hear that the kernel had counted the stop. A reset granted
@@ -35,6 +35,7 @@ from openral_core.ros_signals import stop_through_signals
 from openral_core.stop_epoch import KernelStatus, StopAcknowledgement
 
 __all__ = [
+    "FINISH_BY_S",
     "FINISH_S",
     "FIRST_LOG_S",
     "LOG_PERIOD_S",
@@ -50,8 +51,11 @@ REPEAT_PERIOD_S: Final[float] = 0.2
 #: An already latched kernel answers with its next 1 Hz status, so not sooner than that.
 FIRST_LOG_S: Final[float] = 2.0
 LOG_PERIOD_S: Final[float] = 10.0
-#: With the set-up around it, about the 5 s after which ``ros2 launch`` and ``openral deploy``
-#: follow their SIGINT with a SIGTERM (ignored here), and well before the SIGKILL at 10 s.
+#: A last look and the stop after it end this long after the node's spin: before ``ros2 launch``
+#: and ``docker stop`` send SIGKILL (10 s). The SIGTERM of ``ros2 launch`` at 5 s is ignored here.
+#: On a loaded host Fast DDS took up to 4.12 s to connect the finisher with the kernel.
+FINISH_BY_S: Final[float] = 8.5
+#: The stop gets at least this long, also after a last look that hung.
 FINISH_S: Final[float] = 4.0
 #: Who stopped the robot: the recorder, the reasoner and the skill runner read it.
 _EVIDENCE_TOPIC: Final[str] = "/openral/failure/safety"
@@ -231,7 +235,7 @@ def finish_stop(
     last_look: Callable[[], LastPress | None] | None = None,
     look_interrupted: Callable[[], LastPress | None] = lambda: None,
 ) -> None:
-    """Go on with a stop that is still unconfirmed when its node ends, for up to ``FINISH_S``.
+    """Go on with a stop that is still unconfirmed when its node ends, until ``FINISH_BY_S``.
 
     For the ``finally`` around a stop source's ``spin_until_signal``, inside
     ``openral_core.ros_signals.let_callbacks_finish``. A signal has shut the node's ROS context
@@ -250,6 +254,7 @@ def finish_stop(
     """
     if repeater is None:
         return
+    end_by = time.monotonic() + FINISH_BY_S
     look = last_look
     press: LastPress | None = None
     begun = False
@@ -257,7 +262,7 @@ def finish_stop(
     def finish() -> None:
         nonlocal begun
         begun = True  # signals are held from here on
-        _finish_stop(repeater, args, press)
+        _finish_stop(repeater, args, press, end_by)
 
     while not begun:
         try:
@@ -282,7 +287,9 @@ def _evidence_readers(node: Any) -> dict[bytes, str]:
     }
 
 
-def _finish_stop(ended: StopRepeater, args: list[str] | None, press: LastPress | None) -> None:
+def _finish_stop(
+    ended: StopRepeater, args: list[str] | None, press: LastPress | None, end_by: float
+) -> None:
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
 
@@ -296,7 +303,7 @@ def _finish_stop(ended: StopRepeater, args: list[str] | None, press: LastPress |
         executor.add_node(node)
         repeater.stop()
         report = None if press is None else _EvidenceReport(node, press, ended._evidence_readers)
-        deadline = time.monotonic() + FINISH_S
+        deadline = max(end_by, time.monotonic() + FINISH_S)
         while time.monotonic() < deadline:
             confirmed = not repeater.pending
             if (report is None or report.delivered(confirmed=confirmed)) and confirmed:

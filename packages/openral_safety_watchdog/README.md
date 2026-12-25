@@ -43,23 +43,24 @@ sent once per press.
   first repeat it receives.
 - **A signal that ends the node** (Ctrl+C, the launch going down, a closed terminal) does not end
   a stop still unconfirmed. ROS is shut down in the process by then, so `stop_repeater.finish_stop` repeats
-  it from a context of its own, ignoring further signals, until the kernel confirms it, for at
-  most 4 s (`ros2 launch` sends SIGTERM 5 s after its SIGINT, and SIGKILL 5 s after that). Then
+  it from a context of its own, ignoring further signals, until the kernel confirms it, until
+  8.5 s after the end began (`ros2 launch` sends SIGTERM 5 s after its SIGINT, and SIGKILL 5 s after
+  that). On a loaded machine Fast DDS needed up to 4.1 s to connect it with the kernel. Then
   `safety.stop_abandoned` is logged at ERROR. The node, and a graph that ends with it, therefore
-  exits up to about 5 s later than without a stop pending. A kernel that comes up later still
+  exits up to about 9 s later than without a stop pending. A kernel that comes up later still
   is not latched. The finisher sends at once, without waiting to hear whether the kernel had counted
   the stop: a reset granted in between, which takes a gap longer than the 0.5 s cooldown, is
   undone and must be given again.
 - **A press at the moment of the signal** is not lost either. The signal does not cut off a running
   callback (`openral_core.ros_signals.let_callbacks_finish`), and the pendant bridge and the human
   forwarder look once more for a press whose callback had not started: the bridge reads its device
-  again, the forwarder waits up to 3.5 s for a message on its way: Fast DDS can deliver a press sent
-  right after the two had connected that late. Without a press it therefore ends 3.5 s later. The
-  finisher sends the
+  again, the forwarder waits up to 3.5 s of those 8.5 s for a message on its way: Fast DDS can
+  deliver a press sent right after the two had connected that late. Without a press it therefore
+  ends 3.5 s later. The finisher sends the
   `FailureTrigger` for such a stop too, and the one of a callback that the signal overtook between
   its stop and its report (every source). It sends it once, as the recorder and the reasoner would
   take a second one for a second stop, and waits for the readers that the ended node knew: until
-  1.5 s after the kernel confirmed the stop, or 4 s in all. It logs `safety.stop_evidence_lost` with
+  1.5 s after the kernel confirmed the stop, or the 8.5 s. It logs `safety.stop_evidence_lost` with
   the names of those that may not have it, also of a reader that DDS lists but never connects (it
   asks for another QoS or type); it does not wait for such a one. When one of them had died, the others can get it more
   than 2 s after the latch (Fast DDS: 7 of 14): the compliance recorder then writes the stop without
