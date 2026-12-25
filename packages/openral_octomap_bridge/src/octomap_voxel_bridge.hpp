@@ -145,10 +145,15 @@ public:
     // while that transform is unavailable, so declared racks are never silently missing.
     map_static_points_file_ = this->declare_parameter<std::string>("map_static_points_file", "");
     map_static_frame_ = this->declare_parameter<std::string>("map_static_frame", "map");
+    // Read once here, so read-only: a runtime set would report a value the gate ignores.
+    rcl_interfaces::msg::ParameterDescriptor startup_only;
+    startup_only.read_only = true;
     // How old the base's pose in the octree's frame (a mobile base's odometry) may be.
-    max_odom_transform_age_s_ = this->declare_parameter<double>("max_odom_transform_age_s", 0.5);
+    max_odom_transform_age_s_ =
+        this->declare_parameter<double>("max_odom_transform_age_s", 0.5, startup_only);
     // How old the localiser's transform may be when that geometry is placed.
-    max_map_transform_age_s_ = this->declare_parameter<double>("max_map_transform_age_s", 1.0);
+    max_map_transform_age_s_ =
+        this->declare_parameter<double>("max_map_transform_age_s", 1.0, startup_only);
     if (!map_static_points_file_.empty()) {
       std::string error;
       if (!load_points_file(map_static_points_file_, map_static_points_, error)) {
@@ -166,9 +171,6 @@ public:
     // window, the carry sweep / vacated box). Default OFF, fail closed: the launch turns it on
     // whenever the object tracker runs (`object_tracking: tracking` or `on`). In `off` no
     // track drives any clear, so a carried payload stays a mapped obstacle.
-    // Read once here, so read-only: a runtime set would report a value the gate ignores.
-    rcl_interfaces::msg::ParameterDescriptor startup_only;
-    startup_only.read_only = true;
     tracked_clear_enabled_ =
         this->declare_parameter<bool>("tracked_clear_enabled", false, startup_only);
     // Optional octree clearing is used only by the identity-validated tracker path below.
