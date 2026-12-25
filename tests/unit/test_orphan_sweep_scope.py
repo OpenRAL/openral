@@ -642,6 +642,11 @@ def test_another_users_graph_of_this_robot_is_refused(
     # Its group may hold more than the graph: nothing readable says that a deploy started it.
     assert f"kill -INT -{other.pid}" not in done.stderr
     assert (f"kill -INT {other.pid}" in done.stderr) == ("hal" in args)
+    see = f"`sudo cat /proc/{other.pid}/environ | tr '\\0' '\\n' | grep OPENRAL_DEPLOY_ROBOT`"
+    assert (see in done.stderr) == (args == _KERNEL)
+    (text,) = re.findall(rf"(?:, |: )pid {other.pid} \(.*", done.stderr) or [""]
+    if args == _KERNEL:
+        assert "ask " in text and "this robot does not start beside it" in text
 
 
 #: Process 1 of a container: a launch typed by hand. Beside it run its HAL and another program.
@@ -684,6 +689,132 @@ def test_the_command_never_reaches_a_whole_container(tmp_path: Path, with_hal: b
         " ".join(commands).split()
     )
     assert "or the container it runs in" in done.stderr or with_hal
+
+
+def test_process_1_of_a_container_is_not_named_from_outside(tmp_path: Path) -> None:
+    """A launch typed by hand: its number is another there. The HAL alone is named."""
+    root = os.getuid() == 0  # else the container is this user's own, and is told from its graph
+    container = ["unshare", *([] if root else ["--user", "--map-root-user"]),
+                 "--pid", "--fork", "--mount-proc", "--kill-child"]  # fmt: skip
+    if (
+        shutil.which("unshare") is None
+        or subprocess.run([*container, "true"], check=False).returncode
+    ):
+        pytest.skip("this machine gives this user no pid namespace")
+    up = tmp_path / "up"
+    node = tmp_path / "lib/openral_hal_node/hal"
+    node.parent.mkdir(parents=True)
+    node.write_text(_HIDDEN + _NODE)
+    hal = [sys.executable, str(node), str(up), "--ros-args", "__node:=openral_hal_testarm"]
+    (tmp_path / "ros2").write_text(f"{_HIDDEN}import subprocess; subprocess.run({hal!r})")
+    launch = [
+        sys.executable,
+        str(tmp_path / "ros2"),
+        *_LAUNCHES.format(robot="testarm").split()[1:],
+    ]
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENRAL_", "OTEL_"))}
+    outside = subprocess.Popen([*container, *launch], env=env, start_new_session=True)
+    try:
+        _until(up)
+        said = _start_as_user().stderr
+        assert "openral_hal_testarm" in said
+        commands = re.findall(r"kill -INT ([-\d ]*\d)", said)
+        assert len(commands) == root
+        for command in commands:
+            args = Path(f"/proc/{int(command)}/cmdline").read_bytes()
+            assert b"openral_hal_node/hal" in args
+    finally:
+        outside.kill()
+        outside.wait()
+
+
+#: Two HALs in one process group, as a script starts them.
+_TWO = """
+import subprocess, sys, time
+for args in {commands!r}: subprocess.Popen(args)
+time.sleep(60)
+"""
+
+
+@pytest.mark.parametrize("other", ["otherarm", "testarm", ""])
+def test_a_script_with_the_tag_and_two_robots_is_not_ended_whole(
+    tmp_path: Path, other: str
+) -> None:
+    """The tag was inherited from its shell. ``kill -INT -<group>`` ended the other robot too."""
+    from openral_core.exceptions import ROSConfigError
+
+    node = tmp_path / "lib/openral_hal_node/hal"
+    node.parent.mkdir(parents=True)
+    node.write_text(_NODE)
+    named = [["--ros-args", f"__node:=openral_hal_{r}"] if r else [] for r in ("testarm", other)]
+    serials = ["env", "-u", "OTEL_RESOURCE_ATTRIBUTES"]
+    commands = [
+        [*serials, f"OPENRAL_UNIT_SERIAL=SN-{i + 1}", sys.executable, str(node),
+         str(tmp_path / f"up{i}"), *args]
+        for i, args in enumerate(named)
+    ]  # fmt: skip
+    script = subprocess.Popen(
+        [sys.executable, "-c", _TWO.format(commands=commands)],
+        env={**os.environ, **_env(tmp_path)}, start_new_session=True,
+    )  # fmt: skip
+    try:
+        for i in range(2):
+            _until(tmp_path / f"up{i}")
+        with pytest.raises(ROSConfigError) as refused:
+            _start()
+        (command,) = re.findall(r"kill -INT ([-\d ]*\d)", str(refused.value))
+        env = Path(f"/proc/{int(command)}/environ").read_bytes()
+        assert b"OPENRAL_UNIT_SERIAL=SN-1" in env.split(b"\0")
+    finally:
+        os.killpg(script.pid, signal.SIGKILL)
+        script.wait()
+
+
+@pytest.mark.parametrize("tagged", [True, False])
+@pytest.mark.parametrize(
+    ("args", "named"),
+    [
+        (
+            "runner /lib/openral_hal_node/lifecycle_node.py --ros-args __node:=openral_hal_testarm",
+            1,
+        ),
+        ("runner deploy_e2e.launch.py hal_node_name:=openral_hal_testarm hal_mode:=real", 1),
+        ("runner /lib/openral_hal_node/lifecycle_node.py", 0),
+        ("openral_hal_node.lifecycle_node", 0),
+        ("openral_safety_watchdog.deadman_watchdog_node", 0),
+    ],
+)
+def test_what_runs_as_a_python_module_is_found_too(
+    args: str, named: int, tagged: bool, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A HAL under ``python3 -m debugpy`` was refused, and then started beside without a word."""
+    from openral_core.exceptions import ROSConfigError
+
+    module, *rest = args.split()
+    path = tmp_path / (module.replace(".", "/") + ".py")
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(_NODE.replace("sys.argv[1]", repr(str(tmp_path / "up"))))
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENRAL_", "OTEL_"))}
+    env |= {"PYTHONPATH": str(tmp_path)} | (_env(tmp_path) if tagged else {})
+    hal = subprocess.Popen(
+        [sys.executable, "-X", "dev", "-um", module, *rest], env=env, start_new_session=True
+    )
+    try:
+        _until(tmp_path / "up")
+        if tagged or named:
+            with pytest.raises(ROSConfigError, match=f"process group {hal.pid} ") as refused:
+                _start()
+            # No deploy starts a module, so its group is not known to be the graph's alone.
+            assert (
+                re.findall(r"kill -INT ([-\d ]*\d)", str(refused.value)) == [str(hal.pid)] * named
+            )
+        else:
+            _start()
+            out = " ".join(capsys.readouterr().out.split())
+            assert f"pid {hal.pid} (python -m {module})" in out and "stop now" in out
+    finally:
+        hal.kill()
+        hal.wait()
 
 
 def test_words_in_a_command_line_are_no_graph(
