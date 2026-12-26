@@ -134,6 +134,8 @@ class _Announced:
     silent_s: float | None
     """Seconds since the runner last sent it; ``None`` for a planning step, which has no repeats."""
     repeated: bool = False
+    listed: bool = False
+    """Whether the action server has listed the goal as running."""
 
 
 DEFAULT_SAFETY_STATUS_TOPIC = "/openral/safety_status"
@@ -253,6 +255,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         # goal uuid -> (rskill_id, start ns, deadline ns), monotonic, of result-only goals.
         self._result_only: dict[bytes, tuple[str, int, int]] = {}
         self._repeats: dict[bytes, _Announced] = {}  # by goal uuid
+        self._status_wall_ns = 0  # wall time of the last goal status, 0: none yet
         self._checked_ns = 0  # monotonic time of the last deadline check
         # Announced windows that end at the goal's next chunk (``ends_at_next_chunk``).
         self._result_only_step: set[bytes] = set()
@@ -438,6 +441,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._result_only.clear()
         self._repeats.clear()
         self._result_only_step.clear()
+        self._status_wall_ns = 0
         self._live_goal_ids = frozenset()
         self._warmed_goal_ids.clear()
         for attr in (
@@ -551,6 +555,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         re-based whenever a goal id that was not live before becomes live, so a
         second goal always gets its own first-chunk budget.
         """
+        self._status_wall_ns = time.time_ns()
         live_ids = frozenset(
             bytes(entry.goal_info.goal_id.uuid)
             for entry in msg.status_list
@@ -563,10 +568,21 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         live_ids |= {
             goal
             for goal in self._live_goal_ids - listed
-            if goal in self._repeats and self._repeats[goal].silent_s is not None
+            if goal in self._repeats
+            and self._repeats[goal].silent_s is not None
+            and self._repeats[goal].listed
         }
+        for goal in live_ids & self._repeats.keys():
+            self._repeats[goal].listed = True
+        self._watch(live_ids)
+
+    def _watch(self, live_ids: frozenset[bytes]) -> None:
+        """Take ``live_ids`` as the running goals, and open or close the window for them."""
         result_only_ended = False
         for ended in self._live_goal_ids - live_ids:
+            if ended in self._repeats and not self._repeats[ended].listed:
+                result_only_ended = True
+                continue  # its first status may still come: that needs the announcement
             result_only_ended |= self._result_only.pop(ended, None) is not None
             self._repeats.pop(ended, None)
             self._result_only_step.discard(ended)
@@ -591,19 +607,25 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         as a warning). A non-positive or non-finite bound, or a start in the future, is
         ignored, so that goal keeps the first-chunk window. The same message again is the
         runner's sign that it still waits for the wrapped goal: it changes no deadline.
+
+        A goal that started after the last goal status counts as running at once: the two topics
+        connect separately, and a runner can die in between. Any later status decides.
         """
         import math
 
         goal = bytes(msg.goal_uuid)
         if goal in self._repeats and self._repeats[goal].msg == msg:
-            self._repeats[goal] = _Announced(msg, 0.0, repeated=True)
+            self._repeats[goal].silent_s = 0.0
+            self._repeats[goal].repeated = True
             return
         while len(self._repeats) >= _RESULT_ONLY_MAX_TRACKED:
             oldest = next(iter(self._repeats))
             self._result_only_step.discard(oldest)
             self._result_only.pop(oldest, None)
             self._repeats.pop(oldest)
-        self._repeats[goal] = _Announced(msg, None if msg.ends_at_next_chunk else 0.0)
+        self._repeats[goal] = _Announced(
+            msg, None if msg.ends_at_next_chunk else 0.0, listed=goal in self._live_goal_ids
+        )
         bound_s = float(msg.wall_bound_s)
         start_ns = int(msg.wall_start.sec) * 1_000_000_000 + int(msg.wall_start.nanosec)
         # The runner's wall start, moved once to this node's monotonic clock.
@@ -638,6 +660,8 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             f"(bound {bound_s:.1f} + grace {grace_s:.1f}, max {max_s:.1f})"
             + (" until its next chunk" if msg.ends_at_next_chunk else "")
         )
+        if not msg.ends_at_next_chunk and start_ns > self._status_wall_ns:
+            self._watch(self._live_goal_ids | {goal})
 
     def _silent_s(self, goals: list[bytes], now: int) -> float:
         """The longest time that one of these goals' runner has not repeated its announcement."""

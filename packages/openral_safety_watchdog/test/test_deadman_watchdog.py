@@ -869,6 +869,66 @@ def test_a_runner_silent_since_its_first_announcement_is_stopped(
         harness.close()
 
 
+@pytest.mark.parametrize("repeats", [False, True], ids=["then_silent", "then_repeated"])
+def test_an_announced_goal_is_watched_before_its_status_arrives(
+    ros_context: None, silence_s: float, repeats: bool
+) -> None:
+    """The status topic connects on its own, and a runner can die or hang before it has."""
+    node = _result_only_node("deadman_no_status")
+    harness = _ResultOnlyHarness(node, "deadman_no_status")
+    try:
+        msg = harness.announce(1, bound_s=50.0)
+        assert node.watches_a_running_goal()
+        if repeats:
+            harness.repeat(msg, 2.0 * silence_s)
+        else:
+            harness.idle(1.5 * silence_s)
+        assert bool(harness.estop) is not repeats
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("status_first", [True, False])
+def test_the_announcement_of_a_goal_long_over_opens_nothing(
+    ros_context: None, silence_s: float, status_first: bool
+) -> None:
+    """A deadman that starts beside an idle runner gets its last announcement (transient local),
+    and a status that no longer lists that goal, in either order."""
+    node = _result_only_node("deadman_old_goal")
+    harness = _ResultOnlyHarness(node, "deadman_old_goal")
+    try:
+        if status_first:
+            harness.arm_pub.publish(_status())
+            harness.idle(0.2)
+        harness.announce(1, bound_s=50.0, started_s_ago=5.0)
+        if not status_first:
+            harness.arm_pub.publish(_status())
+            harness.idle(0.2)
+        assert not node.watches_a_running_goal()
+        harness.idle(1.5 * silence_s)
+        assert harness.estop == []
+    finally:
+        harness.close()
+
+
+def test_a_status_from_before_the_goal_does_not_lose_its_announcement(
+    ros_context: None, silence_s: float
+) -> None:
+    node = _result_only_node("deadman_status_late")
+    harness = _ResultOnlyHarness(node, "deadman_status_late")
+    try:
+        harness.announce(2, bound_s=50.0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_SUCCEEDED, ids=(1,)))
+        harness.idle(0.2)
+        both = (GoalStatus.STATUS_SUCCEEDED, GoalStatus.STATUS_EXECUTING)
+        harness.arm_pub.publish(_status(*both, ids=(1, 2)))
+        harness.idle(1.5 * silence_s)
+        operations = [json.loads(f.evidence_json)["operation"] for f in harness.failures]
+        assert operations == ["result_only_runner_silent"]
+    finally:
+        harness.close()
+
+
 def test_a_late_first_repeat_inside_the_limit_is_no_silence(
     ros_context: None, silence_s: float
 ) -> None:
