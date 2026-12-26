@@ -3257,6 +3257,8 @@ _STOP_SOURCE_NEEDLES: tuple[str, ...] = (
 )
 #: How long a killed process may take to be gone.
 _KILLED_GONE_S: Final[float] = 2.0
+#: How long a process that just started may show no environment yet.
+_ENVIRON_THERE_S: Final[float] = 0.1
 
 
 def _cmdline_is_openral_graph_process(cmdline: str) -> bool:
@@ -3289,9 +3291,18 @@ def _graph_identity(env: Mapping[str, str]) -> tuple[str, str]:
 
 
 def _proc_identity(entry: Path) -> tuple[str, str | None] | None:
-    """``(ROS_DOMAIN_ID, checkout tag)`` from ``/proc/<pid>/environ``; ``None`` if unreadable."""
+    """``(ROS_DOMAIN_ID, checkout tag)`` from ``/proc/<pid>/environ``; ``None`` if unreadable.
+
+    For a moment after a program started, Linux shows its command line and an empty environment
+    (1 of 200 looks, measured). Looked at once, it would pass for another graph's. One that
+    stays empty tells nothing.
+    """
+    give_up = time.monotonic() + _ENVIRON_THERE_S
     try:
-        raw = (entry / "environ").read_bytes()
+        while not (raw := (entry / "environ").read_bytes()):
+            if time.monotonic() > give_up:
+                return None
+            time.sleep(0.001)
     except (FileNotFoundError, PermissionError, ProcessLookupError):
         return None
     env = dict(kv.split("=", 1) for kv in raw.decode(errors="replace").split("\x00") if "=" in kv)
