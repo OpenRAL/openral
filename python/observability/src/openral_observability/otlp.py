@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Answer",
+    "credential_variables",
     "exporter_kwargs",
     "is_loopback_url",
     "log_exporter",
@@ -142,6 +143,22 @@ def on_own_network(endpoint: str) -> bool:
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
         address = address.ipv4_mapped
     return any(address in network for network in _OWN_NETWORKS)
+
+
+def credential_variables() -> list[str]:
+    """The variables of this environment that hold a collector's token, or name its provider.
+
+    They belong to the collector of ``OTEL_EXPORTER_OTLP_ENDPOINT``: whoever points a process
+    at another one takes them out.
+    """
+    return [
+        name
+        for name, value in os.environ.items()
+        if value
+        and name.startswith("OTEL_")
+        and "_OTLP_" in name
+        and name.endswith(("_HEADERS", "_CREDENTIAL_PROVIDER"))
+    ]
 
 
 def open_url(request: str | urllib.request.Request, *, timeout: float) -> HTTPResponse:

@@ -4972,9 +4972,22 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # ``--no-dashboard`` left every node blocked for ~30s on connection
     # retries to a port nothing was listening on, stalling every
     # headless caller (CI runs, audit tools, batch scripts).
+    from openral_observability.otlp import credential_variables, on_own_network
+
+    no_credentials = dict.fromkeys(credential_variables(), "")
+    kernel_env = dict(otel_env)
     if enable_dashboard:
         otel_env["OTEL_EXPORTER_OTLP_ENDPOINT"] = f"http://127.0.0.1:{dashboard_port}"
         otel_env["OTEL_EXPORTER_OTLP_PROTOCOL"] = "http/protobuf"
+        # A token is for the collector that was set, not for the dashboard. The launch can
+        # only add variables; the exporters take an empty one for none.
+        otel_env |= no_credentials
+        kernel_env = dict(otel_env)
+    else:
+        # The kernel posts to this over HTTP, or to localhost if it is not set.
+        collector = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+        if not collector.startswith("https://") and not (collector and on_own_network(collector)):
+            kernel_env |= no_credentials
     reasoner_env = {**otel_env, "OPENRAL_REASONER_MODEL": reasoner_model}
     max_tokens = os.environ.get("OPENRAL_REASONER_MAX_TOKENS")
     if max_tokens or reasoner_model in {"gpt-5.5", "gpt-5.6"}:
@@ -5041,7 +5054,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         remappings=(
             [("/joint_states", runtime_joint_states_topic)] if runtime_joint_states_topic else []
         ),
-        additional_env={**otel_env, **enclave_env(KERNEL_ENCLAVE)},
+        additional_env={**kernel_env, **enclave_env(KERNEL_ENCLAVE)},
         output="screen",
     )
 
