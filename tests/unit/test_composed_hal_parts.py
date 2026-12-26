@@ -8,6 +8,7 @@ connects a platform.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from openral_core import RobotDescription, ROSConfigError
@@ -159,6 +160,50 @@ def test_a_clean_stop_of_every_part_raises_estop_requested(base_lift: RobotDescr
     hal = ComposedHAL(description=base_lift, parts=_parts())
     with pytest.raises(ROSEStopRequested):
         hal.estop()
+
+
+def test_a_part_that_fails_to_disconnect_does_not_keep_the_others(
+    base_lift: RobotDescription,
+) -> None:
+    """The base's node is gone, so its stop twist raises. The lift is still disconnected."""
+    rclpy = pytest.importorskip("rclpy")
+    from rclpy.exceptions import InvalidHandle
+
+    hal = ComposedHAL(description=base_lift, parts=list(reversed(_parts({"cmd_vel_topic": "/t"}))))
+    parts: list[Any] = list(hal._parts)
+    lift, base = parts
+    rclpy.init()
+    node = rclpy.create_node("test_composed_disconnect")
+    try:
+        base.attach_ros_node(node)
+        hal.connect()
+        node.destroy_node()
+        with pytest.raises(InvalidHandle):
+            hal.disconnect()
+        assert not lift._connected
+        assert not base._connected
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_the_base_is_disconnected_before_the_other_parts(
+    base_lift: RobotDescription, reverse: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The process ends at a time limit, and only the base may drive on until its part stops it."""
+    order = _parts()
+    hal = ComposedHAL(description=base_lift, parts=list(reversed(order)) if reverse else order)
+    done: list[bool] = []
+    for part in hal._parts:
+
+        def recorded(part: Any = part, disconnect: Any = part.disconnect) -> None:
+            done.append(bool(part.description.base_joints))
+            disconnect()
+
+        monkeypatch.setattr(part, "disconnect", recorded)
+    hal.disconnect()
+    assert done == [True, False]
 
 
 def test_the_composite_publishes_its_own_urdf_joint_states(amr: RobotDescription) -> None:
