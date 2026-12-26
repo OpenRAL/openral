@@ -105,11 +105,11 @@ node.create_subscription(Empty, "/deadman_heard_the_goal", watched.append, lates
 nav2 = held_navigate_to_pose_server(node, driving, hold_s=300.0)
 client = ActionClient(node, ExecuteRskill, "/openral/execute_rskill")
 change = node.create_client(ChangeState, "/openral_safety_kernel/change_state")
-def until(ready, seconds):
+def until(ready, seconds):  # asks no more once the answer was yes: asking can press or reset
     end = time.monotonic() + seconds
-    while not ready() and time.monotonic() < end:
+    while not (yes := ready()) and time.monotonic() < end:
         executor.spin_once(timeout_sec=0.05)
-    return bool(ready())
+    return bool(yes)
 def answer(future):
     assert until(future.done, 60.0)
     return future.result()

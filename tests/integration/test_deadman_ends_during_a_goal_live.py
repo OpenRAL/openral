@@ -98,11 +98,11 @@ button = node.create_publisher(Empty, "/openral/estop", 10)
 change = node.create_client(ChangeState, "/openral_safety_kernel/change_state")
 disarm = node.create_client(ChangeState, "/openral_deadman_watchdog/change_state")
 reset = node.create_client(Trigger, "/openral/estop_reset")
-def until(ready, seconds):
+def until(ready, seconds):  # asks no more once the answer was yes: asking can press or reset
     end = time.monotonic() + seconds
-    while not ready() and time.monotonic() < end:
+    while not (yes := ready()) and time.monotonic() < end:
         rclpy.spin_once(node, timeout_sec=0.05)
-    return bool(ready())
+    return bool(yes)
 def call(client, request):
     assert client.wait_for_service(20.0)
     future = client.call_async(request)
