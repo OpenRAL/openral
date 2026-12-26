@@ -445,6 +445,8 @@ _C++ (Layer 5). Whether the last kernel on this robot ended stopped (`stop_recor
 
 - `class StopRecord` — `open(path, error)` creates, locks and reads the 64-byte record, whose last byte names the state again, so a write cut short is damaged; one deleted or replaced before the lock is opened again; `was_stopped()` is true unless it reads an intact `clear`, `was_running()`, `was_missing()`, `was_damaged()` and `reason()` say why, and `is_busy()` that another running kernel holds the record. `mark_running(reason)` at configure, with the stop the kernel starts with, and without one at every reset and jog start: the kernel stays latched until that succeeds; `mark_clear()` or `mark_stopped(reason)` at the end of the cleanup. Each write is synced to disk; none happens while chunks run.
 - `records_not_clear(pattern) -> std::vector<std::string>` — the records whose file name matches (`*` allowed) and that do not say `clear`; one that cannot be read counts. For `other_stop_records`.
+- `note_exists(path, text) -> bool` — whether a deploy left a note there that it did not end as planned; its first line, printable. For `unplanned_end_records`.
+- `unit_that_noted(path) -> std::string` — `<record>.stop` for the note `<record>.stop.<when>.unplanned`, else empty.
 - `forget_record(path) -> bool` — deletes a record, or returns false when a running kernel holds it, another file has taken its name or the disk refuses.
 
 ### `cpp/openral_safety_kernel/include/openral_safety_kernel/exemption_provider.hpp`

@@ -65,7 +65,7 @@ from launch.actions import (
     Shutdown,
     TimerAction,
 )
-from launch.event_handlers import OnProcessExit, OnProcessIO, OnProcessStart
+from launch.event_handlers import OnProcessExit, OnProcessIO, OnProcessStart, OnShutdown
 from launch.events import matches_action
 from launch.events.process import SignalProcess
 from launch.substitutions import LaunchConfiguration
@@ -102,7 +102,12 @@ from openral_core import (
 )
 from openral_core.depth_extrinsic import DEFAULT_ESTIMATED_DEPTH_RSKILL
 from openral_core.ros_security import HAL_ENCLAVE, KERNEL_ENCLAVE, OPERATOR_ENCLAVE
-from openral_core.start_record import other_stop_records, stop_record_path
+from openral_core.start_record import (
+    UnplannedEndRecord,
+    other_stop_records,
+    stop_record_path,
+    unplanned_ends,
+)
 from openral_core.tracking_thresholds import DeployModeThresholds, load_tracking_thresholds
 from openral_foxglove_bringup.topics import (
     ASSET_URI_ALLOWLIST,
@@ -2445,6 +2450,65 @@ class _StartGate:
         ]
 
 
+class _EndRecord:
+    """Remembers a real deploy that did not end as a person asked, for the next safety kernel.
+
+    Only the first word counts: Ctrl+C on the launch (``openral deploy run`` sends the same for
+    SIGTERM and a closed terminal) is a planned end, whatever a node does while it shuts down.
+    Every other end is not: a gate of this file, an error of the launch, SIGTERM or ``kill -9``
+    on ``ros2 launch`` itself.
+    """
+
+    def __init__(self, record: UnplannedEndRecord) -> None:
+        self._record = record
+
+    def entities(self, needed: Mapping[Any, str]) -> list[LaunchDescriptionEntity]:
+        """To launch before everything else. ``needed``: processes whose exit alone counts too."""
+
+        def died(event: Any, context: LaunchContext) -> None:
+            if not context.is_shutdown:
+                self._keep(f"{needed[event.action]} exited {event.returncode}")
+
+        return [
+            OpaqueFunction(function=self._begin),
+            RegisterEventHandler(OnShutdown(on_shutdown=self._shutdown)),
+            *(RegisterEventHandler(OnProcessExit(target_action=p, on_exit=died)) for p in needed),
+        ]
+
+    def _begin(self, _context: LaunchContext) -> None:
+        from openral_core.exceptions import ROSConfigError
+
+        try:
+            self._record.begin()
+        except OSError as exc:
+            msg = (
+                f"FATAL: {self._record.path} cannot be written ({exc}). The next start would not "
+                "know whether this one crashed, so nothing is started. Repair the disk."
+            )
+            raise ROSConfigError(msg) from exc
+
+    def _shutdown(self, event: Any, _context: LaunchContext) -> None:
+        if not event.due_to_sigint:
+            self._keep(event.reason.rpartition("(see debug for traceback): ")[2])
+            return
+        try:
+            self._record.ended_as_asked()
+        except OSError as exc:
+            structlog.get_logger("deploy_e2e").error(
+                "deploy.end_record_not_deleted",
+                error=str(exc),
+                effect="the next start is stopped although this one ended as asked",
+            )
+
+    def _keep(self, reason: str) -> None:
+        try:
+            self._record.note(reason)
+        except OSError as exc:  # the record is there already, it only does not say why
+            structlog.get_logger("deploy_e2e").error(
+                "deploy.end_reason_not_written", error=str(exc)
+            )
+
+
 def _poll_autostart(
     node_name: str, transition_timeout_s: float, *, target: str = "active", required: bool = False
 ) -> ExecuteProcess:
@@ -4753,6 +4817,12 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         if hal_mode == "real"
         else ""
     )
+    # Deploys of this robot that a crash ended: a person looks before it moves again.
+    left_behind = (
+        unplanned_ends(description.name, unit_identity.serial) if hal_mode == "real" else []
+    )
+    if left_behind:  # an empty list has no ROS type
+        kernel_params["unplanned_end_records"] = [str(note) for note in left_behind]
     # Measurement only: each joint-position row's step against the joint's velocity limit
     # (/diagnostics `step_ratio_*`). A robot without a declared rate is not measured.
     if description.control_rate_hz:
@@ -7503,6 +7573,16 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             _moveit_home_nodes(description, robot_yaml, runtime_joint_states_topic, use_sim_time)
         )
 
+    if hal_mode == "real":
+        ended = _EndRecord(UnplannedEndRecord(description.name, unit_identity.serial))
+        # The graph outlives these on a real robot (ending it could drop an arm), and then a
+        # person's Ctrl+C is not a planned end any more.
+        needed = {
+            safety_kernel: "the safety kernel",
+            hal: "the robot's driver",
+            runtime: "the skill runner",
+        }
+        return [*ended.entities(needed), *nodes, *autostart]
     return [*nodes, *autostart]
 
 

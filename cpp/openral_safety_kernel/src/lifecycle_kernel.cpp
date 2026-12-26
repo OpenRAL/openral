@@ -414,6 +414,11 @@ SafetyKernelLifecycleNode::SafetyKernelLifecycleNode(const std::string& node_nam
   // allowed in the file name. One that does not say "clear" starts this process latched too,
   // until a reset. Read only with a `stop_record_file`.
   this->declare_parameter<std::string>("other_stop_records", "");
+  // What earlier deploys of this robot left behind that did not end as a person asked
+  // (openral_core.start_record.UnplannedEndRecord). Each one that still exists starts this kernel
+  // latched, with the reason in it. A reset deletes them.
+  this->declare_parameter<std::vector<std::string>>("unplanned_end_records",
+                                                    std::vector<std::string>{});
   // #847 operator jog: a person moves one joint at a time out of a latched stop,
   // every step through every open check, a refused step dropped without a latch.
   // Off by default; sim and real. `jog_control_period_s` is the HAL's row period
@@ -897,6 +902,26 @@ bool SafetyKernelLifecycleNode::restore_stop() {
     latched_by_ = "another record";
     std::string ignored;  // written a moment ago, and "running" starts the next kernel latched
     mark_record_running(latched_by_, ignored);
+  }
+  std::string unplanned;
+  const std::vector<std::string> notes =
+      this->get_parameter("unplanned_end_records").as_string_array();
+  for (const std::string& note : notes) {
+    std::string reason;
+    if (!note.empty() && note_exists(note, reason)) {
+      other_stops_.push_back(note);
+      unplanned = reason.empty() ? "nothing readable was noted in '" + note + "'" : reason;
+    }
+  }
+  if (!unplanned.empty() && !fault_latch_) {
+    if (why.empty()) {
+      latched_by_ = "unplanned end";
+      std::string ignored;
+      mark_record_running(latched_by_, ignored);
+    } else {
+      why += "; ";
+    }
+    why += "the last deploy did not end as planned: " + unplanned;
   }
   if (why.empty()) {
     return true;
@@ -4513,8 +4538,12 @@ void SafetyKernelLifecycleNode::on_estop_reset(
     return;
   }
   // The person has looked at the robot: a stop under its other name is reset with this one.
+  const std::string own = this->get_parameter("stop_record_file").as_string();
   for (const std::string& path : other_stops_) {
-    if (!forget_record(path)) {
+    const std::string noted_by = unit_that_noted(path);
+    // A deploy under the robot's other name left it: that name's next start is a first one.
+    if ((!noted_by.empty() && noted_by != own && !forget_record(noted_by)) ||
+        !forget_record(path)) {
       RCLCPP_ERROR(this->get_logger(),
                    "safety.stop_record: '%s' still counts at the next start: a running kernel "
                    "holds it, or it cannot be deleted (%s)",

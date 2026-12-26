@@ -128,6 +128,7 @@ lowered from the manifest by the launch and not listed):
 | `estop_reset_cooldown_s` | `0.5` | Minimum time since the last estop before reset is accepted. At least 0.2: a stop source repeats every 0.2 s until the kernel has its stop, and a shorter cooldown would accept a reset between two repeats |
 | `stop_record_file` | `""` | Where a latched stop outlives the process; see [Fault latch and recovery](#fault-latch-and-recovery) |
 | `other_stop_records` | `""` | Path of the records this robot may have under another name; `*` in the file name stands for any text. One that does not say `clear` starts the kernel latched, and the reset deletes it. It can only add a stop, and is read only with a `stop_record_file` |
+| `unplanned_end_records` | empty | Notes of earlier deploys that did not end as a person asked. One that still exists starts the kernel latched with its text as the reason, and the reset deletes it |
 | `step_row_period_s` | `0.0` (off) | How long the HAL plays one joint-position row (the launch passes 1 / `control_freq_hz`); measures steps, refuses nothing, see [the bounds](#per-control-mode-magnitude-bounds) |
 | `jog_enabled` | `false` | Operator jog out of a stop (#847); see [Operator jog](#operator-jog-847--default-off) |
 | `jog_max_step_rad`, `jog_max_speed_rad_s` | `0.02`, `0.1` | One step's largest joint travel and its ramp speed; configure refuses above `0.05` / `0.25`, or a full step whose last row is due after 0.95 s (headroom inside the 1 s cap) (`ceil(step / (speed * period)) * period`) |
@@ -230,6 +231,24 @@ the reason in `SafetyStatus.detail`:
 | Clean exit, latched | latched, with the reason of the first stop, through any number of restarts |
 | Crash, SIGKILL or power cut, latched or not | latched |
 | No file (first start, lost file, a container without a persistent volume), or a damaged one | latched |
+
+The kernel also ends cleanly when another part of the deploy crashed and the launch ended the rest.
+So a real deploy keeps a note of its own, `<record>.<when>.unplanned`: on disk before the first node
+starts, deleted only when a person ends the deploy (Ctrl+C, or SIGTERM to `openral deploy run`).
+Every other end leaves it, with the reason: a node that ended the deploy, a refused start, an error
+of the launch, SIGKILL. The deaths of the kernel, the HAL and the skill runner do not end a real
+deploy, but they too are written down, and a later Ctrl+C does not undo that. The launch passes the
+notes to the next kernel as `unplanned_end_records`. If the note cannot be written, nothing starts.
+
+| What ended the last deploy | Next kernel |
+| --- | --- |
+| Ctrl+C, also when a node then ends with an error | as its own record says |
+| The kernel, the HAL or the skill runner had died, then Ctrl+C | latched: "the skill runner exited -11" |
+| The deadman, the recorder or any other node that the launch ends the deploy for | latched, with that node and its exit code |
+| SIGKILL, or a SIGTERM to `ros2 launch` itself | latched: "was killed, or the computer went down" |
+
+A crash in the same few milliseconds as Ctrl+C, before the launch has seen it, counts as Ctrl+C.
+Other nodes whose death does not end the deploy (the dashboard, perception) are not written down.
 
 So the first start on a machine needs one `openral estop reset`, and so does every start after a
 crash. The record is one file per robot **per user on one computer**: it is in that user's home

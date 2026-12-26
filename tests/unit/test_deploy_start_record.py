@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import fcntl
 import os
 import pty
 import signal
@@ -15,7 +16,7 @@ from pathlib import Path
 import pytest
 from openral_cli import deploy_sim
 from openral_core import start_record
-from openral_core.start_record import StartRecord, start_record_path
+from openral_core.start_record import StartRecord, UnplannedEndRecord, start_record_path
 
 _ASK = (
     "import sys; from openral_core.start_record import started_by_a_person; "
@@ -283,6 +284,54 @@ def test_a_stop_under_the_robots_other_name_counts(
     assert not start_record.kernel_ended_stopped("so101", serial)
     mine.unlink()  # no record of its own: stopped anyway
     assert start_record.kernel_ended_stopped("so101", serial)
+
+
+def test_only_a_deploy_that_a_person_ended_leaves_nothing_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kernel of a deploy whose skill runner crashed ends clean: only the deploy knows."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    folder = tmp_path / "openral" / "safety"
+    folder.mkdir(parents=True)
+    for clear in ("so101", "so101@A1", "so101@B2", "so101_bench"):
+        (folder / f"{clear}.stop").write_text(_CLEAR)
+
+    asked = UnplannedEndRecord("so101", "A1")
+    asked.begin()
+    assert start_record.unplanned_ends("so101", "A1") == [asked.path], "killed from here on"
+    with asked.path.open() as running, pytest.raises(BlockingIOError):
+        fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)  # what the kernel's reset asks
+    asked.ended_as_asked()
+    assert not start_record.kernel_ended_stopped("so101", "A1")
+
+    crashed = UnplannedEndRecord("so101", "A1")
+    crashed.begin()
+    crashed.note("the skill runner\nexited -11 \u2013 " + "x" * 300)
+    crashed.note("Ctrl+C")
+    crashed.ended_as_asked()
+    (line,) = crashed.path.read_text(encoding="ascii").splitlines()
+    assert line.startswith("the skill runner exited -11 ? xxx")
+    assert len(line) < 200
+    unnamed = UnplannedEndRecord("so101", None)
+    unnamed.begin()
+    # Under both names, the oldest first; no other robot is stopped for it.
+    assert start_record.unplanned_ends("so101", "A1") == [crashed.path, unnamed.path]
+    assert start_record.unplanned_ends("so101", None) == [crashed.path, unnamed.path]
+    assert start_record.unplanned_ends("so101", "B2") == [unnamed.path]
+    assert start_record.unplanned_ends("so101_bench", None) == []
+    assert start_record.kernel_ended_stopped("so101", "A1")
+    for note in (crashed.path, unnamed.path):
+        note.unlink()  # what the kernel does with them when a person resets the robot
+    assert not start_record.kernel_ended_stopped("so101", "A1")
+
+
+def test_a_deploy_that_cannot_keep_its_note_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    (tmp_path / "openral").write_text("a file where the folder belongs")
+    with pytest.raises(OSError):
+        UnplannedEndRecord("so101", "A1").begin()
 
 
 @pytest.mark.parametrize("serial", ["A1", None], ids=["own record", "record of the other name"])

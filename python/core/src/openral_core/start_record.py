@@ -24,24 +24,31 @@ unless its last run ended clean and not stopped; that voids the ``go`` too
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import os
 import stat
+import time
 from pathlib import Path
 from urllib.parse import quote
 
 __all__ = [
     "StartRecord",
+    "UnplannedEndRecord",
     "kernel_ended_stopped",
     "other_stop_records",
     "start_record_path",
     "started_by_a_person",
     "stop_record_path",
+    "unplanned_ends",
 ]
 
 # The safety kernel's own stop record (``record_for`` in ``stop_record.cpp``), byte for byte, when
 # its last run ended cleanly and unlatched. Anything else counts as stopped, there and here.
 _KERNEL_CLEAR = f"{'openral-stop-record 1 clear':<62} c".encode()
+
+_UNPLANNED = ".unplanned"
+_MAX_NOTE = 199  # what the safety kernel reads of a note (``note_exists``), less the line's end
 
 
 def start_record_path(robot: str, serial: str | None) -> Path:
@@ -66,11 +73,14 @@ def kernel_ended_stopped(robot: str, serial: str | None) -> bool:
     launch. No record counts as stopped, as it does for the kernel: a first start, or a lost
     file. It is ``$XDG_STATE_HOME/openral/safety/<robot>[@<serial>].stop``, by the manifest's
     name (``stop_record_file`` in ``deploy_e2e.launch.py``). A stop under this robot's other
-    name counts too (``other_stop_records``).
+    name counts too (``other_stop_records``), and so does a deploy that did not end as a person
+    asked (``unplanned_ends``).
     """
     others = other_stop_records(robot, serial)
-    return not _says_clear(stop_record_path(robot, serial)) or not all(
-        _says_clear(record) for record in others.parent.glob(others.name)
+    return (
+        not _says_clear(stop_record_path(robot, serial))
+        or not all(_says_clear(record) for record in others.parent.glob(others.name))
+        or bool(unplanned_ends(robot, serial))
     )
 
 
@@ -101,6 +111,101 @@ def other_stop_records(robot: str, serial: str | None) -> Path:
     """
     own = stop_record_path(robot, None)
     return own if serial else own.with_name(f"{own.stem}@*.stop")
+
+
+def unplanned_ends(robot: str, serial: str | None) -> list[Path]:
+    """What this unit's deploys left behind that did not end as a person asked, oldest first.
+
+    Under its other name too, as for ``other_stop_records``. The safety kernel gets the list
+    (``unplanned_end_records``), starts stopped for it, and its reset deletes them.
+
+    Example:
+        >>> unplanned_ends("no_such_robot", None)
+        []
+    """
+    own = stop_record_path(robot, serial)
+    found = {
+        note
+        for stop_record in (own.name, other_stop_records(robot, serial).name)
+        for note in own.parent.glob(f"{stop_record}.*{_UNPLANNED}")
+    }
+    return sorted(found, key=lambda note: note.name.rpartition(".stop.")[2])
+
+
+class UnplannedEndRecord:
+    """A deploy's own note that it did not end as a person asked, kept while it runs.
+
+    It is on disk from before the first node starts and is deleted only when a person ends the
+    deploy (Ctrl+C). So whatever else ends it leaves the note: a part that crashed, an error of
+    the launch, ``kill -9`` of the launch, a power cut. Each deploy writes a file of its own,
+    ``<stop record>.<when>.unplanned``, and holds a lock on it, so that a reset deletes only
+    those of deploys that are gone.
+
+    Example:
+        >>> import tempfile
+        >>> os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp()
+        >>> crashed = UnplannedEndRecord("so101", "A1")
+        >>> crashed.begin()
+        >>> crashed.note("the skill runner exited -11")
+        >>> crashed.ended_as_asked()  # Ctrl+C afterwards does not undo it
+        >>> unplanned_ends("so101", "A1") == [crashed.path]
+        True
+    """
+
+    def __init__(self, robot: str, serial: str | None) -> None:
+        """Nothing is written yet."""
+        record = stop_record_path(robot, serial)
+        self.path = record.with_name(f"{record.name}.{time.time_ns()}{_UNPLANNED}")
+        self._fd = -1
+        self._is_final = False
+
+    def begin(self) -> None:
+        """Before anything starts: from here on, no end is a planned one until it is said.
+
+        Raises:
+            OSError: The note cannot be kept; the robot must not be started.
+        """
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        started = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
+        self._write(f"the one started {started} was killed, or the computer went down")
+        _sync_folder(self.path.parent)
+
+    def note(self, reason: str) -> None:
+        """The deploy ends, or lost a part, for ``reason``. The first reason stays.
+
+        Raises:
+            OSError: The reason is not on disk. The note itself still is.
+        """
+        if self._fd >= 0 and not self._is_final:
+            self._is_final = True
+            self._write(reason)
+
+    def ended_as_asked(self) -> None:
+        """A person ends the deploy, and nothing went wrong before that.
+
+        Raises:
+            OSError: The note cannot be deleted; the next start is stopped for it.
+        """
+        if self._fd >= 0 and not self._is_final:
+            self._is_final = True
+            self.path.unlink(missing_ok=True)
+            _sync_folder(self.path.parent)
+
+    def _write(self, text: str) -> None:
+        line = " ".join(text.split()).encode("ascii", "replace")[:_MAX_NOTE] + b"\n"
+        os.pwrite(self._fd, line, 0)
+        os.ftruncate(self._fd, len(line))
+        os.fsync(self._fd)
+
+
+def _sync_folder(path: Path) -> None:
+    folder = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
 
 
 def _says_clear(record: Path) -> bool:
@@ -253,7 +358,7 @@ class StartRecord:
         """Delete the record, on a full disk too; on a read-only one void it in memory."""
         try:
             self.path.unlink(missing_ok=True)
-            self._sync_folder()
+            _sync_folder(self.path.parent)
         except OSError:
             with contextlib.suppress(OSError):
                 self._void.touch()
@@ -266,11 +371,4 @@ class StartRecord:
             fh.flush()
             os.fsync(fh.fileno())
         tmp.replace(self.path)
-        self._sync_folder()
-
-    def _sync_folder(self) -> None:
-        folder = os.open(self.path.parent, os.O_RDONLY)
-        try:
-            os.fsync(folder)
-        finally:
-            os.close(folder)
+        _sync_folder(self.path.parent)

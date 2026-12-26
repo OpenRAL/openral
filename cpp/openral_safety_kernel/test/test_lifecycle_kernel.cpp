@@ -216,8 +216,10 @@ protected:
     LifecycleKernelTest::TearDown();
   }
 
-  std::shared_ptr<KernelNode> kernel(double cooldown_s = 0.2, const std::string& others = "") {
+  std::shared_ptr<KernelNode> kernel(double cooldown_s = 0.2, const std::string& others = "",
+                                     const std::vector<std::string>& unplanned = {}) {
     auto params = minimal_envelope_params();
+    params.emplace_back("unplanned_end_records", unplanned);
     params.emplace_back("other_stop_records", others);
     params.emplace_back("estop_reset_cooldown_s", cooldown_s);
     params.emplace_back("stop_record_file", path_);
@@ -363,6 +365,67 @@ TEST_F(StopRecordTest, ALatchedStopSurvivesACleanupWithItsCooldown) {
   const auto answer = reset(node);
   EXPECT_FALSE(answer.success) << "the cooldown still runs: " << answer.message;
   EXPECT_TRUE(node->fault_latched());
+  down(*node);
+}
+
+// The kernel ended cleanly each time; only the deploy's own note says that a part of it crashed.
+TEST_F(StopRecordTest, ADeployThatDidNotEndAsPlannedStartsTheNextKernelStoppedUntilTheReset) {
+  auto node = kernel();
+  ASSERT_TRUE(up(*node));
+  ASSERT_TRUE(reset(node).success);
+  down(*node);
+  const std::string clear = record_text("clear");
+  const auto other = [&](const char* name) { return (dir_ / name).string(); };
+  std::ofstream(other("robot@A2.stop")) << clear;
+  struct Case {
+    std::string note, text, shown;
+  };
+  const std::vector<Case> cases = {
+      {path_ + ".17.unplanned", "the skill runner exited -11\n", "the skill runner exited -11"},
+      {path_ + ".18.unplanned", "", "nothing readable"},
+      {path_ + ".19.unplanned", "a \x07 bell\nmore", "a ? bell"},
+      {other("robot@A2.stop.20.unplanned"), "the launch was killed\n", "the launch was killed"},
+  };
+  for (const auto& [note, text, shown] : cases) {
+    ASSERT_EQ(read_text(path_), clear);
+    std::ofstream(note) << text;
+    for (int start = 0; start < 2; ++start) {  // it holds until the reset, not for one start
+      node = kernel(0.2, "", {note});
+      ASSERT_TRUE(up(*node));
+      ASSERT_TRUE(node->fault_latched()) << shown;
+      EXPECT_FALSE(status_of(node).never_stopped);
+      const auto detail = status_of(node).detail;
+      EXPECT_NE(detail.find("did not end as planned: "), std::string::npos) << detail;
+      EXPECT_NE(detail.find(shown), std::string::npos) << detail;
+      EXPECT_TRUE(std::filesystem::exists(note));
+      if (start == 1) {
+        ASSERT_TRUE(reset(node).success);
+      }
+      down(*node);
+    }
+    EXPECT_FALSE(std::filesystem::exists(note)) << "the person has looked";
+    node = kernel(0.2, "", {note});
+    ASSERT_TRUE(up(*node));
+    EXPECT_FALSE(node->fault_latched());
+    down(*node);
+  }
+  EXPECT_FALSE(std::filesystem::exists(other("robot@A2.stop")))
+      << "that robot may be another one: its own next start is a first one, stopped";
+}
+
+// Two kernels may run under two names; the reset of one must not take the other's note away.
+TEST_F(StopRecordTest, TheNoteOfADeployThatStillRunsIsNotDeleted) {
+  const std::string note = path_ + ".17.unplanned";
+  write_record(record_text("clear"));
+  std::ofstream(note) << "it runs\n";
+  const int fd = ::open(note.c_str(), O_RDWR | O_CLOEXEC);
+  ASSERT_EQ(::flock(fd, LOCK_EX | LOCK_NB), 0);
+  auto node = kernel(0.2, "", {note});
+  ASSERT_TRUE(up(*node));
+  EXPECT_TRUE(reset(node).success);
+  EXPECT_FALSE(node->fault_latched());
+  EXPECT_TRUE(std::filesystem::exists(note));
+  ::close(fd);
   down(*node);
 }
 
