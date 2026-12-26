@@ -188,7 +188,7 @@ def attached_dashboard(
         if attached is None:
             yield False
             return
-        # Named here, not left to the environment: its OTLP headers are for another collector.
+        # Named here, not left to the environment: its OTLP headers can be another collector's.
         configure_observability(service_name="openral", endpoint=attached.rstrip("/"))
         try:
             with ExitStack() as stack:

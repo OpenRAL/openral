@@ -298,6 +298,7 @@ class _Pipeline:
 
 
 _pipelines: list[_Pipeline] = []  # not shut down yet
+_closing: list[_Pipeline] = []  # a shutdown is under way: they still export
 _latest: _Pipeline | None = None  # what `shutdown_observability` ends; once
 _env_headers_for: tuple[str | None, ...] | None = None  # the first collector's `_account`
 
@@ -658,7 +659,8 @@ def shutdown_observability() -> None:
     (It sends SIGTERM, which ends most nodes, after 5.) So a signal (traces, metrics or logs)
     is given up, with a warning, once its collector has accepted nothing for ``_GONE_S`` while
     it refuses, or for ``_SLOW_S`` while a request is under way. One that goes on accepting
-    gets everything. Ctrl+C meanwhile is raised at the end. At exit on Python 3.12.0 and 3.12.1,
+    gets everything, however long it takes. Ctrl+C meanwhile is raised at the end, a second one
+    at once. At exit on Python 3.12.0 and 3.12.1,
     which start no thread there, the signals go one after the other, and a collector that hangs
     holds each for the exporter's own 10 s.
     """
@@ -680,13 +682,16 @@ def _shutdown_all() -> None:
 def _shut_down(pipelines: list[_Pipeline]) -> None:
     global _service_name, _endpoint
 
+    with _lock:
+        _pipelines[:] = [p for p in _pipelines if p not in pipelines]
+        _closing.extend(pipelines)
+        if _pipelines:
+            _service_name, _endpoint = _pipelines[-1].service_name, _pipelines[-1].endpoint
     try:
         _flush_through_interrupts(pipelines)
-    finally:  # not before: until then `endpoints` must name them
+    finally:
         with _lock:
-            _pipelines[:] = [p for p in _pipelines if p not in pipelines]
-            if _pipelines:
-                _service_name, _endpoint = _pipelines[-1].service_name, _pipelines[-1].endpoint
+            _closing[:] = [p for p in _closing if p not in pipelines]
 
 
 def _flush_through_interrupts(pipelines: list[_Pipeline]) -> None:
@@ -708,8 +713,10 @@ def _flush_through_interrupts(pipelines: list[_Pipeline]) -> None:
     while not flushed.is_set():
         try:
             flushed.wait()
-        except KeyboardInterrupt:  # a second Ctrl+C: the wait is short, the telemetry is not
-            interrupted = True
+        except KeyboardInterrupt:
+            if interrupted:  # somebody insists: a slow collector can take long
+                raise
+            interrupted = True  # a deploy's Ctrl+C comes twice, from the terminal and the launch
     if interrupted:
         raise KeyboardInterrupt
 
@@ -719,7 +726,7 @@ def _flush(pipelines: list[_Pipeline], *, threaded: bool = True) -> None:
     # lands in the export batch instead of being dropped on shutdown.
     from openral_observability.system_metrics import stop_system_metrics_collector
 
-    if all(p in pipelines for p in _pipelines):  # else it goes on for the earlier ones
+    if not _pipelines:  # else it goes on for the earlier ones
         stop_system_metrics_collector()
 
     running = []
@@ -787,7 +794,9 @@ def _shut_down_part(part: Any, signal: str, endpoint: str) -> None:  # reason: s
 def endpoints() -> set[str]:
     """Every collector this process exports to now."""
     with _lock:
-        return {p.endpoint for p in _pipelines} | ({_endpoint} if _endpoint else set())
+        return {p.endpoint for p in (*_pipelines, *_closing) if p.endpoint} | (
+            {_endpoint} if _endpoint else set()
+        )
 
 
 def _place(endpoint: str) -> tuple[str | None, str, str]:

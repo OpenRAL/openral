@@ -64,6 +64,7 @@ def _run(
     spans: int = _SPANS,
     then: str = "",
     interrupt_after_s: float | None = None,
+    interrupts: int = 1,
     **env: str,
 ) -> tuple[float, str]:
     """Seconds from the end of a node's work to its exit, and what it said."""
@@ -80,8 +81,9 @@ def _run(
             assert stamp, said
             said += stamp
         if interrupt_after_s is not None:
-            time.sleep(interrupt_after_s)
-            node.send_signal(signal.SIGINT)
+            for _ in range(interrupts):
+                time.sleep(interrupt_after_s)
+                node.send_signal(signal.SIGINT)
         said += node.communicate(timeout=120)[0]
         ended = time.time()
     finally:
@@ -230,6 +232,28 @@ def test_a_second_interrupt_does_not_cut_the_flush() -> None:
     assert collector.signals == _ALL, said
     assert collector.spans == {f"span {i}": 1 for i in range(_SPANS)}
     assert "KeyboardInterrupt" in said, said  # not swallowed
+
+
+def test_a_third_interrupt_ends_the_flush() -> None:
+    with _collector(answers_after_s=2.5) as collector:
+        after_s, said = _run(collector.url, interrupt_after_s=0.7, interrupts=2)
+    assert "KeyboardInterrupt" in said, said
+    assert after_s < 4.0, said  # 7.5 s for all three batches
+
+
+def test_a_collector_can_be_set_up_again_while_its_shutdown_is_under_way() -> None:
+    then = """
+import threading
+closing = threading.Thread(target=shutdown_observability)
+closing.start()
+time.sleep(0.3)
+configure_observability(service_name="exit-flush", endpoint=sys.argv[1])
+closing.join()
+trace.get_tracer("t").start_span("after").end()
+"""
+    with _collector(answers_after_s=0.6) as collector:
+        _, said = _run(collector.url, spans=5, then=then)
+    assert collector.spans == {**{f"span {i}": 1 for i in range(5)}, "after": 1}, said
 
 
 def test_a_collector_that_is_back_before_the_exit_gets_everything() -> None:
