@@ -78,10 +78,27 @@ _exit_reaper_installed: set[str] = set()
 
 
 def _reap_spawned_children() -> None:
-    """End every sidecar we spawned and still own, with what its launcher started."""
-    children = list(_spawned_children)
+    """End every sidecar we spawned and still own, with what its launcher started.
+
+    It does not wait: whoever ends this process kills it if it takes long, and the rest of its
+    shutdown comes after this. A shell of its own sends SIGKILL to what is left later.
+    """
+    groups = [group for child in _spawned_children if (group := _owned_group(child)) is not None]
     _spawned_children.clear()
-    end_process_group(*children)
+    groups = [group for group in groups if _group_runs(group)]
+    if not groups:
+        return
+    for group in groups:
+        with contextlib.suppress(OSError):
+            os.killpg(group, signal.SIGTERM)
+    with contextlib.suppress(OSError):
+        subprocess.Popen(
+            ["/bin/sh", "-c", _KILL_LATER, "sh", str(int(_TERM_WAIT_S)), *map(str, groups)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
 
 
 def _install_exit_reaper() -> None:
@@ -121,6 +138,20 @@ def _deregister_spawned_child(child: subprocess.Popen[bytes]) -> None:
 
 #: How long a launcher and its children have to end on SIGTERM before SIGKILL.
 _TERM_WAIT_S = 15.0
+
+#: ``sh -c`` script: SIGKILL to the groups that still exist after ``$1`` seconds.
+_KILL_LATER = """
+wait_s=$1; shift
+while [ "$wait_s" -gt 0 ]; do
+    left=
+    for group; do kill -s 0 -- "-$group" 2>/dev/null && left="$left $group"; done
+    set -- $left
+    [ $# -gt 0 ] || exit 0
+    sleep 1
+    wait_s=$((wait_s - 1))
+done
+for group; do kill -s KILL -- "-$group"; done
+"""
 
 
 def _group_runs(pgid: int) -> bool:

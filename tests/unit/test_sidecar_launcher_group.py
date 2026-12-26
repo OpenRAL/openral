@@ -137,12 +137,14 @@ def test_the_build_of_a_launcher_that_failed_is_ended(boot: _Boot) -> None:
     assert not _runs(boot.build_pid())
 
 
+_RUN_TERM_WAIT_S = 6
+
 #: A run that starts a sidecar's launcher and ends without closing it.
 _RUN = """
 import sys, time
 sys.path[:0] = {path!r}
 from openral_sim import sidecar
-sidecar._TERM_WAIT_S = 1.0
+sidecar._TERM_WAIT_S = {term_wait_s}
 if {family!r} == "shared":
     client = sidecar.SidecarClient(
         name="policy", host="127.0.0.1", port={port}, timeout_ms=200, boot_timeout_s=30.0,
@@ -180,6 +182,7 @@ def test_a_run_that_ends_without_closing_a_sidecar_ends_its_build(
     boot.write(command, then=then)
     code = _RUN.format(
         path=sys.path,
+        term_wait_s=_RUN_TERM_WAIT_S,
         family=family,
         port=_free_port(),
         script=str(boot.script),
@@ -201,8 +204,14 @@ def test_a_run_that_ends_without_closing_a_sidecar_ends_its_build(
         else:
             run.stdin.write("\n")
             run.stdin.flush()
+        asked = time.monotonic()
         assert run.wait(timeout=30) == (-signal.SIGTERM if way == "sigterm" else 0)
-        assert not _runs(launcher) and not _runs(build)
+        # Whoever ends the run gives it a few seconds: it does not wait for its sidecars.
+        assert time.monotonic() - asked < 0.6 * _RUN_TERM_WAIT_S
+        deadline = asked + _RUN_TERM_WAIT_S + 10.0
+        while _runs(launcher) or _runs(build):
+            assert time.monotonic() < deadline, "the build goes on"
+            time.sleep(0.1)
     finally:
         run.kill()
         run.wait(timeout=10)
