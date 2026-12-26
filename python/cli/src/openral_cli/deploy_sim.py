@@ -3342,8 +3342,10 @@ def _kill_orphan_openral_graph_processes(
     def is_other(argv: Sequence[str]) -> bool:
         return _cmdline_is_openral_graph_process(" ".join(argv)) and not is_source(argv)
 
+    # Only the ones there now: a deploy that starts meanwhile keeps its own.
+    old_sources = _graph_pids(is_source, identity)
     killed = _sigkill(_graph_pids(is_other, identity))
-    if not _graph_pids(is_source, identity):
+    if not old_sources:
         return killed
     give_up = time.monotonic() + _KILLED_GONE_S
     while left := {
@@ -3353,16 +3355,17 @@ def _kill_orphan_openral_graph_processes(
         if time.monotonic() > give_up:
             break
         time.sleep(0.02)
-    sources = _graph_pids(is_source, identity)
+    sources = sorted(old_sources.keys() & _graph_pids(is_source, identity).keys())
     if left and sources:
         stay = (
             "the safety kernel and E-stop nodes of an old deploy stay, because these processes "
             "are still running and may drive the robot:\n"
             + "".join(f"  {text}\n" for _, text in sorted(left.items()))
             + "The E-stop of OpenRAL may not reach them: use the robot's own stop. Support the "
-            "robot before you end one of them, it can fall. If one is a driver that you started "
-            "yourself and want to keep, and the robot stands still, end the old kernel and "
-            f"E-stop nodes instead:\n  kill -9 {' '.join(map(str, sorted(sources)))}\n"
+            "robot before you end one of them, it can fall. End a driver that you started "
+            "yourself, too: the deploy starts its own. Only if none of them is of this robot, "
+            "end the old kernel and E-stop nodes instead:\n"
+            f"  kill -9 {' '.join(map(str, sources))}\n"
             "Then start the deploy again."
         )
         if before_start:
@@ -3395,7 +3398,7 @@ def _program(argv: Sequence[str]) -> str:
     while at < len(args) and args[at].startswith("-"):
         if given := re.fullmatch(r"-[bBdEiIOPqsSuvx]*([cm])(.*)", args[at], re.DOTALL):
             return "" if given[1] == "c" else (given[2] or "".join(args[at + 1 : at + 2]))
-        at += 2 if args[at] in ("-W", "-X") else 1
+        at += 2 if args[at] in ("-W", "-X", "--check-hash-based-pycs") else 1
     return "".join(args[at : at + 1])
 
 
@@ -3416,6 +3419,21 @@ def _sigkill(pids: Iterable[int]) -> int:
             os.kill(pid, signal.SIGKILL)
             killed += 1
     return killed
+
+
+def _cmdline(entry: Path) -> tuple[Path, bytes]:
+    """The raw command line of ``/proc/<pid>``, and the part of ``/proc`` that tells it.
+
+    Linux shows none once the main thread has ended, also while other threads still run and
+    drive a robot. Then one of those tells it. A dead process has none at all.
+    """
+    if raw := (entry / "cmdline").read_bytes():
+        return entry, raw
+    for thread in (entry / "task").iterdir():
+        with contextlib.suppress(OSError):  # it ended meanwhile
+            if raw := (thread / "cmdline").read_bytes():
+                return thread, raw
+    return entry, b""
 
 
 def _graph_pids(
@@ -3449,13 +3467,13 @@ def _graph_pids(
         if st.st_uid != me:
             continue  # other users' processes are not ours to kill
         try:
-            raw = (entry / "cmdline").read_bytes()
+            alive, raw = _cmdline(entry)
         except OSError:
             continue
         argv = raw.decode(errors="replace").rstrip("\x00").split("\x00")
         if not matches(argv):  # a dead process nobody waited for has none
             continue
-        found_identity = _proc_identity(entry)
+        found_identity = _proc_identity(alive)
         is_unknown = found_identity is None or found_identity == (identity[0], None)
         if found_identity != identity and not (or_unknown and is_unknown):
             continue  # another graph's (domain or checkout), or untagged

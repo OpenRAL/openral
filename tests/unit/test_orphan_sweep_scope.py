@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -230,6 +231,7 @@ def test_a_program_that_only_names_a_drivers_file_does_not_hold_up_the_start(
     [
         ("/usr/bin/python3 -u /ws/lib/openral_hal_node/lifecycle_node.py --ros-args", True),
         ("python3 -m openral_hal_node.lifecycle_node", True),
+        ("python3 --check-hash-based-pycs always -m openral_hal_node.lifecycle_node", True),
         ("/opt/ros/jazzy/lib/controller_manager/ros2_control_node --ros-args", True),
         ("/opt/ros/jazzy/lib/ur_robot_driver/ur_ros2_control_node", True),
         ("./ros2_control_node", True),
@@ -244,3 +246,64 @@ def test_a_driver_is_told_by_the_program_that_runs(command: str, driver: bool) -
     from openral_cli.deploy_sim import _is_driver
 
     assert _is_driver(command.split(" ")) is driver
+
+
+def test_a_driver_whose_main_thread_ended_still_counts(tmp_path: Path) -> None:
+    """Linux shows no command line for it, but its other threads can still drive the robot."""
+    from openral_cli.deploy_sim import _kill_orphan_openral_graph_processes
+
+    hal = tmp_path / "lib/openral_hal_node/lifecycle_node.py"
+    hal.parent.mkdir(parents=True)
+    hal.write_text(
+        "import ctypes, threading, time\n"
+        "threading.Thread(target=time.sleep, args=(60,)).start()\n"
+        "ctypes.CDLL(None).pthread_exit(None)\n"
+    )
+    env = {**os.environ, "ROS_DOMAIN_ID": "91"}
+    env.pop(_ROOT, None)
+    (kernel,) = _members(tmp_path, _KERNEL)
+    driver = subprocess.Popen([sys.executable, str(hal)], env=env)
+    sweep = {"ROS_DOMAIN_ID": "91", _ROOT: str(tmp_path)}
+    try:
+        cmdline = Path(f"/proc/{driver.pid}/cmdline")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and cmdline.read_bytes():
+            time.sleep(0.01)
+        assert not cmdline.read_bytes() and driver.poll() is None
+        with pytest.raises(ROSConfigError, match=f"pid {driver.pid}: .*lifecycle_node.py"):
+            _kill_orphan_openral_graph_processes(sweep, before_start=True)
+        assert kernel.poll() is None
+        driver.kill()
+        driver.wait(timeout=5)
+        assert _kill_orphan_openral_graph_processes(sweep, before_start=True) == 1
+    finally:
+        for p in (kernel, driver):
+            p.kill()
+            p.wait()
+
+
+def test_the_sweep_spares_the_kernel_of_a_deploy_that_starts_meanwhile(tmp_path: Path) -> None:
+    from openral_cli.deploy_sim import _kill_orphan_openral_graph_processes
+
+    (old,) = _members(tmp_path, _KERNEL)
+    (driver,) = _members(tmp_path, _HAL, tagged=False)  # the sweep waits for it
+    started: list[subprocess.Popen[bytes]] = []
+
+    def next_deploy() -> None:
+        time.sleep(0.3)
+        started.extend(_members(tmp_path, _KERNEL))
+        driver.kill()
+        driver.wait()
+
+    other = threading.Thread(target=next_deploy)
+    other.start()
+    try:
+        assert _kill_orphan_openral_graph_processes({"ROS_DOMAIN_ID": "91", _ROOT: str(tmp_path)})
+        other.join()
+        assert old.wait(timeout=5) == -9
+        assert [p.poll() for p in started] == [None]
+    finally:
+        other.join()
+        for p in (old, driver, *started):
+            p.kill()
+            p.wait()
