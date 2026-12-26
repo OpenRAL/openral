@@ -232,6 +232,11 @@ simulation, a kernel timer ends the process, also inside a driver call that neve
 A HAL that is killed (`kill -9`, out of memory) or crashes sends nothing. **A platform must stop its
 base itself when its twist input goes silent.**
 
+A real HAL never waits for somebody to read its output. If `ros2 launch` hangs (Ctrl+S in its
+terminal, a stalled ssh session) or is gone, console lines that do not fit are lost; without
+this, a full pipe would hold up the e-stop. `/rosout`, OTLP and the ROS log files still get
+them. A simulated HAL still waits, because its simulator processes share the output.
+
 ### SO-100/SO-101: torque off when the HAL process dies
 
 `estop()` and `disconnect()` cut torque from inside the HAL process, so a

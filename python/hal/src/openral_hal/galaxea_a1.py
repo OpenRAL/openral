@@ -889,7 +889,6 @@ class GalaxeaA1HAL(HALBase):
         Raises:
             ROSEStopRequested: Always.
         """
-        log.critical("hal.estop", robot=self.description.name)
         self._connected = False
         try:
             # The sidecar's bounded shutdown allows up to four seconds
@@ -911,6 +910,7 @@ class GalaxeaA1HAL(HALBase):
                 detail="sidecar confirmed its ROS 1 stack stopped",
             )
         self._last_stop_report = report
+        log.critical("hal.estop", robot=self.description.name)
         log.critical(
             "hal.estop.downstream_stopped"
             if report.stopped

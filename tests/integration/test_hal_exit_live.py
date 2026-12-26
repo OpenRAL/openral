@@ -97,6 +97,7 @@ def _energised_hal(
     torque_off_delay_s: float = 0.0,
     how: str = "-",
     ignored: str = "",
+    unread: int | None = None,
 ) -> Iterator[tuple[FakeFeetechSerial, subprocess.Popen[bytes], Path]]:
     bus = FakeFeetechSerial(initial_torque=0)
     calibration = {}
@@ -111,7 +112,8 @@ def _energised_hal(
     (tmp_path / "exit_test.json").write_text(json.dumps(calibration))
     log = tmp_path / "hal.log"
     env = {k: v for k, v in os.environ.items() if not k.startswith("OTEL_")}
-    with log.open("wb") as out:
+    with log.open("wb") as file:
+        out = file if unread is None else unread
         hal = subprocess.Popen(  # reason: fixed argv
             # What a script's `ros2 launch ... &` or `nohup` leaves to the processes it starts.
             ["sh", "-c", f'trap "" {ignored}; exec "$@"' if ignored else 'exec "$@"', "sh",
@@ -333,3 +335,36 @@ def test_a_signal_during_the_estop_still_cuts_torque_and_says_so(tmp_path: Path)
     said = log.read_text()
     assert "hardware estop NOT acknowledged downstream: a signal" in said, said
     assert "torque_watcher.triggered" not in said, said
+
+
+@pytest.mark.parametrize("reader", ["hangs", "gone"])
+@pytest.mark.parametrize("stop", ["estop", "SIGTERM"])
+def test_torque_is_cut_when_nobody_reads_the_output(tmp_path: Path, stop: str, reader: str) -> None:
+    """The output goes to ``ros2 launch``, which hangs with its terminal (Ctrl+S) or is gone."""
+    read, write = os.pipe()
+    try:
+        with _energised_hal(tmp_path, unread=write) as (bus, hal, _):
+            if reader == "gone":
+                os.close(read)
+            else:
+                os.set_blocking(write, False)
+                for size in (4096, 1):
+                    with contextlib.suppress(BlockingIOError):
+                        while True:
+                            os.write(write, b"x" * size)
+                os.set_blocking(write, True)
+            if stop == "estop":
+                _estop()
+            else:
+                hal.send_signal(signal.SIGTERM)
+            assert _until(lambda: _energised(bus) == 0, 3)
+            if stop == "estop":
+                time.sleep(0.5)
+                assert hal.poll() is None, "the HAL stays up after an e-stop"
+            else:
+                assert _until(lambda: hal.poll() is not None, 10)
+                assert hal.returncode == 0
+    finally:
+        os.close(write)
+        if reader != "gone":
+            os.close(read)

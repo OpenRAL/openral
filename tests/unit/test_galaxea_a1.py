@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import runpy
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -1059,3 +1062,47 @@ def test_a_manifest_with_different_arm_limits_is_refused() -> None:
     tighter = manifest.model_copy(update={"joints": joints})
     with pytest.raises(ROSConfigError, match="arm_joint1"):
         GalaxeaA1HAL(description=tighter)
+
+
+def test_a_sidecar_fault_stops_the_arm_when_nobody_reads_its_output() -> None:
+    """The real ``main`` faults (its ROS master port is taken) with a tracker-like child running."""
+    code = """
+import runpy, socket, sys
+sidecar = runpy.run_path(sys.argv.pop(1))
+class Running(sidecar["Stack"]):
+    def __init__(self):
+        super().__init__()
+        print(self.start(["sleep", "60"]).pid, flush=True)
+sidecar["main"].__globals__["Stack"] = Running
+with socket.socket() as master:
+    try:
+        master.bind(("127.0.0.1", 11311))
+        master.listen()
+    except OSError:
+        pass  # taken already: the same fault
+    sys.exit(sidecar["main"]())
+"""
+    read, write = os.pipe()
+    os.set_blocking(write, False)
+    for size in (4096, 1):
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                os.write(write, b"x" * size)
+    os.set_blocking(write, True)
+    sidecar = subprocess.Popen(  # reason: fixed argv, test-owned script
+        [sys.executable, "-c", code, _SIDECAR["__file__"]], stdout=subprocess.PIPE, stderr=write
+    )
+    try:
+        assert sidecar.stdout is not None
+        child = int(sidecar.stdout.readline())
+        deadline = time.monotonic() + 5.0
+        while Path(f"/proc/{child}").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not Path(f"/proc/{child}").exists(), "the stack still runs"
+    finally:
+        sidecar.kill()
+        sidecar.wait()
+        os.close(read)
+        os.close(write)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child, signal.SIGKILL)
