@@ -1492,15 +1492,16 @@ class ROSActionRskill(rSkillBase):
 
     @property
     def dispatch_wall_bound_s(self) -> float:
-        """How long the first ``step()`` may take to its first waypoint, any wait before it too.
+        """The bound the runner announces to the deadman for its own planning step.
 
-        The wrapped server's accept wait plus the result deadline, after any abandoned plan
-        has ended: a MoveIt plan publishes nothing until it returns. Trajectory (replay) mode,
-        whose result wait runs on the wall clock; a result-only skill's wait runs on the graph
-        clock and is announced by its own execution budget instead.
+        The wrapped server's accept wait plus the manifest's result deadline: a MoveIt plan
+        publishes nothing until it returns. The planning overhead (``_result_wait_s``) and a wait
+        for an abandoned plan are left out, so the deadman never brakes later for them; its own
+        grace covers both. Trajectory (replay) mode, whose result wait runs on the wall clock; a
+        result-only skill's wait runs on the graph clock and is announced by its own execution
+        budget instead.
         """
-        left_s = max((p.until_s - time.monotonic() for p in self._abandoned_plans()), default=0.0)
-        return max(left_s, 0.0) + _WAIT_FOR_SERVER_TIMEOUT_S + self._result_wait_s()
+        return _WAIT_FOR_SERVER_TIMEOUT_S + self._result_deadline_s
 
     @property
     def result_only(self) -> bool:

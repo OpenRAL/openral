@@ -519,8 +519,8 @@ def test_the_result_deadline_leaves_moveit_its_planning_time() -> None:
     skill._goal_dict = json.loads(manifest.ros_integration.default_goal_json)
     allowed = skill._goal_dict["request"]["allowed_planning_time"]
     assert skill._result_wait_s() == allowed + 10.0
-    # The deadman is told of the same wait, or it would brake a robot that only plans.
-    assert skill.dispatch_wall_bound_s == 15.0 + skill._result_wait_s()
+    # The deadman's 30 s grace covers that overhead: it is no reason to brake later.
+    assert skill.dispatch_wall_bound_s == 15.0 + 10.0
     skill._goal_dict["request"]["allowed_planning_time"] = 0.0
     assert skill._result_wait_s() == skill._result_deadline_s
 
@@ -547,9 +547,9 @@ def test_a_plan_is_abandoned_not_cancelled(monkeypatch: pytest.MonkeyPatch) -> N
     assert skill.unterminated_result_future is None
     ((node, client, _future, until_s),) = mod._ABANDONED_PLANS
     assert (node, client) == (skill._node, skill._client)
-    # The next plan waits for this one: the deadman is told, or it would brake that goal.
-    left = until_s - time.monotonic()
-    assert skill.dispatch_wall_bound_s == pytest.approx(15.0 + skill._result_wait_s() + left, abs=1)
+    # The next plan waits for this one, at most that long. No reason for the deadman to brake later.
+    assert until_s - time.monotonic() == pytest.approx(skill._result_wait_s(), abs=1)
+    assert skill.dispatch_wall_bound_s == 15.0 + skill._result_deadline_s
 
 
 @pytest.mark.parametrize("ends", ["plan ends", "time runs out", "stop"])

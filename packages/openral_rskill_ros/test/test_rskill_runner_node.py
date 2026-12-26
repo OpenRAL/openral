@@ -2958,26 +2958,36 @@ def test_a_stop_does_not_wait_for_a_moveit_plan(ends: str) -> None:
         assert "grasp declaration is about to lapse" in str(ended[0])
 
 
+@pytest.mark.parametrize("move", ["runner's own", "goal"])
 @pytest.mark.parametrize("plan", ["found", "failed"])
 @pytest.mark.parametrize("ends", ["estop", "cancel", "grasp"])
-def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(ends: str, plan: str) -> None:
+def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(
+    ends: str, plan: str, move: str
+) -> None:
     """A goal that ends just as its plan comes back sends no waypoint of that plan.
 
     The checks ran before the step that plans, which takes up to 15 s, and not after it. Nor is
     a plan that failed then the reason the goal ended: the reasoner would plan around a pose that
-    nothing blocks. The real ``_run_approach_skill``; the step returns once the goal has ended.
+    nothing blocks. The runner's own move and a goal of the reasoner; the step returns once the
+    goal has ended.
     """
     import threading
     from types import SimpleNamespace
 
     from openral_core import Action, ControlMode, RSkillManifest
     from openral_core.exceptions import ROSEStopRequested, ROSRuntimeError
+    from openral_msgs.action import ExecuteRskill
     from openral_rskill.ros_action_rskill import ROSActionRskill
 
-    manifest = RSkillManifest.from_yaml(str(_REPO / "rskills" / "rskill-moveit" / "rskill.yaml"))
+    manifest = RSkillManifest.from_yaml(
+        str(_REPO / "rskills" / "rskill-moveit" / "rskill.yaml")
+    ).model_copy(update={"embodiment_tags": ["so100_follower"]})
     planned, may_return = threading.Event(), threading.Event()
 
     class _Planned(ROSActionRskill):
+        def _configure_impl(self) -> None:
+            """No move_group here: the step is the seam that blocks."""
+
         def step(self, world_state: Any) -> Any:  # type: ignore[misc]  # reason: the seam that blocks
             planned.set()
             assert may_return.wait(10.0)
@@ -2990,28 +3000,42 @@ def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(ends: str, plan:
                 joint_targets=[[0.0] * n_dof],
             )
 
-    ended: list[Any] = []
-    with _compose_harness(resolver=_nav2_skill_resolver()) as (executor, runtime, _s, observed):
-        runner = runtime.skill_runner_node
-        rig = _EstopRig(executor, runtime)
-        goal = SimpleNamespace(is_cancel_requested=False, goal_id=SimpleNamespace(uuid=[7] * 16))
+    def _resolver(*, ros_node: Any = None, **_k: Any) -> Any:
         skill = _Planned(
             manifest=manifest,
-            ros_node=runner,
+            ros_node=ros_node,
             robot_description=None,
             prompt="",
             prompt_metadata_json="",
         )
+        skill.configure()
+        skill.activate()
+        return skill
+
+    ended: list[Any] = []
+    with _compose_harness(resolver=_resolver) as (executor, runtime, _s, observed):
+        runner = runtime.skill_runner_node
+        rig = _EstopRig(executor, runtime)
+        own = SimpleNamespace(is_cancel_requested=False, goal_id=SimpleNamespace(uuid=[7] * 16))
 
         def _approach() -> None:
             try:
-                ended.append(runner._run_approach_skill(skill, goal))
+                ended.append(runner._run_approach_skill(_resolver(ros_node=runner), own))
             except Exception as exc:
                 ended.append(exc)
 
         thread = threading.Thread(target=_approach, daemon=True)
-        thread.start()
         try:
+            if move == "goal":
+                goal = _nav2_goal(30.0)
+                goal.rskill_id, goal.goal_params_json = "OpenRAL/rskill-moveit", ""
+                handle = rig.send(goal)
+                assert handle.accepted
+                handle.get_result_async().add_done_callback(
+                    lambda future: ended.append(future.result().result)
+                )
+            else:
+                thread.start()
             rig.spin_until(planned.is_set, 10.0, "the planning step")
             if ends == "estop":
                 rig.estop()
@@ -3019,19 +3043,32 @@ def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(ends: str, plan:
                     lambda: runner._safety_abort_reason() is not None, 5.0, "the stop to latch"
                 )
             elif ends == "cancel":
-                goal.is_cancel_requested = True
+                own.is_cancel_requested = True
+                if move == "goal":
+                    cancel = handle.cancel_goal_async()
+                    rig.spin_until(cancel.done, 5.0, "the cancel")
             else:
                 runner._active_grasp_declaration = _lapsing_grasp(runner)
             may_return.set()
             rig.spin_until(lambda: bool(ended) or bool(observed["candidate"]), 5.0, "an end")
         finally:
-            goal.is_cancel_requested = True
+            own.is_cancel_requested = True
             may_return.set()
             rig.spin_until(lambda: not thread.is_alive(), 10.0, "the approach's thread")
             runner._active_grasp_declaration = None
             rig.close()
 
     assert not observed["candidate"], "a waypoint went out after the goal had ended"
+    if move == "goal":
+        kinds = {
+            "estop": ExecuteRskill.Result.FAILURE_SAFETY_ESTOP,
+            "cancel": ExecuteRskill.Result.FAILURE_CANCELLED,
+            "grasp": ExecuteRskill.Result.FAILURE_DEADLINE_MISSED,
+        }
+        assert not ended[0].success
+        assert ended[0].failure_kind == kinds[ends], ended[0].failure_reason
+        assert ends != "grasp" or "grasp declaration" in ended[0].failure_reason
+        return
     assert runner._approach_actions_sent == 0
     if ends == "cancel":
         assert ended == [False]
@@ -3048,8 +3085,8 @@ def test_a_plan_after_an_abandoned_one_starts_from_the_state_of_then(
 ) -> None:
     """It waits for MoveIt to end the abandoned plan, up to 15 s: the arm may have sagged.
 
-    A goal does not pay for that wait: here it is longer than the goal's deadline. The
-    deadman hears of it, because no chunk goes out before the plan has returned.
+    A goal does not pay for that wait: here it is longer than the goal's deadline. Its
+    deadman window is the first-chunk window, and no announcement moves the end of that.
     """
     from types import SimpleNamespace
 
@@ -3122,9 +3159,13 @@ def test_a_plan_after_an_abandoned_one_starts_from_the_state_of_then(
             handle = SimpleNamespace(is_cancel_requested=False, goal_id=uuid)
             assert runner._run_approach_skill(plans(ros_node=runner), handle) is True
     after = seen[len(seen) - seen[::-1].index("abandoned plan runs") :]
-    assert after[:2] == ["state", "plan"], after
+    assert after[0] == "state" and "plan" in after, after
+    if move == "goal":
+        assert announced == []
+        return
     assert [m.ends_at_next_chunk for m in announced] == [True]
-    assert announced[0].wall_bound_s > mod._WAIT_FOR_SERVER_TIMEOUT_S + 15.0 + 1.2, "and the wait"
+    # The wait is no reason to brake later.
+    assert announced[0].wall_bound_s == mod._WAIT_FOR_SERVER_TIMEOUT_S + 10.0
 
 
 def test_a_nav2_goal_longer_than_the_first_chunk_window_is_not_braked() -> None:

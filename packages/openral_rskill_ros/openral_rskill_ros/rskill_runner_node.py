@@ -2461,6 +2461,14 @@ if _ROS2_AVAILABLE:
                         raise
                     except ROSError as exc:
                         self._note_unterminated_wrapped(skill)
+                        safety_reason = self._safety_abort_reason()
+                        if safety_reason is not None:
+                            # The stop is why the goal ends, whatever failed meanwhile.
+                            stop = ROSEStopRequested(
+                                f"safety stop latched ({safety_reason}) as the step failed: {exc!s}"
+                            )
+                            self._end_safety_stopped(goal_handle, result, span, stop)
+                            return result
                         if self._cancel_requested or goal_handle.is_cancel_requested:
                             # A wrapped wait that gave up because the goal was
                             # cancelled (``ROSActionRskill.stop_check``) ends as a
@@ -2883,7 +2891,7 @@ if _ROS2_AVAILABLE:
                 ).model_dump_json(),
             )
 
-        def _run_until_done_or_deadline(  # noqa: PLR0915  # reason: one tick loop — safety/cancel/deadline gates, inference span, dispatch, feedback, pacing
+        def _run_until_done_or_deadline(  # noqa: PLR0911, PLR0912, PLR0915  # reason: one tick loop — safety/cancel/deadline gates, inference span, dispatch, feedback, pacing
             self,
             *,
             goal_handle: ServerGoalHandle,
@@ -2909,7 +2917,13 @@ if _ROS2_AVAILABLE:
             (skips per-stage timing); the full integration lands with F2's
             ``WorldStateStamped`` typed staleness array.
             """
-            from openral_core.exceptions import ROSEStopRequested, ROSRskillGoalSatisfied
+            from openral_core.exceptions import (
+                ROSDeadlineMissed,
+                ROSError,
+                ROSEStopRequested,
+                ROSRskillGoalSatisfied,
+                ROSSafetyViolation,
+            )
             from openral_msgs.action import ExecuteRskill
             from openral_observability import inference_span
 
@@ -3031,6 +3045,16 @@ if _ROS2_AVAILABLE:
                         self._goal_completed_by = "skill"
                         inf_span.set_attribute("rskill.completion", "goal_satisfied")
                         return "completed"
+                    except ROSSafetyViolation:
+                        raise
+                    except ROSError as exc:
+                        # The end of the grasp allowance as a plan failed is why the goal ends.
+                        if isinstance(exc, ROSDeadlineMissed) or not (
+                            self._grasp_declaration_lapsing(chunk_index)
+                        ):
+                            raise
+                        self._note_unterminated_wrapped(skill)
+                        return "deadline"
                     # ``step()`` may return a single ``Action``
                     # (legacy single-surface rskills) or ``list[Action]``
                     # (slot-dispatched multi-surface output, e.g. the
@@ -3050,6 +3074,12 @@ if _ROS2_AVAILABLE:
                         inf_span.set_attribute("inference.chunk_size", int(_cs))
                 # A stop and its reset may both have landed while the step computed.
                 self._raise_if_safety_aborted(f"about to send inference tick {chunk_index + 1}")
+                # So may a cancel or the end of the grasp allowance: a MoveIt step plans for
+                # seconds, and nothing of that plan goes out then.
+                if self._cancel_requested or goal_handle.is_cancel_requested:
+                    return "cancelled"
+                if self._grasp_declaration_lapsing(chunk_index):
+                    return "deadline"
                 # Stamp every slot chunk of THIS tick with the same
                 # 1-based tick index (read by ROSPublishingHAL via its
                 # tick_index_getter) so the dataset recorder groups them.
@@ -3813,7 +3843,8 @@ if _ROS2_AVAILABLE:
         def _wait_for_abandoned_plans(self, skill: Any, goal_handle: Any) -> None:
             """Let MoveIt end the plans of earlier goals before this goal's budget starts.
 
-            The deadman is told how long no chunk may go out: this wait and the goal's own plan.
+            Nothing is announced to the deadman: the goal's first-chunk window covers this wait
+            and the plan, and an announcement would replace it with a later end.
 
             Raises:
                 ROSDeadlineMissed: The goal was cancelled meanwhile.
@@ -3835,13 +3866,6 @@ if _ROS2_AVAILABLE:
                 return "cancel requested" if cancelled else None
 
             skill.stop_check = _goal_ended
-            self._announce_result_only_goal(
-                goal_handle,
-                str(skill.name),
-                skill.dispatch_wall_bound_s,
-                wall_start_ns=time.time_ns(),
-                until_next_chunk=True,
-            )
             skill.let_abandoned_plans_end()
 
         def _announce_result_only_goal(
