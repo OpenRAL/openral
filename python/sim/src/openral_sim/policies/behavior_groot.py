@@ -319,8 +319,13 @@ def build_behavior_groot_policy(
             "task": task,
             "quantization": quantization,
             "control_mode": control_mode,
-            # Another host has folders of its own.
-            **({"checkpoint": os.path.abspath(checkpoint)} if host in _LOOPBACK else {}),
+            # Another host has folders of its own, and so may a sidecar that the operator
+            # started: in a container, say. The default folder is then only a guess.
+            **(
+                {"checkpoint": os.path.realpath(checkpoint)}
+                if host in _LOOPBACK and (auto_spawn or os.environ.get(_CHECKPOINT_ENV))
+                else {}
+            ),
         },
     )
     client.connect()

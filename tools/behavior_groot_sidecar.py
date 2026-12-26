@@ -414,7 +414,7 @@ def main(argv: list[str]) -> int:
     if not os.path.exists("/etc/nv_tegra_release"):
         os.environ.setdefault(_alloc_var, "expandable_segments:True")
     args = _parse_args(argv)
-    checkpoint = os.path.abspath(args.checkpoint)  # before the model code may change directory
+    checkpoint = os.path.realpath(args.checkpoint)  # before the model code may change directory
     return _serve(
         _BehaviorGrootPolicy(args),
         checkpoint=checkpoint,
