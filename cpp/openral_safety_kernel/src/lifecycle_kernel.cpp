@@ -4451,9 +4451,8 @@ void SafetyKernelLifecycleNode::on_estop_message(const std_msgs::msg::Empty::Sha
   // ADR-0140: a comparison that fails cannot tell the kernel's own copy from a new
   // stop. Not counting it keeps the count low, which only makes a HAL refuse a release.
   bool counted = true;
-  if (estop_pub_ != nullptr &&
-      rmw_compare_gids_equal(&info.get_rmw_message_info().publisher_gid,
-                             &estop_pub_->get_gid(), &own) != RMW_RET_OK) {
+  if (estop_pub_ != nullptr && rmw_compare_gids_equal(&info.get_rmw_message_info().publisher_gid,
+                                                      &estop_pub_->get_gid(), &own) != RMW_RET_OK) {
     own = false;
     counted = false;
   }
