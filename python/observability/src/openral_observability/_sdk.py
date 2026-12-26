@@ -479,7 +479,15 @@ def shutdown_observability() -> None:
 
     def flush() -> None:
         for provider in providers:
-            provider.shutdown()
+            try:
+                provider.shutdown()
+            except Exception:  # reason: said here, and the next ones still hold telemetry
+                structlog.get_logger(__name__).error(
+                    "observability.shutdown_failed",
+                    provider=type(provider).__name__,
+                    endpoint=endpoint,
+                    exc_info=True,
+                )
 
     began = time.monotonic()
     # Daemon: the process may end while an exporter still retries.

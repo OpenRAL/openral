@@ -33,10 +33,22 @@ print(time.time(), flush=True)
 """
 
 
-def _run(endpoint: str, protocol: str = "http/protobuf", spans: int = _SPANS) -> tuple[float, str]:
+#: A part of the tracer provider whose own shutdown fails.
+_FAILS_AT_EXIT = """
+from opentelemetry.sdk.trace import SpanProcessor
+class Fails(SpanProcessor):
+    def shutdown(self):
+        raise RuntimeError("fails at exit")
+trace.get_tracer_provider().add_span_processor(Fails())
+"""
+
+
+def _run(
+    endpoint: str, protocol: str = "http/protobuf", spans: int = _SPANS, then: str = ""
+) -> tuple[float, str]:
     """Seconds from the end of a node's work to its exit, and what it said."""
     done = subprocess.run(
-        [sys.executable, "-c", _NODE, endpoint, str(spans)],
+        [sys.executable, "-c", _NODE + then, endpoint, str(spans)],
         env={**os.environ, "OTEL_EXPORTER_OTLP_PROTOCOL": protocol},
         capture_output=True, text=True, timeout=120, check=False,
     )  # fmt: skip
@@ -118,3 +130,12 @@ def test_a_slow_collector_gets_everything(collector: _Collector) -> None:
     assert names == {f"span {i}" for i in range(_SPANS)}
     assert any(p == "/v1/metrics" for p, _ in collector.batches)
     assert any(p == "/v1/logs" and b"last.log" in b for p, b in collector.batches)
+
+
+@pytest.mark.parametrize("collector", [0.0], indirect=True)
+def test_a_provider_that_fails_at_exit_costs_the_others_nothing(collector: _Collector) -> None:
+    _, said = _run(f"http://127.0.0.1:{collector.server_port}", then=_FAILS_AT_EXIT)
+    assert {path for path, _ in collector.batches} == {"/v1/traces", "/v1/metrics", "/v1/logs"}
+    assert any(p == "/v1/logs" and b"last.log" in b for p, b in collector.batches)
+    assert "observability.shutdown_failed" in said, said
+    assert "fails at exit" in said, said
