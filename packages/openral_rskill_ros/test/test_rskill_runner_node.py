@@ -2958,12 +2958,14 @@ def test_a_stop_does_not_wait_for_a_moveit_plan(ends: str) -> None:
         assert "grasp declaration is about to lapse" in str(ended[0])
 
 
+@pytest.mark.parametrize("plan", ["found", "failed"])
 @pytest.mark.parametrize("ends", ["estop", "cancel", "grasp"])
-def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(ends: str) -> None:
+def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(ends: str, plan: str) -> None:
     """A goal that ends just as its plan comes back sends no waypoint of that plan.
 
-    The checks ran before the step that plans, which takes up to 15 s, and not after it. The
-    real ``_run_approach_skill``; the step returns a waypoint once the goal has ended.
+    The checks ran before the step that plans, which takes up to 15 s, and not after it. Nor is
+    a plan that failed then the reason the goal ended: the reasoner would plan around a pose that
+    nothing blocks. The real ``_run_approach_skill``; the step returns once the goal has ended.
     """
     import threading
     from types import SimpleNamespace
@@ -2976,9 +2978,11 @@ def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(ends: str) -> No
     planned, may_return = threading.Event(), threading.Event()
 
     class _Planned(ROSActionRskill):
-        def step(self, world_state: Any) -> Any:
+        def step(self, world_state: Any) -> Any:  # type: ignore[misc]  # reason: the seam that blocks
             planned.set()
             assert may_return.wait(10.0)
+            if plan == "failed":
+                raise ROSRuntimeError("wrapped server returned status=STATUS_ABORTED")
             n_dof = len(runner._description.joints)
             return Action(
                 control_mode=ControlMode.JOINT_POSITION,

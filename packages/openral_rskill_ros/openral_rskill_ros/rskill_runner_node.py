@@ -3531,9 +3531,10 @@ if _ROS2_AVAILABLE:
                     grasp declaration is about to lapse (``_grasp_allowance_lapsing``).
             """
             from openral_core.exceptions import (
-                ROSDeadlineMissed,
+                ROSError,
                 ROSRskillGoalSatisfied,
                 ROSRuntimeError,
+                ROSSafetyViolation,
             )
             from openral_rskill.ros_action_rskill import ROSActionRskill
 
@@ -3598,8 +3599,11 @@ if _ROS2_AVAILABLE:
                         self._hal.send_action(action)
             except ROSRskillGoalSatisfied:
                 return True
-            except ROSDeadlineMissed:
-                if _cancelled():
+            except ROSSafetyViolation:
+                raise
+            except ROSError:
+                # A stop or a cancel as the plan failed is why the goal ends, not the plan.
+                if _approach_ended() is not None:
                     return False
                 raise
             raise ROSRuntimeError(
