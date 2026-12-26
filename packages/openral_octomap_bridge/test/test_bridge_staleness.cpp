@@ -20,6 +20,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <gtest/gtest.h>
@@ -27,6 +28,7 @@
 #include <octomap_msgs/conversions.h>
 #include <octomap_msgs/msg/octomap.hpp>
 #include <tf2_ros/static_transform_broadcaster.h>
+#include <tf2_ros/transform_broadcaster.h>
 
 #include <openral_msgs/msg/occupancy_voxels.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -86,21 +88,20 @@ protected:
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 
   // Topics are per test so no two tests in this process hear each other.
-  void start(double max_octree_age_s) {
+  void start(double max_octree_age_s, const std::vector<rclcpp::Parameter>& extra = {}) {
     const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
     const std::string suffix = info->name();
     octomap_topic_ = "/test_octomap_" + suffix;
     voxel_topic_ = "/test_world_voxels_" + suffix;
 
+    std::vector<rclcpp::Parameter> params{
+        {"base_frame", "base_link"},    {"octomap_topic", octomap_topic_},
+        {"output_topic", voxel_topic_}, {"coverage_radius_m", 0.3},
+        {"publish_rate_hz", 20.0},      {"max_octree_age_s", max_octree_age_s},
+    };
+    params.insert(params.end(), extra.begin(), extra.end());
     rclcpp::NodeOptions options;
-    options.parameter_overrides({
-        {"base_frame", "base_link"},
-        {"octomap_topic", octomap_topic_},
-        {"output_topic", voxel_topic_},
-        {"coverage_radius_m", 0.3},
-        {"publish_rate_hz", 20.0},
-        {"max_octree_age_s", max_octree_age_s},
-    });
+    options.parameter_overrides(params);
     bridge_ = std::make_shared<bridge::OctomapVoxelBridge>(options);
     peer_ = std::make_shared<rclcpp::Node>("bridge_staleness_peer_" + suffix);
 
@@ -144,11 +145,12 @@ protected:
     tree.updateNode(octomap::point3d(0.1F, 0.0F, 0.5F), true);
     octomap_msgs::msg::Octomap msg;
     ASSERT_TRUE(octomap_msgs::binaryMapToMsg(tree, msg));
-    msg.header.frame_id = "map";
+    msg.header.frame_id = octree_frame_;
     msg.header.stamp = peer_->now();
     octomap_pub_->publish(msg);
   }
 
+  std::string octree_frame_{"map"};
   std::string octomap_topic_;
   std::string voxel_topic_;
   std::shared_ptr<bridge::OctomapVoxelBridge> bridge_;
@@ -254,6 +256,71 @@ TEST_F(BridgeStaleness, ABoundAtTheCapStillPublishes) {
   send_octree();
   spin_for(250ms);
   EXPECT_GT(grids_.load(), 0);
+}
+
+// ── The base's pose in the octree's frame ────────────────────────────────────
+// On a mobile base the octree lives in `odom`, so the grid is only as current as the
+// odometry. TF keeps answering with the last pose a stopped odometry source sent, and the
+// cells near a robot that is still moving would then stay where they no longer are.
+class BridgeOdomAge : public BridgeStaleness {
+protected:
+  void start_mobile(const std::vector<rclcpp::Parameter>& extra = {}) {
+    octree_frame_ = "odom";
+    start(1.0, extra);
+    odometry_ = std::make_unique<tf2_ros::TransformBroadcaster>(peer_);
+  }
+  /// Grids published in `d` of live octrees, with odometry at 20 Hz stamped `age_s` ago
+  /// (NaN: no odometry).
+  int grids_in(std::chrono::milliseconds d, double age_s) {
+    const int before = grids_.load();
+    const auto end = std::chrono::steady_clock::now() + d;
+    while (std::chrono::steady_clock::now() < end) {
+      send_octree();
+      if (!std::isnan(age_s)) {
+        geometry_msgs::msg::TransformStamped t;
+        t.header.stamp = peer_->now() - rclcpp::Duration::from_seconds(age_s);
+        t.header.frame_id = "odom";
+        t.child_frame_id = "map";  // static on the base, so odom <- base is as old as this
+        t.transform.rotation.w = 1.0;
+        odometry_->sendTransform(t);
+      }
+      spin_for(50ms);
+    }
+    return grids_.load() - before;
+  }
+  static constexpr double kNone = std::numeric_limits<double>::quiet_NaN();
+  std::unique_ptr<tf2_ros::TransformBroadcaster> odometry_;
+};
+
+TEST_F(BridgeOdomAge, StoppedOdometryStopsTheGridsUntilItIsBack) {
+  start_mobile();
+  EXPECT_GT(grids_in(1000ms, 0.2), 5) << "10 Hz odometry with a delay is healthy";
+  grids_in(400ms, kNone);  // past the 0.5 s bound
+  EXPECT_EQ(grids_in(1000ms, kNone), 0) << "the map was placed with odometry over 0.5 s old";
+  EXPECT_GT(grids_in(1000ms, 0.0), 5) << "odometry again: grids are back";
+}
+
+TEST_F(BridgeOdomAge, OdometryFromTheFuturePlacesNothing) {
+  start_mobile();
+  EXPECT_EQ(grids_in(1000ms, -5.0), 0);
+}
+
+TEST_F(BridgeOdomAge, TheBoundIsAParameter) {
+  start_mobile({{"max_odom_transform_age_s", 1.5}});
+  EXPECT_GT(grids_in(1000ms, 1.0), 5);
+}
+
+TEST_F(BridgeOdomAge, AnUnusableBoundPublishesNothing) {
+  start_mobile({{"max_odom_transform_age_s", 30.0}});
+  EXPECT_EQ(grids_in(1000ms, 0.0), 0);
+}
+
+TEST_F(BridgeOdomAge, AMapInTheBaseFrameNeedsNoOdometry) {
+  // A fixed-base arm maps in its own base frame. Whatever carries that base may report
+  // seldom: no transform is applied to the map, so its age says nothing.
+  start_mobile({{"base_frame", "map"}});
+  octree_frame_ = "map";
+  EXPECT_GT(grids_in(1000ms, 5.0), 5);
 }
 
 }  // namespace

@@ -326,6 +326,10 @@ _CONTROLLER_STATE_REFLECTIONS: dict[str, str] = {
         "the safety kernel is not armed (no envelope loaded), so nothing can move — report "
         "it to the operator; retrying or substituting skills will not help."
     ),
+    "safety_kernel_absent": (
+        "the safety kernel is not running, so this robot runs no skill at all — report it to "
+        "the operator; retrying or substituting skills will not help until it is up."
+    ),
     "drop_voxel_overflow": (
         "the scene exceeds the safety kernel's capacity (too many occupied voxels), so it "
         "refuses every motion here — report it to the operator; retrying will not help."

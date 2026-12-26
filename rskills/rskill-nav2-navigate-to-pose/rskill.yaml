@@ -6,12 +6,10 @@
 # RESULT-ONLY MODE: `ros_integration.result_trajectory_field` is omitted, so
 # the adapter sends the goal, awaits the action result, and raises
 # `ROSRskillGoalSatisfied` on success — NO `Action` chunk is emitted to
-# `/openral/candidate_action`. Nav2's own behaviour tree publishes `cmd_vel`
-# directly to the base controller, BYPASSING the OpenRAL safety supervisor for
-# those velocity commands; collision avoidance relies entirely on Nav2's
-# costmap. Bringing velocity-stream safety under the supervisor is an explicit
-# out-of-scope follow-up (blocked on a mobile-base HAL exposing `body_twist`
-# in `supported_control_modes` — none does today; tracked separately).
+# `/openral/candidate_action`. Nav2 publishes `cmd_vel` itself. On a real robot
+# the deploy relays that twist through the safety kernel, or the runner refuses
+# this skill; in simulation it goes to the base directly. Collision avoidance
+# relies entirely on Nav2's costmap.
 #
 # Per-dispatch structured parameters: the LLM tool palette surfaces this
 # schema to the provider, the reasoner attaches the generated payload as
@@ -39,8 +37,8 @@ embodiment_tags:
 
 # Body twist is what Nav2's behaviour-tree controllers ultimately
 # publish on `/cmd_vel`. Declaring it here is the honest description of
-# what the wrapped server commands; the OpenRAL ActionChunk path is NOT
-# used (see result-only mode above).
+# what the wrapped server commands; the skill itself emits no ActionChunk
+# (see result-only mode above).
 actuators_required:
   - kind: "body_twist"
     control_mode_semantics:

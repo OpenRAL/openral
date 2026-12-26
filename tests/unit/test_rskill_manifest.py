@@ -845,11 +845,9 @@ class TestRSkillEnvelope:
     """Optional ``envelope: SafetyEnvelope`` field carried by the manifest.
 
     Pre-existing manifests without ``envelope`` continue to parse — the field
-    is optional and defaults to ``None``. When set, the C++ safety kernel
-    (cpp/openral_safety_kernel/) enforces the intersection of the
-    skill envelope and the robot ceiling; the intersection algebra and the
-    loosening-rejection live in ``openral_safety.envelope_loader``, not
-    here on the schema.
+    is optional and defaults to ``None``. A manifest that sets it still loads, but
+    dispatch refuses it, because the kernel does not enforce it
+    (``rSkill.check_dispatchable``).
     """
 
     def test_envelope_defaults_to_none(self) -> None:

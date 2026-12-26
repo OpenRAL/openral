@@ -120,6 +120,18 @@ def test_a_restarted_kernel_has_not_counted_the_stop(rig: _Rig) -> None:
     assert rig.repeater.pending
 
 
+def test_a_restarted_kernel_that_is_latched_has_not_counted_the_stop_either(rig: _Rig) -> None:
+    """It came up latched by its stop record: once that is reset, only this stop holds."""
+    rig.known(100)
+    rig.repeater.stop()
+    rig.status(latched=True, epoch=5_000_000)
+    sent = len(rig.stops)
+    assert rig.spin(lambda: len(rig.stops) >= sent + 3, 3.0)
+    assert rig.repeater.pending
+    rig.status(latched=True, epoch=5_000_001)
+    assert rig.spin(lambda: not rig.repeater.pending, 3.0)
+
+
 def test_a_source_that_was_held_up_does_not_undo_a_reset(rig: _Rig) -> None:
     """The latch and the reset both happened while the node did not run: no repeat on waking."""
     rig.known(100)

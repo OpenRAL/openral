@@ -110,6 +110,7 @@ nav:
       - aarch64 CUDA hosts (DGX Spark / Jetson): reference/aarch64-support.md
       - Telemetry (spans, metrics, logs): reference/telemetry.md
       - On-robot compliance log: reference/compliance-log.md
+      - Middleware on a real robot: reference/real-robot-middleware.md
       - DDS transport for large messages: reference/dds-large-messages.md
       - ROS graph security on a real robot: reference/ros-graph-security.md
     - Design decisions: decisions.md

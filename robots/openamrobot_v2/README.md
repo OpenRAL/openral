@@ -236,14 +236,17 @@ Open before the first real run (agreed with the OpenAMRobot project in openral#4
   - `openral deploy sim`: OpenRAL owns SLAM, Nav2, odometry, TF and the base command, as
     the scenes in this directory do.
   - `openral deploy run`: the platform owns navigation, localization, odometry, TF and the
-    final command. OpenRAL launches no SLAM or Nav2, attaches no `MobileBaseBridge`, reads
-    the platform's `/odom`, and sends base motion as `navigate_to_pose` goals to the
-    platform's Nav2 (the Nav2 rSkill joins the reasoner's palette once that server is
-    advertised). A real scene that enables `enable_slam` or `enable_nav2` is refused.
-    Direct base
-    velocity, if needed, waits for a separately reviewed arbitrated input upstream
-    defines, with its own priority, timeout, stale-message rejection and stop
-    behaviour; only then does the base part get a `cmd_vel_topic`.
+    final command. OpenRAL launches no SLAM or Nav2, attaches no `MobileBaseBridge` and
+    reads the platform's `/odom`. A real scene that enables `enable_slam` or
+    `enable_nav2` is refused.
+  - **OpenRAL does not drive this base on real hardware yet.** Every motion must pass
+    OpenRAL's safety kernel, and the platform's Nav2 sends its twist straight into the
+    platform chain. So `navigate_to_pose` is refused on `deploy run`. That changes when
+    upstream defines an arbitrated input with its own priority, timeout, stale-message
+    rejection and stop behaviour, and lets its navigation twist be taken off that chain.
+    The base part then gets `cmd_vel_topic` and `nav_twist_topic`; the steps are in
+    [`packages/openral_nav2_bringup/README.md`](../../packages/openral_nav2_bringup/README.md)
+    ("Real bases").
 - **Stop.** The platform's software stop covers the base only. Its recovery contract is
   decided (`openamr-platform-sw` #119, closed 2026-11-07): engaging it cancels every
   navigation and docking goal, and release waits until those cancellations are confirmed
@@ -256,7 +259,8 @@ Open before the first real run (agreed with the OpenAMRobot project in openral#4
   hardwired E-stop stays separate from both.
 - **TF.** On `deploy run` OpenRAL publishes no `odom → base` transform; the platform
   must publish `odom → base_footprint` (this manifest's `base_frame`, the composed URDF
-  root). Upstream's legacy EKF publishes `odom → base_link` instead, which gives
+  root). At 5 Hz or faster: the voxel bridge publishes no world map with a pose older than
+  0.5 s, and the kernel then refuses arm motion until the odometry is back. Upstream's legacy EKF publishes `odom → base_link` instead, which gives
   `base_link` two parents next to `robot_state_publisher`'s `base_footprint → base_link`
   and leaves `base_footprint` off the `odom` tree. Upstream is migrating its real bringup
   to the composed model; a real deploy waits for that.

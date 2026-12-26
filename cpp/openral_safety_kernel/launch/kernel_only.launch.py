@@ -77,7 +77,9 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument(
                 "estop_reset_cooldown_s",
                 default_value="0.5",
-                description="Cooldown between estop publish and a valid /openral/estop_reset.",
+                description=(
+                    "Seconds from the last estop to a valid /openral/estop_reset; at least 0.2."
+                ),
             ),
             DeclareLaunchArgument(
                 "node_name",

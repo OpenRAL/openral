@@ -78,6 +78,7 @@ Main launch arguments (see the `DeclareLaunchArgument` list for all of them):
 | srv | `/openral/rskill/hold` (`SetBool`), `/openral/rskill/complete` (`Trigger`) | hold the last action; end the goal as completed |
 
 ROS parameters (declared by the node; the launch sets most from its arguments):
+`hal_mode` (`real`, also when unset; only `sim` runs without a safety kernel, see below),
 `rate_hz`, `action_applied_timeout_s`, `execution_wall_cap_factor`, `graph_clock_stall_s`,
 `gripper_convention`, `joint_state_staleness_limit_s`, `starting_pose_max_delta_per_s`,
 `starting_pose_tolerance`, `estop_topic`, `joint_states_topic`,
@@ -103,6 +104,24 @@ for more than 3 s is reported as unknown, not safe.
 
 `_raise_if_safety_aborted(where)` is the one guard every blocking wait calls. It raises
 `ROSEStopRequested`, which ends the goal as `FAILURE_SAFETY_ESTOP`.
+
+On a real robot (`hal_mode` anything but `sim`, read once at configure) the runner refuses
+every goal, before loading or moving anything, until it hears a live safety kernel: a status
+no older than 3 s that is not latched (`_require_kernel`) and carries a newer stamp than the one
+before it. The first status alone is no proof, because DDS also delivers the last word of a kernel
+that was deactivated; a goal that comes right after it waits up to 1.5 s for the next. The goal ends
+`FAILURE_RUNTIME_ERROR` with `ControllerEvidence` state `safety_kernel_absent` and says what to
+start. A latched kernel's goals are rejected as before. `deploy_e2e.launch.py` always starts
+the kernel; a launch of your own must too.
+
+A server that drives the base itself (Nav2, docking) is refused there unless the launch says that
+its velocity goes through the kernel: `base_motion_refusal` set to `""`, read once at configure
+like `hal_mode`. `deploy_e2e.launch.py` sets it, to the reason when the twist is not relayed.
+Left unset it refuses, and the reasoner does not offer the skill.
+
+The runner and the reasoner refuse every change to an existing parameter (`ros2 param set`, the
+`/<node>/set_parameters*` services) from the start of their first configure, a failed one
+included. A cleanup does not reopen them: relaunch with new values.
 
 A stop ends the running goal for good, even one that was loading its skill or computing a step
 while the stop and its reset both happened: it never commands the robot after the reset

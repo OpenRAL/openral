@@ -34,6 +34,9 @@ TARGETS=(
     tests/integration/test_reasoner_operator_hold_live.py
     # A real robot never acts on its start prompt without a fresh word: every kind and order.
     tests/integration/test_startup_prompt_live.py
+    # A real robot's runner refuses every goal until a live, unstopped kernel is heard.
+    tests/integration/test_runner_needs_kernel_live.py
+    tests/integration/test_parameters_fixed_after_configure_live.py
     tests/integration/test_reasoner_vram_pair_refusal.py
     tests/integration/test_reasoner_vram_eviction.py
     tests/integration/test_reasoner_palette_primes_vram_gate.py
@@ -84,6 +87,8 @@ TARGETS=(
     tests/integration/test_safety_kernel_openamrobot_v2_body.py
     # A 16-D OpenArm slot tick on OpenAMRobot reaches the reasoner palette's state subset.
     tests/integration/test_reasoner_palette_slot_state_subset.py
+    # No navigation tool on a real base whose twist skips the kernel.
+    tests/integration/test_reasoner_palette_base_motion.py
     # #499 / hazard-log Entry 077: the Metal manifests' folded poses stop the real kernel.
     tests/integration/test_safety_kernel_makermods_metal.py
     # Issue #373: the real kernel's external-torque observer on the MuJoCo OpenArm
@@ -95,6 +100,12 @@ TARGETS=(
     # mode against a fake DA3 sidecar at its ZMQ boundary (no GPU).
     tests/integration/test_estimated_depth_provider_live.py
     tests/integration/test_hal_sigint_teardown_live.py
+    # The kernel hangs or dies, or the twist relay does: the base stops by itself.
+    tests/integration/test_silent_kernel_live.py
+    # A signal ends the HAL process of a base: the platform still gets the zero twist.
+    tests/integration/test_platform_base_exit_live.py
+    # The same on an SO-100: the disconnect finishes, or the torque watcher cuts the torque.
+    tests/integration/test_hal_exit_live.py
     # Defense-in-depth E-stop, on a real three-process graph: the in-band
     # safety node is SIGKILLed mid chunk-stream and /openral/estop still fires,
     # from a different process, with the structured KIND_TIMEOUT trigger. Needs
@@ -173,6 +184,9 @@ TARGETS=(
     tests/integration/test_operator_cli_robot_domain_live.py
     # Issue #664: under the deploy Fast DDS profile, sims on adjacent ROS domains do not merge.
     tests/integration/test_adjacent_domain_isolation_live.py
+    # Cyclone with OpenRAL's settings: 40 nodes and an `openral estop reset` fit on one computer,
+    # and nodes that lost each other meet again within a second.
+    tests/integration/test_cyclone_rediscovery_live.py
     # ADR-0130: each SROS2 enclave gets exactly its surfaces under Enforce; keyless participants are shut out.
     tests/integration/test_sros2_enclaves_live.py
     # Opt-in /cmd_vel relay for body_twist robots without base_joints: real
@@ -278,6 +292,7 @@ ISOLATED_TARGETS=(
     # #793: a scene carrier on a robot modelled from its MJCF. Composes the real
     # launch and configures the real kernel node on the composed parameters.
     packages/openral_rskill_ros/test/test_deploy_e2e_carrier_mjcf_model.py
+    packages/openral_rskill_ros/test/test_deploy_e2e_base_motion.py
     packages/openral_rskill_ros/test/test_deploy_e2e_clock_domain.py
     packages/openral_rskill_ros/test/test_deploy_e2e_detector_available.py
     packages/openral_rskill_ros/test/test_deploy_e2e_estop_sources.py
@@ -377,6 +392,7 @@ ISOLATED_TARGETS=(
     # The kernel's own launch tests: under this script a missing dependency fails them.
     cpp/openral_safety_kernel/test/launch/test_e2e_otel.py
     cpp/openral_safety_kernel/test/launch/test_e2e_passthrough.py
+    cpp/openral_safety_kernel/test/launch/test_e2e_stop_record.py
     cpp/openral_safety_kernel/test/launch/test_e2e_violation.py
     tests/sim/safety/test_kernel_graded_scaling_approach.py
     tests/sim/safety/test_kernel_h1_self_collision.py
@@ -392,6 +408,7 @@ ISOLATED_TARGETS=(
     tests/sim/safety/test_kernel_with_openarm_twin.py
     tests/sim/safety/test_kernel_with_rizon4_twin.py
     tests/sim/safety/test_kernel_with_so100_digital_twin.py
+    tests/unit/test_composed_hal_parts.py
     tests/unit/test_deploy_e2e_camera_wiring.py
     tests/unit/test_deploy_e2e_coverage_ball.py
     tests/unit/test_deploy_e2e_voxel_resolution.py

@@ -135,7 +135,7 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
 
         from openral_safety_watchdog._qos import failure_qos
 
-        self._stop = StopRepeater(self)
+        self._stop = self._stop or StopRepeater(self)
         self._failure_pub = self.create_publisher(
             FailureTrigger, "/openral/failure/safety", failure_qos()
         )
@@ -167,8 +167,7 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
             self._timer.cancel()
             self._timer = None
         if self._stop is not None:
-            self._stop.close()
-            self._stop = None
+            self._stop = self._stop.after_cleanup()
         if self._failure_pub is not None:
             self.destroy_publisher(self._failure_pub)
             self._failure_pub = None

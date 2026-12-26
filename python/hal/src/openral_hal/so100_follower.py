@@ -559,16 +559,18 @@ class SO100FollowerHAL(HALBase):
                     f"SO-100 torque watcher failed to arm for {self._port!r}; refusing to "
                     f"energize the servos: {exc}"
                 ) from exc
+            # Before torque goes on: after an interrupt, ``disconnect()`` cuts it.
+            self._robot = robot
             try:
                 robot.connect(calibrate=self._calibrate_on_connect)
             except Exception as exc:
                 with contextlib.suppress(Exception):
                     robot.disconnect()
+                self._robot = None
                 self._stop_torque_watcher(clean=False)
                 raise ROSRuntimeError(
                     f"Failed to connect to SO-100 on {self._port!r}: {exc}"
                 ) from exc
-            self._robot = robot
 
         try:
             self._preflight_servo_ping(self._robot)
@@ -621,16 +623,20 @@ class SO100FollowerHAL(HALBase):
             )
 
     def disconnect(self) -> None:
-        """Close the USB connection, disabling motor torque.  Idempotent."""
+        """Close the USB connection, disabling motor torque.  Idempotent.
+
+        Also after an interrupted ``connect``, ``estop`` or ``reset_estop``: as long as a
+        session or an armed torque watcher is left, torque is not proven off.
+        """
         self._close_estop_session()
-        if not self._connected:
+        if not self._connected and self._robot is None and self._torque_watcher is None:
             return
-        torque_cut = True
+        torque_cut = False
         if self._robot is not None:
             try:
                 self._robot.disconnect()
+                torque_cut = True
             except Exception as exc:  # reason: the watcher re-cuts torque below, logged
-                torque_cut = False
                 log.error("hal.disconnect.failed", port=self._port, error=str(exc))
         self._robot = None
         self._connected = False
@@ -653,13 +659,15 @@ class SO100FollowerHAL(HALBase):
         watcher = self._torque_watcher
         if watcher is None or watcher.alive:
             return
-        log.critical(
-            "hal.torque_watcher.lost",
-            robot=self.description.name,
-            port=self._port,
-            exit_code=watcher.proc.returncode,
-        )
-        self.estop()
+        try:
+            self.estop()
+        finally:
+            log.critical(
+                "hal.torque_watcher.lost",
+                robot=self.description.name,
+                port=self._port,
+                exit_code=watcher.proc.returncode,
+            )
 
     def _stop_torque_watcher(self, *, clean: bool) -> None:
         """Retire the torque watcher; ``clean=False`` makes it cut torque first."""
@@ -777,7 +785,6 @@ class SO100FollowerHAL(HALBase):
         Raises:
             ROSEStopRequested: Always.
         """
-        log.critical("hal.estop", robot=self.description.name, port=self._port)
         # Before the lock: a command waiting for the bus sees it and is refused.
         self._connected = False
         self._estop_gen += 1
@@ -785,14 +792,17 @@ class SO100FollowerHAL(HALBase):
             # The live session, or the read-only one a previous proven stop kept: a
             # second stop cuts torque through it again rather than dropping it unclosed.
             robot = self._robot if self._robot is not None else self._estop_robot
-            self._robot = None
+            # Kept until torque is cut: a ``disconnect()`` after an interrupt cuts it then.
+            self._robot = robot
             self._estop_robot = None
             report = self._cut_torque(robot)
+            self._robot = None
             self._last_stop_report = report
             # Kept only after a proven stop; ``_cut_torque`` closed it otherwise.
             self._estop_robot = robot if report.stopped else None
         # Unproven stop: the watcher retries the torque-off on the closed port.
         self._stop_torque_watcher(clean=report.stopped)
+        log.critical("hal.estop", robot=self.description.name, port=self._port)
         verdict = "acknowledged" if report.stopped else "NOT acknowledged"
         raise ROSEStopRequested(
             f"Emergency stop triggered on SO-100/SO-101 ('{self.description.name}') at port "

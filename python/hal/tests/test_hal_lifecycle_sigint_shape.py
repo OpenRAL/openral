@@ -92,7 +92,9 @@ def test_uses_try_shutdown() -> None:
     assert try_shutdown_lines, "HAL lifecycle must call rclpy.try_shutdown() on the teardown path."
 
 
-def _calls_in_body(node: ast.Try, attr: str | None = None, name: str | None = None) -> bool:
+def _calls_in_body(
+    node: ast.Try | ast.FunctionDef, attr: str | None = None, name: str | None = None
+) -> bool:
     """True iff a statement in ``node.body`` calls ``.<attr>(...)`` or ``<name>(...)``."""
     for stmt in node.body:
         for sub in ast.walk(stmt):
@@ -106,15 +108,18 @@ def _calls_in_body(node: ast.Try, attr: str | None = None, name: str | None = No
 
 
 def test_spin_wrapped_in_sigint_except() -> None:
-    """``rclpy.spin(node)`` runs inside ``try / except (KI, ESE)``.
+    """``executor.spin_once()`` runs inside ``try / except (KI, ESE)``.
 
-    Since #289 both ``main()`` factories call one ``spin_until_shutdown`` helper
-    that owns the ``rclpy.spin`` call and its signal handling; the Try that
+    Since #289 both ``main()`` factories end in one ``spin_until_shutdown`` helper
+    that owns the spin and its signal handling; the Try that
     wraps the spin itself must catch both exceptions.
     """
     tree = _parse()
-    spin_trys = [n for n in ast.walk(tree) if isinstance(n, ast.Try) and _calls_in_body(n, "spin")]
-    assert spin_trys, "expected a `try:` wrapping `rclpy.spin(node)` in the HAL lifecycle"
+    spin_trys = [
+        n for n in ast.walk(tree) if isinstance(n, ast.Try) and _calls_in_body(n, "spin_once")
+    ]
+    spin_trys = [n for n in spin_trys if n.handlers]  # not the inner one: it only cleans up
+    assert spin_trys, "expected a `try:` wrapping the spin in the HAL lifecycle"
 
     needs = {"KeyboardInterrupt", "ExternalShutdownException"}
     for try_node in spin_trys:
@@ -125,20 +130,20 @@ def test_spin_wrapped_in_sigint_except() -> None:
                 if isinstance(sub, ast.Name):
                     names_in_excepts.add(sub.id)
         assert needs.issubset(names_in_excepts), (
-            "every try-block wrapping rclpy.spin() must `except "
+            "every try-block wrapping the spin must `except "
             "(KeyboardInterrupt, ExternalShutdownException)`; a spin Try at "
             f"line {try_node.lineno} catches only {sorted(names_in_excepts)}."
         )
 
 
 def test_spin_finally_disconnects_the_hal() -> None:
-    """Every factory's spin ``finally`` must call ``node.shutdown_hal()``.
+    """The spin's ``finally`` must reach ``node.shutdown_hal()``, for both factories.
 
     SIGINT raises out of ``spin`` without requesting the lifecycle
     ``shutdown`` transition, so ``on_shutdown``/``on_cleanup`` — and with
     them ``HAL.disconnect`` — never run. The ``finally`` around
-    ``spin_until_shutdown(node)`` in each ``main()`` factory is the only place
-    on the signal path that can reach it; both factories must have one.
+    ``spin_until_shutdown(node, ...)`` in ``_run_hal_node`` is the only place on the
+    signal path that can reach it; both ``main()`` factories must run through that.
     """
     tree = _parse()
     factory_trys = [
@@ -146,21 +151,27 @@ def test_spin_finally_disconnects_the_hal() -> None:
         for n in ast.walk(tree)
         if isinstance(n, ast.Try) and _calls_in_body(n, name="spin_until_shutdown")
     ]
-    assert len(factory_trys) >= 2, (
-        "expected both HAL lifecycle main() factories to wrap `spin_until_shutdown(node)` "
-        f"in a `try:`; found {len(factory_trys)}."
+    assert factory_trys, "expected `_run_hal_node` to wrap the spin in a `try:`"
+    factory_trys = factory_trys[-1:]  # the innermost: the outer one closes the ROS context
+    runs = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_run_hal_node"
+    ]
+    assert len(runs) == 2, "expected both main() factories to call `_run_hal_node`"
+    disconnect = next(
+        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "disconnect"
     )
+    assert _calls_in_body(disconnect, "shutdown_hal")
     for node in factory_trys:
         teardown = any(
-            isinstance(sub, ast.Call)
-            and isinstance(sub.func, ast.Attribute)
-            and sub.func.attr == "shutdown_hal"
+            isinstance(sub, ast.Name) and sub.id == "disconnect"  # passed to stop_through_signals
             for stmt in node.finalbody
             for sub in ast.walk(stmt)
         )
         assert teardown, (
             "the spin Try at line "
-            f"{node.lineno} must call node.shutdown_hal() in its `finally:` — "
+            f"{node.lineno} must run `disconnect` in its `finally:` — "
             "otherwise a SIGINT teardown never disconnects the HAL and the "
             "terminal task-success verdict is never emitted."
         )

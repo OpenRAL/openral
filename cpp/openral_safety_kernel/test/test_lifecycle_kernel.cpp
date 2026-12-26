@@ -5,11 +5,13 @@
 // ROS graph — we just drive the lifecycle callbacks directly.
 
 #include "openral_safety_kernel/lifecycle_kernel.hpp"
+#include "openral_safety_kernel/stop_record.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -19,6 +21,7 @@
 #include <functional>
 #include <future>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -36,6 +39,9 @@
 #include <rcutils/logging.h>
 #include <rosgraph_msgs/msg/clock.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
+#include <sys/file.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <lifecycle_msgs/msg/state.hpp>
@@ -139,7 +145,787 @@ protected:
   }
 };
 
+/// While one exists, it runs `what` between each open of the file `path` and its lock.
+struct BeforeLock {
+  BeforeLock(std::string path_, std::function<void()> what_)
+      : path(std::move(path_)), what(std::move(what_)) {
+    active = this;
+  }
+  ~BeforeLock() { active = nullptr; }
+  BeforeLock(const BeforeLock&) = delete;
+  BeforeLock& operator=(const BeforeLock&) = delete;
+  std::string path;
+  std::function<void()> what;
+  static inline std::atomic<BeforeLock*> active{nullptr};
+};
+
 }  // namespace
+
+/// The kernel's calls end here, not in the C library: the real lock, after `BeforeLock`.
+extern "C" int flock(int fd, int operation) noexcept {
+  if (const BeforeLock* before = BeforeLock::active; before != nullptr) {
+    std::error_code ec;
+    if (std::filesystem::read_symlink("/proc/self/fd/" + std::to_string(fd), ec) == before->path) {
+      before->what();
+    }
+  }
+  return static_cast<int>(::syscall(SYS_flock, fd, operation));
+}
+
+// ── A stop outlives the kernel that latched it ──────────────────────────────
+// A restart is not a reset: the latch is kept across cleanup, and across processes in
+// `stop_record_file`. The record says "clear" only after a clean, unlatched exit, so a
+// crash, a power cut, a lost file and a damaged file all come up latched.
+namespace {
+
+using KernelNode = osk::SafetyKernelLifecycleNode;
+constexpr auto kOk = KernelNode::CallbackReturn::SUCCESS;
+
+rclcpp_lifecycle::State lifecycle_state(std::uint8_t id) { return {id, "s"}; }
+
+// ROS never activates a kernel whose configure was refused; a test that calls the transitions
+// itself does, and must read the refusal instead of ending in a crash.
+TEST_F(LifecycleKernelTest, AKernelThatWasNotConfiguredRefusesToActivateAndDeactivate) {
+  using State = lifecycle_msgs::msg::State;
+  constexpr auto kFailure = KernelNode::CallbackReturn::FAILURE;
+  auto params = minimal_envelope_params();
+  params.emplace_back("estop_reset_cooldown_s", 0.0);  // refused
+  rclcpp::NodeOptions opts;
+  opts.parameter_overrides(params);
+  KernelNode node("kernel_not_configured", opts);
+  EXPECT_EQ(node.on_activate(lifecycle_state(State::PRIMARY_STATE_INACTIVE)), kFailure);
+  EXPECT_EQ(node.on_deactivate(lifecycle_state(State::PRIMARY_STATE_ACTIVE)), kFailure);
+
+  ASSERT_EQ(node.on_configure(lifecycle_state(State::PRIMARY_STATE_UNCONFIGURED)), kFailure);
+  EXPECT_EQ(node.on_activate(lifecycle_state(State::PRIMARY_STATE_INACTIVE)), kFailure);
+  EXPECT_EQ(node.on_deactivate(lifecycle_state(State::PRIMARY_STATE_ACTIVE)), kFailure);
+}
+
+class StopRecordTest : public LifecycleKernelTest {
+protected:
+  void SetUp() override {
+    LifecycleKernelTest::SetUp();
+    dir_ = std::filesystem::path(::testing::TempDir()) /
+           ("stop_record_" + std::to_string(::getpid()) + "_" +
+            ::testing::UnitTest::GetInstance()->current_test_info()->name());
+    std::filesystem::remove_all(dir_);
+    path_ = (dir_ / "robot.stop").string();
+  }
+  void TearDown() override {
+    std::filesystem::remove_all(dir_);
+    LifecycleKernelTest::TearDown();
+  }
+
+  std::shared_ptr<KernelNode> kernel(double cooldown_s = 0.2, const std::string& others = "") {
+    auto params = minimal_envelope_params();
+    params.emplace_back("other_stop_records", others);
+    params.emplace_back("estop_reset_cooldown_s", cooldown_s);
+    params.emplace_back("stop_record_file", path_);
+    rclcpp::NodeOptions opts;
+    opts.parameter_overrides(params);
+    return std::make_shared<KernelNode>("kernel_stop_record_" + std::to_string(n_++), opts);
+  }
+  static bool up(KernelNode& node) {
+    using State = lifecycle_msgs::msg::State;
+    return node.on_configure(lifecycle_state(State::PRIMARY_STATE_UNCONFIGURED)) == kOk &&
+           node.on_activate(lifecycle_state(State::PRIMARY_STATE_INACTIVE)) == kOk;
+  }
+  static void down(KernelNode& node) {  // what main() runs on SIGINT, from active
+    node.on_shutdown(lifecycle_state(lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE));
+  }
+  void write_record(const std::string& text) {
+    std::filesystem::create_directories(dir_);
+    std::ofstream(path_, std::ios::binary | std::ios::trunc) << text;
+  }
+
+  /// The record that says `state`, as it is on disk: 64 bytes, the last one its initial again.
+  static std::string record_text(const std::string& state) {
+    std::string text = "openral-stop-record 1 " + state;
+    text.resize(63, ' ');
+    return text + state.front();
+  }
+  static std::string read_text(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+  }
+
+  /// Publish one foreign /openral/estop and spin until the kernel has latched.
+  static void stop(const std::shared_ptr<KernelNode>& node) {
+    rclcpp::Node helper("stop_record_estop_helper");
+    auto pub = helper.create_publisher<std_msgs::msg::Empty>(
+        "/openral/estop", rclcpp::QoS(rclcpp::KeepLast(10)).reliable());
+    rclcpp::executors::SingleThreadedExecutor exec;
+    exec.add_node(node->get_node_base_interface());
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!node->fault_latched() && std::chrono::steady_clock::now() < until) {
+      pub->publish(std_msgs::msg::Empty());
+      exec.spin_some(std::chrono::milliseconds(20));
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    exec.remove_node(node->get_node_base_interface());
+  }
+  /// Publish candidate chunks until the latched kernel has dropped one.
+  static void drop_a_chunk(const std::shared_ptr<KernelNode>& node) {
+    rclcpp::Node helper("stop_record_chunk_helper");
+    auto pub = helper.create_publisher<openral_msgs::msg::ActionChunk>(
+        "/openral/candidate_action", rclcpp::QoS(rclcpp::KeepLast(1)).reliable());
+    rclcpp::executors::SingleThreadedExecutor exec;
+    exec.add_node(node->get_node_base_interface());
+    const auto before = node->chunks_dropped();
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (node->chunks_dropped() == before && std::chrono::steady_clock::now() < until) {
+      pub->publish(openral_msgs::msg::ActionChunk());
+      exec.spin_some(std::chrono::milliseconds(20));
+    }
+    exec.remove_node(node->get_node_base_interface());
+    EXPECT_GT(node->chunks_dropped(), before);
+  }
+  /// From now on a write past `bytes` of a file fails, as on a full disk; until destruction.
+  class DiskLimit {
+  public:
+    explicit DiskLimit(rlim_t bytes) : handler_(std::signal(SIGXFSZ, SIG_IGN)) {
+      EXPECT_EQ(::getrlimit(RLIMIT_FSIZE, &before_), 0);
+      const rlimit now{bytes, before_.rlim_max};
+      EXPECT_EQ(::setrlimit(RLIMIT_FSIZE, &now), 0);
+    }
+    ~DiskLimit() {
+      EXPECT_EQ(::setrlimit(RLIMIT_FSIZE, &before_), 0);
+      std::signal(SIGXFSZ, handler_);
+    }
+    DiskLimit(const DiskLimit&) = delete;
+    DiskLimit& operator=(const DiskLimit&) = delete;
+
+  private:
+    rlimit before_{};
+    void (*handler_)(int);
+  };
+
+  static std_srvs::srv::Trigger::Response reset(const std::shared_ptr<KernelNode>& node,
+                                                bool disk_is_full = false) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));  // past the default cooldown
+    rclcpp::Node helper("stop_record_reset_helper");
+    auto client = helper.create_client<std_srvs::srv::Trigger>("/openral/estop_reset");
+    rclcpp::executors::SingleThreadedExecutor exec;
+    exec.add_node(node->get_node_base_interface());
+    exec.add_node(helper.get_node_base_interface());
+    EXPECT_TRUE(client->wait_for_service(std::chrono::seconds(3)));
+    std::optional<DiskLimit> full;
+    if (disk_is_full) {
+      full.emplace(0);
+    }
+    auto future = client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+    EXPECT_EQ(exec.spin_until_future_complete(future, std::chrono::seconds(3)),
+              rclcpp::FutureReturnCode::SUCCESS);
+    exec.remove_node(node->get_node_base_interface());
+    return *future.get();
+  }
+
+  /// The latched status a node that starts now reads.
+  static openral_msgs::msg::SafetyStatus status_of(const std::shared_ptr<KernelNode>& node) {
+    rclcpp::Node helper("stop_record_status_helper");
+    std::optional<openral_msgs::msg::SafetyStatus> got;
+    auto sub = helper.create_subscription<openral_msgs::msg::SafetyStatus>(
+        "/openral/safety_status", rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local(),
+        [&got](const openral_msgs::msg::SafetyStatus& msg) { got = msg; });
+    rclcpp::executors::SingleThreadedExecutor exec;
+    exec.add_node(node->get_node_base_interface());
+    exec.add_node(helper.get_node_base_interface());
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!got && std::chrono::steady_clock::now() < until) {
+      exec.spin_some(std::chrono::milliseconds(20));
+    }
+    exec.remove_node(node->get_node_base_interface());
+    EXPECT_TRUE(got.has_value()) << "no safety status";
+    return got.value_or(openral_msgs::msg::SafetyStatus{});
+  }
+
+  std::filesystem::path dir_;
+  std::string path_;
+  int n_{0};
+};
+
+}  // namespace
+
+TEST_F(StopRecordTest, ALatchedStopSurvivesACleanupWithItsCooldown) {
+  using State = lifecycle_msgs::msg::State;
+  auto params = minimal_envelope_params();  // no record file: the process itself remembers
+  params.emplace_back("estop_reset_cooldown_s", 60.0);
+  rclcpp::NodeOptions opts;
+  opts.parameter_overrides(params);
+  auto node = std::make_shared<KernelNode>("kernel_latch_kept", opts);
+  ASSERT_TRUE(up(*node));
+  stop(node);
+  ASSERT_TRUE(node->fault_latched());
+  node->on_deactivate(lifecycle_state(State::PRIMARY_STATE_ACTIVE));
+  node->on_cleanup(lifecycle_state(State::PRIMARY_STATE_INACTIVE));
+  ASSERT_TRUE(up(*node));
+  EXPECT_TRUE(node->fault_latched()) << "a lifecycle restart is not a reset";
+  const auto answer = reset(node);
+  EXPECT_FALSE(answer.success) << "the cooldown still runs: " << answer.message;
+  EXPECT_TRUE(node->fault_latched());
+  down(*node);
+}
+
+TEST_F(StopRecordTest, OnlyACleanUnlatchedExitComesUpUnlatched) {
+  // First start on this machine: no record, so nothing says the robot was not stopped.
+  auto first = kernel();
+  ASSERT_TRUE(up(*first));
+  EXPECT_TRUE(first->fault_latched()) << "no record";
+  EXPECT_FALSE(status_of(first).never_stopped);
+  EXPECT_TRUE(reset(first).success);
+  EXPECT_FALSE(first->fault_latched());
+  down(*first);
+  first.reset();
+
+  auto clean = kernel();
+  ASSERT_TRUE(up(*clean));
+  EXPECT_FALSE(clean->fault_latched()) << "the last kernel exited cleanly, unlatched";
+  EXPECT_TRUE(status_of(clean).never_stopped);
+  clean.reset();  // no shutdown callback: what a crash or a SIGKILL leaves behind
+
+  auto crashed = kernel();
+  ASSERT_TRUE(up(*crashed));
+  EXPECT_TRUE(crashed->fault_latched()) << "the last kernel never exited cleanly";
+  EXPECT_EQ(status_of(crashed).detail.find("started stopped"), std::string::npos)
+      << status_of(crashed).detail;
+  EXPECT_TRUE(reset(crashed).success);
+  stop(crashed);
+  ASSERT_TRUE(crashed->fault_latched());
+  down(*crashed);
+  crashed.reset();
+
+  auto stopped = kernel();
+  ASSERT_TRUE(up(*stopped));
+  EXPECT_TRUE(stopped->fault_latched()) << "the last kernel exited latched";
+  EXPECT_FALSE(status_of(stopped).never_stopped);
+  EXPECT_NE(status_of(stopped).detail.find("external_estop"), std::string::npos);
+  down(*stopped);
+}
+
+// The operator reads why the robot was stopped, not that the last kernel was a restart too:
+// after any number of restarts, chunks dropped in between, and a crash before the reset.
+TEST_F(StopRecordTest, TheFirstReasonSurvivesEveryRestartUntilTheReset) {
+  auto node = kernel();
+  ASSERT_TRUE(up(*node));
+  ASSERT_TRUE(reset(node).success);
+  stop(node);
+  drop_a_chunk(node);  // "estop_latched" is not what stopped it
+  down(*node);
+  for (int restart = 0; restart < 4; ++restart) {
+    node = kernel();
+    ASSERT_TRUE(up(*node));
+    const auto detail = status_of(node).detail;
+    EXPECT_NE(detail.find("external_estop"), std::string::npos) << restart << ": " << detail;
+    EXPECT_EQ(std::filesystem::file_size(path_), 64U);
+    if (restart != 1) {  // the second one crashes
+      down(*node);
+    }
+  }
+  node = kernel();
+  ASSERT_TRUE(up(*node));
+  ASSERT_TRUE(reset(node).success);
+  node = kernel();  // a crash after the reset: the old stop is over
+  ASSERT_TRUE(up(*node));
+  EXPECT_TRUE(node->fault_latched());
+  EXPECT_EQ(status_of(node).detail.find("external_estop"), std::string::npos)
+      << status_of(node).detail;
+  down(*node);
+}
+
+// The same arm, stopped when it ran with its serial and then started without it. Which record is
+// newer says nothing: the clock may have been set back in between.
+TEST_F(StopRecordTest, AStopUnderAnotherNameCountsUntilTheReset) {
+  const std::string own = path_;
+  const std::string other = (dir_ / "robot@A1.stop").string();
+  const std::string others = (dir_ / "robot@*.stop").string();
+  auto node = kernel();
+  ASSERT_TRUE(up(*node));
+  ASSERT_TRUE(reset(node).success);
+  down(*node);
+  path_ = other;
+  node = kernel();
+  ASSERT_TRUE(up(*node));
+  ASSERT_TRUE(reset(node).success);
+  stop(node);
+  down(*node);
+  node.reset();
+  std::filesystem::last_write_time(own,
+                                   std::filesystem::last_write_time(other) + std::chrono::hours(1));
+
+  path_ = own;
+  for (int start = 0; start < 2; ++start) {
+    node = kernel(0.2, others);
+    ASSERT_TRUE(up(*node));
+    EXPECT_TRUE(node->fault_latched()) << "not reset since, start " << start;
+    EXPECT_FALSE(status_of(node).never_stopped);
+    if (start == 0) {
+      EXPECT_NE(status_of(node).detail.find("robot@A1.stop"), std::string::npos)
+          << status_of(node).detail;
+      down(*node);
+    }
+  }
+  EXPECT_TRUE(reset(node).success);
+  down(*node);
+  node = kernel(0.2, others);
+  ASSERT_TRUE(up(*node));
+  EXPECT_FALSE(node->fault_latched()) << "one reset is enough";
+  down(*node);
+
+  path_ = other;  // a reset under one name never frees the other
+  node = kernel();
+  ASSERT_TRUE(up(*node));
+  EXPECT_TRUE(node->fault_latched());
+  down(*node);
+}
+
+// The kernel of the other name is still there when this one starts, and stops only later.
+TEST_F(StopRecordTest, AKernelStillRunningUnderAnotherNameCountsToo) {
+  const std::string own = path_;
+  const std::string others = (dir_ / "robot@*.stop").string();
+  auto node = kernel();
+  ASSERT_TRUE(up(*node));
+  ASSERT_TRUE(reset(node).success);
+  down(*node);
+  path_ = (dir_ / "robot@A1.stop").string();
+  auto other = kernel();
+  ASSERT_TRUE(up(*other));
+  ASSERT_TRUE(reset(other).success);
+
+  path_ = own;
+  node = kernel(0.2, others);
+  ASSERT_TRUE(up(*node));
+  EXPECT_TRUE(node->fault_latched());
+  stop(other);
+  down(*other);
+  other.reset();
+  down(*node);
+  node = kernel(0.2, others);
+  ASSERT_TRUE(up(*node));
+  EXPECT_TRUE(node->fault_latched());
+  down(*node);
+}
+
+// A reset leaves the record of a running kernel alone, or that one's stop would go unrecorded.
+TEST_F(StopRecordTest, AResetKeepsTheRecordOfARunningKernel) {
+  const std::string own = path_;
+  path_ = (dir_ / "robot@A1.stop").string();
+  const std::string others = path_;
+  {
+    osk::StopRecord running;
+    std::string error;
+    ASSERT_TRUE(running.open(others, error)) << error;
+    ASSERT_TRUE(running.mark_running(""));
+    path_ = own;
+    auto node = kernel(0.2, others);
+    ASSERT_TRUE(up(*node));
+    EXPECT_TRUE(reset(node).success) << "never a robot that cannot be reset";
+    EXPECT_FALSE(node->fault_latched());
+    down(*node);
+    ASSERT_TRUE(running.mark_stopped("external_estop"));
+  }
+  auto next = kernel(0.2, others);
+  ASSERT_TRUE(up(*next));
+  EXPECT_TRUE(next->fault_latched());
+  down(*next);
+}
+
+// A disk that takes only the first bytes of a record must never leave a valid "clear".
+TEST_F(StopRecordTest, AClearCutShortIsNotClear) {
+  for (const std::string state : {"", "external_estop", "stopped"}) {
+    for (rlim_t bytes = 0; bytes < 64; ++bytes) {
+      std::string error;
+      {
+        osk::StopRecord record;
+        ASSERT_TRUE(record.open(path_, error)) << error;
+        ASSERT_TRUE(state == "stopped" ? record.mark_stopped(state) : record.mark_running(state));
+        bool is_written = true;
+        {
+          const DiskLimit full(bytes);
+          is_written = record.mark_clear();
+        }
+        ASSERT_FALSE(is_written) << bytes;
+      }
+      osk::StopRecord next;
+      ASSERT_TRUE(next.open(path_, error)) << error;
+      EXPECT_TRUE(next.was_stopped()) << bytes << " bytes over '" << state << "'";
+    }
+  }
+}
+
+TEST_F(StopRecordTest, EveryResetNeedsAWritableRecord) {
+  auto node = kernel();
+  ASSERT_TRUE(up(*node));
+  ASSERT_TRUE(reset(node).success);
+  stop(node);
+  const auto answer = reset(node, true);
+  EXPECT_FALSE(answer.success) << "the disk failed after the first reset";
+  EXPECT_NE(answer.message.find(path_), std::string::npos) << answer.message;
+  EXPECT_TRUE(node->fault_latched());
+  EXPECT_TRUE(reset(node).success) << "the disk takes writes again";
+  down(*node);
+}
+
+TEST_F(StopRecordTest, ADamagedRecordComesUpLatched) {
+  auto donor = kernel();
+  ASSERT_TRUE(up(*donor));
+  ASSERT_TRUE(reset(donor).success);
+  down(*donor);
+  donor.reset();
+  std::ifstream in(path_, std::ios::binary);
+  const std::string clear{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+  ASSERT_FALSE(clear.empty());
+  std::string flipped = clear;
+  flipped[clear.size() / 2] = '#';
+  const std::vector<std::string> damaged{
+      "",
+      "clear",
+      clear.substr(0, clear.size() - 1),
+      clear + clear,
+      flipped,
+      "openral-stop-record 1 stopped \xff" + std::string(32, ' ') + "s",
+      "openral-stop-record 1 running " + std::string(32, '\0') + " r",
+      "openral-stop-record 1 running" + std::string(34, ' ') + "c",
+      std::string(clear.size(), '\0')};
+  for (const auto& text : damaged) {
+    write_record(text);
+    auto node = kernel();
+    ASSERT_TRUE(up(*node));
+    EXPECT_TRUE(node->fault_latched()) << "record: '" << text << "'";
+    EXPECT_NE(status_of(node).detail.find("damaged"), std::string::npos) << status_of(node).detail;
+    down(*node);
+  }
+  write_record(clear);
+  auto node = kernel();
+  ASSERT_TRUE(up(*node));
+  EXPECT_FALSE(node->fault_latched()) << "the undamaged record still reads clear";
+  down(*node);
+}
+
+TEST_F(StopRecordTest, ARestoredLatchWaitsForTheCooldown) {
+  auto node = kernel(60.0);
+  ASSERT_TRUE(up(*node));
+  ASSERT_TRUE(node->fault_latched());
+  EXPECT_FALSE(reset(node).success);
+  EXPECT_TRUE(node->fault_latched());
+  down(*node);
+}
+
+// A kernel started by hand on a real robot (`hal_mode` unset counts as real) without a record
+// file cannot know how the last one ended, so it does not claim to. A sim starts a new world.
+TEST_F(StopRecordTest, WithoutARecordOnlyASimSaysNeverStopped) {
+  for (const char* mode : {"", "real", "sim"}) {
+    auto params = minimal_envelope_params();
+    if (*mode != '\0') {
+      params.emplace_back("hal_mode", std::string(mode));
+    }
+    rclcpp::NodeOptions opts;
+    opts.parameter_overrides(params);
+    auto node = std::make_shared<KernelNode>("kernel_no_record_" + std::to_string(n_++), opts);
+    ASSERT_TRUE(up(*node));
+    EXPECT_FALSE(node->fault_latched());
+    EXPECT_EQ(status_of(node).never_stopped, std::string(mode) == "sim") << "mode '" << mode << "'";
+    down(*node);
+  }
+}
+
+// A full or read-only disk: the kernel is up, so the operator reads why it is stopped, but
+// nothing releases it while a stop could not be remembered. No restart once it is repaired.
+TEST_F(StopRecordTest, ARecordTheKernelCannotKeepStaysStoppedUntilItCan) {
+  write_record("");
+  const auto folder = path_;  // a file where the record's folder should be: root cannot either
+  path_ += "/robot.stop";
+  auto node = kernel();
+  ASSERT_TRUE(up(*node));
+  EXPECT_TRUE(node->fault_latched());
+  const auto status = status_of(node);
+  EXPECT_TRUE(status.latched);
+  EXPECT_FALSE(status.never_stopped);
+  EXPECT_NE(status.detail.find(path_), std::string::npos) << status.detail;
+  auto answer = reset(node);
+  EXPECT_FALSE(answer.success) << "a stop after this reset would be forgotten";
+  EXPECT_NE(answer.message.find(path_), std::string::npos) << answer.message;
+  EXPECT_TRUE(node->fault_latched());
+
+  std::filesystem::remove(folder);  // the operator repairs the disk
+  answer = reset(node);
+  EXPECT_TRUE(answer.success) << answer.message;
+  EXPECT_FALSE(node->fault_latched());
+  node.reset();  // a crash: the reset put "running" on disk
+  auto next = kernel();
+  ASSERT_TRUE(up(*next));
+  EXPECT_TRUE(next->fault_latched());
+  down(*next);
+}
+
+// The disk fills between two runs: the old "clear" is still there and cannot be replaced.
+TEST_F(StopRecordTest, AnOldClearThatCannotBeReplacedIsNotBelieved) {
+  auto donor = kernel();
+  ASSERT_TRUE(up(*donor));
+  ASSERT_TRUE(reset(donor).success);
+  down(*donor);
+  donor.reset();
+
+  auto node = kernel();
+  bool is_up = false;
+  {
+    const DiskLimit full(0);
+    is_up = up(*node);
+  }
+  ASSERT_TRUE(is_up);
+  EXPECT_TRUE(node->fault_latched());
+  EXPECT_NE(status_of(node).detail.find("cannot be written"), std::string::npos)
+      << status_of(node).detail;
+  EXPECT_TRUE(reset(node).success) << "the disk takes writes again";
+  down(*node);
+}
+
+TEST_F(StopRecordTest, TwoKernelsNeverShareARecord) {
+  using State = lifecycle_msgs::msg::State;
+  auto one = kernel();
+  ASSERT_TRUE(up(*one));
+  auto two = kernel();
+  EXPECT_NE(two->on_configure(lifecycle_state(State::PRIMARY_STATE_UNCONFIGURED)), kOk)
+      << "the second one's clean exit would erase the first one's stop";
+  down(*one);
+}
+
+// The reset of a kernel under this robot's other name deletes this record between the open and
+// the lock: the stops written after that would be in a file that nobody finds.
+TEST_F(StopRecordTest, ARecordDeletedWhileItIsOpenedIsOpenedAgain) {
+  write_record(record_text("clear"));
+  auto node = kernel();
+  int deleted = 0;
+  {
+    const BeforeLock reset_elsewhere(path_, [&] {
+      if (deleted++ == 0) {
+        std::filesystem::remove(path_);
+      }
+    });
+    ASSERT_TRUE(up(*node));
+  }
+  EXPECT_EQ(deleted, 2);
+  EXPECT_TRUE(node->fault_latched()) << "the record that said clear is gone";
+  EXPECT_TRUE(reset(node).success);
+  EXPECT_EQ(read_text(path_), record_text("running")) << "this kernel's record has its name";
+  down(*node);
+}
+
+TEST_F(StopRecordTest, ARecordThatIsDeletedEveryTimeStaysStoppedUntilTheReset) {
+  auto node = kernel();
+  int deleted = 0;
+  {
+    const BeforeLock reset_elsewhere(path_, [&] {
+      ++deleted;
+      std::filesystem::remove(path_);
+    });
+    ASSERT_TRUE(up(*node));
+    EXPECT_FALSE(reset(node).success) << "a stop after this reset would be forgotten";
+  }
+  EXPECT_EQ(deleted, 6);
+  EXPECT_TRUE(node->fault_latched());
+  EXPECT_TRUE(reset(node).success);
+  EXPECT_EQ(read_text(path_), record_text("running"));
+  down(*node);
+}
+
+// Two resets at once: the slower one opened the old record, and a new kernel has made its own.
+TEST_F(StopRecordTest, AResetDeletesOnlyTheRecordItHasOpened) {
+  write_record(record_text("clear"));
+  {
+    const BeforeLock new_kernel(path_, [&] {
+      std::filesystem::rename(path_, path_ + ".old");  // so that its inode is not used again
+      write_record(record_text("running"));
+    });
+    EXPECT_FALSE(osk::forget_record(path_));
+  }
+  EXPECT_EQ(read_text(path_), record_text("running"));
+}
+
+// ── Joint-position steps are measured, never refused ────────────────────────
+// `step_row_period_s` compares every published row with the previous one, and a chunk's
+// first row with the measured joints, against `joint_velocity_max`. It is evidence for
+// deciding a limit later: what reaches the robot must stay byte for byte the same.
+namespace {
+
+class StepMeasurementTest : public LifecycleKernelTest {
+protected:
+  using State = lifecycle_msgs::msg::State;
+  using Chunk = openral_msgs::msg::ActionChunk;
+
+  // 3.15 rad/s over 0.1 s: one row may move 0.315 rad.
+  void start(double period_s, const std::vector<rclcpp::Parameter>& extra = {}) {
+    auto params = minimal_envelope_params();
+    params.emplace_back("collision_joint_names", std::vector<std::string>{"a", "b", "c"});
+    params.emplace_back("step_row_period_s", period_s);
+    params.insert(params.end(), extra.begin(), extra.end());
+    rclcpp::NodeOptions opts;
+    opts.parameter_overrides(params);
+    node_ = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_steps", opts);
+    ASSERT_EQ(node_->on_configure(rclcpp_lifecycle::State(State::PRIMARY_STATE_UNCONFIGURED, "u")),
+              osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+    ASSERT_EQ(node_->on_activate(rclcpp_lifecycle::State(State::PRIMARY_STATE_INACTIVE, "i")),
+              osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+    helper_ = std::make_shared<rclcpp::Node>("kernel_steps_helper");
+    const auto control = rclcpp::QoS(rclcpp::KeepLast(1)).reliable();
+    cand_pub_ = helper_->create_publisher<Chunk>("/openral/candidate_action", control);
+    js_pub_ = helper_->create_publisher<sensor_msgs::msg::JointState>("/joint_states", 10);
+    safe_sub_ = helper_->create_subscription<Chunk>(
+        "/openral/safe_action", control, [this](Chunk::SharedPtr m) { sent_.push_back(*m); });
+    diag_sub_ = helper_->create_subscription<diagnostic_msgs::msg::DiagnosticArray>(
+        "/diagnostics", rclcpp::QoS(10),
+        [this](diagnostic_msgs::msg::DiagnosticArray::SharedPtr m) {
+          diag_.clear();
+          for (const auto& kv : m->status.at(0).values) {
+            diag_[kv.key] = kv.value;
+          }
+          ++diags_;
+        });
+    exec_ = std::make_unique<rclcpp::executors::SingleThreadedExecutor>();
+    exec_->add_node(node_->get_node_base_interface());
+    exec_->add_node(helper_);
+    spin_until([&] { return cand_pub_->get_subscription_count() > 0; });
+  }
+  void TearDown() override {
+    if (node_ != nullptr) {
+      exec_->remove_node(node_->get_node_base_interface());
+      exec_->remove_node(helper_);
+      node_->on_shutdown(rclcpp_lifecycle::State(State::PRIMARY_STATE_ACTIVE, "a"));
+    }
+    cand_pub_.reset();
+    js_pub_.reset();
+    safe_sub_.reset();
+    diag_sub_.reset();
+    exec_.reset();
+    helper_.reset();
+    node_.reset();
+    LifecycleKernelTest::TearDown();
+  }
+  template <typename Pred>
+  bool spin_until(Pred pred) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!pred() && std::chrono::steady_clock::now() < end) {
+      exec_->spin_some(std::chrono::milliseconds(5));
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return pred();
+  }
+  /// Send one candidate; the published chunk must be the same message.
+  void send(const std::vector<double>& flat, const std::vector<std::string>& names = {},
+            osk::ControlMode mode = osk::ControlMode::kJointPosition) {
+    Chunk c;
+    c.control_mode = static_cast<std::uint8_t>(mode);
+    c.n_dof = 3;
+    c.horizon = static_cast<std::uint16_t>(flat.size() / 3);
+    c.flat = flat;
+    c.joint_names = names;
+    const std::size_t before = sent_.size();
+    cand_pub_->publish(c);
+    ASSERT_TRUE(spin_until([&] { return sent_.size() > before; }));
+    EXPECT_EQ(sent_.back(), c) << "measuring must not change what the robot gets";
+    EXPECT_FALSE(node_->fault_latched());
+  }
+  void measured(double a, double b, double c) {
+    sensor_msgs::msg::JointState js;
+    js.name = {"a", "b", "c"};
+    js.position = {a, b, c};
+    for (int i = 0; i < 20; ++i) {
+      js_pub_->publish(js);
+      exec_->spin_some(std::chrono::milliseconds(5));
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  }
+  /// The next heartbeat's key-values.
+  const std::map<std::string, std::string>& diag() {
+    const int seen = diags_;
+    EXPECT_TRUE(spin_until([&] { return diags_ > seen; }));
+    return diag_;
+  }
+
+  std::shared_ptr<osk::SafetyKernelLifecycleNode> node_;
+  std::shared_ptr<rclcpp::Node> helper_;
+  rclcpp::Publisher<Chunk>::SharedPtr cand_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr js_pub_;
+  rclcpp::Subscription<Chunk>::SharedPtr safe_sub_;
+  rclcpp::Subscription<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diag_sub_;
+  std::unique_ptr<rclcpp::executors::SingleThreadedExecutor> exec_;  // after rclcpp::init
+  std::vector<Chunk> sent_;
+  std::map<std::string, std::string> diag_;
+  int diags_{0};
+};
+
+}  // namespace
+
+TEST_F(StepMeasurementTest, RowToRowStepsAreCountedAcrossChunksAndStillSent) {
+  start(0.1);
+  send({0.0, 0.0, 0.0, 0.063, 0.0, 0.0});  // 0.2 of the limit
+  auto d = diag();
+  EXPECT_NEAR(std::stod(d["step_ratio_max"]), 0.2, 1e-6);
+  EXPECT_EQ(d["steps_over_limit"], "0");
+  send({0.693, 0.0, 0.0}, {}, osk::ControlMode::kJointTrajectory);  // 2x, from the last row
+  d = diag();
+  EXPECT_NEAR(std::stod(d["step_ratio_max"]), 2.0, 1e-6);
+  EXPECT_EQ(d["steps_over_limit"], "1");
+  EXPECT_EQ(d["step_ratio_by_joint"], "a=2.00 b=0.00 c=0.00");
+  EXPECT_EQ(d["step_start_ratio_max"], "0.000000") << "nothing measured: no start to compare";
+}
+
+TEST_F(StepMeasurementTest, TheFirstRowIsComparedWithTheMeasuredJoints) {
+  // The kernel reads /joint_states only for a check that needs it; here the operator jog.
+  start(0.1, {{"jog_enabled", true}, {"jog_control_period_s", 0.1}});
+  measured(-0.945, 0.0, 0.0);
+  send({0.0, 0.0, 0.0});
+  auto d = diag();
+  EXPECT_NEAR(std::stod(d["step_start_ratio_max"]), 3.0, 1e-6);
+  EXPECT_EQ(d["step_starts_over_limit"], "1");
+  EXPECT_EQ(d["step_start_ratio_by_joint"], "a=3.00 b=0.00 c=0.00");
+  EXPECT_EQ(d["steps_over_limit"], "0") << "one row has no previous row";
+}
+
+TEST_F(StepMeasurementTest, ASlotIsMeasuredOnItsOwnJointsOnly) {
+  start(0.1);
+  send({0.9, 0.0, 0.0});
+  send({0.0, 0.063, 0.0}, {"b"});  // `a` is zero padding here, not a target
+  auto d = diag();
+  EXPECT_EQ(d["step_ratio_by_joint"], "a=0.00 b=0.20 c=0.00");
+  send({0.9, 0.0, 0.0, 0.9, 0.0, 0.0}, {"a"});
+  d = diag();
+  EXPECT_EQ(d["step_ratio_by_joint"], "a=0.00 b=0.20 c=0.00") << "`a` never left 0.9";
+}
+
+TEST_F(StepMeasurementTest, AnotherControlModeForgetsThePreviousRow) {
+  start(0.1);
+  send({0.0, 0.0, 0.0});
+  send({0.1, 0.0, 0.0}, {}, osk::ControlMode::kJointVelocity);  // the arm moves on
+  send({0.9, 0.0, 0.0});
+  EXPECT_EQ(diag().at("steps_over_limit"), "0");
+}
+
+TEST_F(StepMeasurementTest, AGripperChunkBetweenTwoRowsKeepsThePreviousRow) {
+  // A policy that sends its arm row and its gripper as two chunks per tick.
+  start(0.1, {{"gripper_ee_names", std::vector<std::string>{"hand"}},
+              {"gripper_command_min", std::vector<double>{0.0}},
+              {"gripper_command_max", std::vector<double>{1.0}}});
+  send({0.0, 0.0, 0.0});
+  Chunk grip;
+  grip.control_mode = static_cast<std::uint8_t>(osk::ControlMode::kGripperPosition);
+  grip.n_dof = 1;
+  grip.horizon = 1;
+  grip.flat = {0.5};
+  grip.ee_name = "hand";
+  const std::size_t before = sent_.size();
+  cand_pub_->publish(grip);
+  ASSERT_TRUE(spin_until([&] { return sent_.size() > before; }));
+  send({0.63, 0.0, 0.0});
+  auto d = diag();
+  EXPECT_NEAR(std::stod(d["step_ratio_max"]), 2.0, 1e-6);
+  EXPECT_EQ(d["steps_over_limit"], "1");
+}
+
+TEST_F(StepMeasurementTest, WithoutARowPeriodNothingIsReported) {
+  start(0.0);
+  send({0.0, 0.0, 0.0, 0.9, 0.0, 0.0});
+  EXPECT_EQ(diag().count("step_ratio_max"), 0U);
+}
 
 TEST_F(LifecycleKernelTest, ConfigureFailsWhenNoEnvelopeProvided) {
   // CLAUDE.md §1.4 — explicit failure, no fallback. With no ROS
@@ -333,7 +1119,7 @@ TEST_F(LifecycleKernelTest, ParameterPathFailsOnANaNOrNegativePerModeBound) {
 TEST_F(LifecycleKernelTest, ResetServiceRespectsCooldown) {
   rclcpp::NodeOptions opts;
   auto overrides = minimal_envelope_params();
-  overrides.emplace_back("estop_reset_cooldown_s", 0.05);
+  overrides.emplace_back("estop_reset_cooldown_s", 0.2);
   opts.parameter_overrides(overrides);
   auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_under_test_reset", opts);
 
@@ -385,7 +1171,7 @@ TEST_F(LifecycleKernelTest, ResetServiceRespectsCooldown) {
   }
 
   // Wait through the cooldown then retry.
-  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  std::this_thread::sleep_for(std::chrono::milliseconds(250));
   auto fut_late = client->async_send_request(request);
   const auto late_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
   while (std::chrono::steady_clock::now() < late_deadline &&
@@ -1099,6 +1885,8 @@ TEST_F(LifecycleKernelTest, AnUnusableLimitRefusesConfigure) {
       {{"max_torque_nm", -1.0}},
       {{"estop_reset_cooldown_s", nan}},
       {{"estop_reset_cooldown_s", -1.0}},
+      {{"estop_reset_cooldown_s", 0.0}},
+      {{"estop_reset_cooldown_s", 0.19}},  // a stop still being repeated could latch after it
       {{"estop_reset_cooldown_s", inf}},
       {{"estop_reset_cooldown_s", 1e12}},  // overflows the clock's nanoseconds
       {{"collision_state_deadline_ms", nan}},
@@ -2934,7 +3722,7 @@ TEST_F(LifecycleKernelTest, EnvelopeViolationPublishesLatchedSafetyStatus) {
 TEST_F(LifecycleKernelTest, ExternalEstopLatchesStatusAndResetClearsIt) {
   rclcpp::NodeOptions opts;
   auto overrides = minimal_envelope_params();
-  overrides.emplace_back("estop_reset_cooldown_s", 0.05);
+  overrides.emplace_back("estop_reset_cooldown_s", 0.2);
   opts.parameter_overrides(overrides);
   auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_status_estop", opts);
   rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
@@ -2962,7 +3750,7 @@ TEST_F(LifecycleKernelTest, ExternalEstopLatchesStatusAndResetClearsIt) {
   // Recovery: the reset service's clear must move the durable value too, or a
   // late-joining consumer reads a cleared kernel as latched forever.
   ASSERT_TRUE(client->wait_for_service(std::chrono::seconds(2)));
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));  // past the cooldown
+  std::this_thread::sleep_for(std::chrono::milliseconds(250));  // past the cooldown
   auto fut = client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
   spin_until(
       exec, [&] { return fut.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready; },
@@ -2980,7 +3768,7 @@ TEST_F(LifecycleKernelTest, ExternalEstopLatchesStatusAndResetClearsIt) {
 TEST_F(LifecycleKernelTest, AHeldStopTheKernelMissedLatchesItAndRaisesTheCount) {
   rclcpp::NodeOptions opts;
   auto overrides = minimal_envelope_params();
-  overrides.emplace_back("estop_reset_cooldown_s", 0.05);
+  overrides.emplace_back("estop_reset_cooldown_s", 0.2);
   opts.parameter_overrides(overrides);
   auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_stop_held", opts);
   rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
@@ -3019,7 +3807,7 @@ TEST_F(LifecycleKernelTest, AHeldStopTheKernelMissedLatchesItAndRaisesTheCount) 
   EXPECT_EQ(spy.latest().stop_epoch, seed + 5);
 
   ASSERT_TRUE(client->wait_for_service(std::chrono::seconds(2)));
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));  // past the cooldown
+  std::this_thread::sleep_for(std::chrono::milliseconds(250));  // past the cooldown
   auto fut = client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
   spin_until(exec, [&] { return !spy.latest().latched; });
   EXPECT_FALSE(spy.latest().latched);
@@ -3049,7 +3837,8 @@ TEST_F(LifecycleKernelTest, AHeldStopTheKernelMissedLatchesItAndRaisesTheCount) 
 TEST_F(LifecycleKernelTest, AStopIsRememberedOnTheStatusUntilTheProcessEnds) {
   rclcpp::NodeOptions opts;
   auto overrides = minimal_envelope_params();
-  overrides.emplace_back("estop_reset_cooldown_s", 0.05);
+  overrides.emplace_back("estop_reset_cooldown_s", 0.2);
+  overrides.emplace_back("hal_mode", std::string("sim"));  // a real robot needs a stop record
   opts.parameter_overrides(overrides);
   auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_never_stopped", opts);
   rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
@@ -3078,7 +3867,7 @@ TEST_F(LifecycleKernelTest, AStopIsRememberedOnTheStatusUntilTheProcessEnds) {
   EXPECT_FALSE(spy.latest().never_stopped);
 
   ASSERT_TRUE(client->wait_for_service(std::chrono::seconds(2)));
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));  // past the cooldown
+  std::this_thread::sleep_for(std::chrono::milliseconds(250));  // past the cooldown
   client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
   spin_until(exec, [&] { return !spy.latest().latched; });
   ASSERT_FALSE(spy.latest().latched);
@@ -3098,7 +3887,7 @@ TEST_F(LifecycleKernelTest, AStopIsRememberedOnTheStatusUntilTheProcessEnds) {
 TEST_F(LifecycleKernelTest, AStopResetBeforeActivationIsStillReported) {
   rclcpp::NodeOptions opts;
   auto overrides = minimal_envelope_params();
-  overrides.emplace_back("estop_reset_cooldown_s", 0.05);
+  overrides.emplace_back("estop_reset_cooldown_s", 0.2);
   opts.parameter_overrides(overrides);
   auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_stopped_inactive", opts);
   rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
@@ -3118,7 +3907,7 @@ TEST_F(LifecycleKernelTest, AStopResetBeforeActivationIsStillReported) {
   spin_until(exec, [&] { return node->fault_latched(); });
   ASSERT_TRUE(node->fault_latched());
   ASSERT_TRUE(client->wait_for_service(std::chrono::seconds(2)));
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));  // past the cooldown
+  std::this_thread::sleep_for(std::chrono::milliseconds(250));  // past the cooldown
   client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
   spin_until(exec, [&] { return !node->fault_latched(); });
   ASSERT_FALSE(node->fault_latched());
@@ -3136,7 +3925,7 @@ TEST_F(LifecycleKernelTest, AStopResetBeforeActivationIsStillReported) {
 TEST_F(LifecycleKernelTest, AnAcceptedResetPublishesAReleaseNamingTheStopsItCovers) {
   rclcpp::NodeOptions opts;
   auto overrides = minimal_envelope_params();
-  overrides.emplace_back("estop_reset_cooldown_s", 0.05);
+  overrides.emplace_back("estop_reset_cooldown_s", 0.2);
   opts.parameter_overrides(overrides);
   auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_stop_epoch", opts);
   rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
@@ -3159,7 +3948,7 @@ TEST_F(LifecycleKernelTest, AnAcceptedResetPublishesAReleaseNamingTheStopsItCove
   spin_until(exec, [&] { return estop_pub->get_subscription_count() > 0; });
 
   auto reset = [&]() {
-    std::this_thread::sleep_for(std::chrono::milliseconds(120));  // past the cooldown
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));  // past the cooldown
     auto fut = client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
     spin_until(
         exec,
@@ -7339,7 +8128,7 @@ constexpr double kLagMaxMps = 0.02;
 
 std::vector<rclcpp::Parameter> lag_params(double max_lead_m = kWsMaxLeadM) {
   return with_param(workspace_params(true, kLagMaxMps, kLagPeriodS, {"link0"}, max_lead_m),
-                    "estop_reset_cooldown_s", rclcpp::ParameterValue(0.05));
+                    "estop_reset_cooldown_s", rclcpp::ParameterValue(0.2));
 }
 
 // The lag rig with a second arm: link1 on j1, a metre away along y, no hand.
@@ -7657,7 +8446,7 @@ TEST_F(LifecycleKernelTest, WithoutAPreviousCommandRowZeroFallsBackToTheMeasured
     ASSERT_TRUE(walk_in(rig, b, 0.3));
     rig.estop();
     ASSERT_TRUE(rig.node->fault_latched());
-    std::this_thread::sleep_for(std::chrono::milliseconds(80));  // past the cooldown
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));  // past the cooldown
     ASSERT_TRUE(rig.reset());
     EXPECT_FALSE(rig.send_once(&b, kLagMeasuredQ, grasp_chunk(0.25)));
     EXPECT_TRUE(rig.node->fault_latched()) << "from 0.3 it would pass; from measured it trips";
@@ -8818,7 +9607,7 @@ TEST_F(LifecycleKernelTest, ATrackedSetWhoseRevisionGoesBackIsRefused) {
 TEST_F(LifecycleKernelTest, ARetiredTrackedIdentityNeverReArmsButANewEpochDoes) {
   LogCapture logs;
   auto params = grasp_params();
-  params.emplace_back("estop_reset_cooldown_s", 0.05);
+  params.emplace_back("estop_reset_cooldown_s", 0.2);
   GraspRig rig("kernel_tracked_epochs", params);
   rig.start();
   GraspBeat b = tracked_beat(rig);
@@ -8832,7 +9621,7 @@ TEST_F(LifecycleKernelTest, ARetiredTrackedIdentityNeverReArmsButANewEpochDoes) 
   EXPECT_EQ(
       logs.count("safety.grasp_region_rejected reason=object_retired target=approach:link0:2"), 1U)
       << logs.joined();
-  std::this_thread::sleep_for(std::chrono::milliseconds(80));  // past the cooldown
+  std::this_thread::sleep_for(std::chrono::milliseconds(250));  // past the cooldown
   ASSERT_TRUE(rig.reset());
   // Re-grounded after the release: epoch 1 arms.
   b.target_id = "approach:link0:3";
@@ -11527,7 +12316,7 @@ namespace {
 
 std::vector<rclcpp::Parameter> jog_params(double idle_timeout_s = 60.0) {
   auto p = prismatic_pair_params();
-  p.emplace_back("estop_reset_cooldown_s", 0.0);
+  p.emplace_back("estop_reset_cooldown_s", 0.2);
   p.emplace_back("jog_enabled", true);
   p.emplace_back("jog_max_step_rad", 0.05);
   p.emplace_back("jog_max_speed_rad_s", 0.25);
@@ -11543,6 +12332,7 @@ struct JogRig : OfferRig {
   rclcpp::Client<JogSession>::SharedPtr stop;
   rclcpp::Publisher<openral_msgs::msg::JogStep>::SharedPtr step_pub;
   std::string session;  ///< the id the last successful jog_start returned
+  bool wait_for_cooldown{true};
 
   JogRig(const std::string& name, const std::vector<rclcpp::Parameter>& params)
       : OfferRig(name, params) {
@@ -11572,6 +12362,11 @@ struct JogRig : OfferRig {
       return std::nullopt;
     }
     const JogSession::Response r = *fut.get();
+    if (client == start && wait_for_cooldown &&
+        r.message.find("cooldown not elapsed") != std::string::npos) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      return call(client, id);
+    }
     if (client == start && r.success) {
       session = r.session_id;
     }
@@ -12378,6 +13173,7 @@ TEST_F(LifecycleKernelTest, ARepeatedEStopRestartsTheJogCooldown) {
     }
   }
   JogRig rig("kernel_jog_cooldown", params);
+  rig.wait_for_cooldown = false;
   auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
   ASSERT_TRUE(rig.activate());
   const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };

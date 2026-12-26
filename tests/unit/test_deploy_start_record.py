@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from openral_cli import deploy_sim
+from openral_core import start_record
 from openral_core.start_record import StartRecord, start_record_path
 
 _ASK = (
@@ -189,7 +190,7 @@ def test_deploy_run_hands_the_launch_its_record(
     real, sim = ran
     [record] = [a for a in real if a.startswith("start_record_file:=")]
     path = Path(record.split(":=")[1])
-    assert path == tmp_path / "openral" / "deploy" / "so100_follower-unit-7.start"
+    assert path == tmp_path / "openral" / "deploy" / "so100_follower@unit-7.start"
     assert path.read_text() == "wait\n", "pytest is not a person at a shell"
     assert "waits for an operator" in " ".join(capsys.readouterr().out.split())
     assert not any(a.startswith("start_record_file") for a in sim)
@@ -198,11 +199,13 @@ def test_deploy_run_hands_the_launch_its_record(
 @pytest.mark.parametrize(
     ("kernel", "go"),
     [
-        ("openral-stop-record 1 clear", True),
-        ("openral-stop-record 1 stopped external_estop", False),
-        ("openral-stop-record 1 running", False),  # it was killed
+        (f"{'openral-stop-record 1 clear':<62} c", True),
+        (f"{'openral-stop-record 1 clear':<62} ", False),  # its last byte is lost
+        (f"{'openral-stop-record 1 clear':<62} r", False),  # the disk cut a clear short
+        (f"{'openral-stop-record 1 stopped external_estop':<62} s", False),
+        (f"{'openral-stop-record 1 running':<62} r", False),  # it was killed
         ("", False),
-        (None, True),  # a kernel that keeps no record: the start record alone decides
+        (None, False),  # a first start, or a lost file: the kernel comes up latched
     ],
 )
 def test_no_go_when_the_safety_kernel_comes_up_stopped(
@@ -210,7 +213,6 @@ def test_no_go_when_the_safety_kernel_comes_up_stopped(
 ) -> None:
     """The robot was stopped after the reasoner had ended: only the kernel's record knows."""
     from openral_cli.deploy_sim import resolve_launch_invocation
-    from openral_core import start_record
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv("OPENRAL_UNIT_SERIAL", "unit-7")
@@ -231,11 +233,85 @@ def test_no_go_when_the_safety_kernel_comes_up_stopped(
     path.parent.mkdir(parents=True)
     _clean(path)
     if kernel is not None:
-        stop = tmp_path / "openral" / "safety" / "so100_v2-unit-7.stop"
+        stop = tmp_path / "openral" / "safety" / "so100_v2@unit-7.stop"
         stop.parent.mkdir()
-        stop.write_text(f"{kernel:<63}\n")
+        stop.write_text(kernel)
     assert deploy_sim._begin_start_record(invocation) is not None
     assert StartRecord(path).take_go() is go
+
+
+_CLEAR, _RUNNING, _STOPPED = (
+    f"openral-stop-record 1 {word:<40} {word[0]}"
+    for word in ("clear", "running", "stopped external_estop")
+)
+
+
+@pytest.mark.parametrize(
+    ("serial", "own", "other", "other_text", "is_stopped"),
+    [
+        (None, "so101", "so101@A1", _RUNNING, True),  # stopped or crashed with its serial
+        (None, "so101", "so101@A1", _STOPPED, True),
+        ("A1", "so101@A1", "so101", _STOPPED, True),  # and the other way round
+        (None, "so101", "so101@A1", _CLEAR, False),
+        (None, "so101", "so101@A1", _CLEAR[:-1], True),  # damaged
+        (None, "so101", "so101_bench@A1", _STOPPED, False),  # another model
+        ("A1", "so101@A1", "so101@B2", _STOPPED, False),  # another arm of this model
+        (None, "so101", "so101-A1", _STOPPED, False),  # a robot whose name goes on
+        (None, "so101", "so101-A1@B2", _STOPPED, False),
+    ],
+)
+def test_a_stop_under_the_robots_other_name_counts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    serial: str | None,
+    own: str,
+    other: str,
+    other_text: str,
+    is_stopped: bool,
+) -> None:
+    """Stopped as so101 A1, then started without the serial: the old clear is not enough."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    folder = tmp_path / "openral" / "safety"
+    folder.mkdir(parents=True)
+    mine, theirs = folder / f"{own}.stop", folder / f"{other}.stop"
+    mine.write_text(_CLEAR)
+    theirs.write_text(other_text)
+    os.utime(mine, (3000, 3000))  # newer says nothing: the clock may have been set back
+    os.utime(theirs, (2000, 2000))
+    assert start_record.kernel_ended_stopped("so101", serial) is is_stopped
+    theirs.unlink()  # what the kernel does with it when a person resets the robot
+    assert not start_record.kernel_ended_stopped("so101", serial)
+    mine.unlink()  # no record of its own: stopped anyway
+    assert start_record.kernel_ended_stopped("so101", serial)
+
+
+@pytest.mark.parametrize("serial", ["A1", None], ids=["own record", "record of the other name"])
+@pytest.mark.parametrize("kind", ["symlink", "pipe", "folder"])
+def test_only_a_file_says_clear(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, serial: str | None, kind: str
+) -> None:
+    """The kernel follows no symbolic link either: it would start stopped, after a go."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    record = start_record.stop_record_path("so101", "A1")
+    record.parent.mkdir(parents=True)
+    for clear in (record, start_record.stop_record_path("so101", None)):
+        clear.write_text(_CLEAR)
+    assert not start_record.kernel_ended_stopped("so101", serial)
+    moved = record.rename(tmp_path / "moved.stop")
+    if kind == "symlink":
+        record.symlink_to(moved)
+    elif kind == "pipe":
+        os.mkfifo(record)
+    else:
+        record.mkdir()
+    assert start_record.kernel_ended_stopped("so101", serial)
+
+
+def test_two_units_never_share_a_record() -> None:
+    """A dash is legal in both names, and so is an ``@`` in a robot's."""
+    units = [("so101", "A1-B2"), ("so101-A1", "B2"), ("so101-A1-B2", None), ("so101@A1-B2", None)]
+    for record in (start_record_path, start_record.stop_record_path):
+        assert len({record(robot, serial) for robot, serial in units}) == len(units)
 
 
 _FULL = """

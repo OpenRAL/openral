@@ -113,7 +113,7 @@ def kernel_param_args(robot_description: RobotDescription) -> list[str]:
 
     Returns:
         A list of arguments suitable for ``subprocess.Popen([... "--ros-args",
-        *kernel_param_args(desc), "-p", "estop_reset_cooldown_s:=0.1"])``.
+        *kernel_param_args(desc), "-p", "estop_reset_cooldown_s:=0.2"])``.
     """
     from openral_safety.envelope_loader import (  # reason: defer ROS import
         compute_intersection,
@@ -135,7 +135,7 @@ def start_kernel(
     node_name: str,
     domain_id: int | None = None,
     *,
-    estop_reset_cooldown_s: float = 0.1,
+    estop_reset_cooldown_s: float = 0.2,
     log_path: os.PathLike[str] | str | None = None,
     params_file: os.PathLike[str] | str | None = None,
 ) -> Any:
@@ -152,7 +152,7 @@ def start_kernel(
             the lifecycle service).
         domain_id: ROS_DOMAIN_ID for the kernel; defaults to
             ``isolated_domain_id``.
-        estop_reset_cooldown_s: Tests use a short cooldown (≤100 ms).
+        estop_reset_cooldown_s: The shortest one the kernel accepts by default.
         log_path: When given, redirects stdout+stderr to this file so
             the parent process can surface the kernel's logs on failure.
         params_file: Dict sources only. When given, the parameters are

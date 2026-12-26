@@ -300,6 +300,8 @@ def test_no_place_hint_dispatches_and_the_runner_arms_the_goal_scope_place() -> 
         runtime.skill_runner_node.set_parameters(
             [
                 Parameter("joint_state_staleness_limit_s", value=0.5),
+                # No safety kernel in this graph: only "sim" may run without one.
+                Parameter("hal_mode", value="sim"),
                 Parameter("place_approach_enabled", value=True),
             ]
         )

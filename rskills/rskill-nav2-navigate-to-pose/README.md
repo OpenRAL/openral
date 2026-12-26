@@ -33,9 +33,9 @@ openral:
 > **OpenRAL rSkill** — wraps the upstream `nav2_msgs/action/NavigateToPose`
 > action server as an OpenRAL rSkill so the Reasoner can dispatch
 > mobile-base navigation through the same `ExecuteRskill` path used by
-> VLA skills. **Result-only mode** — Nav2's behaviour tree publishes
-> `/cmd_vel`, which the HAL's mobile-base bridge applies directly; no
-> `Action` chunk flows through OpenRAL's safety kernel.
+> VLA skills. **Result-only mode** — Nav2 publishes `/cmd_vel` itself and
+> the skill emits no `Action` chunk. On a real robot that twist goes through
+> OpenRAL's safety kernel, or the skill is refused.
 
 This package uses `kind: ros_action` with
 `ros_integration.result_trajectory_field: null` to put the
@@ -104,10 +104,12 @@ in `map`, or a relative turn / drive in `base_link`) and sends it as
 | in  | `world_state.joint_state` | unused | Nav2 consumes its own sensor topics (laser, odom, camera) |
 | out | _none via OpenRAL_ | — | Nav2's behaviour tree publishes `/cmd_vel` directly to the base controller |
 
-**Safety implication.** No `ActionChunk` is published on
-`/openral/candidate_action`, so the OpenRAL safety supervisor does NOT see
-Nav2's velocity commands (neither the C++ kernel nor the Python supervisor
-node is in that path): the HAL's
+**Safety implication.** On a real robot a relay puts Nav2's twist on
+`/openral/candidate_action`, so the safety kernel bounds its speed and its
+E-stop stops it. Where the deploy cannot route the twist that way
+(`openamrobot_v2` today) the skill is neither offered nor dispatched; see
+[Real bases](../../packages/openral_nav2_bringup/README.md). In simulation the
+kernel does NOT see Nav2's velocity commands: the HAL's
 [`MobileBaseBridge`](../../python/hal/src/openral_hal/mobile_base_bridge.py)
 maps each `/cmd_vel` message to a `BODY_TWIST` action and applies it directly
 (Nav2's `velocity_smoother` caps velocity). Collision avoidance relies on
@@ -198,10 +200,10 @@ ros2 action send_goal /openral/execute_rskill openral_msgs/action/ExecuteRskill 
 
 ## Limitations / Roadmap
 
-- **Velocity stream bypasses the OpenRAL safety kernel** (see
+- **In simulation the velocity stream bypasses the OpenRAL safety kernel** (see
   *Safety implication* above).
-- **No real wheeled-base HAL in-tree.** On hardware the skill resolves only
-  inside deployments that ship their own mobile-base wiring.
+- **No real wheeled base can run it yet.** It is refused on `openamrobot_v2`
+  until its platform takes a checked twist.
 
 ## License
 
