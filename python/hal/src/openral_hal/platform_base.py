@@ -29,6 +29,11 @@ goal is refused (``openral_hal.mobile_base_bridge.base_motion_refusal``). The pa
 non-zero twist while anything else publishes on ``cmd_vel_topic``: that would be a second
 path to the motors, around the kernel.
 
+A platform keeps driving on the last twist it got. So the part keeps a twist for at most
+``_TWIST_HOLD_S``: when no accepted one follows (the safety kernel hangs, the relay is gone),
+it sends zero itself, from a thread of its own that a stuck arm driver does not block. Only
+the platform can cover the rest, this process dying: it must time out a silent input.
+
 The part's joints are the robot's three planar base joints; their positions are the
 odometry pose (x, y, yaw).
 """
@@ -57,6 +62,17 @@ log = structlog.get_logger(__name__)
 
 _UNACTUATED_TWIST_EPS = 1e-6
 _PLANAR_BASE_DOF = 3
+#: A twist drives this long without a new one: as the simulated bases do (``sim_attached``
+#: ``_BASE_TWIST_HOLD_NS``) and ``diff_drive_controller`` (``cmd_vel_timeout``).
+_TWIST_HOLD_S = 0.5
+_HOLD_CHECK_S = 0.05
+#: The zero twist is repeated, one per check: the platform may listen best-effort.
+_HOLD_ZEROS = 5
+#: The last zero before the HAL ends waits this long to be confirmed. With its repeats within the
+#: HAL process's own limit at exit (``lifecycle._REAL_DISCONNECT_LIMIT_S``).
+_STOP_ACK_LIMIT_S = 1.0
+#: How long the graph may take to show this part's own publisher.
+_ENDPOINT_LIMIT_S = 2.0
 
 
 class PlatformBaseHAL:
@@ -110,6 +126,11 @@ class PlatformBaseHAL:
         self._twist: tuple[float, float, float, float, float, float] = (0.0,) * 6
         self._arrival = 0.0
         self._connected = False
+        self._stop_owed = False  # connected with a twist topic, last zero twist not yet sent
+        self._drive_lock = threading.Lock()  # a late zero must not follow a newer twist
+        self._driven_at: float | None = None  # the last twist that moves; None: it stands
+        self._hold_watch: threading.Thread | None = None
+        self._watch_ends = threading.Event()
 
     def attach_ros_node(self, node: Any) -> None:  # noqa: ANN401  # reason: rclpy node
         """Create the odometry subscription, and the twist publisher if configured."""
@@ -125,8 +146,34 @@ class PlatformBaseHAL:
             self._on_odom,
             QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT),
         )
-        if self._cmd_vel_topic is not None:
+        if self._cmd_vel_topic is None:
+            return
+        try:
             self._pub = node.create_publisher(Twist, self._cmd_vel_topic, 1)
+            self._await_own_publisher(node)
+        except Exception:
+            # The node may be configured again, with a new HAL: a publisher left here would
+            # count as another one that drives the base.
+            self._release_endpoints()
+            raise
+
+    def _await_own_publisher(self, node: Any) -> None:  # noqa: ANN401  # reason: rclpy node
+        """Return once the graph shows this part's publisher, some milliseconds after creation.
+
+        ``check_action`` takes it off the count of publishers. Uncounted, it would hide another.
+        """
+        own = (node.get_name(), node.get_namespace())
+        deadline = time.monotonic() + _ENDPOINT_LIMIT_S
+        while own not in [
+            (p.node_name, p.node_namespace)
+            for p in node.get_publishers_info_by_topic(self._cmd_vel_topic)
+        ]:
+            if time.monotonic() > deadline:
+                raise ROSRuntimeError(
+                    f"PlatformBaseHAL: its own publisher on {self._cmd_vel_topic!r} does not "
+                    "appear on the ROS graph, so it cannot tell whether another one drives."
+                )
+            time.sleep(0.002)
 
     def _on_odom(self, msg: Any) -> None:  # noqa: ANN401  # reason: nav_msgs/Odometry
         p, q, t = msg.pose.pose.position, msg.pose.pose.orientation, msg.twist.twist
@@ -144,6 +191,13 @@ class PlatformBaseHAL:
                 "(the HAL lifecycle node provides it)."
             )
         self._connected = True
+        self._stop_owed = self._pub is not None
+        if self._pub is not None and self._hold_watch is None:
+            self._watch_ends.clear()
+            self._hold_watch = threading.Thread(
+                target=self._watch_hold, name="platform_base_hold", daemon=True
+            )
+            self._hold_watch.start()
 
     def disconnect(self) -> None:
         """Stop the base and release its ROS endpoints; idempotent.
@@ -153,16 +207,76 @@ class PlatformBaseHAL:
         beside the new one's.
         """
         try:
-            if self._connected and self._pub is not None:
-                self._pub.publish(self._twist_type())
-        finally:  # a failed stop publish still releases this HAL's endpoints
+            if self._stop_owed:
+                self._stop_base()
+                self._stop_owed = False
+        finally:  # a failed stop still releases this HAL's endpoints
             self._connected = False
-            if self._node is not None:
-                if self._sub is not None:
-                    self._node.destroy_subscription(self._sub)
-                if self._pub is not None:
-                    self._node.destroy_publisher(self._pub)
-            self._sub = self._pub = None
+            self._watch_ends.set()
+            if self._hold_watch is not None:
+                self._hold_watch.join()
+                self._hold_watch = None
+            self._release_endpoints()
+
+    def _release_endpoints(self) -> None:
+        if self._sub is not None:
+            self._node.destroy_subscription(self._sub)
+        if self._pub is not None:
+            self._node.destroy_publisher(self._pub)
+        self._sub = self._pub = None
+
+    def _stop_base(self) -> None:
+        """Repeat the zero twist, and wait until every subscriber has it.
+
+        Needs the node's context to be up: the HAL process keeps it so when a signal ends it
+        (``lifecycle._run_hal_node``). Only the platform itself can stop the base when this
+        process is killed: it must time out a silent input. A stop that nobody took is logged.
+        """
+        from rclpy.duration import Duration  # noqa: PLC0415  # reason: ROS-only import
+
+        delivered = False
+        if self._pub is not None and self._node.context.ok():
+            for _ in range(_HOLD_ZEROS):
+                self._drive(0.0, 0.0, 0.0)
+                time.sleep(_HOLD_CHECK_S)
+            if self._pub.get_subscription_count() == 0:
+                log.warning("platform_base.stop_no_subscriber", topic=self._cmd_vel_topic)
+                return
+            delivered = self._pub.wait_for_all_acked(Duration(seconds=_STOP_ACK_LIMIT_S))
+        if not (delivered and self._node.context.ok()):
+            log.critical(
+                "platform_base.stop_not_delivered",
+                topic=self._cmd_vel_topic,
+                hint="If the base still moves, press the independent E-STOP.",
+            )
+
+    def _watch_hold(self) -> None:
+        """Send zero once the last twist is older than ``_TWIST_HOLD_S`` (its own thread)."""
+        zeros = 0
+        while not self._watch_ends.wait(_HOLD_CHECK_S):
+            expired, failed = False, ""
+            with self._drive_lock:
+                driven = self._driven_at
+                if driven is not None and time.monotonic() - driven > _TWIST_HOLD_S:
+                    self._driven_at, zeros, expired = None, _HOLD_ZEROS, True
+                elif driven is not None:
+                    zeros = 0  # driven again
+                if zeros:
+                    try:
+                        self._pub.publish(self._twist_type())
+                        zeros -= 1
+                    except Exception as exc:  # reason: the watch must live on and try again
+                        failed = str(exc)
+            # Logged after the zero: writing a log line may block.
+            if expired:
+                log.warning(
+                    "platform_base.twist_expired",
+                    topic=self._cmd_vel_topic,
+                    hold_s=_TWIST_HOLD_S,
+                    hint="No accepted twist followed; the base is told to stop.",
+                )
+            if failed and self._node.context.ok():
+                log.critical("platform_base.stop_not_sent", error=failed)
 
     @property
     def base_pose(self) -> tuple[float, float, float]:
@@ -216,9 +330,23 @@ class PlatformBaseHAL:
         vx, vy, _vz, _wx, _wy, wz = self.check_action(action)
         if self._pub is None:
             return  # odometry-only; check_action refused any non-zero twist
+        self._drive(vx, vy, wz)
+
+    def _drive(self, vx: float, vy: float, wz: float) -> None:
         msg = self._twist_type()
         msg.linear.x, msg.linear.y, msg.angular.z = vx, vy, wz
-        self._pub.publish(msg)
+        with self._drive_lock:
+            if any((vx, vy, wz)):
+                self._driven_at = time.monotonic()
+                self._pub.publish(msg)
+                return
+            try:
+                self._pub.publish(msg)
+            except Exception:
+                if self._driven_at is not None:
+                    self._driven_at = -math.inf  # expired: ``_watch_hold`` sends it at once
+                raise
+            self._driven_at = None
 
     def check_action(self, action: Action) -> tuple[float, float, float, float, float, float]:
         """Refuse anything but an actuable ``BODY_TWIST``; return its twist.
@@ -249,7 +377,7 @@ class PlatformBaseHAL:
         if self._pub is not None and moving:
             others = self._node.count_publishers(self._pub.topic_name) - 1
             if others > 0:
-                self._pub.publish(self._twist_type())  # do not leave the last twist standing
+                self._drive(0.0, 0.0, 0.0)  # do not leave the last twist standing
                 raise ROSCapabilityMismatch(
                     f"PlatformBaseHAL on '{self.description.name}': {others} other publisher(s) "
                     f"on {self._cmd_vel_topic!r} can drive the base around the safety kernel. "
@@ -264,5 +392,5 @@ class PlatformBaseHAL:
         only stops OpenRAL from commanding motion; an odometry-only part has none to stop.
         """
         if self._pub is not None:
-            self._pub.publish(self._twist_type())
+            self._drive(0.0, 0.0, 0.0)
         raise ROSEStopRequested(f"Emergency stop on the base of '{self.description.name}'.")

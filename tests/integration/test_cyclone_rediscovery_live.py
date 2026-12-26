@@ -22,7 +22,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 
 import pytest
 
@@ -44,6 +44,7 @@ from tests.sim.safety._kernel_subprocess import isolated_domain_id  # noqa: E402
 #: RTPS well-known ports: participant ``i`` of a domain listens on 7410 + 250 * domain + 2 * i.
 #: A high ``i`` within the range Cyclone announces to, which no other process takes.
 _FREE_PARTICIPANT = 25
+_DEFAULT_PLACES = 32
 _NODE = """
 import time, rclpy
 rclpy.init(); node = rclpy.create_node("openral_announcing"); print("up", flush=True)
@@ -79,12 +80,32 @@ def _announcements(env: dict[str, str]) -> int:
     return heard
 
 
+def _domain_with_every_place_free() -> int:
+    """A domain on which no port of the 32 places that Cyclone tries by default is taken.
+
+    The domain of the tests before this one in the same process can still hold a node. Below 100
+    the ports are also outside the range from which Linux gives every node its sending port.
+    """
+    first = isolated_domain_id() - 50
+    for domain in (50 + (first + i) % 50 for i in range(50)):
+        with ExitStack() as held:
+            try:
+                for port in range(7410 + 250 * domain, 7410 + 250 * domain + 2 * _DEFAULT_PLACES):
+                    held.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)).bind(
+                        ("", port)
+                    )
+            except OSError:
+                continue
+        return domain
+    raise AssertionError("every ROS domain from 50 to 99 is in use on this computer")
+
+
 def _cyclone_env() -> dict[str, str]:
     if not ros_pkg_available("rmw_cyclonedds_cpp"):
         pytest.skip("rmw_cyclonedds_cpp is not installed")
     env = {
         **os.environ,
-        "ROS_DOMAIN_ID": str(isolated_domain_id()),
+        "ROS_DOMAIN_ID": str(_domain_with_every_place_free()),
         "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST",
         "RMW_IMPLEMENTATION": "rmw_cyclonedds_cpp",
     }
@@ -121,10 +142,18 @@ def _reset(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
 
 
 def test_forty_nodes_fit_on_one_computer_and_a_reset_beside_them() -> None:
-    env = _cyclone_env()
+    # As a node left behind by an earlier test does: this made 31 places of the 32.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as left_behind:
+        with suppress(OSError):  # taken by a real one
+            left_behind.bind(("", 7410 + 250 * isolated_domain_id()))
+        env = _cyclone_env()
+        _forty_nodes_fit(env)
+
+
+def _forty_nodes_fit(env: dict[str, str]) -> None:
     # Two that start at the same moment can leave a place free, which the second round takes.
     with _nodes(env, 40) as first, _nodes(env, 5) as more:
-        assert first + more == 32
+        assert first + more == _DEFAULT_PLACES
         by_hand = subprocess.run(
             [sys.executable, "-c", _NODE], env=env, capture_output=True, text=True, check=False
         )

@@ -118,9 +118,19 @@ written.
 
 The first `deploy run` on a machine starts with the safety kernel stopped: it has no
 record that the robot was not stopped. Check the robot and run
-`openral estop reset --robot <id>` once. The same happens after a crash or a power
-cut, and after a stop that was not reset before you quit. The command says why the
-robot was stopped. The record is
+`openral estop reset --robot <id>` once. The same happens after a stop that was not
+reset before you quit, and when the safety kernel itself was killed or crashed, or the
+computer crashed or lost power. The command says why the robot was stopped.
+
+**The next start is not stopped** in these cases. Check the robot before you start again:
+
+- Another part of the deploy crashed. The rest then ends in good order, the safety kernel
+  too, and it notes a stop only if one had reached it.
+- Somebody pressed a hardware E-stop that the safety kernel never heard of. It hears only
+  one that `hardware_estop_device` connects, through a driver from the vendor; by default
+  none is connected.
+
+The record is
 `~/.local/state/openral/safety/<robot>@<serial>.stop`; in a container, keep
 `~/.local/state` on a volume, or every start needs a reset. While that file cannot be
 written (a full or read-only disk) the robot stays stopped, and the reset says so: make
@@ -385,7 +395,7 @@ Then export
 | Refused with a ROS scope message | The graph must stay on this host; see "The graph stays on this host". |
 | `runtime.object_tracking` ... sim-only | Set it to `off` for `deploy run`. |
 | Robot idles after launch | No goal yet; pass `--initial-task` or use `openral prompt`. |
-| The robot is stopped right after launch | The last run crashed or ended stopped, or this is the first one here. `SafetyStatus.detail` says which. Check the robot, then `openral estop reset --robot <id>`. |
+| The robot is stopped right after launch | The last run ended stopped, its safety kernel or the computer crashed or lost power, or this is the first start here. `SafetyStatus.detail` says which. Check the robot, then `openral estop reset --robot <id>`. |
 | Every goal fails with "the safety kernel has not been heard" (or "was last heard ... ago") | The safety kernel is not up yet, or it died; a real robot runs no skill without it. `ros2 lifecycle get /openral_safety_kernel` must say `active`; otherwise start the deploy again. |
 | "I will not move until you tell me to" after launch | This start was not typed by a person after a clean run; answer `continue`. |
 | `openral prompt` exits 3 | Nothing was sent. That robot's HAL node or the prompt router is not on the graph the command joined (stderr says which); check `--robot` and the `ros scope:` line. |
