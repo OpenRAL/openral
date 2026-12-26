@@ -438,10 +438,15 @@ def refuse_unknown_hal_defaults(
         )
         return
     found = []
+    also = ""
     for place, keys in wrong.items():
+        names = known
+        if place != "hal.parameters.defaults" and keys:
+            names = known | HAL_NODE_PARAMETERS
+            also = ", and for a scene or --hal those of the HAL node, such as viewer_enabled"
         named = []
         for key in keys:
-            near = difflib.get_close_matches(key, sorted(known), n=1)
+            near = difflib.get_close_matches(key, sorted(names), n=1)
             named.append(f"`{key}`" + (f" (did you mean `{near[0]}`?)" if near else ""))
         if named:
             found.append(f"{place} holds {', '.join(named)}")
@@ -454,7 +459,7 @@ def refuse_unknown_hal_defaults(
         )
     raise ROSConfigError(
         f"robot {description.name!r}: {' and '.join(found)}, which "
-        f"its driver does not take, so it would do nothing. The settings are {sorted(known)}. "
+        f"its driver does not take, so it would do nothing. The settings are {sorted(known)}{also}. "
         "Correct the key or delete it."
     )
 

@@ -182,6 +182,12 @@ class TestUnknownDriverSettings:
             refuse_unknown_hal_defaults(robot, {"parts": parts}, mode="real")
         refuse_unknown_hal_defaults(robot, {"parts": parts}, mode="sim")
 
+    def test_a_misspelled_node_parameter_gets_the_right_name(self) -> None:
+        with pytest.raises(ROSConfigError, match=r"--hal holds .*mean `viewer_enabled`\?"):
+            refuse_unknown_hal_defaults(
+                _load("so101_follower"), {"viewer_enabeld": False}, mode="sim"
+            )
+
     def test_the_node_parameters_are_those_the_node_declares(self) -> None:
         """A name missing here would refuse a good ``--hal``; one too many would hide a typo."""
         source = (REPO_ROOT / "python/hal/src/openral_hal/lifecycle.py").read_text("utf-8")
