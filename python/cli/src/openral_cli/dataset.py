@@ -123,8 +123,11 @@ def from_bag_command(
     from openral_core.exceptions import ROSError
     from openral_dataset.converter import Rosbag2ToLeRobotConverter
 
+    from openral_cli._load_errors import readable_load_errors
+
     try:
-        robot = RobotDescription.from_yaml(str(robot_yaml))
+        with readable_load_errors(robot_yaml):
+            robot = RobotDescription.from_yaml(str(robot_yaml))
     except (OSError, ROSError) as exc:
         _console.print(f"[red]robot.yaml error:[/red] {exc}")
         raise typer.Exit(code=1) from exc

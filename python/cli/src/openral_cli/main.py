@@ -2366,6 +2366,8 @@ def rskill_check(
     from openral_core.schemas import RobotDescription
     from openral_detect import check_installed_rskills, check_single_rskill
 
+    from openral_cli._load_errors import readable_load_errors
+
     if not robot.exists():
         console.print(
             f"[red]Robot description not found:[/red] {robot}\n"
@@ -2373,7 +2375,12 @@ def rskill_check(
         )
         raise typer.Exit(code=1)
 
-    description = RobotDescription.from_yaml(str(robot))
+    try:
+        with readable_load_errors(robot):
+            description = RobotDescription.from_yaml(str(robot))
+    except ROSConfigError as exc:
+        console.print(f"[red]config error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
 
     if rskill_id is not None:
         single_report = check_single_rskill(rskill_id, description)
@@ -4470,10 +4477,9 @@ def deploy_validate(  # noqa: PLR0915  # reason: linear readiness checklist; eac
             hal_mode="real",
             enable_dashboard=False,
         )
-    except (ROSConfigError, ROSCapabilityMismatch, ValidationError) as exc:
-        # ValidationError: the robot manifest failed its real-hardware contract
-        # (control rate, explicit safety limits, joint velocity limits) — the
-        # message names every missing value.
+    except (ROSConfigError, ROSCapabilityMismatch) as exc:
+        # Also a robot manifest that fails its real-hardware contract (control rate, explicit
+        # safety limits, joint velocity limits): the message names every missing value.
         console.print(f"[red]✗ resolve:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 

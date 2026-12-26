@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,8 @@ from openral_cli import deploy_sim as _deploy_sim
 from openral_cli.deploy_sim import LaunchInvocation
 from openral_cli.main import app
 from typer.testing import CliRunner
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _write_deploy_scene_yaml(
@@ -258,3 +261,72 @@ def test_deploy_list_skips_gitignored_local_operator_copies(
         "scenes/deploy/calibration/openarm.yaml",
         "scenes/deploy/openarm_bench.yaml",
     ]
+
+
+def _so101_with(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, file: str, extra: str) -> Path:
+    """The SO-101's folder as ``$OPENRAL_ROBOTS_DIR`` holds it, ``extra`` added to ``file``."""
+    robots = tmp_path / "robots"
+    shutil.copytree(_REPO_ROOT / "robots" / "so101_follower", robots / "so101_follower")
+    path = robots / "so101_follower" / file
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("\nsafety:\n", f"\nsafety:\n{extra}", 1), encoding="utf-8")
+    if path.read_text(encoding="utf-8") == text:
+        path.write_text(f"{text}\n{extra}", encoding="utf-8")
+    monkeypatch.setenv("OPENRAL_ROBOTS_DIR", str(robots))
+    return path
+
+
+@pytest.mark.parametrize("mode", ["run", "sim"])
+@pytest.mark.parametrize(
+    ("file", "extra", "said"),
+    [
+        (
+            "robot.yaml",
+            "  max_ee_sped_m_s: 0.1\n",
+            ["safety.max_ee_sped_m_s: ", "did you mean `max_ee_speed_m_s`?"],
+        ),
+        (
+            "robot.yaml",
+            "  max_base_linear_speed_m_s: fast\n",
+            ["safety.max_base_linear_speed_m_s: ", "valid number"],
+        ),
+        ("robot.yaml", "  - [\n", ["line "]),
+        ("units/bench_laptop.yaml", "sensrs: []\n", ["sensrs: "]),
+    ],
+    ids=["misspelled", "no-number", "no-yaml", "unit"],
+)
+def test_a_mistake_in_the_robots_file_is_one_readable_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    file: str,
+    extra: str,
+    said: list[str],
+) -> None:
+    """It ended in a traceback, the message at the bottom."""
+    path = _so101_with(monkeypatch, tmp_path, file, extra)
+    scene = _REPO_ROOT / "scenes" / "deploy" / "so101_bench.yaml"
+    result = CliRunner(env={"COLUMNS": "100000"}).invoke(
+        app, ["deploy", mode, "--config", str(scene), "--dry-run"]
+    )
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1
+    assert result.output.count(str(path)) == 1, result.output
+    for part in said:
+        assert part in result.output
+
+
+def test_rskill_check_and_dataset_convert_name_a_mistake_in_the_robots_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = str(_so101_with(monkeypatch, tmp_path, "robot.yaml", "  max_ee_sped_m_s: 0.1\n"))
+    bag = tmp_path / "bag.mcap"  # the robot's file is read first
+    bag.touch()
+    for argv in (
+        ["rskill", "check", "act-aloha", "--robot", path],
+        ["dataset", "from-bag", str(bag), "--robot", path, "--output", str(tmp_path / "out")],
+    ):
+        result = CliRunner(env={"COLUMNS": "100000"}).invoke(app, argv)
+        assert isinstance(result.exception, SystemExit), repr(result.exception)
+        assert result.exit_code == 1, result.output
+        assert "did you mean `max_ee_speed_m_s`?" in result.output

@@ -64,7 +64,6 @@ from openral_core import (
 )
 from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRuntimeError
 from openral_core.gpu import detect_gpu_vram_gb
-from pydantic import ValidationError
 from rich.console import Console
 from rich.markup import escape
 
@@ -73,6 +72,7 @@ from openral_cli._cyclone import (
     apply_cyclone_config,
     missing_cyclone_settings,
 )
+from openral_cli._load_errors import readable_load_errors
 
 if TYPE_CHECKING:
     from openral_core import (
@@ -1386,15 +1386,10 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
         )
 
     commercial_deployment_from_env()  # a value that is neither yes nor no stops here
-    try:
-        deploy_scene = DeployScene.from_yaml(str(config)) if config is not None else None
-    except ValidationError as exc:
-        # One line per problem, not pydantic's traceback (a `robots:` scene names `deploy fleet`).
-        detail = "; ".join(
-            (".".join(map(str, e["loc"])) + ": " if e["loc"] else "") + e["msg"]
-            for e in exc.errors()
-        )
-        raise ROSConfigError(f"failed to load --config {config}: {detail}") from None
+    deploy_scene = None
+    if config is not None:
+        with readable_load_errors(config, what=f"--config {config}"):
+            deploy_scene = DeployScene.from_yaml(str(config))
     if runtime_overrides:
         deploy_scene = _with_runtime_overrides(deploy_scene, runtime_overrides)
     # Before any confine_* fills a hashed domain: only an exported one is distinct from the peers'.
@@ -1563,7 +1558,8 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
 
     # Validate the manifest carries the e2e fields (joint position /
     # velocity / effort limits).
-    description = RobotDescription.from_yaml(str(robot_yaml))
+    with readable_load_errors(robot_yaml):
+        description = RobotDescription.from_yaml(str(robot_yaml))
     description.validate_for_e2e_pipeline()
     # The scene the launch will actually read (`deploy_config`, else `config`): parsed once,
     # used for the sensor-name check here and for the camera decisions below.
@@ -1594,7 +1590,13 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # by the launch + runtime node from the same inputs (scene `robot_unit`, inherited
     # $OPENRAL_ROBOT_UNIT), so every pre-launch decision below sees the sensors they publish.
     scene_unit = launched_scene.robot_unit if launched_scene is not None else None
-    overlays = resolve_sensor_overlays(robot_yaml, scene_unit, required=hal_mode == "real")
+    # `None` only for a robot without `units/` on a real deploy (it refuses otherwise). The
+    # extrinsic preflight reads that unit's calibration.
+    robot_unit = os.environ.get(ROBOT_UNIT_ENV) or scene_unit
+    unit_yaml = robot_yaml.parent / "units" / f"{robot_unit}.yaml"
+    with readable_load_errors(unit_yaml):
+        overlays = resolve_sensor_overlays(robot_yaml, scene_unit, required=hal_mode == "real")
+        sensors = apply_sensor_overlays(description.sensors, overlays)
     # The launch refuses a hardware deploy whose records could not name the machine
     # (issue #467); refuse here first, before any pre-launch work.
     # A robot linked to openral.com picks up its account settings (e.g. the reasoner's API
@@ -1609,18 +1611,12 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
 
         auto_install_rskills(echo=_console.print)
     unit_serial = resolve_unit_identity(robot_yaml, scene_unit, required=hal_mode == "real").serial
-    # The same selection `resolve_sensor_overlays` made; `None` only for a robot without
-    # `units/` on a real deploy (it refuses otherwise). The extrinsic preflight reads that
-    # unit's calibration.
-    robot_unit = os.environ.get(ROBOT_UNIT_ENV) or scene_unit
     if overlays:
         _console.print(
             f"robot unit [bold]{robot_unit}[/bold]: overlays "
             f"{', '.join(o.name for o in overlays)} ({robot_yaml.parent / 'units'})"
         )
-        description = description.model_copy(
-            update={"sensors": apply_sensor_overlays(description.sensors, overlays)}
-        )
+        description = description.model_copy(update={"sensors": sensors})
     # No per-robot table: the HAL node + sim path derive from the manifest
     # and the scene (see `_derive_hal_spec`).
     hal = _derive_hal_spec(robot_id, deploy_scene)
