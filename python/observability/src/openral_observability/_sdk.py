@@ -11,9 +11,9 @@ This is required behaviour: CI runs without an OTLP collector and must
 not fail. Making observability a hard dependency of
 the actuation path" as an anti-pattern; the no-op fallback enforces that.
 
-``shutdown_observability`` flushes all three providers and shuts them
-down. It is registered via ``atexit`` on first successful
-configuration so even short-lived scripts that forget to call it
+``shutdown_observability`` flushes traces, metrics and logs and closes their
+exporters. An ``atexit`` handler, registered on the first successful
+configuration, does so for whatever is left, so even short-lived scripts that forget to call it
 explicitly will still drain the BatchSpanProcessor /
 PeriodicExportingMetricReader / BatchLogRecordProcessor before the
 process exits. Callers are encouraged to invoke it explicitly in a
@@ -28,8 +28,9 @@ import contextlib
 import os
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, get_args
 from urllib.parse import urlsplit
 
 import structlog
@@ -58,6 +59,9 @@ __all__ = [
     "configure_worker_observability",
     "shutdown_observability",
 ]
+
+_Signal = Literal["traces", "metrics", "logs"]
+_SIGNALS: Final[tuple[_Signal, ...]] = get_args(_Signal)
 
 _ENV_ENDPOINT = "OTEL_EXPORTER_OTLP_ENDPOINT"
 _ENV_METRIC_INTERVAL_MS = "OPENRAL_OTEL_METRIC_INTERVAL_MS"
@@ -214,68 +218,21 @@ class _Retries(threading.Event):
 
 @dataclass(frozen=True)
 class _Pipeline:
-    """The providers of one ``configure_observability`` call, each with its exporter's retries."""
+    """What one ``configure_observability`` call added for its collector."""
 
     service_name: str
     endpoint: str
-    traces: tuple[TracerProvider, _Retries]
-    metrics: tuple[MeterProvider, _Retries]
-    logs: tuple[LoggerProvider, _Retries]
     protocol: str
-    reader: PeriodicExportingMetricReader
+    #: By signal: the processor or reader, and its exporter's retries.
+    parts: dict[str, tuple[Any, _Retries]]  # reason: three types without a common base
 
     def is_at(self, endpoint: str, protocol: str) -> bool:
         """Whether this is the same collector; ``localhost`` and ``127.0.0.1`` are one."""
         return self.protocol == protocol and _place(self.endpoint) == _place(endpoint)
 
 
-def _share_metrics(first: _Pipeline, later: _Pipeline) -> None:
-    """Have ``later``'s reader send what ``first``'s collects.
-
-    A meter provider takes no reader after its construction, and hands each value out once.
-    """
-    # reason: the SDK annotates this callback with arguments it does not pass
-    source: Any = first.reader
-    follower: Any = later.reader
-    collect = source._collect
-    latest: list[Any] = []  # reason: the SDK's own MetricsData
-    fresh = threading.Event()
-
-    def tee(reader: Any, **kwargs: Any) -> Any:  # reason: the SDK's own callback
-        batch = collect(reader, **kwargs)
-        latest[:] = [batch]
-        fresh.set()
-        return batch
-
-    def follow(_reader: Any, **_kwargs: Any) -> Any:  # reason: as above
-        first_retries = first.metrics[1]
-        if later.metrics[1].ending.is_set() and not first_retries.is_set():
-            fresh.clear()
-            if not first_retries.ending.is_set():  # else its own last collection is under way
-                threading.Thread(target=source.collect, daemon=True).start()
-            fresh.wait(1.0)
-        return latest.pop() if latest else None
-
-    source._set_collect_callback(tee)
-    follower._set_collect_callback(follow)
-
-
 _pipelines: list[_Pipeline] = []  # not shut down yet
-_first: _Pipeline | None = None  # its providers stay OTel's global ones, also when shut down
-
-
-def _add(
-    pipeline: _Pipeline, span_processor: BatchSpanProcessor, log_processor: BatchLogRecordProcessor
-) -> None:
-    global _first
-    if _first is None:
-        _first = pipeline
-    elif not any(p.is_at(pipeline.endpoint, pipeline.protocol) for p in _pipelines):
-        # The workload reports to the global providers: they send it here too.
-        _first.traces[0].add_span_processor(span_processor)
-        _share_metrics(_first, pipeline)
-        _first.logs[0].add_log_record_processor(log_processor)
-    _pipelines.append(pipeline)
+_env_headers_for: tuple[str | None, str, str] | None = None  # the first collector's place
 
 
 def configure_observability(
@@ -304,8 +261,10 @@ def configure_observability(
             100 Hz over 24 h runs under the OTLP/gRPC headroom. Also
             reads ``OPENRAL_OTEL_SAMPLE_RATIO`` as a fallback.
 
-    A later call with another endpoint adds that collector to the first (``--dashboard`` beside a
-    collector of one's own); ``shutdown_observability`` ends the latest one.
+    OpenTelemetry keeps the first global providers for good. So a later call adds its collector
+    to them (``--dashboard`` beside a collector of one's own), with the first call's
+    ``service_name`` and ``sample_ratio``, and without ``OTEL_EXPORTER_OTLP_HEADERS``: a token
+    in there is for the first collector. ``shutdown_observability`` ends the latest call's.
 
     Returns:
         ``True`` if exporters were installed; ``False`` if no endpoint was
@@ -317,6 +276,7 @@ def configure_observability(
         _tracer_provider, \
         _meter_provider, \
         _logger_provider, \
+        _env_headers_for, \
         _atexit_registered
 
     resolved = endpoint if endpoint is not None else os.environ.get(_ENV_ENDPOINT)
@@ -340,65 +300,55 @@ def configure_observability(
         if any((p.service_name, p.endpoint, p.protocol) == new for p in _pipelines):
             return True
 
-        resource = Resource.create({"service.name": service_name})
+        if _tracer_provider is None or _meter_provider is None or _logger_provider is None:
+            resource = Resource.create({"service.name": service_name})
+            # Not the providers' own exit handlers: they wait up to 30 s each for a dead
+            # collector.
+            _tracer_provider = TracerProvider(
+                resource=resource, sampler=_resolve_sampler(sample_ratio), shutdown_on_exit=False
+            )
+            trace.set_tracer_provider(_tracer_provider)
+            _meter_provider = MeterProvider(resource=resource, shutdown_on_exit=False)
+            metrics.set_meter_provider(_meter_provider)
+            _logger_provider = LoggerProvider(resource=resource, shutdown_on_exit=False)
+            set_logger_provider(_logger_provider)
+            _env_headers_for = _place(resolved)
 
-        span_exporter_cls, metric_exporter_cls, log_exporter_cls = _load_exporters(protocol)
-        insecure = {"insecure": True} if protocol == "grpc" else {}
-        retries = (_Retries(), _Retries(), _Retries())
-        span_exporter = retries[0].watch(
-            span_exporter_cls(**exporter_kwargs(resolved, "traces", protocol), **insecure)
-        )
-        metric_exporter = retries[1].watch(
-            metric_exporter_cls(**exporter_kwargs(resolved, "metrics", protocol), **insecure)
-        )
-        log_exporter = retries[2].watch(
-            log_exporter_cls(**exporter_kwargs(resolved, "logs", protocol), **insecure)
-        )
-
-        sampler = _resolve_sampler(sample_ratio)
-        # Not the providers' own exit handlers: they wait up to 30 s each for a dead collector.
-        tracer_provider = TracerProvider(resource=resource, sampler=sampler, shutdown_on_exit=False)
-        span_processor = BatchSpanProcessor(
-            _FailureCountingSpanExporter(span_exporter),
-            schedule_delay_millis=_resolve_span_schedule_delay_ms(),
-        )
-        tracer_provider.add_span_processor(span_processor)
-        trace.set_tracer_provider(tracer_provider)
-
-        reader = PeriodicExportingMetricReader(
-            metric_exporter, export_interval_millis=_resolve_metric_interval_ms()
-        )
-        meter_provider = MeterProvider(
-            resource=resource, shutdown_on_exit=False, metric_readers=[reader]
-        )
-        metrics.set_meter_provider(meter_provider)
-
-        logger_provider = LoggerProvider(resource=resource, shutdown_on_exit=False)
-        log_processor = BatchLogRecordProcessor(log_exporter)
-        logger_provider.add_log_record_processor(log_processor)
-        set_logger_provider(logger_provider)
-
+        parts: dict[str, tuple[Any, _Retries]] = {}
+        if not any(p.is_at(resolved, protocol) for p in _pipelines):  # else it has everything
+            options: dict[str, Any] = {"insecure": True} if protocol == "grpc" else {}
+            retries = {name: _Retries() for name in _SIGNALS}
+            with _env_headers(_place(resolved) == _env_headers_for):
+                span_exporter, metric_exporter, log_exporter = (
+                    retries[name].watch(cls(**exporter_kwargs(resolved, name, protocol), **options))
+                    for name, cls in zip(_SIGNALS, _load_exporters(protocol), strict=True)
+                )
+            span_processor = BatchSpanProcessor(
+                _FailureCountingSpanExporter(span_exporter),
+                schedule_delay_millis=_resolve_span_schedule_delay_ms(),
+            )
+            reader = PeriodicExportingMetricReader(
+                metric_exporter, export_interval_millis=_resolve_metric_interval_ms()
+            )
+            log_processor = BatchLogRecordProcessor(log_exporter)
+            _tracer_provider.add_span_processor(span_processor)
+            _add_reader(_meter_provider, reader)
+            _logger_provider.add_log_record_processor(log_processor)
+            parts = {
+                name: (part, retries[name])
+                for name, part in zip(
+                    _SIGNALS, (span_processor, reader, log_processor), strict=True
+                )
+            }
+        _pipelines.append(_Pipeline(service_name, resolved, protocol, parts))
         _service_name = service_name
         _endpoint = resolved
-        _tracer_provider = tracer_provider
-        _meter_provider = meter_provider
-        _logger_provider = logger_provider
-        pipeline = _Pipeline(
-            service_name,
-            resolved,
-            traces=(tracer_provider, retries[0]),
-            metrics=(meter_provider, retries[1]),
-            logs=(logger_provider, retries[2]),
-            protocol=protocol,
-            reader=reader,
-        )
-        _add(pipeline, span_processor, log_processor)
 
         # Install the structlog→OTel log bridge once both providers exist.
         # Imported lazily to avoid a circular dep at module import time.
         from openral_observability.logging import install_structlog_bridge
 
-        install_structlog_bridge(logger_provider)
+        install_structlog_bridge(_logger_provider)
 
         # Start the host sampler so the dashboard's System health card sees
         # CPU / RAM / GPU. No-op when neither psutil nor pynvml is importable.
@@ -412,6 +362,38 @@ def configure_observability(
             atexit.register(_shutdown_all)
             _atexit_registered = True
         return True
+
+
+@contextlib.contextmanager
+def _env_headers(wanted: bool) -> Iterator[None]:
+    """Hide the exporters' header variables from a constructor unless ``wanted``.
+
+    An argument does not replace them in every OpenTelemetry version.
+    """
+    names = [n for n in os.environ if n.startswith("OTEL_EXPORTER_OTLP_") and "HEADERS" in n]
+    held = {} if wanted else {n: os.environ.pop(n) for n in names}
+    try:
+        yield
+    finally:
+        os.environ.update(held)
+
+
+def _add_reader(provider: Any, reader: Any) -> None:  # reason: the SDK's private parts
+    """``MeterProvider.add_metric_reader``, which older OpenTelemetry versions do not have."""
+    if hasattr(provider, "add_metric_reader"):
+        provider.add_metric_reader(reader)
+        return
+    from opentelemetry.sdk.metrics._internal.metric_reader_storage import MetricReaderStorage
+
+    consumer = provider._measurement_consumer
+    storage = MetricReaderStorage(
+        provider._sdk_config,
+        reader._instrument_class_temporality,
+        reader._instrument_class_aggregation,
+    )
+    # Replaced, not changed: another thread may be going through it.
+    consumer._reader_storages = {**consumer._reader_storages, reader: storage}
+    reader._set_collect_callback(consumer.collect)
 
 
 def configure_worker_observability(
@@ -591,25 +573,29 @@ def shutdown_observability() -> None:
     ``OTEL_EXPORTER_OTLP_ENDPOINT`` was unset). Drains the
     BatchSpanProcessor, PeriodicExportingMetricReader, and
     BatchLogRecordProcessor queues so spans / metrics / logs reach the
-    collector before the process exits. An earlier call's providers go on: OpenTelemetry
-    keeps the first ones as the global ones. All that are left are shut down at exit.
+    collector before the process exits. An earlier call's collector goes on, and ends at exit.
 
     The exporters' own retries held an exit for about 20 s, and ``ros2 launch`` kills after 10.
     (It sends SIGTERM, which ends most nodes, after 5.) So a signal (traces, metrics or logs)
     is given up, with a warning, once its collector has accepted nothing for ``_GONE_S`` while
     it refuses, or for ``_SLOW_S`` while a request is under way. One that goes on accepting
-    gets everything. Ctrl+C meanwhile is raised at the end.
+    gets everything. Ctrl+C meanwhile is raised at the end. At exit on Python 3.12.0 and 3.12.1,
+    which start no thread there, the signals go one after the other, and a collector that hangs
+    holds each for the exporter's own 10 s.
     """
     _shut_down(_pipelines[-1:])
 
 
 def _shutdown_all() -> None:
     """The exit handler: everything not shut down yet."""
-    _shut_down(_pipelines[:])
+    others = [("traces", _tracer_provider), ("logs", _logger_provider)]
+    # The providers themselves come last: somebody else may have added a processor to them.
+    parts = {name: (provider, _Retries()) for name, provider in others if provider is not None}
+    _shut_down([*_pipelines, _Pipeline("", "", "", parts)])
 
 
 def _shut_down(pipelines: list[_Pipeline]) -> None:
-    global _service_name, _endpoint, _tracer_provider, _meter_provider, _logger_provider
+    global _service_name, _endpoint
 
     try:
         _flush_through_interrupts(pipelines)
@@ -618,9 +604,6 @@ def _shut_down(pipelines: list[_Pipeline]) -> None:
             _pipelines[:] = [p for p in _pipelines if p not in pipelines]
             if _pipelines:
                 _service_name, _endpoint = _pipelines[-1].service_name, _pipelines[-1].endpoint
-            _tracer_provider = None
-            _meter_provider = None
-            _logger_provider = None
 
 
 def _flush_through_interrupts(pipelines: list[_Pipeline]) -> None:
@@ -653,20 +636,19 @@ def _flush(pipelines: list[_Pipeline], *, threaded: bool = True) -> None:
     # lands in the export batch instead of being dropped on shutdown.
     from openral_observability.system_metrics import stop_system_metrics_collector
 
-    if len(pipelines) == len(_pipelines):  # else it goes on for the earlier ones
+    if all(p in pipelines for p in _pipelines):  # else it goes on for the earlier ones
         stop_system_metrics_collector()
 
     running = []
     # Traces first: the metrics count what of them was refused at once.
-    for signal in ("traces", "metrics", "logs"):
+    for signal in _SIGNALS:
         for pipeline in pipelines:
-            getattr(pipeline, signal)[1].end()
-        # Latest first: the first one's providers also hold the processors of the later ones,
-        # and would wait for them on the first one's time.
-        for pipeline in reversed(pipelines):
-            provider, retries = getattr(pipeline, signal)
+            if signal not in pipeline.parts:
+                continue
+            part, retries = pipeline.parts[signal]
+            retries.end()
             thread = threading.Thread(
-                target=_shut_down_provider, args=(provider, signal, pipeline.endpoint), daemon=True
+                target=_shut_down_part, args=(part, signal, pipeline.endpoint), daemon=True
             )
             running.append((thread, retries, signal, pipeline.endpoint))
             if not threaded:
@@ -686,11 +668,9 @@ def _flush(pipelines: list[_Pipeline], *, threaded: bool = True) -> None:
             )
 
 
-def _shut_down_provider(
-    provider: TracerProvider | MeterProvider | LoggerProvider, signal: str, endpoint: str
-) -> None:
+def _shut_down_part(part: Any, signal: str, endpoint: str) -> None:  # reason: see `_Pipeline`
     try:
-        provider.shutdown()
+        part.shutdown()
     except Exception:  # reason: said here, and the others still hold telemetry
         structlog.get_logger(__name__).error(
             "observability.shutdown_failed",

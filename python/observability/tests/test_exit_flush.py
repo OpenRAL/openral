@@ -15,11 +15,21 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
+import grpc
 import pytest
-from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+    ExportTraceServiceRequest,
+    ExportTraceServiceResponse,
+)
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2_grpc import (
+    TraceServiceServicer,
+    add_TraceServiceServicer_to_server,
+)
 
 _SPANS = 1500  # three batches
 
@@ -53,11 +63,12 @@ def _run(
     spans: int = _SPANS,
     then: str = "",
     interrupt_after_s: float | None = None,
+    **env: str,
 ) -> tuple[float, str]:
     """Seconds from the end of a node's work to its exit, and what it said."""
     node = subprocess.Popen(
         [sys.executable, "-uc", _NODE + then, endpoint, str(spans)],
-        env={**os.environ, "OTEL_EXPORTER_OTLP_PROTOCOL": protocol},
+        env={**os.environ, "OTEL_EXPORTER_OTLP_PROTOCOL": protocol, **env},
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )  # fmt: skip
     try:
@@ -89,6 +100,7 @@ class _Collector(ThreadingHTTPServer):
         self.answers_after_s, self.refuses = answers_after_s, refuses
         self.released = threading.Event()
         self.batches: list[tuple[str, bytes]] = []
+        self.tokens: set[str | None] = set()
 
     @property
     def url(self) -> str:
@@ -114,6 +126,7 @@ class _Handler(BaseHTTPRequestHandler):
     server: _Collector
 
     def do_POST(self) -> None:
+        self.server.tokens.add(self.headers["Authorization"])
         body = self.rfile.read(int(self.headers["Content-Length"]))
         refused = self.server.refuses(self.path)
         if not refused:
@@ -231,6 +244,43 @@ def test_a_collector_that_is_back_just_after_the_exit_began_gets_everything() ->
     assert collector.spans == {f"span {i}": 1 for i in range(5)}, said
 
 
+def test_a_grpc_collector_that_is_back_just_after_the_exit_began_gets_everything(
+    tmp_path: Path, unused_tcp_port: int
+) -> None:
+    """gRPC refuses by itself for up to minutes after a failed connection."""
+    ends, got = tmp_path / "ends", Counter[str]()
+
+    class Traces(TraceServiceServicer):
+        def Export(  # noqa: N802  # reason: the service's own name
+            self, request: ExportTraceServiceRequest, context: grpc.ServicerContext
+        ) -> ExportTraceServiceResponse:
+            got.update(
+                span.name
+                for resource in request.resource_spans
+                for scope in resource.scope_spans
+                for span in scope.spans
+            )
+            return ExportTraceServiceResponse()
+
+    server = grpc.server(ThreadPoolExecutor(2))
+    add_TraceServiceServicer_to_server(Traces(), server)
+
+    def start_late() -> None:
+        while not ends.exists():
+            time.sleep(0.02)
+        time.sleep(0.2)
+        server.add_insecure_port(f"127.0.0.1:{unused_tcp_port}")
+        server.start()
+
+    threading.Thread(target=start_late, daemon=True).start()
+    then = f"time.sleep(4.0)\nopen({str(ends)!r}, 'w').close()\n"
+    try:
+        _, said = _run(f"http://127.0.0.1:{unused_tcp_port}", "grpc", spans=5, then=then)
+    finally:
+        server.stop(None)
+    assert got == {f"span {i}": 1 for i in range(5)}, said
+
+
 def test_an_explicit_shutdown_ends_only_the_latest_providers() -> None:
     """``--dashboard`` beside a collector of one's own: ``cli.command`` ends after it."""
     then = """
@@ -255,11 +305,17 @@ shutdown_observability()  # long before the first metric interval ends
 trace.get_tracer("t").start_span("later").end()
 """
     with _collector() as collector, _collector() as dashboard:
-        _, said = _run(collector.url, spans=5, then=then.format(dashboard.url))
+        _, said = _run(
+            collector.url,
+            spans=5,
+            then=then.format(dashboard.url),
+            OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer%20s3cret",
+        )
     before = {f"span {i}": 1 for i in range(5)}
     assert collector.spans == {**before, "work": 1, "later": 1}, said
     assert dashboard.spans == {"work": 1}
     assert dashboard.signals == _ALL
+    assert (collector.tokens, dashboard.tokens) == ({"Bearer s3cret"}, {None})
     assert any(b"work.log" in body for _, body in dashboard.batches)
     for each in (collector, dashboard):
         assert any(p == "/v1/metrics" and b"last.count" in body for p, body in each.batches)
@@ -267,10 +323,11 @@ trace.get_tracer("t").start_span("later").end()
 
 
 def test_two_collectors_at_exit_are_each_given_their_own_time() -> None:
-    """The first providers also hold the second one's processors, and waited for them."""
+    """The first one's time also had to do for the second one's queue."""
     then = """
 configure_observability(service_name="exit-flush", endpoint={!r})
 for i in range(1500): trace.get_tracer("t").start_span(f"both {{i}}").end()
+metrics.get_meter("m").create_counter("both.count").add(1)
 """
     with _collector() as quick, _collector(answers_after_s=2.0) as slow:
         _, said = _run(quick.url, spans=5, then=then.format(slow.url))
@@ -298,12 +355,10 @@ def test_an_ended_collector_is_named_until_nothing_goes_there(unused_tcp_port: i
     """``endpoints`` decides on camera images. The first one also keeps its host metrics."""
     then = """
 from openral_observability import _sdk, system_metrics
-from opentelemetry.sdk.trace import SpanProcessor
 configure_observability(service_name="exit-flush", endpoint={!r})
-class Says(SpanProcessor):
-    def shutdown(self):
-        print("while ending:", sorted(_sdk.endpoints()), flush=True)
-_sdk._tracer_provider.add_span_processor(Says())
+part, _ = _sdk._pipelines[-1].parts["traces"]
+end = part.shutdown
+part.shutdown = lambda: (print("while ending:", sorted(_sdk.endpoints()), flush=True), end())
 shutdown_observability()
 print("after:", sorted(_sdk.endpoints()), "sampler:", system_metrics._thread is not None)
 """
@@ -334,11 +389,13 @@ shutdown_observability()
 configure_observability(service_name="exit-flush", endpoint=sys.argv[1])
 trace.get_tracer("t").start_span("second").end()
 structlog.get_logger("x").warning("second.log")
+metrics.get_meter("m").create_counter("second.count").add(1)
 """
     with _collector() as collector:
         _run(collector.url, spans=5, then=then)
     assert collector.spans == {**{f"span {i}": 1 for i in range(5)}, "second": 1}
     assert sum(b"second.log" in body for _, body in collector.batches) == 1
+    assert sum(b"second.count" in body for _, body in collector.batches) == 1
 
 
 def test_a_python_that_starts_no_thread_at_exit_still_sends_everything() -> None:
@@ -357,6 +414,6 @@ threading.Thread.start = start
 
 @pytest.mark.parametrize("protocol", ["http/protobuf", "grpc"])
 def test_a_password_in_the_collector_url_is_not_logged(protocol: str, unused_tcp_port: int) -> None:
-    _, said = _run(f"http://robot:s3cret-token@127.0.0.1:{unused_tcp_port}", protocol)
+    _, said = _run(f"http://robot:s3@cret-token@127.0.0.1:{unused_tcp_port}", protocol)
     assert "observability.flush_abandoned" in said
-    assert "s3cret" not in said, said
+    assert "cret-token" not in said, said

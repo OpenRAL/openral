@@ -79,21 +79,17 @@ def test_shutdown_is_safe_when_unconfigured() -> None:
     shutdown_observability()  # idempotent
 
 
-def test_shutdown_flushes_and_clears_providers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """After shutdown the module-level providers are cleared and shutdown() ran."""
+def test_shutdown_ends_every_exporter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After shutdown nothing is left to end, and shutdown() ran."""
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317")
     assert configure_observability(service_name="test-shutdown") is True
 
-    tracer = _sdk._tracer_provider
-    meter = _sdk._meter_provider
-    logger = _sdk._logger_provider
-    assert tracer is not None and meter is not None and logger is not None
+    (pipeline,) = _sdk._pipelines
 
     shutdown_observability()
 
-    assert _sdk._tracer_provider is None
-    assert _sdk._meter_provider is None
-    assert _sdk._logger_provider is None
+    assert _sdk._pipelines == []
+    assert all(retries.is_set() for _, retries in pipeline.parts.values())  # exporters are closed
     # Calling shutdown again is harmless.
     shutdown_observability()
 

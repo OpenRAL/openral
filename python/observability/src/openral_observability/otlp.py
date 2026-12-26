@@ -111,9 +111,14 @@ def exporter_kwargs(
     local = is_loopback_url(endpoint)
     if protocol == "grpc":
         # gRPC would take a user and password for part of the host name, and print them.
-        endpoint = re.sub(r"^([^/]*//)?[^/@]*@", r"\1", endpoint)
-        no_proxy = {"channel_options": (("grpc.enable_http_proxy", 0),)}
-        return {"endpoint": endpoint, **(no_proxy if local else {})}
+        endpoint = re.sub(r"^([^/]*//)?[^/]*@", r"\1", endpoint)
+        options = [  # gRPC refuses by itself until it next connects: soon, as an exit is short
+            ("grpc.initial_reconnect_backoff_ms", 500),
+            ("grpc.max_reconnect_backoff_ms", 500),
+        ]
+        if local:
+            options.append(("grpc.enable_http_proxy", 0))
+        return {"endpoint": endpoint, "channel_options": tuple(options)}
     kwargs: dict[str, Any] = {"endpoint": f"{endpoint.rstrip('/')}/v1/{signal}"}
     if local:
         kwargs["session"] = _direct_session()
