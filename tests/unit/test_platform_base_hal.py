@@ -387,6 +387,23 @@ def test_the_last_stop_goes_on_after_a_zero_that_fails(
     assert len(got) > 1 and not any(m.linear.x for m in got[1:])
 
 
+def test_a_last_stop_that_never_got_out_is_not_a_clean_disconnect(
+    rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
+) -> None:
+    """The lifecycle node's cleanup, and a ``ComposedHAL``, go by what ``disconnect`` raises."""
+    node, hal, _, _ = rig
+    works = hal._pub
+    gone = node.create_publisher(Twist, "/test_platform/cmd_vel", 1)
+    node.destroy_publisher(gone)
+    hal._pub = gone  # publishing on it raises
+    try:
+        with pytest.raises(InvalidHandle):
+            hal.disconnect()
+        assert hal._pub is None  # its endpoints are released all the same
+    finally:
+        node.destroy_publisher(works)
+
+
 def test_pauses_of_normal_driving_do_not_stop_the_base(
     rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
 ) -> None:
