@@ -297,9 +297,13 @@ def test_a_collector_that_refuses_slowly_is_tried_again() -> None:
 
 def test_a_flush_of_more_than_30_s_loses_nothing() -> None:
     """The processors dropped the rest then, and nobody said so."""
+    then = """
+time.sleep(0.5)
+for i in range(5, 2005): trace.get_tracer("t").start_span(f"span {i}").end()
+"""
     with _collector(answers_after_s=8.0) as collector:
-        _, said = _run(collector.url, spans=2500)
-    assert collector.spans == {f"span {i}": 1 for i in range(2500)}, said
+        _, said = _run(collector.url, spans=5, then=then)
+    assert collector.spans == {f"span {i}": 1 for i in range(2005)}, said
 
 
 def test_metrics_that_take_more_than_30_s_arrive() -> None:
