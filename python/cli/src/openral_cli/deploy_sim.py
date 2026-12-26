@@ -47,6 +47,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -3242,6 +3243,19 @@ _ORPHAN_GRAPH_NEEDLES: tuple[str | tuple[str, ...], ...] = (
 )
 
 
+#: The nodes that can stop the robot. Ended last, once no driver of this graph is left.
+_STOP_SOURCE_NEEDLES: tuple[str, ...] = (
+    "openral_safety_watchdog/deadman_watchdog_node.py",
+    "openral_safety_watchdog/hardware_estop_node.py",
+    "openral_human_estop/forwarder_node.py",
+)
+#: What can still move the robot, also where ``_ORPHAN_GRAPH_NEEDLES`` misses it: an OpenRAL
+#: driver, and the ros2_control node of a vendor's, which finishes a trajectory on its own.
+_DRIVER_NEEDLES: Final[tuple[str, ...]] = ("/openral_hal_", "/controller_manager/ros2_control_node")
+#: How long a killed process may take to be gone.
+_KILLED_GONE_S: Final[float] = 2.0
+
+
 def _cmdline_is_openral_graph_process(cmdline: str) -> bool:
     """Return True when ``cmdline`` matches an openral deploy-graph process.
 
@@ -3306,16 +3320,54 @@ def _kill_orphan_openral_graph_processes(env: Mapping[str, str] | None = None) -
     never touched (#418 Spark, 2026-10-17). A process without the tag is not ours. Best-effort:
     SIGKILL failures (permission denied, race) are silently
     skipped. Returns the count of processes killed for logging.
+
+    The nodes that can stop the robot (``_STOP_SOURCE_NEEDLES``) go last, once everything else
+    is gone. While a robot driver, or anything else of this graph, is still there, they stay.
     """
+    identity = _graph_identity(os.environ if env is None else env)
+    others = _graph_pids(_cmdline_is_openral_graph_process, identity)
+    killed = _sigkill(others)
+
+    def in_the_way(cmdline: str) -> bool:
+        return any(n in cmdline for n in _DRIVER_NEEDLES) or _cmdline_is_openral_graph_process(
+            cmdline
+        )
+
+    give_up = time.monotonic() + _KILLED_GONE_S
+    while left := _graph_pids(in_the_way, identity):
+        if time.monotonic() > give_up:
+            break
+        time.sleep(0.02)
+    sources = _graph_pids(lambda c: any(n in c for n in _STOP_SOURCE_NEEDLES), identity)
+    if left and sources:
+        _console.print(
+            f"[red]the E-stop nodes of the old deploy (pids {sources}) stay: its processes {left} "
+            "are still running and may drive the robot. Check the robot, end those processes, "
+            "then start the deploy again.[/red]"
+        )
+        return killed
+    return killed + _sigkill(sources)
+
+
+def _sigkill(pids: Iterable[int]) -> int:
+    killed = 0
+    for pid in pids:
+        with contextlib.suppress(OSError):  # it is gone, or not ours to kill
+            os.kill(pid, signal.SIGKILL)
+            killed += 1
+    return killed
+
+
+def _graph_pids(matches: Callable[[str], bool], identity: tuple[str, str]) -> list[int]:
+    """This user's running processes of the graph ``identity`` whose command line ``matches``."""
     proc_root = Path("/proc")
     if not proc_root.is_dir():
         # No procfs (macOS dev hosts) — nothing to sweep. Deployment
         # targets are Linux; on Darwin the reap is a no-op rather than a
         # FileNotFoundError crash inside _run_launch.
-        return 0
+        return []
     me = os.getuid()
-    identity = _graph_identity(os.environ if env is None else env)
-    killed = 0
+    found: list[int] = []
     for entry in proc_root.iterdir():
         if not entry.name.isdigit():
             continue
@@ -3337,16 +3389,14 @@ def _kill_orphan_openral_graph_processes(env: Mapping[str, str] | None = None) -
                     errors="replace",
                 )
             )
-        except (FileNotFoundError, PermissionError):
+        except OSError:
             continue
-        if not _cmdline_is_openral_graph_process(cmdline):
+        if not matches(cmdline):  # a dead process nobody waited for has none
             continue
         if _proc_identity(entry) != identity:
             continue  # another graph's (domain or checkout), or untagged
-        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-            os.kill(pid, signal.SIGKILL)
-            killed += 1
-    return killed
+        found.append(pid)
+    return found
 
 
 def _terminate_launch_group(proc: subprocess.Popen[bytes], *, grace_s: float = 12.0) -> None:
