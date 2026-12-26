@@ -281,7 +281,7 @@ def test_no_signal_kills_a_process_on_its_way_to_the_stop() -> None:
     it has none. The HAL runs without them. Real signals, from another process."""
     pytest.importorskip("rclpy")
     code = """
-import os, signal, subprocess, sys, rclpy
+import os, signal, subprocess, sys, time, rclpy
 from openral_core.ros_signals import stop_through_signals
 from rclpy.signals import SignalHandlerOptions
 heard = []
@@ -292,12 +292,14 @@ sender = subprocess.Popen([sys.executable, "-c", send, str(os.getpid())])
 while not heard:
     signal.pause()  # the sender is running
 heard.clear()
-stops = []
-for _ in range(20000):
+asked, stops = 0, []
+until = time.monotonic() + 45  # a busy computer gives the sender little time
+while asked < 20000 or (len(heard) <= 100 and time.monotonic() < until):
+    asked += 1
     stop_through_signals(lambda: stops.append(1))
 sender.kill(); sender.wait()
 rclpy.try_shutdown()
-assert len(stops) == 20000
+assert len(stops) == asked
 assert len(heard) > 100, f"only {len(heard)} signals between the stops"
 """
     done = subprocess.run(
