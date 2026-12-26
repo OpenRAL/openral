@@ -665,16 +665,20 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         if not msg.ends_at_next_chunk and not over and start_ns > self._status_wall_ns:
             self._watch(self._live_goal_ids | {goal})
 
-    def _silent_s(self, goals: list[bytes], now: int) -> float:
-        """The longest time that one of these goals' runner has not repeated its announcement."""
+    def _most_silent(self, goals: list[bytes], now: int) -> tuple[bytes, float]:
+        """The goal whose runner has not repeated its announcement for the longest, and that time.
+
+        ``(b"", 0.0)`` when none of them is repeated.
+        """
         passed_s = min((now - self._checked_ns) / 1e9, _OWN_GAP_S)
-        longest = 0.0
+        most, longest = b"", 0.0
         for goal in goals:
             announced = self._repeats[goal]
             if announced.silent_s is not None:
                 announced.silent_s += passed_s
-                longest = max(longest, announced.silent_s)
-        return longest
+                if announced.silent_s > longest:
+                    most, longest = goal, announced.silent_s
+        return most, longest
 
     def _latch(self) -> None:
         """Enter the post-estop latch; a fresh cycle needs a fresh kernel confirmation."""
@@ -741,7 +745,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         """Timer callback: fire estop if the chunk stream is overdue."""
         now = time.monotonic_ns()
         live = [g for g in self._live_goal_ids if g in self._result_only]
-        silent_s = self._silent_s(live, now)
+        silent, silent_s = self._most_silent(live, now)
         self._checked_ns = now
         if not self._armed or self._triggered or not self._window_open:
             return
@@ -753,16 +757,12 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
                 (self._result_only[g] for g in live), key=lambda entry: entry[2]
             )
             if silent_s > RESULT_ONLY_SILENCE_S:
-                never = any(
-                    self._repeats[g].silent_s == silent_s and not self._repeats[g].repeated
-                    for g in live
-                )
                 self._fire_estop(
                     silent_s,
                     RESULT_ONLY_SILENCE_S,
                     "result_only_runner_silent",
-                    rskill_id=rskill_id,
-                    hint=_RUNNER_GONE + (_NEVER_REPEATED if never else ""),
+                    rskill_id=self._result_only[silent][0],
+                    hint=_RUNNER_GONE + ("" if self._repeats[silent].repeated else _NEVER_REPEATED),
                 )
             elif now > deadline_ns:
                 self._fire_estop(

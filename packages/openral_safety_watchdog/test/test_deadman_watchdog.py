@@ -720,7 +720,13 @@ class _ResultOnlyHarness(_Harness):
         assert _spin_until(self.executor, lambda: self.result_only_pub.get_subscription_count() > 0)
 
     def announce(
-        self, goal: int, bound_s: float, *, started_s_ago: float = 0.0, step: bool = False
+        self,
+        goal: int,
+        bound_s: float,
+        *,
+        started_s_ago: float = 0.0,
+        step: bool = False,
+        rskill_id: str = _NAV2,
     ) -> Any:
         """Publish the runner's ``ResultOnlyGoal`` for goal id ``goal`` (as ``_status`` ids)."""
         from openral_msgs.msg import ResultOnlyGoal
@@ -729,7 +735,7 @@ class _ResultOnlyHarness(_Harness):
         msg.goal_uuid = list(goal.to_bytes(16, "big"))
         start_ns = time.time_ns() - int(started_s_ago * 1e9)
         msg.wall_start.sec, msg.wall_start.nanosec = divmod(start_ns, 1_000_000_000)
-        msg.rskill_id = _NAV2
+        msg.rskill_id = rskill_id
         msg.wall_bound_s = bound_s
         msg.ends_at_next_chunk = step
         self.result_only_pub.publish(msg)
@@ -845,6 +851,22 @@ def test_a_restarted_runners_new_goal_does_not_hide_the_old_one(
         operations = [json.loads(f.evidence_json)["operation"] for f in harness.failures]
         assert operations == ([] if ended else ["result_only_runner_silent"])
         assert bool(harness.estop) is not ended
+    finally:
+        harness.close()
+
+
+def test_the_stop_for_a_silent_runner_names_its_goal(ros_context: None, silence_s: float) -> None:
+    """Not the goal whose own deadline comes first."""
+    node = _result_only_node("deadman_names_silent")
+    harness = _ResultOnlyHarness(node, "deadman_names_silent")
+    try:
+        silent = harness.announce(1, bound_s=50.0)
+        other = harness.announce(2, bound_s=20.0, rskill_id="OpenRAL/rskill-fibonacci-count-ros")
+        harness.arm_pub.publish(_status(*[GoalStatus.STATUS_EXECUTING] * 2, ids=(1, 2)))
+        harness.repeat(other, 1.5 * silence_s)
+        (trigger,) = _timeout_failures(harness.failures)
+        assert json.loads(trigger.evidence_json)["operation"] == "result_only_runner_silent"
+        assert trigger.rskill_id == silent.rskill_id
     finally:
         harness.close()
 
