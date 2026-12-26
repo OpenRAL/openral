@@ -921,6 +921,8 @@ if _ROS2_AVAILABLE:
             self._heartbeat: Any = None
             # CLAUDE.md §1.1 — estop latch.
             self._estopped: bool = False
+            # Latched, and the HAL's own stop has not run to its end.
+            self._hal_stop_owed: bool = False
             # Set while configured but not active: a release is kept for the next activate,
             # so an inactive robot can be stopped but never re-energised.
             self._holds_releases: bool = False
@@ -1640,9 +1642,15 @@ if _ROS2_AVAILABLE:
             publisher/timer teardown: ``destroy_node`` owns that half; only the
             publisher thread ends.
 
+            An e-stop that the signal cut off runs again first, now with the signals held:
+            ``disconnect`` alone leaves a ros2_control robot's controllers active.
+
             SIGKILL remains uncatchable: the launch teardown escalates to it
             after its grace window, and a killed process emits no verdict.
             """
+            if self._hal_stop_owed:
+                self._hal_stop_owed = False
+                self._invoke_hal_estop()
             hal, self._hal = self._hal, None
             if hal is None:
                 return
@@ -2384,6 +2392,7 @@ if _ROS2_AVAILABLE:
             self._release_held = False  # granted before this stop
             if self._estopped:
                 return
+            self._hal_stop_owed = True
             self._estopped = True
             if self._tracking is not None:
                 self._tracking.clear()
@@ -2399,6 +2408,7 @@ if _ROS2_AVAILABLE:
             # is exactly the blind spot this exists to close.
             try:
                 self._invoke_hal_estop()
+                self._hal_stop_owed = False
                 self._stop_stale_motion("estop")
             finally:
                 self._discard_staged_slots("estop")
@@ -2470,7 +2480,7 @@ if _ROS2_AVAILABLE:
                     )
             except Exception as exc:  # reason: latch must survive a vendor stop-path failure
                 self.get_logger().fatal(f"hardware estop failed: {exc}")
-            except KeyboardInterrupt:  # the process is ending: the disconnect comes next
+            except KeyboardInterrupt:  # the process is ending: ``shutdown_hal`` stops again
                 self.get_logger().fatal(
                     "hardware estop NOT acknowledged downstream: a signal ended the HAL meanwhile"
                 )
