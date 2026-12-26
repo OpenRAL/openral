@@ -687,6 +687,7 @@ def _run_hal_node(build_node: Callable[[], Any]) -> None:
         stop_through_signals,
         wake_on_signal,
     )
+    from openral_observability.logging import never_block_on_output
     from rclpy.signals import SignalHandlerOptions
 
     real = disconnected = ended = False
@@ -730,6 +731,8 @@ def _run_hal_node(build_node: Callable[[], Any]) -> None:
                     not node.has_parameter("hal_mode")
                     or node.get_parameter("hal_mode").value == "real"
                 )
+                if real:
+                    never_block_on_output()
                 try:
                     spin_until_shutdown(node, lambda: ended)
                 finally:
