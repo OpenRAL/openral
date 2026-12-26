@@ -3985,7 +3985,7 @@ def _in_hal_package(program: Path) -> bool:
     if _cmdline_is_openral_graph_process(inside):
         return False
     try:
-        return not Path(*folders[:at], "python", "core").is_dir()
+        return not Path(*folders[:at], "python/core/src/openral_core").is_dir()
     except OSError:  # another user's folder, closed to this one
         return True
 
@@ -4209,7 +4209,7 @@ def _graph_process(pid: int) -> _GraphProcess | None:
     except OSError:
         return None  # gone
     argv = raw.rstrip("\x00").split("\x00")
-    args, module = _program_args(argv)
+    args, module = _debugged_args(argv)
     if not args or not args[0]:
         return None
     path = Path(args[0].replace(".", "/") + ".py" if module else args[0])

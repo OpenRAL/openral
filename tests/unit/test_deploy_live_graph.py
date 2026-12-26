@@ -1277,3 +1277,24 @@ def test_a_socket_with_an_odd_name_does_not_stop_a_start() -> None:
         hold = _hold_robot("testarm", f"SN-{os.getpid()}")
         assert hold is not None
         hold.close()
+
+
+def test_a_kernel_under_a_debugger_is_known_and_gets_no_sigint() -> None:
+    """The advised command sent it one, and the next start after a crash would be free."""
+    from openral_cli.deploy_sim import _graph_process
+
+    kernel = "/ws/lib/openral_safety_kernel/safety_kernel_node"
+    held = subprocess.Popen(
+        ["pdb", "-c", "import time; print(flush=True); time.sleep(60)", kernel],
+        executable="/usr/bin/python3", stdout=subprocess.PIPE,
+    )  # fmt: skip
+    plain = subprocess.Popen(["sleep", "60"])
+    try:
+        assert held.stdout is not None and held.stdout.readline()
+        found = _graph_process(held.pid)
+        assert found is not None and found.stops
+        assert _graph_process(plain.pid) is None
+    finally:
+        for process in (held, plain):
+            process.kill()
+            process.wait()

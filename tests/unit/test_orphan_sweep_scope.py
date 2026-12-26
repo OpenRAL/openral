@@ -735,7 +735,10 @@ def test_a_checkout_named_like_a_hal_package_is_none(tmp_path: Path) -> None:
 
     program = tmp_path / "openral_hal_fix/install/lib/controller_manager/spawner"
     assert _is_driver([str(program)])  # as far as known, a vendor's
-    (tmp_path / "openral_hal_fix/python/core").mkdir(parents=True)
+    core = tmp_path / "openral_hal_fix/python/core"
+    core.mkdir(parents=True)
+    assert _is_driver([str(program)])  # a vendor may have such a folder, too
+    (core / "src/openral_core").mkdir(parents=True)
     assert not _is_driver([str(program)])
 
 
