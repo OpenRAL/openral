@@ -8,11 +8,11 @@ Shared subprocess + envelope wiring for the C++ safety-kernel digital-twin sim t
 _Shared lifecycle helpers for kernel-twin tests._
 
 - `isolated_domain_id(offset=0) -> int` — A `ROS_DOMAIN_ID` in 50-99 picked by pytest PID, so concurrent kernel subprocesses don't cross-talk; never the one that the shell had exported. `offset` picks a second one. (L43)
-- `start_kernel(*, domain_id, robot_yaml, ...) -> subprocess.Popen` — Launch the `openral_safety_kernel` binary with the test's robot manifest under an isolated DDS domain. (L138)
-- `terminate_kernel(proc, *, sigint_grace_s=2.0) -> int | None` — SIGINT → SIGKILL teardown; returns the exit status (`None` if it outlived the SIGKILL wait). (L232)
-- `activate_kernel_node(domain_id, *, node_name="openral_safety_kernel") -> None` — Run the configure → activate lifecycle transitions against the spawned kernel node (uses `ros2 lifecycle set …`); extracted from the four kernel-twin tests so the lifecycle ceremony lives once. (L261)
-- `kernel_param_args_from_dict(params) -> list[str]` — Format a dict of kernel parameters as `-p key:=value` argv pairs, for tests that hand-roll specific envelope values rather than drive the kernel from a real `RobotDescription`. (L91)
-- `kernel_param_args(robot_description) -> list[str]` — Synthesise the safety envelope from a robot manifest and emit each canonical field as a `--ros-args -p key:=value` argv list (mirrors `deploy_e2e.launch.py` in-process). (L106)
+- `start_kernel(*, domain_id, robot_yaml, ...) -> subprocess.Popen` — Launch the `openral_safety_kernel` binary with the test's robot manifest under an isolated DDS domain. (L139)
+- `terminate_kernel(proc, *, sigint_grace_s=2.0) -> int | None` — SIGINT → SIGKILL teardown; returns the exit status (`None` if it outlived the SIGKILL wait). (L233)
+- `activate_kernel_node(domain_id, *, node_name="openral_safety_kernel") -> None` — Run the configure → activate lifecycle transitions against the spawned kernel node (uses `ros2 lifecycle set …`); extracted from the four kernel-twin tests so the lifecycle ceremony lives once. (L262)
+- `kernel_param_args_from_dict(params) -> list[str]` — Format a dict of kernel parameters as `-p key:=value` argv pairs, for tests that hand-roll specific envelope values rather than drive the kernel from a real `RobotDescription`. (L92)
+- `kernel_param_args(robot_description) -> list[str]` — Synthesise the safety envelope from a robot manifest and emit each canonical field as a `--ros-args -p key:=value` argv list (mirrors `deploy_e2e.launch.py` in-process). (L107)
 
 ### `tests/integration/_ros2_control_stack.py`
 _A real `ros2_control` graph with only the motors left out — `controller_manager` (`ros2_control_node`), real `JointTrajectoryController`s, a real `joint_state_broadcaster`, `mock_components/GenericSystem` as the hardware. Shared by `tests/sim/test_openarm_hal_ros2_control.py` (the actuation path) and `tests/integration/test_real_hal_estop_ros2_control_live.py` (the e-stop path, issue #295)._

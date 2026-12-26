@@ -124,8 +124,11 @@ def _cumotion_moveit_graph() -> Any:
                 proc.wait(timeout=5)
 
 
-def test_moveit_joints_rskill_plans_with_cumotion_pipeline() -> None:
-    """MoveGroup request with cuMotion pipeline id returns replayable waypoints."""
+def test_moveit_joints_rskill_plans_with_cumotion_pipeline(ros_domain: int) -> None:
+    """MoveGroup request with cuMotion pipeline id returns replayable waypoints.
+
+    In a domain of its own: the ``move_group_subprocess`` demo stays up on the run's.
+    """
     import rclpy
     from openral_core import ComputeSpec, RobotDescription, ROSRskillGoalSatisfied, RSkillManifest
     from openral_core.schemas import ControlMode

@@ -62,7 +62,7 @@ def test_no_test_picks_a_domain_of_the_shell() -> None:
     """A robot put by hand on a domain that tests use: nor may any robot derive one of those."""
     shell = os.environ["OPENRAL_TEST_SHELL_ROS_DOMAINS"].split()
     picks = {isolated_domain_id(i) for i in range(50)} | {*domains_to_give()}
-    assert not picks & {int(d) for d in shell}
+    assert not picks & {77, *(int(d) for d in shell)}, "77 is the simulator's"
     assert {*range(50, 231)} <= RESERVED_DOMAINS
 
 
