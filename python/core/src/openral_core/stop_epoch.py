@@ -47,6 +47,7 @@ __all__ = [
     "StopAcknowledgement",
     "StopEpochGate",
     "UnansweredReset",
+    "restarted_between",
 ]
 
 #: The ``header.frame_id`` in every ``SafetyStatus`` of the Python ``SafetyPassthroughNode``; the
@@ -168,6 +169,19 @@ class StopEpochGate:
 #: is a second's worth further is another kernel's, or the same one's after a new configure.
 _RESTARTED = 1_000_000
 
+
+def restarted_between(known: int, now: int) -> bool:
+    """Whether these two counts are of two kernels, or of one that was configured anew.
+
+    Example:
+        >>> restarted_between(100, 103)  # three stops
+        False
+        >>> restarted_between(100, 5_000_100), restarted_between(100, 99)
+        (True, True)
+    """
+    return not 0 <= now - known < _RESTARTED
+
+
 #: ``SafetyStatus.DROP_JOG_ACTIVE`` and ``DROP_JOG_REFUSED``: someone holds an open jog session.
 _JOG_OPEN: Final[frozenset[int]] = frozenset({112, 113})
 
@@ -244,7 +258,7 @@ class UnansweredReset:
         if status.received <= self._received:
             return None
         self._received = status.received
-        if not 0 <= status.stop_epoch - self._asked.stop_epoch < _RESTARTED:
+        if restarted_between(self._asked.stop_epoch, status.stop_epoch):
             return None
         if status.drop_reason in _JOG_OPEN:
             return None

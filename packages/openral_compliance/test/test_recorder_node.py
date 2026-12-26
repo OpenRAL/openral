@@ -647,26 +647,26 @@ def test_an_unannounced_reset_is_recorded_unattributed(ros_context: None) -> Non
         g.close()
 
 
-@pytest.mark.parametrize("announced", [True, False])
+@pytest.mark.parametrize("announced", ["before", "after", ""])
 def test_a_stop_and_reset_between_two_statuses_is_recorded(
-    ros_context: None, announced: bool
+    ros_context: None, announced: str
 ) -> None:
     """The recorder missed both; the kernel's stop count tells it. A person's reset too, if said.
 
-    Without an announced reset it records only what it knows: the count moved, which a restarted
-    kernel does as well.
+    The announcement may come before or after the status. Without one it records only what it
+    knows: the count moved.
     """
     from openral_core import pseudonymous_actor_id
 
     _EXPORTER.clear()
-    g = _Graph(f"compliance_recorder_missed_stop_{announced}".lower())
+    g = _Graph(f"compliance_recorder_missed_stop_{announced}")
     try:
         g.bring_up()
         g.publish_status(latched=False, stop_epoch=100)
         g.publish_status(latched=False, stop_epoch=100)  # the 1 Hz republish
         assert _stops() == []
-        if announced:
-            actor = pseudonymous_actor_id("alice", "deployer-key")
+        actor = pseudonymous_actor_id("alice", "deployer-key")
+        if announced == "before":
             _announce(g, "estop_reset", channel="cli", actor_id=actor)
         g.node._log_failure_stopped = True  # its own stop may be the one it did not see latch
         missed = g.now()
@@ -675,8 +675,12 @@ def test_a_stop_and_reset_between_two_statuses_is_recorded(
         (stop,) = _stops()
         assert (stop.latched, stop.drop_reason) == (True, None)
         assert "from 100 to 103" in stop.detail
-        assert "restarted" in stop.detail
-        assert [r.intervention_kind for r in _interventions()] == ["estop_reset"] * announced
+        if announced == "after":
+            _announce(g, "estop_reset", channel="cli", actor_id=actor)
+        _spin_until(g.executor, lambda: False, timeout_s=STOP_EXPLAIN_WINDOW_S + 0.5)
+        resets = [(r.intervention_kind, r.actor.actor_id) for r in _interventions()]
+        assert resets == [("estop_reset", actor)] * bool(announced)
+        assert "restarted" not in stop.detail
         assert not g.node._log_failure_stopped, "the next lost record must stop the machine again"
         g.publish_failure(FailureTrigger.KIND_COLLISION, sent=missed)  # of the missed stop, late
         assert _spin_until(g.executor, lambda: len(g.node._recent) == 1)
@@ -685,6 +689,43 @@ def test_a_stop_and_reset_between_two_statuses_is_recorded(
             g.executor, lambda: len(_stops()) == 2, timeout_s=STOP_EXPLAIN_WINDOW_S + 2.0
         ), "a stop it does see is still one record"
         assert _stops()[1].parent_record_id is None, "that report belongs to the missed stop"
+    finally:
+        g.close()
+
+
+def test_a_restarted_kernel_is_not_recorded_as_a_latched_stop(ros_context: None) -> None:
+    """Its count starts at its clock, in microseconds: here 5 s after the other one's."""
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_kernel_restart")
+    try:
+        g.bring_up()
+        g.publish_status(latched=False, stop_epoch=100)
+        g.publish_status(latched=False, stop_epoch=5_000_100)
+        (stop,) = _stops()
+        assert not stop.latched
+        assert "restarted" in stop.detail
+    finally:
+        g.close()
+
+
+@pytest.mark.parametrize("same_reason", [False, True])
+def test_a_reset_and_a_second_stop_between_two_latched_statuses(
+    ros_context: None, same_reason: bool
+) -> None:
+    """The kernel keeps a stop's reason until its reset, so another one is another stop. A count
+    that rose under the same reason may only be a repeated stop."""
+    _EXPORTER.clear()
+    g = _Graph(f"compliance_recorder_missed_reset_{same_reason}".lower())
+    first = SafetyStatus.KIND_COLLISION
+    second = first if same_reason else SafetyStatus.KIND_WORKSPACE
+    try:
+        g.bring_up()
+        g.publish_status(latched=False, stop_epoch=100)
+        g.publish_status(latched=True, drop_reason=first, stop_epoch=101)
+        g.publish_status(latched=True, drop_reason=second, stop_epoch=102)
+        _spin_until(g.executor, lambda: False, timeout_s=STOP_EXPLAIN_WINDOW_S + 0.5)
+        assert [s.drop_reason for s in _stops()] == ([first] if same_reason else [first, second])
+        assert len(_interventions()) == (0 if same_reason else 1)
     finally:
         g.close()
 
