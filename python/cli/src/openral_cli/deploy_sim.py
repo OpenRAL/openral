@@ -35,6 +35,8 @@ bring-up command.
 from __future__ import annotations
 
 import contextlib
+import errno
+import hashlib
 import importlib
 import importlib.metadata
 import importlib.util
@@ -2913,7 +2915,7 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
     ``run_preflight`` probes the rSkill palette extras.
     """
     vram_refused: list[str] = []
-    domain_hold: socket.socket | None = None
+    holds: list[socket.socket | None] = []
     if run_preflight:
         repo_root = repo_root_from(Path(__file__))
         # Same preflight sequence, and order, as ``deploy sim``: overlay
@@ -2930,7 +2932,7 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
             raise typer.Exit(code=1) from exc
 
         try:
-            domain_hold = _reap_orphans_with_log(invocation.hal_mode, invocation.robot_id)
+            holds.append(_reap_orphans_with_log(invocation.hal_mode, invocation.robot_id))
         except ROSConfigError as exc:
             _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
             raise typer.Exit(code=1) from exc
@@ -2978,12 +2980,7 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
         except ROSConfigError as exc:
             _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
             raise typer.Exit(code=1) from exc
-        if invocation.hal_mode == "real":
-            try:
-                _refuse_second_graph_of_robot(invocation.robot_id, invocation.unit_serial)
-            except ROSConfigError as exc:
-                _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
-                raise typer.Exit(code=1) from exc
+        holds.append(_claim_robot_or_exit(invocation))
         _print_ros_scope(venv_env, hal_mode=invocation.hal_mode, robot_id=invocation.robot_id)
         if invocation.hal_mode == "real":
             _warn_about_middleware(venv_env, invocation.sensors)
@@ -3004,11 +3001,29 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
             venv_env,
             orphan_guard=invocation.hal_mode != "real",
             start_record=record,
-            domain_hold=domain_hold,
+            holds=holds,
         )
     finally:
+        for hold in filter(None, holds):  # also of a start that was refused: a prompt lives on
+            hold.close()
         with contextlib.suppress(OSError):
             Path(hal_params_tmp.name).unlink(missing_ok=True)
+
+
+def _claim_robot_or_exit(invocation: LaunchInvocation) -> socket.socket | None:
+    """For a real robot: hold it (``_hold_robot``), and see that no graph of it runs."""
+    if invocation.hal_mode != "real":
+        return None
+    hold = None
+    try:
+        hold = _hold_robot(invocation.robot_id, invocation.unit_serial)
+        _refuse_second_graph_of_robot(invocation.robot_id, invocation.unit_serial)
+    except ROSConfigError as exc:
+        if hold is not None:
+            hold.close()
+        _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
+        raise typer.Exit(code=1) from exc
+    return hold
 
 
 #: Entry points an installed package adds variables to a deploy's environment with: each is a
@@ -3250,6 +3265,10 @@ def _hold_ros_domain(env: Mapping[str, str]) -> socket.socket | None:
         hold.listen(1)  # so that a refused deploy can ask whose it is
     except OSError as exc:
         hold.close()
+        if exc.errno != errno.EADDRINUSE:
+            raise ROSConfigError(
+                f"cannot keep other deploys off ROS domain {domain}: {exc}. Nothing was started."
+            ) from exc
         who, pid = "unknown", 0
         with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX) as asking:
             asking.setblocking(False)
@@ -3261,6 +3280,50 @@ def _hold_ros_domain(env: Mapping[str, str]) -> socket.socket | None:
             f"another `openral deploy` starts or runs on ROS domain {domain} (its pid: {who}). "
             f"{_way_out(pid)}"
         ) from exc
+    return hold
+
+
+def _hold_robot(robot_id: str, serial: str | None) -> socket.socket | None:
+    """Keep every other ``openral deploy run`` of this robot off this host, on any ROS domain.
+
+    ``_refuse_second_graph_of_robot`` sees only a graph that runs. Two deploys of one robot
+    started together on two domains both saw none. This is a hold like ``_hold_ros_domain``'s,
+    named by robot and serial. A robot without a serial may be any of its model
+    (``_refuse_second_graph_of_robot``'s rule), so the names are compared once this one is held:
+    of two deploys at least one then sees the other.
+
+    Raises:
+        ROSConfigError: Another deploy holds this robot.
+    """
+    if sys.platform != "linux":
+        return None
+
+    def name(text: str) -> str:
+        return hashlib.sha256(text.encode()).hexdigest()[:24]  # a socket's name has 107 bytes
+
+    of_model = f"openral-deploy-robot-{name(robot_id)}-"
+    mine = of_model + (name(serial) if serial else "any")
+    refusal = (
+        f"another `openral deploy` starts or runs this robot ({robot_id}, serial {serial}), "
+        "perhaps on another ROS domain. Nothing was stopped. Two must not drive one robot: "
+        f"end that deploy first: {_SUPPORT_FIRST}, then Ctrl-C where it runs. If it is a second "
+        "robot of the same model, give each its own serial (OPENRAL_UNIT_SERIAL)."
+    )
+    hold = socket.socket(socket.AF_UNIX)
+    try:
+        hold.bind(f"\0{mine}")
+        rows = Path("/proc/net/unix").read_text().splitlines()
+    except OSError as exc:
+        hold.close()
+        if exc.errno == errno.EADDRINUSE:
+            raise ROSConfigError(refusal) from exc
+        raise ROSConfigError(
+            f"cannot keep other deploys off this robot: {exc}. Nothing was started."
+        ) from exc
+    held = {row.rpartition("@")[2] for row in rows if f" @{of_model}" in row} - {mine}
+    if held and (not serial or f"{of_model}any" in held):
+        hold.close()
+        raise ROSConfigError(refusal)
     return hold
 
 
@@ -4145,7 +4208,7 @@ def _run_launch(
     grace_s: float = 12.0,
     orphan_guard: bool = False,
     start_record: StartRecord | None = None,
-    domain_hold: socket.socket | None = None,
+    holds: Iterable[socket.socket | None] = (),
 ) -> int:
     """Run ``ros2 launch`` in its own session, reaping the whole tree on exit.
 
@@ -4192,7 +4255,8 @@ def _run_launch(
     ``start_record`` (a real deploy) learns whether this run was asked to end by SIGINT or
     SIGTERM; a graph that stopped by itself, or a dropped session (SIGHUP), was not.
 
-    ``domain_hold`` (``_hold_ros_domain``) is released once nothing of the graph is left.
+    ``holds`` (``_hold_ros_domain``, ``_hold_robot``) are released once nothing of the graph is
+    left.
 
     Returns the launch process's exit code (0 if it exited via signal
     with no recorded returncode).
@@ -4251,8 +4315,8 @@ def _run_launch(
         if start_record is not None:
             with contextlib.suppress(OSError):  # then the next start asks
                 start_record.finish()
-        if domain_hold is not None:
-            domain_hold.close()
+        for hold in filter(None, holds):
+            hold.close()
     return 0 if proc.returncode is None else proc.returncode
 
 
@@ -5725,7 +5789,7 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
             argv,
             venv_env,
             orphan_guard=invocation.hal_mode != "real",
-            domain_hold=domain_hold,
+            holds=[domain_hold],
         )
         raise typer.Exit(code=returncode)
     finally:

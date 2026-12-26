@@ -494,7 +494,7 @@ def test_the_hold_lasts_as_long_as_the_launch(checkout: Path) -> None:
     argv = [sys.executable, "-c", second]
     env = {**os.environ, "ROS_DOMAIN_ID": _DOMAIN}
     hold = deploy_sim._reap_orphans_with_log()
-    assert deploy_sim._run_launch(argv, env, domain_hold=hold) == 7
+    assert deploy_sim._run_launch(argv, env, holds=[hold]) == 7
     assert deploy_sim._run_launch(argv, env) == 0
 
 
@@ -959,7 +959,7 @@ def test_deploy_run_checks_it_whatever_else_is_skipped(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     import typer
-    from openral_cli.deploy_sim import resolve_launch_invocation, run_launch_invocation
+    from openral_cli.deploy_sim import _hold_robot, resolve_launch_invocation, run_launch_invocation
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     serial = f"SN-{os.getpid()}"
@@ -975,6 +975,9 @@ def test_deploy_run_checks_it_whatever_else_is_skipped(
     out = " ".join(capsys.readouterr().out.split())
     assert "ROS_DOMAIN_ID=[/x]" in out
     assert "refusing to launch: a graph of this robot" in out and f"kill -INT -{left.pid}" in out
+    again = _hold_robot("so100_follower", serial)  # the refused start keeps nothing
+    assert again is not None
+    again.close()
 
 
 def test_what_another_process_says_of_itself_is_printed_as_text(
@@ -989,3 +992,100 @@ def test_what_another_process_says_of_itself_is_printed_as_text(
     _start()
     out = capsys.readouterr().out
     assert f"process group {other.pid}" in out and "[/x]?[2J" in out and "\x1b[2J" not in out
+
+
+# --- two starts of one robot, on two domains ---
+
+_CLAIM = """
+import sys
+from openral_cli import deploy_sim as d
+from openral_core.exceptions import ROSConfigError
+try: h = d._hold_robot(sys.argv[1], sys.argv[2] or None)
+except ROSConfigError as e: print(e); raise SystemExit(7)
+print("held", flush=True); sys.stdin.readline()
+"""
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "free"),
+    [
+        ("SN-1", "SN-1", False),
+        ("SN-1", "", False),  # no serial: it may be that one
+        ("", "SN-1", False),
+        ("", "", False),
+        ("SN-1", "SN-2", True),
+    ],
+)
+def test_one_robot_is_held_by_one_deploy_on_any_domain(first: str, second: str, free: bool) -> None:
+    """Two started at once on two domains: neither saw a graph yet, and both drove the robot."""
+    from openral_cli import deploy_sim
+    from openral_core.exceptions import ROSConfigError
+
+    robot = f"testarm{os.getpid()}"
+    other = subprocess.Popen(
+        [sys.executable, "-c", _CLAIM, robot, first], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    )
+    assert other.stdin is not None and other.stdout is not None
+    try:
+        assert other.stdout.readline() == b"held\n"
+        beside = deploy_sim._hold_robot(robot + "x", second or None)  # another model
+        assert beside is not None
+        beside.close()
+        if free:
+            hold = deploy_sim._hold_robot(robot, second or None)
+        else:
+            with pytest.raises(ROSConfigError, match="another `openral deploy`") as refused:
+                deploy_sim._hold_robot(robot, second or None)
+            assert "support the arm" in str(refused.value)
+            other.kill()  # a crash lets go of it too
+            other.wait()
+            hold = deploy_sim._hold_robot(robot, second or None)
+        assert hold is not None
+        hold.close()
+    finally:
+        other.kill()
+        other.wait()
+        other.stdin.close()
+        other.stdout.close()
+
+
+def test_deploy_run_holds_its_robot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import typer
+    from openral_cli import deploy_sim
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("OPENRAL_UNIT_SERIAL", f"SN-{os.getpid()}")
+    monkeypatch.setenv("ROS_DOMAIN_ID", _DOMAIN)
+    invocation = deploy_sim.resolve_launch_invocation(
+        config=None, robot_override="so100_follower", dashboard_port=4318,
+        reset_to_pose_service=None, hal_mode="real",
+        hal_param_overrides={"port": "/dev/ttyUSB0"},
+    )  # fmt: skip
+    hold = deploy_sim._hold_robot("so100_follower", f"SN-{os.getpid()}")
+    assert hold is not None
+    with hold, pytest.raises(typer.Exit):
+        deploy_sim.run_launch_invocation(invocation, run_preflight=False)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "refusing to launch: another `openral deploy` starts or runs this robot" in out
+
+
+def test_a_socket_that_cannot_be_made_is_not_called_another_deploy() -> None:
+    """Any failure to bind was told as "another `openral deploy`", and a person looked for it."""
+    # A refusal of the system's, as a container's security profile gives it.
+    code = """
+import sys
+from openral_cli import deploy_sim as d
+from openral_core.exceptions import ROSConfigError
+def refuse(event, args):
+    if event == "socket.bind": raise PermissionError(13, "Permission denied")
+sys.addaudithook(refuse)
+for ask in (lambda: d._hold_ros_domain({"ROS_DOMAIN_ID": "94"}), lambda: d._hold_robot("a", None)):
+    try: ask()
+    except ROSConfigError as e: print(e)
+"""
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    ).stdout
+    assert out.count("Permission denied") == 2 and "another `openral deploy`" not in out
