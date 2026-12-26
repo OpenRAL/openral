@@ -2,8 +2,8 @@
 
 Extends ``RewardContract`` with four calibration fields
 (``check_floor``, ``plateau_window_s``, ``plateau_tolerance``,
-``default_patience_s``) and ``ExecuteRskillTool`` with two optional
-per-dispatch overrides (``patience_s``, ``progress_tolerance``).
+``default_patience_s``) and ``ExecuteRskillTool`` with one optional
+per-dispatch override (``patience_s``).
 
 Validates against the REAL robometer-4b fixture (no mocks).
 """
@@ -120,22 +120,19 @@ def test_robometer_manifest_carries_calibrated_reward_contract() -> None:
 # ── ExecuteRskillTool optional overrides ─────────────────────────────────────
 
 
-def test_execute_rskill_tool_accepts_patience_and_tolerance_overrides() -> None:
-    """patience_s and progress_tolerance are accepted when supplied."""
+def test_execute_rskill_tool_accepts_a_patience_override() -> None:
+    """patience_s is accepted when supplied."""
     tool = ExecuteRskillTool(
         rskill_id="OpenRAL/some-skill",
         patience_s=12.0,
-        progress_tolerance=0.1,
     )
     assert tool.patience_s == 12.0
-    assert tool.progress_tolerance == 0.1
 
 
-def test_execute_rskill_tool_defaults_overrides_to_none() -> None:
-    """patience_s and progress_tolerance default to None (use model calibration)."""
+def test_execute_rskill_tool_defaults_patience_to_none() -> None:
+    """patience_s defaults to None (use model calibration)."""
     tool = ExecuteRskillTool(rskill_id="OpenRAL/some-skill")
     assert tool.patience_s is None
-    assert tool.progress_tolerance is None
 
 
 def test_execute_rskill_tool_existing_fields_intact() -> None:

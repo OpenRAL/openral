@@ -21,6 +21,7 @@ otherwise the class self-describes from its accepted ``transport`` keys.
 
 from __future__ import annotations
 
+import difflib
 import inspect
 from typing import Literal, cast
 
@@ -36,6 +37,7 @@ __all__ = [
     "UrdfJointMap",
     "build_hal",
     "hal_joint_states_topic",
+    "refuse_unknown_hal_defaults",
     "ros_control_hal",
     "twin_scene_composition",
     "urdf_joint_map",
@@ -104,7 +106,9 @@ def build_hal(
             robot asked for ``"real"``, or real-only robot asked for
             ``"sim"`` with no ``sim:`` block to derive from), or its real HAL
             declares itself unsupported (``refuse_unsupported_real_hal``).
-        ROSConfigError: ``mode`` is invalid, ``sim_env_yaml`` is supplied
+        ROSConfigError: ``hal.parameters.defaults`` holds a key that no HAL of the robot
+            takes (``refuse_unknown_hal_defaults``), ``mode`` is invalid, ``sim_env_yaml`` is
+            supplied
             with ``mode="real"``, or a declared entrypoint is malformed /
             unresolvable.
 
@@ -116,7 +120,9 @@ def build_hal(
     # The manifest's hal.parameters.defaults supply the HAL's
     # construction kwargs (serial port, robot_ip, …) so a parameterised robot
     # needs no bespoke lifecycle subclass. Explicit ``transport`` overrides
-    # them; _construct() then drops any key the constructor does not accept.
+    # them; _construct() then drops any key the constructor does not accept (the
+    # manifest serves both modes, so it may hold a setting of the other one).
+    refuse_unknown_hal_defaults(description)
     # The joint-state window is a typed safety field, not a free-form default
     # (the schema refuses both); it reaches every HAL that takes
     # `staleness_limit_s`, sim-derived included, as before.
@@ -248,6 +254,69 @@ def refuse_unsupported_real_hal(description: RobotDescription) -> None:
         raise ROSCapabilityMismatch(
             f"robot {description.name!r} is supported in simulation only: {reason}. Run it "
             "with `openral deploy sim`, or `openral sim run` if it has only benchmark scenes."
+        )
+
+
+def _settings_of(ctor: object) -> tuple[set[str], bool]:
+    """The settings a HAL constructor names, and whether it also takes any other (``**kwargs``)."""
+    if not callable(ctor):
+        return set(), True
+    try:
+        params = inspect.signature(ctor).parameters.values()
+    except (TypeError, ValueError):  # it has none to read; `_construct` calls it all the same
+        return set(), True
+    named = {p.name for p in params if p.kind is not inspect.Parameter.VAR_KEYWORD}
+    # Not values a file can hold: the manifest itself and the transport's callables.
+    settings = {n for n in named - {"description"} if not n.endswith("_fn")}
+    return settings, any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+def refuse_unknown_hal_defaults(description: RobotDescription) -> None:
+    """Refuse a ``hal.parameters.defaults`` key that none of the robot's HALs takes.
+
+    ``build_hal`` drops a key the constructor does not take, so a misspelled one would leave
+    the driver's default in force without a word. The block serves both modes: a setting of
+    the simulation HAL is fine on a real robot, and the other way round. A composed robot's
+    settings are those of its parts. Reads constructor signatures; constructs nothing. A HAL
+    that takes ``**kwargs`` of its own, or cannot be imported here, is not checked.
+
+    Raises:
+        ROSConfigError: Names every such key, with the closest real one or the settings.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> refuse_unknown_hal_defaults(RobotDescription.from_yaml("robots/ur5e/robot.yaml"))
+    """
+    defaults, hal = description.hal.parameters.defaults, description.hal
+    known: set[str] = set()
+    if hal.sim is None and description.sim is not None:
+        known |= _settings_of(MujocoArmHAL.from_description)[0] | {"mjcf_path"}
+    parts = defaults.get("parts")
+    part_entries = [
+        str(p["entry"])
+        for p in (parts if isinstance(parts, list) else [])
+        if isinstance(p, dict) and "entry" in p
+    ]
+    entries = [entry for entry in (hal.real, hal.sim) if entry is not None]
+    if not defaults or not (known or entries):
+        return
+    try:
+        for entry in entries + part_entries:
+            settings, takes_any = _settings_of(_import_object(entry))
+            if takes_any and "parts" not in settings:  # ComposedHAL hands the rest to its parts
+                return
+            known |= settings
+    except ROSConfigError:
+        return  # named by `build_hal` when it is the one to run
+    wrong = []
+    for key in sorted(set(defaults) - known):
+        near = difflib.get_close_matches(key, sorted(known), n=1)
+        wrong.append(f"`{key}`" + (f" (did you mean `{near[0]}`?)" if near else ""))
+    if wrong:
+        raise ROSConfigError(
+            f"robot {description.name!r}: hal.parameters.defaults holds {', '.join(wrong)}, which "
+            f"its driver does not take, so it would do nothing. The settings are {sorted(known)}. "
+            "Correct the key or delete it."
         )
 
 

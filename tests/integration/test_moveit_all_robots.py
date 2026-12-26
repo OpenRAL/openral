@@ -19,7 +19,7 @@ Goals go through rskill-moveit's lowering (``lower_moveit_goal``), and the group
 must be the one under test. A camera group's joint goal is sent directly (the skill sends
 cameras look-ats only).
 
-Each goal's MoveIt error code and planning time is printed as a table (``pytest -s``).
+Each goal's MoveIt error code and the seconds it took are printed as a table (``pytest -s``).
 Robots with no model are ``tests/unit/test_moveit_config.py::EXPECTED_NO_MODEL``.
 
 Gates: ROS 2 sourced, ``rclpy`` / ``moveit_msgs`` importable and ``moveit_ros_move_group``
@@ -57,8 +57,11 @@ pytestmark = pytest.mark.skipif(
 pytest.importorskip("rclpy")
 pytest.importorskip("moveit_msgs")
 
-#: Seconds OMPL may plan one goal.
-PLANNING_TIME_S = 5.0
+#: Seconds OMPL may plan one goal. This test asks whether a goal can be planned, not how fast
+#: the machine is: with the skill's 5 s, R1 Pro's ``head`` (its four torso joints, which swing
+#: both arms) timed out on a busy runner. OMPL stops at its first path, so only a slow plan
+#: uses more. Measured on a loaded 4-core machine: median 2-3 s, up to 12 s.
+PLANNING_TIME_S = 30.0
 #: Random configurations tried before a group is declared to have no valid one.
 SAMPLE_TRIES = 200
 #: Goals tried per group and goal type before it counts as failed (OMPL is randomized).
@@ -271,6 +274,10 @@ class _Client:
     def plan(
         self, group: str, constraints: Any, start: dict[str, Any] | None = None
     ) -> tuple[int, float]:
+        """MoveIt's error code for the goal and the seconds until it answered.
+
+        Not ``result.planning_time``: that stays 0 when the planner itself gives up.
+        """
         from moveit_msgs.action import MoveGroup
 
         goal = MoveGroup.Goal()
@@ -286,10 +293,11 @@ class _Client:
             req.start_state.joint_state.position = start["joint_state"]["position"]
         req.goal_constraints = [constraints]
         goal.planning_options.plan_only = True
+        sent = time.monotonic()
         handle = self._wait(self.move.send_goal_async(goal), 10.0)
         assert handle.accepted, f"{group}: goal rejected"
         result = self._wait(handle.get_result_async(), PLANNING_TIME_S + 20.0).result
-        return int(result.error_code.val), float(result.planning_time)
+        return int(result.error_code.val), time.monotonic() - sent
 
 
 def _joint_goal(positions: dict[str, float]) -> Any:
@@ -506,6 +514,12 @@ def _move_group(params: dict[str, Any], workdir: Path) -> subprocess.Popen[bytes
     )
 
 
+def _why(workdir: Path) -> str:
+    """What ``move_group`` logged about failed plans: a plan-only goal's result says only 99999."""
+    lines = (workdir / "move_group.log").read_text(errors="replace").splitlines()
+    return "\n".join(ln for ln in lines if "failed" in ln or "timed out" in ln)
+
+
 def _kill(proc: subprocess.Popen[bytes]) -> None:
     for sig in (signal.SIGINT, signal.SIGKILL):
         if proc.poll() is not None:
@@ -632,7 +646,7 @@ def test_every_group_of_every_robot_plans(name: str, tmp_path: Path, ros_domain:
     )
     print("\n" + table)
     failed = [r for r in rows if r[2] and r[2][-1] != SUCCESS]
-    assert not failed, f"{name}: goals that did not plan:\n{table}"
+    assert not failed, f"{name}: goals that did not plan:\n{table}\n{_why(tmp_path)}"
 
 
 @pytest.mark.skipif(not ros_pkg_available("moveit_ros_move_group"), reason="MoveIt not installed")

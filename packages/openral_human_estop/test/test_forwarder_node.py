@@ -171,7 +171,7 @@ def test_repeats_of_one_press_all_stop_the_robot_and_are_reported_once(ros_conte
         kernel.publish(SafetyStatus(latched=latched, stop_epoch=epoch))
         assert _spin_until(
             executor,
-            lambda: node._stop is not None and node._stop._status[1:] == (latched, epoch),
+            lambda: node._stop is not None and node._stop._status[1:3] == (latched, epoch),
         )
 
     try:

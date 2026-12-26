@@ -229,7 +229,7 @@ the reason in `SafetyStatus.detail`:
 | --- | --- |
 | Clean exit, not latched | unlatched |
 | Clean exit, latched | latched, with the reason of the first stop, through any number of restarts |
-| Crash, SIGKILL or power cut, latched or not | latched |
+| Crash or SIGKILL of the kernel itself, or a crash or power cut of the computer, latched or not | latched |
 | No file (first start, lost file, a container without a persistent volume), or a damaged one | latched |
 
 The kernel also ends cleanly when another part of the deploy crashed and the launch ended the rest.
@@ -255,6 +255,9 @@ them all and logs each.
 
 A crash in the same few milliseconds as Ctrl+C, before the launch has seen it, counts as Ctrl+C.
 Other nodes whose death does not end the deploy (the dashboard, perception) are not written down.
+
+A hardware E-stop that no driver connects to `/openral/estop` is not remembered: the kernel never
+heard of it.
 
 So the first start on a machine needs one `openral estop reset`, and so does every start after a
 crash. The record is one file per robot **per user on one computer**: it is in that user's home

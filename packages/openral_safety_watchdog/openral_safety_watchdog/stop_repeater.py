@@ -222,7 +222,7 @@ class StopRepeater:
         )
         # An unlatched status like the one before the stop only says that the kernel has not
         # heard it yet.
-        if not self._status.latched and self._status[1:] != self._before[1:]:
+        if not self._status.latched and self._status[1:3] != self._before[1:3]:
             self._released = True
         if self._pending is not None and self._pending.by(self._status):
             self._settle("confirmed")

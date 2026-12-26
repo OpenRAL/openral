@@ -73,6 +73,29 @@ def test_an_rcl_error_on_a_live_context_still_propagates() -> None:
         rclpy.try_shutdown()
 
 
+def test_a_signal_in_the_middle_of_a_take_ends_the_spin_quietly() -> None:
+    """The HAL process keeps its context up: rclpy turns the interrupt into a RuntimeError."""
+    rclpy = pytest.importorskip("rclpy")
+    from openral_hal.lifecycle import spin_until_shutdown
+
+    signalled = False
+
+    def tick() -> None:
+        nonlocal signalled
+        signalled = True
+        raise RuntimeError("Unable to convert call argument '0' to Python object")
+
+    rclpy.init()
+    node = rclpy.create_node("test_spin_until_shutdown_take")
+    node.create_timer(0.01, tick)
+    try:
+        spin_until_shutdown(node, lambda: signalled)  # must return, not raise
+        assert rclpy.ok()
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
 def test_the_deploy_runtime_executor_ends_quietly_on_the_same_race() -> None:
     """``runtime_node`` spins a ``MultiThreadedExecutor``; it exited 1 on this race too."""
     rclpy = pytest.importorskip("rclpy")

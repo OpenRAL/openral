@@ -30,6 +30,7 @@ uv run openral deploy sim --help
 | `openral check` | Cross-validate every robot, rSkill and scene manifest. |
 | `openral collision lower` | Lower a URDF/SRDF to the kernel's collision model; prints a diff, writes only with `--write`. |
 | `openral collision check` | Exit 1 if any manifest drifts from its lowered collision model. |
+| `openral robot convert` | Update an old robot.yaml, deploy scene or rskill.yaml; shows the changes, writes only with `--write` ([robots/README.md](https://github.com/openral/openral/blob/master/robots/README.md)). |
 | `openral robot vendor-urdf` | Expand an upstream description into a flat, committed URDF. |
 | `openral sensor list` / `show` | Browse the sensor catalog ([Sensor catalog](sensors_landscape.md)). |
 | `openral calibrate camera` | Calibrate a camera with ROS 2 `camera_calibration`. |

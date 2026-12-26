@@ -124,7 +124,18 @@ before you quit, and after a deploy that you did not end yourself: any part of i
 and ended it, it refused to start, the computer lost power or restarted, the terminal or the
 ssh connection closed, or `docker stop` or `systemctl stop` ended it. Quit with Ctrl+C (for a
 container, `docker kill --signal=INT`) and the next start is free; that no longer holds if the safety kernel, the robot's driver or the
-skill runner had died before. The command says why the robot was stopped. The records are
+skill runner had died before. The command says why the robot was stopped.
+
+Do not make Ctrl+C's signal the stop signal of a service or an image: with `KillSignal=SIGINT` in a
+systemd unit, or `STOPSIGNAL SIGINT` in a Dockerfile, every automatic stop and every reboot counts as
+a person's Ctrl+C, and the next start is free although nobody looked. Ctrl+C in `docker compose up`
+can reach the container as SIGTERM: then the next start needs a reset.
+
+**A hardware E-stop that no driver connects is not remembered.** The safety kernel hears only one
+that `hardware_estop_device` connects, through a driver from the vendor; by default none is
+connected. If somebody pressed it, check the robot before you start again.
+
+The records are
 `~/.local/state/openral/safety/<robot>@<serial>.stop*`; in a container, keep
 `~/.local/state` on a volume, or every start needs a reset. While they cannot be written
 (a full or read-only disk) the deploy does not start; if that happens while it runs, the
@@ -339,7 +350,10 @@ The release names the newest stop it covers. A HAL or runner that holds a newer
 stop refuses it and stays latched (`estop_clear_refused` in its log). Use the CLI
 or the dashboard rather than the bare service call: they record who reset the
 robot, and the CLI's `--robot` finds the right ROS domain. Exit code 1 means the
-kernel refused the reset, usually because its cooldown has not passed.
+kernel refused the reset, usually because its cooldown has not passed. If the
+kernel's answer is lost, both go by the kernel's next statuses. When those do not tell
+(none came, or the kernel was restarted), they say that the state is unknown (exit code
+3): treat the robot as free to move until the status keeps saying stopped.
 
 **Optional reward monitor.** `--enable-reward-monitor` brings up the same
 progress monitor as `deploy sim`. It is advisory: it serves
