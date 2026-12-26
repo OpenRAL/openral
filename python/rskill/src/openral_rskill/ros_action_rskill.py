@@ -1160,6 +1160,8 @@ class ROSActionRskill(rSkillBase):
                 f"manifest's goal_params_schema (each level must nest, not flatten)."
             ) from exc
 
+        # Before the send: a server starts as it accepts, which this side notices a poll later.
+        sent_s = time.monotonic()
         goal_future = self._client.send_goal_async(goal_msg)
         # Goal acceptance is IPC, not robot motion: wall clock even under sim time.
         self._poll_future(
@@ -1180,7 +1182,6 @@ class ROSActionRskill(rSkillBase):
             )
 
         result_future = goal_handle.get_result_async()
-        sent_s = time.monotonic()
         try:
             # Result-only mode (Nav2 shape): the server is moving the robot, on the
             # graph clock — a 0.09x sim lost a 300 s Nav2 budget after 28 s of sim
@@ -1266,16 +1267,17 @@ class ROSActionRskill(rSkillBase):
         return max(self._result_deadline_s, planning_s + _PLANNING_OVERHEAD_S)
 
     def _planning_timeout_hint(self, planned_s: float) -> str:
-        """`` (planning timed out …)`` when MoveIt failed only after all its planning time.
+        """`` (planning failed after its full … s …)`` when MoveIt failed after that long.
 
         MoveIt answers a search that ran out of time with the same bare ``FAILURE`` as any
-        other failed plan, and leaves ``planning_time`` at 0.
+        other failed plan, and leaves ``planning_time`` at 0. A path that was found and then
+        refused reads the same, so the text does not say that there was none.
         """
         allowed_s = self._planning_time_s()
         if not 0.0 < allowed_s <= planned_s:
             return ""
         return (
-            f" (planning timed out: no path found in {allowed_s:g} s. The robot did not move. "
+            f" (planning failed after its full {allowed_s:g} s. The robot did not move. "
             "The goal may be out of reach or blocked)"
         )
 

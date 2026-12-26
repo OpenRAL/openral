@@ -568,7 +568,41 @@ def test_a_plan_that_ran_out_of_time_says_so(
     monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     with pytest.raises(ROSRuntimeError, match="error_code") as err:
         skill._send_action_goal_and_await_result()
-    assert ("planning timed out: no path found in 5 s" in str(err.value)) is timed_out
+    # Also when a path was found and then refused: "no path found" would be a guess.
+    assert ("planning failed after its full 5 s" in str(err.value)) is timed_out
+    assert "no path found" not in str(err.value)
+
+
+def test_the_planning_clock_starts_before_the_goal_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MoveIt searches from the moment it accepts, which the client notices a little later.
+
+    Started at the notice, a full 5 s search read as 4.99 s, and the bare 99999 was back.
+    """
+    from types import SimpleNamespace
+
+    from openral_core.exceptions import ROSRuntimeError
+    from openral_rskill import ros_action_rskill as mod
+
+    result = SimpleNamespace(error_code=SimpleNamespace(val=99999))
+    skill = _make_skill_with_fake_action(
+        _moveit_manifest(), _FakeResultWrapper(status=6, result=result)
+    )
+    skill._interface_type = type("_FakeIDL", (), {"Goal": dict})
+    monkeypatch.setattr(mod, "_set_message_fields", lambda _msg, _fields: None)
+    monkeypatch.setattr(skill, "_start_state_collision_hint", lambda: "")
+    skill._goal_dict = {"request": {"allowed_planning_time": 5.0}}
+    now = [100.0]
+    waits = {"goal-accept": 0.02, "result": 4.99}
+
+    def poll(_future: Any, *, what: str, **_k: Any) -> None:
+        now[0] += waits[what]
+
+    monkeypatch.setattr(skill, "_poll_future", poll)
+    monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    with pytest.raises(ROSRuntimeError, match="planning failed after its full 5 s"):
+        skill._send_action_goal_and_await_result()
 
 
 def test_result_only_mode_raises_on_action_canceled() -> None:

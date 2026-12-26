@@ -107,9 +107,9 @@ generates that model from the manifest (`openral_core.moveit_config`) and runs `
 (OMPL) on it, with the safety kernel's voxels as its octomap (`moveit_scene_node`).
 
 MoveIt gets 5 s to find a path (`allowed_planning_time`), and the skill waits 10 s longer for
-its answer. A search that runs out of time fails with "planning timed out: no path found in
-5 s". The robot holds still while MoveIt plans. A stop or a cancel ends the wait at once and
-leaves the plan to run out unused: MoveIt 2.12's `move_group` crashes if a goal is cancelled
+its answer. A search that runs out of time fails with "planning failed after its full 5 s".
+The robot holds still while MoveIt plans. A stop or a cancel ends the wait at once and leaves
+the plan to run out unused: MoveIt 2.12's `move_group` crashes if a goal is cancelled
 while trajectory execution is off, as it is in our launch.
 
 ### Observation → action contract
