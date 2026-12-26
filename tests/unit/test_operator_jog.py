@@ -284,16 +284,21 @@ def test_no_signal_kills_a_process_on_its_way_to_the_stop() -> None:
 import os, signal, subprocess, sys, rclpy
 from openral_core.ros_signals import stop_through_signals
 from rclpy.signals import SignalHandlerOptions
-signal.signal(signal.SIGINT, lambda *_: None)
+heard = []
+signal.signal(signal.SIGINT, lambda *_: heard.append(1))
 rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
 send = "import os, sys; me = int(sys.argv[1])\\nwhile os.getppid() == me: os.kill(me, 2)"
 sender = subprocess.Popen([sys.executable, "-c", send, str(os.getpid())])
+while not heard:
+    signal.pause()  # the sender is running
+heard.clear()
 stops = []
 for _ in range(20000):
     stop_through_signals(lambda: stops.append(1))
 sender.kill(); sender.wait()
 rclpy.try_shutdown()
 assert len(stops) == 20000
+assert len(heard) > 100, f"only {len(heard)} signals between the stops"
 """
     done = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -109,3 +111,40 @@ def test_a_node_without_timers_ends_when_its_context_closes(closes: str) -> None
     assert returned.wait(10.0), "it goes on waiting, or raised"
     spinning.join()
     node.destroy_node()
+
+
+def test_a_failed_start_of_the_signal_thread_keeps_the_earlier_wakeup_descriptor() -> None:
+    """No descriptor left for the pipe: whoever listened for signals before still hears them."""
+    code = """
+import os, resource, signal
+from openral_core.ros_signals import wake_on_signal
+_, earlier = os.pipe()
+os.set_blocking(earlier, False)
+signal.set_wakeup_fd(earlier)
+_, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (earlier + 1, hard))
+try:
+    with wake_on_signal(lambda: None):
+        raise SystemExit("a pipe was still to be had")
+except OSError:
+    pass
+assert signal.set_wakeup_fd(-1) == earlier
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_signal_thread_gives_the_earlier_wakeup_descriptor_back() -> None:
+    heard, earlier = os.pipe()
+    os.set_blocking(earlier, False)
+    before = signal.set_wakeup_fd(earlier)
+    try:
+        with ros_signals.wake_on_signal(lambda: None):
+            pass
+        assert signal.set_wakeup_fd(before) == earlier
+    finally:
+        signal.set_wakeup_fd(before)
+        os.close(heard)
+        os.close(earlier)

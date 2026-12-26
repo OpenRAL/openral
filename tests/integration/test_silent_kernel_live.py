@@ -175,6 +175,7 @@ def test_the_base_stops_when_a_signal_ends_the_whole_robot(
     assert _twists(heard)[-1][1] == 0
 
 
+@pytest.mark.wall_clock  # how soon it stops: the quiet lane, after the shards
 @pytest.mark.parametrize("what", ["kernel hangs", "kernel dies", "relay dies", "navigation ends"])
 def test_the_base_stops_when_no_checked_twist_comes(
     driving: tuple[dict[str, subprocess.Popen[bytes]], Path, Path], what: str

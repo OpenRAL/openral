@@ -217,8 +217,7 @@ def wake_on_signal(wake: Callable[[], None]) -> Iterator[None]:
         if signum in _HELD:
             wake()
 
-    before = signal.set_wakeup_fd(-1)
-    listener, wakeup = _hear_signals(heard)
+    listener, wakeup, before = _hear_signals(heard)
     try:
         yield
     finally:
@@ -227,15 +226,16 @@ def wake_on_signal(wake: Callable[[], None]) -> Iterator[None]:
         listener.join()
 
 
-def _hear_signals(on_signal: Callable[[int], None]) -> tuple[threading.Thread, int]:
+def _hear_signals(on_signal: Callable[[int], None]) -> tuple[threading.Thread, int, int]:
     """Call ``on_signal`` from a daemon thread for every signal that has a Python handler.
 
+    Takes ``signal.set_wakeup_fd`` last, so that a failure leaves the earlier one in place.
+
     Returns:
-        The thread, and the descriptor that ends it when closed.
+        The thread, the descriptor that ends it when closed, and the wakeup fd from before.
     """
     heard, wakeup = os.pipe()
     os.set_blocking(wakeup, False)
-    signal.set_wakeup_fd(wakeup, warn_on_full_buffer=False)
 
     def listen() -> None:
         while signums := os.read(heard, 64):
@@ -244,8 +244,18 @@ def _hear_signals(on_signal: Callable[[int], None]) -> tuple[threading.Thread, i
         os.close(heard)
 
     listener = threading.Thread(target=listen, name="signals", daemon=True)
-    listener.start()
-    return listener, wakeup
+    try:
+        listener.start()
+    except RuntimeError:  # the system has no thread left
+        os.close(heard)
+        os.close(wakeup)
+        raise
+    try:
+        before = signal.set_wakeup_fd(wakeup, warn_on_full_buffer=False)
+    except ValueError:  # not the main thread
+        os.close(wakeup)  # ends the listener
+        raise
+    return listener, wakeup, before
 
 
 def stop_through_signals(stop: Callable[[], None]) -> None:

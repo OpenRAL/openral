@@ -146,9 +146,16 @@ class PlatformBaseHAL:
             self._on_odom,
             QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT),
         )
-        if self._cmd_vel_topic is not None:
+        if self._cmd_vel_topic is None:
+            return
+        try:
             self._pub = node.create_publisher(Twist, self._cmd_vel_topic, 1)
             self._await_own_publisher(node)
+        except Exception:
+            # The node may be configured again, with a new HAL: a publisher left here would
+            # count as another one that drives the base.
+            self._release_endpoints()
+            raise
 
     def _await_own_publisher(self, node: Any) -> None:  # noqa: ANN401  # reason: rclpy node
         """Return once the graph shows this part's publisher, some milliseconds after creation.
@@ -209,12 +216,14 @@ class PlatformBaseHAL:
             if self._hold_watch is not None:
                 self._hold_watch.join()
                 self._hold_watch = None
-            if self._node is not None:
-                if self._sub is not None:
-                    self._node.destroy_subscription(self._sub)
-                if self._pub is not None:
-                    self._node.destroy_publisher(self._pub)
-            self._sub = self._pub = None
+            self._release_endpoints()
+
+    def _release_endpoints(self) -> None:
+        if self._sub is not None:
+            self._node.destroy_subscription(self._sub)
+        if self._pub is not None:
+            self._node.destroy_publisher(self._pub)
+        self._sub = self._pub = None
 
     def _stop_base(self) -> None:
         """Repeat the zero twist, and wait until every subscriber has it.
@@ -327,8 +336,12 @@ class PlatformBaseHAL:
         msg = self._twist_type()
         msg.linear.x, msg.linear.y, msg.angular.z = vx, vy, wz
         with self._drive_lock:
-            self._driven_at = time.monotonic() if any((vx, vy, wz)) else None
-            self._pub.publish(msg)
+            if any((vx, vy, wz)):
+                self._driven_at = time.monotonic()
+                self._pub.publish(msg)
+            else:
+                self._pub.publish(msg)
+                self._driven_at = None  # only once it is sent: else ``_watch_hold`` tries again
 
     def check_action(self, action: Action) -> tuple[float, float, float, float, float, float]:
         """Refuse anything but an actuable ``BODY_TWIST``; return its twist.

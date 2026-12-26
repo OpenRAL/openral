@@ -29,6 +29,7 @@ pytest.importorskip("geometry_msgs.msg")
 from geometry_msgs.msg import Twist  # noqa: E402
 from nav_msgs.msg import Odometry  # noqa: E402
 from openral_hal.platform_base import PlatformBaseHAL  # noqa: E402
+from rclpy.exceptions import InvalidHandle, InvalidTopicNameException  # noqa: E402
 
 _MANIFEST = Path(__file__).resolve().parents[2] / "robots" / "openamrobot_v2" / "robot.yaml"
 
@@ -53,6 +54,7 @@ def rig(ros_init: None) -> Iterator[tuple[Any, PlatformBaseHAL, Any, list[Any]]]
     odom_pub = node.create_publisher(Odometry, "/test_platform/odom", 10)
     got: list[Any] = []
     node.create_subscription(Twist, "/test_platform/cmd_vel", got.append, 10)
+    _spin_until(node, lambda: hal._pub.get_subscription_count() == 1)  # else a twist gets lost
     yield node, hal, odom_pub, got
     hal.disconnect()
     node.destroy_node()
@@ -334,6 +336,26 @@ def test_a_twist_that_nothing_follows_ends(
     assert not got, "it stands: nothing more to say, the platform may take another input"
 
 
+def test_a_stop_that_could_not_be_sent_is_sent_again(
+    rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
+) -> None:
+    """The one zero of an E-stop fails: the base must not keep its last twist."""
+    node, hal, _, got = rig
+    hal.send_action(_twist(0.1, 0.0, 0.0))
+    _spin_until(node, lambda: [m.linear.x for m in got] == [0.1])
+    works = hal._pub
+    gone = node.create_publisher(Twist, "/test_platform/cmd_vel", 1)
+    node.destroy_publisher(gone)
+    hal._pub = gone  # publishing on it raises, as rclpy does for a publisher it cannot use
+    try:
+        with pytest.raises(InvalidHandle):
+            hal.estop()
+    finally:
+        hal._pub = works
+    _spin_until(node, lambda: len(got) > 1, 2.0)
+    assert not any(m.linear.x for m in got[1:])
+
+
 def test_pauses_of_normal_driving_do_not_stop_the_base(
     rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
 ) -> None:
@@ -342,6 +364,19 @@ def test_pauses_of_normal_driving_do_not_stop_the_base(
         hal.send_action(_twist(0.1, 0.0, 0.0))
         _spin(node, pause)
     assert [m.linear.x for m in got] == [0.1] * 6
+
+
+def test_a_failed_attach_leaves_no_endpoint_behind(ros_init: None) -> None:
+    """The node may be configured again: what the failed HAL left would count beside the new one."""
+    node = rclpy.create_node("platform_base_hal_retried")
+    hal = PlatformBaseHAL(description=_base_description(), cmd_vel_topic="/not a topic")
+    before = len(list(node.publishers)), len(list(node.subscriptions))
+    try:
+        with pytest.raises(InvalidTopicNameException):
+            hal.attach_ros_node(node)
+        assert (len(list(node.publishers)), len(list(node.subscriptions))) == before
+    finally:
+        node.destroy_node()
 
 
 def test_disconnect_releases_the_ros_endpoints(

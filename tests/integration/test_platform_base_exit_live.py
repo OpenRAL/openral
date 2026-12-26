@@ -100,14 +100,16 @@ def _until(reached: Callable[[], bool], timeout_s: float) -> bool:
 @pytest.mark.parametrize("times", [1, 2], ids=["once", "twice"])
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
 def test_the_platform_gets_a_zero_twist_when_a_signal_ends_the_hal(
-    tmp_path: Path, signum: signal.Signals, times: int, rmw: str
+    tmp_path: Path, signum: signal.Signals, times: int, rmw: str, ros_domain: int
 ) -> None:
     if rmw not in get_packages_with_prefixes():
         pytest.skip(f"{rmw} is not installed")
     _signal_ends_the_hal(tmp_path, [signum] * times, {"RMW_IMPLEMENTATION": rmw})
 
 
-def test_a_callback_that_swallows_the_interrupt_does_not_keep_the_hal(tmp_path: Path) -> None:
+def test_a_callback_that_swallows_the_interrupt_does_not_keep_the_hal(
+    tmp_path: Path, ros_domain: int
+) -> None:
     said = _signal_ends_the_hal(tmp_path, [signal.SIGINT], {}, "swallow")
     assert "busy" in said, said
 
