@@ -12,6 +12,7 @@ No heavy imports here: every command applies this before it does anything else.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 from typing import Final
@@ -73,7 +74,7 @@ def missing_cyclone_settings(env: Mapping[str, str]) -> list[str]:
     """The settings of ``CYCLONE_CONFIG`` that ``env``'s own ``CYCLONEDDS_URI`` does not make.
 
     Reads inline XML and a comma-separated list of (``file://``) paths. A file that cannot be
-    read makes none.
+    read makes none. Looks for the names only: a value that is too small is not noticed.
 
     Example:
         >>> missing_cyclone_settings({"CYCLONEDDS_URI": "<SPDPInterval>1s</SPDPInterval>"})
@@ -90,4 +91,5 @@ def missing_cyclone_settings(env: Mapping[str, str]) -> list[str]:
                 text += Path(source.strip().removeprefix("file://")).read_text()
             except (OSError, UnicodeDecodeError):
                 continue
-    return [name for name in _NEEDED if f"<{name.lower()}" not in text.lower()]
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL).lower()
+    return [name for name in _NEEDED if f"<{name.lower()}" not in text]

@@ -83,3 +83,13 @@ def test_a_file_of_the_operator_is_read_for_what_it_lacks(tmp_path: Path) -> Non
         "MaxAutoParticipantIndex"
     ]
     assert len(missing_cyclone_settings({CYCLONEDDS_URI_ENV: "/not/there.xml"})) == 2
+
+
+def test_a_setting_in_a_comment_does_not_count() -> None:
+    off = CYCLONE_CONFIG.replace("<MaxAuto", "<!--\n<MaxAuto").replace(
+        "1s</SPDPInterval>", "1s</SPDPInterval>-->"
+    )
+    assert missing_cyclone_settings({CYCLONEDDS_URI_ENV: off}) == [
+        "MaxAutoParticipantIndex",
+        "SPDPInterval",
+    ]

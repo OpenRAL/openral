@@ -17,14 +17,12 @@ gets its node too, and so does a program started by hand with the line of the do
 from __future__ import annotations
 
 import os
-import re
 import socket
 import subprocess
 import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
 
 import pytest
 
@@ -37,7 +35,7 @@ pytestmark = pytest.mark.skipif(
 if _LIVE:
     pytest.importorskip("rclpy")
 
-from openral_cli._cyclone import CYCLONEDDS_URI_ENV  # noqa: E402
+from openral_cli._cyclone import CYCLONE_CONFIG, CYCLONEDDS_URI_ENV  # noqa: E402
 from openral_cli.deploy_sim import _apply_rmw_default  # noqa: E402
 
 from tests.integration._ros_pkg import ros_pkg_available  # noqa: E402
@@ -97,17 +95,18 @@ def _cyclone_env() -> dict[str, str]:
 @contextmanager
 def _nodes(env: dict[str, str], count: int) -> Iterator[int]:
     """Starts ``count`` processes with one node each; yields how many got it."""
-    nodes = [
-        subprocess.Popen(
-            [sys.executable, "-c", _NODE],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-        for _ in range(count)
-    ]
+    nodes: list[subprocess.Popen[str]] = []
     try:
+        for _ in range(count):
+            nodes.append(
+                subprocess.Popen(
+                    [sys.executable, "-c", _NODE],
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+            )
         yield sum(node.stdout is not None and node.stdout.readline() == "up\n" for node in nodes)
     finally:
         for node in nodes:
@@ -135,10 +134,8 @@ def test_forty_nodes_fit_on_one_computer_and_a_reset_beside_them() -> None:
         assert reset.returncode == 3, reset.stderr  # no kernel here answers it
         assert "error creating node" not in reset.stderr
 
-        page = Path(__file__).parents[2] / "docs" / "reference" / "real-robot-middleware.md"
-        line = re.search(r"^ *(export CYCLONEDDS_URI=.*)$", page.read_text(), re.M)
-        assert line is not None
-        command = f'{line[1]}\nexec "$0" -c "$1"'
+        # The documented line; tests/unit/test_real_robot_middleware.py keeps the page equal to it.
+        command = f"export {CYCLONEDDS_URI_ENV}='{CYCLONE_CONFIG}'\n" + 'exec "$0" -c "$1"'
         shown = subprocess.run(
             ["bash", "-c", command, sys.executable, _NODE.replace("60", "1")],
             env=env,
