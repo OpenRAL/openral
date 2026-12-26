@@ -121,7 +121,7 @@ record that the robot was not stopped. Check the robot and run
 `openral estop reset --robot <id>` once. The same happens after a crash or a power
 cut, and after a stop that was not reset before you quit. The command says why the
 robot was stopped. The record is
-`~/.local/state/openral/safety/<robot>-<serial>.stop`; in a container, keep
+`~/.local/state/openral/safety/<robot>@<serial>.stop`; in a container, keep
 `~/.local/state` on a volume, or every start needs a reset. While that file cannot be
 written (a full or read-only disk) the robot stays stopped, and the reset says so: make
 room, then reset again.
@@ -335,7 +335,10 @@ The release names the newest stop it covers. A HAL or runner that holds a newer
 stop refuses it and stays latched (`estop_clear_refused` in its log). Use the CLI
 or the dashboard rather than the bare service call: they record who reset the
 robot, and the CLI's `--robot` finds the right ROS domain. Exit code 1 means the
-kernel refused the reset, usually because its cooldown has not passed.
+kernel refused the reset, usually because its cooldown has not passed. If the
+kernel's answer is lost, both go by the kernel's next status. When that is missing
+too, they say that the state is unknown (exit code 3): treat the robot as free to
+move until the status says stopped.
 
 **Optional reward monitor.** `--enable-reward-monitor` brings up the same
 progress monitor as `deploy sim`. It is advisory: it serves

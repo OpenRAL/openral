@@ -75,6 +75,29 @@ only on a trusted, isolated network (a robot-only VLAN or a direct cable). `OFF`
 even from each other on one host, so the robot's lifecycle nodes would never
 find one another.
 
+**After a cut, Cyclone nodes find each other again within a second.** Two processes that hear nothing
+of each other for 10 s (a cable out, a machine that hangs) drop each other and meet again with the
+next announcement, which Cyclone DDS sends every 8 s. An E-STOP pressed in that gap was unheard for
+up to 7 s. `openral deploy sim|run` therefore sets `CYCLONEDDS_URI` to announce every second
+(`apply_cyclone_config`). With it all 47 stops pressed 1 s after a cut of 12 or 25 s were heard
+within 0.15 s, 22 of them with the setting on the robot's side only, so a stop device started by
+hand on another machine needs nothing.
+
+- Your own `CYCLONEDDS_URI` is left as it is; add both settings from
+  [Middleware on a real robot](real-robot-middleware.md) to it. The `dds_transport_ready:` line
+  says whose config is used (`cyclonedds_uri=openral` or `operator`).
+- The same variable raises Cyclone's limit from 32 to 99 programs per computer. Every `openral`
+  command sets it.
+- A hand-run `ros2 launch ... deploy_e2e.launch.py` does not set it: export the line from that page.
+- Under SROS2 Enforce it works the same: 20 of 20 stops pressed 1 s after a cut were heard within
+  0.6 s. Without the setting 11 of 12 came up to 4 s late.
+- Cost, measured on a 2.1 GHz Xeon: 32 idle nodes on one host used 6.7 % of one CPU core instead of
+  1.6 %, and under SROS2 11 % instead of 6 %. 8 nodes on a network sent 3.8 kB/s instead of 0.6.
+  *Estimate, not measured:* on a Jetson whose cores are half as fast, a graph of that size would use
+  about 14 % of one core, or 22 % under SROS2.
+- While the cut lasts nothing helps: a press then is heard about 1 s after the connection is back.
+- Measured with a simulated robot.
+
 **Kernel limits are fixed after configure.** The safety kernel refuses every
 `set_parameters` call once it has left `UNCONFIGURED`, and after a failed configure or any cleanup,
 so a peer cannot relax a limit loaded from the manifest. Change a limit in

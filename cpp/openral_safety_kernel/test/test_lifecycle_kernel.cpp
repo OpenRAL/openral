@@ -5,6 +5,7 @@
 // ROS graph — we just drive the lifecycle callbacks directly.
 
 #include "openral_safety_kernel/lifecycle_kernel.hpp"
+#include "openral_safety_kernel/stop_record.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -38,7 +39,9 @@
 #include <rcutils/logging.h>
 #include <rosgraph_msgs/msg/clock.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
+#include <sys/file.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <lifecycle_msgs/msg/state.hpp>
@@ -142,7 +145,32 @@ protected:
   }
 };
 
+/// While one exists, it runs `what` between each open of the file `path` and its lock.
+struct BeforeLock {
+  BeforeLock(std::string path_, std::function<void()> what_)
+      : path(std::move(path_)), what(std::move(what_)) {
+    active = this;
+  }
+  ~BeforeLock() { active = nullptr; }
+  BeforeLock(const BeforeLock&) = delete;
+  BeforeLock& operator=(const BeforeLock&) = delete;
+  std::string path;
+  std::function<void()> what;
+  static inline std::atomic<BeforeLock*> active{nullptr};
+};
+
 }  // namespace
+
+/// The kernel's calls end here, not in the C library: the real lock, after `BeforeLock`.
+extern "C" int flock(int fd, int operation) noexcept {
+  if (const BeforeLock* before = BeforeLock::active; before != nullptr) {
+    std::error_code ec;
+    if (std::filesystem::read_symlink("/proc/self/fd/" + std::to_string(fd), ec) == before->path) {
+      before->what();
+    }
+  }
+  return static_cast<int>(::syscall(SYS_flock, fd, operation));
+}
 
 // ── A stop outlives the kernel that latched it ──────────────────────────────
 // A restart is not a reset: the latch is kept across cleanup, and across processes in
@@ -188,9 +216,9 @@ protected:
     LifecycleKernelTest::TearDown();
   }
 
-  std::shared_ptr<KernelNode> kernel(double cooldown_s = 0.2, const std::string& elsewhere = "") {
+  std::shared_ptr<KernelNode> kernel(double cooldown_s = 0.2, const std::string& others = "") {
     auto params = minimal_envelope_params();
-    params.emplace_back("start_stopped_reason", elsewhere);
+    params.emplace_back("other_stop_records", others);
     params.emplace_back("estop_reset_cooldown_s", cooldown_s);
     params.emplace_back("stop_record_file", path_);
     rclcpp::NodeOptions opts;
@@ -208,6 +236,17 @@ protected:
   void write_record(const std::string& text) {
     std::filesystem::create_directories(dir_);
     std::ofstream(path_, std::ios::binary | std::ios::trunc) << text;
+  }
+
+  /// The record that says `state`, as it is on disk: 64 bytes, the last one its initial again.
+  static std::string record_text(const std::string& state) {
+    std::string text = "openral-stop-record 1 " + state;
+    text.resize(63, ' ');
+    return text + state.front();
+  }
+  static std::string read_text(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
   }
 
   /// Publish one foreign /openral/estop and spin until the kernel has latched.
@@ -241,7 +280,28 @@ protected:
     exec.remove_node(node->get_node_base_interface());
     EXPECT_GT(node->chunks_dropped(), before);
   }
-  static std_srvs::srv::Trigger::Response reset(const std::shared_ptr<KernelNode>& node) {
+  /// From now on a write past `bytes` of a file fails, as on a full disk; until destruction.
+  class DiskLimit {
+  public:
+    explicit DiskLimit(rlim_t bytes) : handler_(std::signal(SIGXFSZ, SIG_IGN)) {
+      EXPECT_EQ(::getrlimit(RLIMIT_FSIZE, &before_), 0);
+      const rlimit now{bytes, before_.rlim_max};
+      EXPECT_EQ(::setrlimit(RLIMIT_FSIZE, &now), 0);
+    }
+    ~DiskLimit() {
+      EXPECT_EQ(::setrlimit(RLIMIT_FSIZE, &before_), 0);
+      std::signal(SIGXFSZ, handler_);
+    }
+    DiskLimit(const DiskLimit&) = delete;
+    DiskLimit& operator=(const DiskLimit&) = delete;
+
+  private:
+    rlimit before_{};
+    void (*handler_)(int);
+  };
+
+  static std_srvs::srv::Trigger::Response reset(const std::shared_ptr<KernelNode>& node,
+                                                bool disk_is_full = false) {
     std::this_thread::sleep_for(std::chrono::milliseconds(250));  // past the default cooldown
     rclcpp::Node helper("stop_record_reset_helper");
     auto client = helper.create_client<std_srvs::srv::Trigger>("/openral/estop_reset");
@@ -249,6 +309,10 @@ protected:
     exec.add_node(node->get_node_base_interface());
     exec.add_node(helper.get_node_base_interface());
     EXPECT_TRUE(client->wait_for_service(std::chrono::seconds(3)));
+    std::optional<DiskLimit> full;
+    if (disk_is_full) {
+      full.emplace(0);
+    }
     auto future = client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
     EXPECT_EQ(exec.spin_until_future_complete(future, std::chrono::seconds(3)),
               rclcpp::FutureReturnCode::SUCCESS);
@@ -322,6 +386,8 @@ TEST_F(StopRecordTest, OnlyACleanUnlatchedExitComesUpUnlatched) {
   auto crashed = kernel();
   ASSERT_TRUE(up(*crashed));
   EXPECT_TRUE(crashed->fault_latched()) << "the last kernel never exited cleanly";
+  EXPECT_EQ(status_of(crashed).detail.find("started stopped"), std::string::npos)
+      << status_of(crashed).detail;
   EXPECT_TRUE(reset(crashed).success);
   stop(crashed);
   ASSERT_TRUE(crashed->fault_latched());
@@ -366,17 +432,136 @@ TEST_F(StopRecordTest, TheFirstReasonSurvivesEveryRestartUntilTheReset) {
   down(*node);
 }
 
-TEST_F(StopRecordTest, AStopKnownFromElsewhereStartsACleanRecordStopped) {
+// The same arm, stopped when it ran with its serial and then started without it. Which record is
+// newer says nothing: the clock may have been set back in between.
+TEST_F(StopRecordTest, AStopUnderAnotherNameCountsUntilTheReset) {
+  const std::string own = path_;
+  const std::string other = (dir_ / "robot@A1.stop").string();
+  const std::string others = (dir_ / "robot@*.stop").string();
   auto node = kernel();
   ASSERT_TRUE(up(*node));
   ASSERT_TRUE(reset(node).success);
   down(*node);
-  node = kernel(0.2, "robot-A1.stop does not say clear");
+  path_ = other;
+  node = kernel();
+  ASSERT_TRUE(up(*node));
+  ASSERT_TRUE(reset(node).success);
+  stop(node);
+  down(*node);
+  node.reset();
+  std::filesystem::last_write_time(own,
+                                   std::filesystem::last_write_time(other) + std::chrono::hours(1));
+
+  path_ = own;
+  for (int start = 0; start < 2; ++start) {
+    node = kernel(0.2, others);
+    ASSERT_TRUE(up(*node));
+    EXPECT_TRUE(node->fault_latched()) << "not reset since, start " << start;
+    EXPECT_FALSE(status_of(node).never_stopped);
+    if (start == 0) {
+      EXPECT_NE(status_of(node).detail.find("robot@A1.stop"), std::string::npos)
+          << status_of(node).detail;
+      down(*node);
+    }
+  }
+  EXPECT_TRUE(reset(node).success);
+  down(*node);
+  node = kernel(0.2, others);
+  ASSERT_TRUE(up(*node));
+  EXPECT_FALSE(node->fault_latched()) << "one reset is enough";
+  down(*node);
+
+  path_ = other;  // a reset under one name never frees the other
+  node = kernel();
   ASSERT_TRUE(up(*node));
   EXPECT_TRUE(node->fault_latched());
-  EXPECT_FALSE(status_of(node).never_stopped);
-  EXPECT_NE(status_of(node).detail.find("robot-A1.stop"), std::string::npos);
-  EXPECT_TRUE(reset(node).success);
+  down(*node);
+}
+
+// The kernel of the other name is still there when this one starts, and stops only later.
+TEST_F(StopRecordTest, AKernelStillRunningUnderAnotherNameCountsToo) {
+  const std::string own = path_;
+  const std::string others = (dir_ / "robot@*.stop").string();
+  auto node = kernel();
+  ASSERT_TRUE(up(*node));
+  ASSERT_TRUE(reset(node).success);
+  down(*node);
+  path_ = (dir_ / "robot@A1.stop").string();
+  auto other = kernel();
+  ASSERT_TRUE(up(*other));
+  ASSERT_TRUE(reset(other).success);
+
+  path_ = own;
+  node = kernel(0.2, others);
+  ASSERT_TRUE(up(*node));
+  EXPECT_TRUE(node->fault_latched());
+  stop(other);
+  down(*other);
+  other.reset();
+  down(*node);
+  node = kernel(0.2, others);
+  ASSERT_TRUE(up(*node));
+  EXPECT_TRUE(node->fault_latched());
+  down(*node);
+}
+
+// A reset leaves the record of a running kernel alone, or that one's stop would go unrecorded.
+TEST_F(StopRecordTest, AResetKeepsTheRecordOfARunningKernel) {
+  const std::string own = path_;
+  path_ = (dir_ / "robot@A1.stop").string();
+  const std::string others = path_;
+  {
+    osk::StopRecord running;
+    std::string error;
+    ASSERT_TRUE(running.open(others, error)) << error;
+    ASSERT_TRUE(running.mark_running(""));
+    path_ = own;
+    auto node = kernel(0.2, others);
+    ASSERT_TRUE(up(*node));
+    EXPECT_TRUE(reset(node).success) << "never a robot that cannot be reset";
+    EXPECT_FALSE(node->fault_latched());
+    down(*node);
+    ASSERT_TRUE(running.mark_stopped("external_estop"));
+  }
+  auto next = kernel(0.2, others);
+  ASSERT_TRUE(up(*next));
+  EXPECT_TRUE(next->fault_latched());
+  down(*next);
+}
+
+// A disk that takes only the first bytes of a record must never leave a valid "clear".
+TEST_F(StopRecordTest, AClearCutShortIsNotClear) {
+  for (const std::string state : {"", "external_estop", "stopped"}) {
+    for (rlim_t bytes = 0; bytes < 64; ++bytes) {
+      std::string error;
+      {
+        osk::StopRecord record;
+        ASSERT_TRUE(record.open(path_, error)) << error;
+        ASSERT_TRUE(state == "stopped" ? record.mark_stopped(state) : record.mark_running(state));
+        bool is_written = true;
+        {
+          const DiskLimit full(bytes);
+          is_written = record.mark_clear();
+        }
+        ASSERT_FALSE(is_written) << bytes;
+      }
+      osk::StopRecord next;
+      ASSERT_TRUE(next.open(path_, error)) << error;
+      EXPECT_TRUE(next.was_stopped()) << bytes << " bytes over '" << state << "'";
+    }
+  }
+}
+
+TEST_F(StopRecordTest, EveryResetNeedsAWritableRecord) {
+  auto node = kernel();
+  ASSERT_TRUE(up(*node));
+  ASSERT_TRUE(reset(node).success);
+  stop(node);
+  const auto answer = reset(node, true);
+  EXPECT_FALSE(answer.success) << "the disk failed after the first reset";
+  EXPECT_NE(answer.message.find(path_), std::string::npos) << answer.message;
+  EXPECT_TRUE(node->fault_latched());
+  EXPECT_TRUE(reset(node).success) << "the disk takes writes again";
   down(*node);
 }
 
@@ -397,8 +582,9 @@ TEST_F(StopRecordTest, ADamagedRecordComesUpLatched) {
       clear.substr(0, clear.size() - 1),
       clear + clear,
       flipped,
-      "openral-stop-record 1 stopped \xff" + std::string(32, ' ') + "\n",
-      "openral-stop-record 1 running" + std::string(34, '\0') + "\n",
+      "openral-stop-record 1 stopped \xff" + std::string(32, ' ') + "s",
+      "openral-stop-record 1 running " + std::string(32, '\0') + " r",
+      "openral-stop-record 1 running" + std::string(34, ' ') + "c",
       std::string(clear.size(), '\0')};
   for (const auto& text : damaged) {
     write_record(text);
@@ -480,14 +666,11 @@ TEST_F(StopRecordTest, AnOldClearThatCannotBeReplacedIsNotBelieved) {
   donor.reset();
 
   auto node = kernel();
-  rlimit before{};
-  ASSERT_EQ(::getrlimit(RLIMIT_FSIZE, &before), 0);
-  const auto old_handler = std::signal(SIGXFSZ, SIG_IGN);  // a write past the limit fails, EFBIG
-  const rlimit none{0, before.rlim_max};
-  ASSERT_EQ(::setrlimit(RLIMIT_FSIZE, &none), 0);
-  const bool is_up = up(*node);
-  ASSERT_EQ(::setrlimit(RLIMIT_FSIZE, &before), 0);
-  std::signal(SIGXFSZ, old_handler);
+  bool is_up = false;
+  {
+    const DiskLimit full(0);
+    is_up = up(*node);
+  }
   ASSERT_TRUE(is_up);
   EXPECT_TRUE(node->fault_latched());
   EXPECT_NE(status_of(node).detail.find("cannot be written"), std::string::npos)
@@ -504,6 +687,58 @@ TEST_F(StopRecordTest, TwoKernelsNeverShareARecord) {
   EXPECT_NE(two->on_configure(lifecycle_state(State::PRIMARY_STATE_UNCONFIGURED)), kOk)
       << "the second one's clean exit would erase the first one's stop";
   down(*one);
+}
+
+// The reset of a kernel under this robot's other name deletes this record between the open and
+// the lock: the stops written after that would be in a file that nobody finds.
+TEST_F(StopRecordTest, ARecordDeletedWhileItIsOpenedIsOpenedAgain) {
+  write_record(record_text("clear"));
+  auto node = kernel();
+  int deleted = 0;
+  {
+    const BeforeLock reset_elsewhere(path_, [&] {
+      if (deleted++ == 0) {
+        std::filesystem::remove(path_);
+      }
+    });
+    ASSERT_TRUE(up(*node));
+  }
+  EXPECT_EQ(deleted, 2);
+  EXPECT_TRUE(node->fault_latched()) << "the record that said clear is gone";
+  EXPECT_TRUE(reset(node).success);
+  EXPECT_EQ(read_text(path_), record_text("running")) << "this kernel's record has its name";
+  down(*node);
+}
+
+TEST_F(StopRecordTest, ARecordThatIsDeletedEveryTimeStaysStoppedUntilTheReset) {
+  auto node = kernel();
+  int deleted = 0;
+  {
+    const BeforeLock reset_elsewhere(path_, [&] {
+      ++deleted;
+      std::filesystem::remove(path_);
+    });
+    ASSERT_TRUE(up(*node));
+    EXPECT_FALSE(reset(node).success) << "a stop after this reset would be forgotten";
+  }
+  EXPECT_EQ(deleted, 6);
+  EXPECT_TRUE(node->fault_latched());
+  EXPECT_TRUE(reset(node).success);
+  EXPECT_EQ(read_text(path_), record_text("running"));
+  down(*node);
+}
+
+// Two resets at once: the slower one opened the old record, and a new kernel has made its own.
+TEST_F(StopRecordTest, AResetDeletesOnlyTheRecordItHasOpened) {
+  write_record(record_text("clear"));
+  {
+    const BeforeLock new_kernel(path_, [&] {
+      std::filesystem::rename(path_, path_ + ".old");  // so that its inode is not used again
+      write_record(record_text("running"));
+    });
+    EXPECT_FALSE(osk::forget_record(path_));
+  }
+  EXPECT_EQ(read_text(path_), record_text("running"));
 }
 
 // ── Joint-position steps are measured, never refused ────────────────────────

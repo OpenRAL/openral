@@ -247,7 +247,7 @@ class PlatformBaseHAL:
                 "the base through. Base motion goes through the platform's own navigation."
             )
         if self._pub is not None and moving:
-            others = self._node.count_publishers(self._cmd_vel_topic) - 1
+            others = self._node.count_publishers(self._pub.topic_name) - 1
             if others > 0:
                 self._pub.publish(self._twist_type())  # do not leave the last twist standing
                 raise ROSCapabilityMismatch(

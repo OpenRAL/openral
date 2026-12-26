@@ -79,8 +79,9 @@ else
     | sudo tee /etc/apt/sources.list.d/ros2.list > /dev/null
 fi
 sudo apt-get update
-sudo apt-get install -y "ros-${ROS_DISTRO}-ros-base" python3-colcon-common-extensions \
-  "ros-${ROS_DISTRO}-rmw-cyclonedds-cpp" || true
+sudo apt-get install -y "ros-${ROS_DISTRO}-ros-base" python3-colcon-common-extensions || true
+sudo apt-get install -y "ros-${ROS_DISTRO}-rmw-cyclonedds-cpp" || \
+  echo "(Cyclone DDS not installed: use it on a real robot, see docs/reference/real-robot-middleware.md)"
 # `openral security init` (SROS2 keystores) runs both.
 sudo apt-get install -y "ros-${ROS_DISTRO}-sros2" openssl || \
   echo "(sros2 or openssl not installed: \`openral security init\` will not work)"

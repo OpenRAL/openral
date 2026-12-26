@@ -59,6 +59,7 @@ struct RecorderLog {
   int jog_self{0};                  ///< ... that named a self pair
   int jog_peer{0};                  ///< ... that named a peer cell
   std::uint32_t jog_last_step{0};   ///< the highest step_id seen on a row query
+  void (*at_unload)(){nullptr};     ///< TolerateEveryPair: called when the kernel lets go of it
   bool jog_refuse_latching{false};  ///< JogRecorder refuses the latching pass (a world trip)
 };
 

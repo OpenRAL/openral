@@ -36,8 +36,9 @@ disk runs low, the recorder sends `/openral/estop` until the safety kernel confi
 ([`StopRepeater`](../openral_safety_watchdog/README.md#a-stop-is-repeated-until-the-kernel-has-it),
 hazard-log Entry 070), and for up to 4 s after a signal (Ctrl+C, a closed terminal) has ended the
 recorder, also when the signal arrives in the callback that stops. Its `FailureTrigger` is then
-lost; the reason is in the node's own log (`compliance.estop_published`). A low disk only logs a
-warning. On `deploy run` it is a required node.
+lost; the reason is in the node's own log (`compliance.estop_publish_failed`: that first copy did
+not go out, the ones after it do). A low disk only logs a warning. On `deploy run` it is a required
+node.
 
 A disk that fails only at the session's end, after a signal, stops nothing: ROS is closed by then
 and the recorder ends with the robot. The log says `compliance.log_write_failed`, and the next start

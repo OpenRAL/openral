@@ -399,17 +399,9 @@ def test_only_a_real_deploy_remembers_a_stop_across_a_restart(
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv("OPENRAL_UNIT_SERIAL", "cell-7")
     kernel = _params(_lifecycle_nodes(_compose("real"))["openral_safety_kernel"])
-    assert kernel["stop_record_file"] == str(tmp_path / "openral" / "safety" / "ur5e-cell-7.stop")
-    assert kernel["start_stopped_reason"] == ""
+    assert kernel["stop_record_file"] == str(tmp_path / "openral" / "safety" / "ur5e@cell-7.stop")
+    # The same arm, stopped when it ran without its serial, is not free under its serial.
+    assert kernel["other_stop_records"] == str(tmp_path / "openral" / "safety" / "ur5e.stop")
     sim = _params(_lifecycle_nodes(_compose("sim"))["openral_safety_kernel"])
     assert not sim["stop_record_file"]
-
-    # The same arm, stopped when it ran without its serial, is not free under its serial.
-    folder = tmp_path / "openral" / "safety"
-    folder.mkdir(parents=True)
-    (folder / "ur5e-cell-7.stop").write_text(f"{'openral-stop-record 1 clear':<63}\n")
-    (folder / "ur5e.stop").write_text(f"{'openral-stop-record 1 running':<63}\n")
-    kernel = _params(_lifecycle_nodes(_compose("real"))["openral_safety_kernel"])
-    assert "ur5e.stop" in kernel["start_stopped_reason"]
-    sim = _params(_lifecycle_nodes(_compose("sim"))["openral_safety_kernel"])
-    assert not sim["start_stopped_reason"], "each sim is a new world"
+    assert not sim["other_stop_records"], "each sim is a new world"

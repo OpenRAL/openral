@@ -8,7 +8,12 @@ the kernel's (wall-clock seeded); nothing is read back from the gate under test.
 from __future__ import annotations
 
 import pytest
-from openral_core.stop_epoch import KernelStatus, StopAcknowledgement, StopEpochGate
+from openral_core.stop_epoch import (
+    KernelStatus,
+    StopAcknowledgement,
+    StopEpochGate,
+    reset_took_effect,
+)
 
 BASE = 1_765_000_000_000_000  # a kernel's wall-clock microsecond seed
 
@@ -120,6 +125,19 @@ def test_a_kernel_restarted_with_an_earlier_clock_still_acknowledges_a_stop() ->
     assert ack.by_release(101, "estop_reset")
 
 
+def test_a_restarted_kernel_that_is_latched_from_its_start_has_not_counted_the_stop() -> None:
+    """Its count is seconds ahead, and nobody told it of the stop: that must go on."""
+    seed = BASE + 3_000_000
+    ack = StopAcknowledgement(KernelStatus(4, False, BASE + 2))
+    assert not ack.by(KernelStatus(5, True, seed))
+    assert not ack.by(KernelStatus(6, True, seed)), "its 1 Hz repeat"
+    assert ack.by(KernelStatus(7, True, seed + 1))
+    ack = StopAcknowledgement(KernelStatus(4, False, BASE + 2))
+    assert ack.by_release(seed + 1, "estop_reset"), "a person released it: no new stop after that"
+    ack = StopAcknowledgement(KernelStatus(4, False, BASE))
+    assert ack.by(KernelStatus(5, True, BASE + 5000)), "many stops, the same kernel"
+
+
 def test_a_status_without_the_field_changes_nothing() -> None:
     gate = _gate()
     gate.note_stop()
@@ -141,3 +159,19 @@ def test_the_first_status_ever_acknowledges_nothing() -> None:
     assert not ack.by(KernelStatus(1, True, 100))
     assert not ack.by(KernelStatus(2, True, 100))
     assert ack.by(KernelStatus(3, True, 101))
+
+
+@pytest.mark.parametrize(
+    ("now", "released"),
+    [
+        (KernelStatus(9, False, 101), None),  # nothing since the time ran out: it may be dead
+        (KernelStatus(10, False, 101), True),
+        (KernelStatus(10, True, 101), False),
+        (KernelStatus(10, True, 102), False),  # released, and stopped again
+        (KernelStatus(10, False, 100), None),  # another kernel, or an older status
+    ],
+)
+def test_what_a_reset_without_an_answer_did(now: KernelStatus, released: bool | None) -> None:
+    asked = KernelStatus(4, True, 101)
+    timed_out = KernelStatus(9, now.latched, now.stop_epoch)
+    assert reset_took_effect(asked, timed_out, now) is released
