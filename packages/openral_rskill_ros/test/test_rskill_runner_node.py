@@ -3048,7 +3048,8 @@ def test_a_plan_after_an_abandoned_one_starts_from_the_state_of_then(
 ) -> None:
     """It waits for MoveIt to end the abandoned plan, up to 15 s: the arm may have sagged.
 
-    Nor does the goal pay for that wait: its budget starts again.
+    A goal does not pay for that wait: here it is longer than the goal's deadline. The
+    deadman hears of it, because no chunk goes out before the plan has returned.
     """
     from types import SimpleNamespace
 
@@ -3056,54 +3057,74 @@ def test_a_plan_after_an_abandoned_one_starts_from_the_state_of_then(
     from openral_core.exceptions import ROSRskillGoalSatisfied
     from openral_rskill import ros_action_rskill as mod
 
-    manifest = RSkillManifest.from_yaml(str(_REPO / "rskills" / "rskill-moveit" / "rskill.yaml"))
+    manifest = RSkillManifest.from_yaml(
+        str(_REPO / "rskills" / "rskill-moveit" / "rskill.yaml")
+    ).model_copy(update={"embodiment_tags": ["so100_follower"]})
     seen: list[str] = []
+    ends_at: list[float] = []
 
     class _Plans(mod.ROSActionRskill):
+        def _configure_impl(self) -> None:
+            """No move_group here: only the order counts."""
+
         def step(self, world_state: Any) -> Any:  # type: ignore[misc]  # reason: only the order counts
             seen.append("plan")
             raise ROSRskillGoalSatisfied("done")
 
     def done() -> bool:
-        if seen.count("abandoned plan runs") == 3:
-            return True
-        seen.append("abandoned plan runs")
-        return False
+        ends_at[:] = ends_at or [time.monotonic() + 1.2]
+        if time.monotonic() < ends_at[0]:
+            seen.append("abandoned plan runs")
+            return False
+        return True
 
-    with _compose_harness(resolver=_nav2_skill_resolver()) as (_executor, runtime, _s, _observed):
+    def plans(*, ros_node: Any = None, **_k: Any) -> Any:
+        skill = _Plans(
+            manifest=manifest,
+            ros_node=ros_node,
+            robot_description=None,
+            prompt="",
+            prompt_metadata_json="",
+        )
+        skill.configure()
+        skill.activate()
+        return skill
+
+    with _compose_harness(resolver=plans) as (executor, runtime, _s, _observed):
         runner = runtime.skill_runner_node
-        snapshot, new_budget = runner._aggregator.snapshot, runner._new_execution_budget
+        snapshot, announce = runner._aggregator.snapshot, runner._result_only_pub.publish
+        announced: list[Any] = []
 
         def state() -> Any:
             seen.append("state")
             return snapshot()
 
-        def budget(seconds: float) -> Any:
-            seen.append("budget")
-            return new_budget(seconds)
+        def heard(msg: Any) -> None:
+            announced.append(msg)
+            announce(msg)
 
         monkeypatch.setattr(runner._aggregator, "snapshot", state)
-        monkeypatch.setattr(runner, "_new_execution_budget", budget)
-        ended = SimpleNamespace(done=done)
-        plan = mod._AbandonedPlan(runner, object(), ended, time.monotonic() + 30.0)
+        monkeypatch.setattr(runner._result_only_pub, "publish", heard)
+        until_s = time.monotonic() + 30.0
+        plan = mod._AbandonedPlan(runner, object(), SimpleNamespace(done=done), until_s)
         monkeypatch.setattr(mod, "_ABANDONED_PLANS", [plan])
-        skill = _Plans(
-            manifest=manifest,
-            ros_node=runner,
-            robot_description=None,
-            prompt="",
-            prompt_metadata_json="",
-        )
-        goal = SimpleNamespace(is_cancel_requested=False, goal_id=SimpleNamespace(uuid=[7] * 16))
         if move == "goal":
-            ended_as = runner._run_until_done_or_deadline(
-                goal_handle=goal, skill=skill, deadline_s=30.0
-            )
-            assert ended_as == "completed"
+            goal = _nav2_goal(1.0)
+            goal.rskill_id, goal.goal_params_json = "OpenRAL/rskill-moveit", ""
+            rig = _EstopRig(executor, runtime)
+            try:
+                result = rig.result(rig.send(goal), 10.0)
+            finally:
+                rig.close()
+            assert result.success, result.failure_reason
         else:
-            assert runner._run_approach_skill(skill, goal) is True
+            uuid = SimpleNamespace(uuid=[7] * 16)
+            handle = SimpleNamespace(is_cancel_requested=False, goal_id=uuid)
+            assert runner._run_approach_skill(plans(ros_node=runner), handle) is True
     after = seen[len(seen) - seen[::-1].index("abandoned plan runs") :]
-    assert after == (["budget"] if move == "goal" else []) + ["state", "plan"], seen
+    assert after[:2] == ["state", "plan"], after
+    assert [m.ends_at_next_chunk for m in announced] == [True]
+    assert announced[0].wall_bound_s > mod._WAIT_FOR_SERVER_TIMEOUT_S + 15.0 + 1.2, "and the wait"
 
 
 def test_a_nav2_goal_longer_than_the_first_chunk_window_is_not_braked() -> None:

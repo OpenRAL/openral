@@ -2434,14 +2434,16 @@ if _ROS2_AVAILABLE:
                 # ``finally`` so every exit path (estop / error / cancel /
                 # success / safety re-raise) closes the episode with the
                 # resolved success flag.
-                # A goal-built declaration's lifetime floor is its budget, which starts now,
-                # after every pre-execution wait (a scene / approach one keeps its own).
-                if goal_grasp:
-                    self._extend_grasp_declaration(deadline_s)
                 episode_task = req.prompt or rskill_id
                 self._publish_episode_start(task_string=episode_task)
                 try:
                     try:
+                        self._wait_for_abandoned_plans(skill, goal_handle)
+                        # A goal-built declaration's lifetime floor is its budget, which starts
+                        # now, after every pre-execution wait (a scene / approach one keeps its
+                        # own).
+                        if goal_grasp:
+                            self._extend_grasp_declaration(deadline_s)
                         exit_reason = self._run_until_done_or_deadline(
                             goal_handle=goal_handle,
                             skill=skill,
@@ -2881,7 +2883,7 @@ if _ROS2_AVAILABLE:
                 ).model_dump_json(),
             )
 
-        def _run_until_done_or_deadline(  # noqa: PLR0912, PLR0915  # reason: one tick loop — safety/cancel/deadline gates, inference span, dispatch, feedback, pacing
+        def _run_until_done_or_deadline(  # noqa: PLR0915  # reason: one tick loop — safety/cancel/deadline gates, inference span, dispatch, feedback, pacing
             self,
             *,
             goal_handle: ServerGoalHandle,
@@ -3011,10 +3013,6 @@ if _ROS2_AVAILABLE:
                     if skill_role:
                         inf_span.set_attribute("rskill.role", skill_role)
                     try:
-                        if isinstance(skill, ROSActionRskill) and skill.let_abandoned_plans_end():
-                            # The goal does not pay for the plan of an earlier one.
-                            budget = self._new_execution_budget(deadline_s)
-                            snapshot = self._aggregator.snapshot()
                         step_result = skill.step(snapshot)
                     except ROSRskillGoalSatisfied as completion:
                         # Wrapped-ROS rSkills (kind: ros_action / ros_service)
@@ -3811,6 +3809,40 @@ if _ROS2_AVAILABLE:
                     )
                 return False
             return True
+
+        def _wait_for_abandoned_plans(self, skill: Any, goal_handle: Any) -> None:
+            """Let MoveIt end the plans of earlier goals before this goal's budget starts.
+
+            The deadman is told how long no chunk may go out: this wait and the goal's own plan.
+
+            Raises:
+                ROSDeadlineMissed: The goal was cancelled meanwhile.
+                ROSEStopRequested: A safety stop is in effect.
+            """
+            from openral_core.exceptions import ROSEStopRequested
+            from openral_rskill.ros_action_rskill import ROSActionRskill
+
+            if not isinstance(skill, ROSActionRskill) or skill.result_only:
+                return
+
+            def _goal_ended() -> str | None:
+                safety_reason = self._safety_abort_reason()
+                if safety_reason is not None:
+                    raise ROSEStopRequested(
+                        f"safety stop latched ({safety_reason}) before the MoveIt plan"
+                    )
+                cancelled = self._cancel_requested or goal_handle.is_cancel_requested
+                return "cancel requested" if cancelled else None
+
+            skill.stop_check = _goal_ended
+            self._announce_result_only_goal(
+                goal_handle,
+                str(skill.name),
+                skill.dispatch_wall_bound_s,
+                wall_start_ns=time.time_ns(),
+                until_next_chunk=True,
+            )
+            skill.let_abandoned_plans_end()
 
         def _announce_result_only_goal(
             self,
