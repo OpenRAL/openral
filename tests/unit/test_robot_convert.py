@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from openral_cli.convert import ConvertError, _replace, convert_file, convert_text
+from openral_cli.convert import ConvertError, _replace, _write_new, convert_file, convert_text
 from openral_cli.main import app
 from openral_core import RobotDescription
 from openral_core.exceptions import ROSConfigError
@@ -282,6 +282,36 @@ def test_root_leaves_the_file_to_its_owner(tmp_path: Path) -> None:
     for written in (path, tmp_path / "robot.yaml.bak"):
         info = written.stat()
         assert (info.st_uid, info.st_gid, info.st_mode & 0o777) == (1234, 2345, 0o600)
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root can become another user")
+@pytest.mark.parametrize(
+    ("groups", "gid", "mode"), [([2345], 2345, 0o660), ([], 1000, 0o600)], ids=["member", "other"]
+)
+def test_another_users_file_keeps_its_group_or_loses_the_groups_rights(
+    tmp_path: Path, groups: list[int], gid: int, mode: int
+) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    like = shared / "robot.yaml"
+    like.write_bytes(b"theirs")
+    os.chown(like, 0, 2345)
+    like.chmod(0o660)
+    child = os.fork()
+    if child == 0:  # by relative paths: the parents of tmp_path are root's alone
+        try:
+            os.chdir(shared)
+            os.setgroups(groups)
+            os.setgid(1000)
+            os.setuid(1000)
+            _write_new(Path("new"), b"ours", like=Path("robot.yaml"))
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+    assert os.waitpid(child, 0)[1] == 0
+    info = (shared / "new").stat()
+    assert (info.st_uid, info.st_gid, info.st_mode & 0o777) == (1000, gid, mode)
 
 
 def test_a_change_saved_meanwhile_is_not_overwritten(tmp_path: Path) -> None:

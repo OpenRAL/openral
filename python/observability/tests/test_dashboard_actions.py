@@ -645,6 +645,39 @@ async def test_estop_reset(
 
 
 @pytest.mark.asyncio
+async def test_a_reset_names_a_collision_in_the_kernels_words(
+    ros2: Callable[[str], Path],
+) -> None:
+    ros2("reset_ok")
+    store = TelemetryStore()
+    store.record_safety_failure(
+        kind_label="kind_collision",
+        severity_label="severity_fail",
+        evidence_json=(
+            '{"kind": "collision", "collision_kind": "world", "link_a": "link7", '
+            '"link_b_or_object": "voxel_17", "horizon_step": 0, "min_distance_m": -0.0145}'
+        ),
+        rskill_id="",
+        trace_id="",
+        stamp_unix=0.0,
+    )
+    store.set_safety_status(
+        latched=True,
+        drop_reason=2,
+        drop_reason_label="kind_collision",
+        detail="link7 would hit voxel_17",
+        rskill_id="",
+        trace_id="",
+        stamp_unix=0.0,
+    )
+    assert store.snapshot()["topics"]["safety_status"]["latch_detail"] is not None
+    async with _client(store) as client:
+        await _with_manifest(client)
+        resp = await client.post("/api/actions/estop_reset", json={"args": {}})
+    assert resp.json()["stopped_by"] == "kind_collision: link7 would hit voxel_17"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("reports", "status", "says"),
     [

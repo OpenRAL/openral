@@ -619,7 +619,7 @@ def _stopped_by(store: Any) -> str:
     status = store.snapshot()["topics"].get("safety_status") or {}
     if not status.get("latched"):
         return ""
-    return f"{status['drop_reason_label']}: {status['latch_detail'] or status['detail']}"
+    return f"{status['drop_reason_label']}: {status['detail']}"
 
 
 #: How long the dashboard waits for the kernel's answer to a reset, and how often it then looks

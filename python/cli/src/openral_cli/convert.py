@@ -394,8 +394,8 @@ def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
     """Convert one file; returns the result and its unified diff.
 
     With ``write``, copies the original to ``<path>.bak`` first and then replaces it in one step.
-    Both keep its permissions, and as root its owner. A link stays a link. When the replacement
-    fails, the copy is removed again.
+    Both keep its permissions and group (without the group, its rights go), and as root its owner.
+    A link stays a link. When the replacement fails, the copy is removed again.
 
     Raises:
         ConvertError: See ``convert_text``; also when ``<path>.bak`` already exists, or when the
@@ -440,10 +440,17 @@ def _write_new(path: Path, content: bytes, *, like: Path) -> None:
     with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as new:
         try:
             theirs = like.stat()
-            if (theirs.st_uid, theirs.st_gid) != (os.geteuid(), os.getegid()):
+            mode = stat.S_IMODE(theirs.st_mode)
+            ours = os.fstat(new.fileno())
+            if ours.st_gid != theirs.st_gid:
+                try:
+                    os.fchown(new.fileno(), -1, theirs.st_gid)
+                except PermissionError:
+                    mode &= ~stat.S_IRWXG  # not our group: what it may do is not for another one
+            if ours.st_uid != theirs.st_uid:
                 with contextlib.suppress(PermissionError):  # only root may give a file away
-                    os.fchown(new.fileno(), theirs.st_uid, theirs.st_gid)
-            os.fchmod(new.fileno(), stat.S_IMODE(theirs.st_mode))
+                    os.fchown(new.fileno(), theirs.st_uid, -1)
+            os.fchmod(new.fileno(), mode)
             new.write(content)
             new.flush()
             os.fsync(new.fileno())
