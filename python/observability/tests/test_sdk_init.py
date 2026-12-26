@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 from collections.abc import Iterator
 
 import pytest
@@ -71,6 +72,21 @@ def test_a_call_without_an_endpoint_does_not_lift_the_consent(
     # Nor does a second collector on this machine.
     monkeypatch.setattr(_sdk, "_endpoint", "http://127.0.0.1:4318")
     assert not images_may_leave_host()
+
+
+def test_a_later_collector_sees_no_credentials_of_the_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    names = (
+        "OTEL_EXPORTER_OTLP_HEADERS",
+        "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+        "OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER",
+    )
+    for name in names:
+        monkeypatch.setenv(name, "x")
+    with _sdk._env_headers(wanted=False):
+        assert not [name for name in names if name in os.environ]
+    assert [os.environ[name] for name in names] == ["x"] * len(names)
 
 
 def test_shutdown_is_safe_when_unconfigured() -> None:

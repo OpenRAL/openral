@@ -75,6 +75,7 @@ _GONE_S: Final = 1.5  # it refuses, and so does every retry
 _SLOW_S: Final = 3.5  # a request is under way; ``ros2 launch`` sends SIGTERM after 5 s
 _RETRY_S: Final = 0.5  # between two attempts at exit
 _HEAD_START_S: Final = 0.1  # of one signal before the next
+_LAST_WORDS_S: Final = 0.3  # for the threads of a signal that was given up
 
 
 def _protocol() -> Literal["grpc", "http/protobuf"]:
@@ -156,6 +157,7 @@ class _Retries(threading.Event):
         self._accepted_at = 0.0
         self.lost = False
         self._waited = False
+        self._exporter: Any = None  # reason: see `watch`
 
     def watch(self, exporter: Any) -> Any:  # reason: six exporter types without a common base
         """Take the place of ``exporter``'s own event, and note what is accepted."""
@@ -164,6 +166,7 @@ class _Retries(threading.Event):
             for name, value in dict(getattr(holder, "__dict__", {})).items():
                 if type(value) is threading.Event:
                     setattr(holder, name, self)
+        self._exporter = exporter
         export = exporter.export
 
         def noting(*args: Any, **kwargs: Any) -> Any:  # reason: passed through
@@ -197,8 +200,22 @@ class _Retries(threading.Event):
             super().wait(_RETRY_S)
         else:
             self.ending.wait(timeout)
+        if self.ending.is_set() and not self.is_set():
+            self._reconnect()
         self._refused = False
         return self.is_set()
+
+    def _reconnect(self) -> None:
+        """Give gRPC a new channel: the old one refuses by itself for seconds to minutes.
+
+        It must share nothing with the old one. OpenTelemetry (not 1.39) does so once, at its
+        own first retry.
+        """
+        exporter = self._exporter
+        if hasattr(exporter, "_initialize_channel_and_stub"):
+            exporter._channel.close()
+            exporter._channel_options += (("grpc.use_local_subchannel_pool", 1),)
+            exporter._initialize_channel_and_stub()
 
     def set(self) -> None:
         super().set()
@@ -214,6 +231,18 @@ class _Retries(threading.Event):
         """Whether the exit has waited long enough for this collector."""
         limit_s = _GONE_S if self._refused else _SLOW_S
         return time.monotonic() - self._accepted_at > limit_s
+
+
+@dataclass(frozen=True)
+class _Flushed:
+    """An earlier call's part, which goes on after this shutdown."""
+
+    part: Any  # reason: as in `_Pipeline`
+    retries: _Retries
+
+    def shutdown(self) -> None:
+        if not self.retries.ending.is_set():  # else its own shutdown flushes it
+            self.part.force_flush()
 
 
 @dataclass(frozen=True)
@@ -314,8 +343,11 @@ def configure_observability(
             set_logger_provider(_logger_provider)
             _env_headers_for = _place(resolved)
 
-        parts: dict[str, tuple[Any, _Retries]] = {}
-        if not any(p.is_at(resolved, protocol) for p in _pipelines):  # else it has everything
+        served = next((p for p in _pipelines if p.is_at(resolved, protocol)), None)
+        parts: dict[str, tuple[Any, _Retries]]  # reason: as in `_Pipeline`
+        if served is not None:  # it has everything; the later call's shutdown only flushes
+            parts = {name: (_Flushed(*part), _Retries()) for name, part in served.parts.items()}
+        else:
             options: dict[str, Any] = {"insecure": True} if protocol == "grpc" else {}
             retries = {name: _Retries() for name in _SIGNALS}
             with _env_headers(_place(resolved) == _env_headers_for):
@@ -366,11 +398,11 @@ def configure_observability(
 
 @contextlib.contextmanager
 def _env_headers(wanted: bool) -> Iterator[None]:
-    """Hide the exporters' header variables from a constructor unless ``wanted``.
+    """Hide the exporters' header and credential variables from a constructor unless ``wanted``.
 
     An argument does not replace them in every OpenTelemetry version.
     """
-    names = [n for n in os.environ if n.startswith("OTEL_EXPORTER_OTLP_") and "HEADERS" in n]
+    names = [n for n in os.environ if "_OTLP_" in n and n.endswith(("HEADERS", "PROVIDER"))]
     held = {} if wanted else {n: os.environ.pop(n) for n in names}
     try:
         yield
@@ -658,6 +690,11 @@ def _flush(pipelines: list[_Pipeline], *, threaded: bool = True) -> None:
             thread.join(_HEAD_START_S)  # one that hangs does not keep the next from being sent
     while any(thread.is_alive() and not retries.given_up for thread, retries, *_ in running):
         time.sleep(0.02)
+    # A thread that writes to stderr while the interpreter ends can abort the process.
+    quiet_at = time.monotonic() + _LAST_WORDS_S
+    for thread, *_ in running:
+        if threaded:
+            thread.join(max(0.0, quiet_at - time.monotonic()))
     for thread, retries, signal, endpoint in running:
         if thread.is_alive() or retries.lost:
             structlog.get_logger(__name__).warning(

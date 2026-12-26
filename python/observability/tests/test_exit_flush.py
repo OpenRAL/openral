@@ -345,10 +345,14 @@ def test_one_collector_under_two_names_gets_nothing_twice() -> None:
 again = sys.argv[1].replace("localhost", "127.0.0.1")
 configure_observability(service_name="exit-flush", endpoint=again)
 trace.get_tracer("t").start_span("work").end()
+metrics.get_meter("m").create_counter("work.count").add(1)
+shutdown_observability()
+import os; os._exit(0)  # the dashboard ends here: what comes later is lost
 """
     with _collector() as collector:
         _run(f"http://localhost:{collector.server_port}/", spans=5, then=then)
     assert collector.spans == {**{f"span {i}": 1 for i in range(5)}, "work": 1}
+    assert sum(b"work.count" in body for _, body in collector.batches) == 1
 
 
 def test_an_ended_collector_is_named_until_nothing_goes_there(unused_tcp_port: int) -> None:
