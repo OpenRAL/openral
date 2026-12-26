@@ -160,11 +160,17 @@ def _energised_hal(
 
 
 def _on_port(port: str) -> list[int]:
-    """The processes started for this serial port."""
+    """The processes started for this serial port.
+
+    ``/proc`` also shows those of a container. It has a ``/dev/pts`` of its own, in which the same
+    name is another port.
+    """
+    ours = os.stat("/dev/pts")
     found = []
     for args in Path("/proc").glob("[0-9]*/cmdline"):
-        with contextlib.suppress(OSError):  # ended meanwhile
-            if f"--port={port}".encode() in args.read_bytes().split(b"\0"):
+        with contextlib.suppress(OSError):  # ended meanwhile, or another user's
+            named = f"--port={port}".encode() in args.read_bytes().split(b"\0")
+            if named and os.path.samestat(os.stat(args.parent / "root/dev/pts"), ours):
                 found.append(int(args.parent.name))
     return found
 
