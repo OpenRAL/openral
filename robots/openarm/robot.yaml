@@ -8276,4 +8276,4 @@ force_observer:
     viscous_nm_s_per_rad: 2.0
     coulomb_nm: 0.0
     offset_nm: 0.0
-schema_version: "0.2"
+schema_version: "0.3"

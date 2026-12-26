@@ -1,0 +1,10 @@
+robot_files_written_v0.4.0.jsonl.gz: one JSON object per line, for each of the 26 robots
+that OpenRAL 0.4.0 shipped.
+
+Each is what 0.4.0's `openral detect` writes when it finds no hardware to add:
+RobotDescription.from_yaml(robots/<id>/robot.yaml).model_dump(mode="json"), run with the
+code and the robot files of tag v0.4.0.
+
+To keep the file small, `collision_geometry` holds only the smallest entry of each shape
+type, and openamrobot_v2's `collision_geometry_imports` maps only one link per import.
+Every other value is as 0.4.0 wrote it.

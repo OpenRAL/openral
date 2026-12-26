@@ -896,12 +896,8 @@ class TestRSkillEnvelope:
     def test_extra_field_inside_envelope_rejected(self) -> None:
         d = _minimal_manifest_dict()
         d["envelope"] = {"max_force_n": 5.0, "garbage_field": 999.0}
-        # SafetyEnvelope doesn't declare extra="forbid" — extra fields are silently
-        # ignored, matching every other in-tree RobotDescription.safety block. Pins
-        # current behavior so a future tightening is a deliberate decision.
-        m = RSkillManifest.model_validate(d)
-        assert m.envelope is not None
-        assert m.envelope.max_force_n == 5.0
+        with pytest.raises(ValidationError, match="`garbage_field` is not a setting of"):
+            RSkillManifest.model_validate(d)
 
 
 # ── vlm kind ──────────────────────────────────────────────────────────────────
