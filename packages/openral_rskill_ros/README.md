@@ -107,7 +107,9 @@ for more than 3 s is reported as unknown, not safe.
 
 On a real robot (`hal_mode` anything but `sim`, read once at configure) the runner refuses
 every goal, before loading or moving anything, until it hears a live safety kernel: a status
-no older than 3 s that is not latched (`_require_kernel`). The goal ends
+no older than 3 s that is not latched (`_require_kernel`) and carries a newer stamp than the one
+before it. The first status alone is no proof, because DDS also delivers the last word of a kernel
+that was deactivated; a goal that comes right after it waits up to 1.5 s for the next. The goal ends
 `FAILURE_RUNTIME_ERROR` with `ControllerEvidence` state `safety_kernel_absent` and says what to
 start. A latched kernel's goals are rejected as before. `deploy_e2e.launch.py` always starts
 the kernel; a launch of your own must too.

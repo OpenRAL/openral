@@ -982,7 +982,7 @@ def test_the_go_check_reads_what_the_real_kernel_writes(
     )
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    record = tmp_path / "openral" / "safety" / "ur5e-unit-7.stop"
+    record = tmp_path / "openral" / "safety" / "ur5e@unit-7.stop"
     params = {
         "n_dof": 1,
         "joint_position_min": [-0.5],

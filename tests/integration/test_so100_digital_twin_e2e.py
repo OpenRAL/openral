@@ -230,7 +230,7 @@ def _make_hal_bridge_node(hal_adapter: Any) -> Any:
 def _digital_twin_harness(
     resolver: Any = _local_skill_resolver,
     *,
-    runner_parameters: dict[str, Any] | None = None,
+    runner_parameters: dict[str, float] | None = None,
 ) -> Iterator[tuple[Any, Any, Any, Any, Any, list[Any], list[Any]]]:
     """Compose every F1/F5/F8 node + an SO-100 HAL bridge wrapping the twin.
 
@@ -282,6 +282,7 @@ def _digital_twin_harness(
             rclpy.parameter.Parameter(name, value=value)
             for name, value in {
                 "joint_state_staleness_limit_s": 0.5,
+                "hal_mode": "sim",  # the pass-through is no kernel for a real robot
                 **(runner_parameters or {}),
             }.items()
         ]

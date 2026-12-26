@@ -40,7 +40,8 @@ User guide for the dashboard: [Dashboard quickstart](https://github.com/OpenRAL/
   record. `GET /api/manifest` serves the latest one.
 - **Actions** run through `POST /api/actions/{id}` with `{"args": {...}}`,
   checked against the action's `args_schema`: `estop`, `estop_reset` (the
-  kernel's `/openral/estop_reset`; `409` during its cooldown), `prompt` and
+  kernel's `/openral/estop_reset`; `409` during its cooldown; without an answer the
+  kernel's next status decides, and `504` says still stopped or unknown), `prompt` and
   `skill:<rskill id>` (an `ExecuteRskill` goal; `202` + `goal_id` once accepted).
   E-STOP never needs a manifest. Every action is announced on
   `/openral/operator_action` for the compliance recorder. The safety kernel

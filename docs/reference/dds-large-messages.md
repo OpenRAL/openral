@@ -5,7 +5,8 @@ The deploy graph moves megabyte samples on best-effort topics: depth clouds
 self-filter's output cloud, depth and colour images. Under a bare host's
 default RMW, Fast DDS 2.14 (ROS 2 Jazzy), most of them never arrived.
 `openral deploy sim` and `openral deploy run` therefore export a Fast DDS
-profile that fixes it.
+profile that fixes it. Which middleware a real robot should use:
+[Middleware on a real robot](real-robot-middleware.md).
 
 **Scope.** The dev and inference images set
 `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`. There the launch skips the profile
@@ -70,7 +71,7 @@ exceed the cliff, so the options below still apply.
 | (a) Fast DDS `FASTDDS_BUILTIN_TRANSPORTS=LARGE_DATA` (± `max_msg_size=4MB`) | 3/40, 2/40 | – | 4 ms | keeps the 512 KiB segment |
 | (b) RELIABLE publisher **and** subscriber, default Fast DDS | 40/40 | 19 ms | 4 ms | needs every reader changed |
 | (b) RELIABLE publisher, BEST_EFFORT subscriber | 2/40 | – | 4 ms | the reader's QoS decides |
-| (d) Cyclone DDS, best effort | 31/40 | 9 ms | 5 ms | lossy too |
+| (d) Cyclone DDS, best effort | 31/40 (socket buffer not noted) | 9 ms | 5 ms | lossy without a [larger buffer](real-robot-middleware.md) |
 | (d) Cyclone DDS, reliable both ends | 40/40 | 9 ms | 5 ms | needs every reader changed |
 
 Why not the others:
