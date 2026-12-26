@@ -123,9 +123,10 @@ def estop_reset_command(
                 err=True,
             )
             raise typer.Exit(code=3)
-        why = kernel.stop_reason()
+        kernel.stop_reason()
         # Last before the call: the recorder names an operator only for 2 s after this.
         _announce_reset(node, operator, discovery_wait_s)
+        why = kernel.stop_reason(wait_s=0.0)  # that took up to 2 s: a newer stop has its own
         typer.echo(f"openral estop reset: {why}")
         asked = kernel.status
         future = client.call_async(Trigger.Request())
@@ -247,8 +248,11 @@ class _KernelWatch:
             released = reset.by(self.status, time.monotonic())
         return released
 
-    def stop_reason(self) -> str:
-        """Why the kernel is stopped, in one sentence. Its text is quoted, never shown raw."""
+    def stop_reason(self, wait_s: float = _STOP_REASON_WAIT_S) -> str:
+        """Why the kernel is stopped, in one sentence. Its text is quoted, never shown raw.
+
+        Waits up to ``wait_s`` for its first status.
+        """
         import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
         from openral_msgs.msg import (  # noqa: PLC0415  # reason: heavy ROS dep deferred
             SafetyStatus,
@@ -257,7 +261,7 @@ class _KernelWatch:
             drop_reason_label,
         )
 
-        deadline = time.monotonic() + _STOP_REASON_WAIT_S
+        deadline = time.monotonic() + wait_s
         rclpy.spin_once(self._node, timeout_sec=0)
         while self._newest is None and time.monotonic() < deadline:
             rclpy.spin_once(self._node, timeout_sec=0.05)
