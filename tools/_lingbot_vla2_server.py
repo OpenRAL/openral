@@ -1072,7 +1072,8 @@ def _identity(args: argparse.Namespace, opened: str) -> dict[str, Any]:
         "variant": args.variant,
         "quantization": args.quantization,
         "device": args.device,
-        "attn": args.attn,
+        # v1 has only the one attention, whatever it was asked for.
+        "attn": "eager" if args.variant == "v1" else args.attn,
     }
 
 

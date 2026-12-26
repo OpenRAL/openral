@@ -400,7 +400,8 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
 
     host = "127.0.0.1"
     port_env = os.environ.get(f"{env_prefix}_PORT")
-    options = {"device": device, "attn": attn}
+    # v1 runs with eager attention, whatever it is asked for.
+    options = {"device": device, "attn": "eager" if variant == "v1" else attn}
     port = (
         int(port_env)
         if port_env

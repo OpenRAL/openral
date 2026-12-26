@@ -46,7 +46,8 @@ def client_of(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[..., 
     for name in ("3DDA_REPO", "3DDA_CHECKPOINT", "3DDA_INSTRUCTIONS", "3DDA_BOUNDS"):
         (tmp_path / name).touch()
         monkeypatch.setenv(f"OPENRAL_{name}", str(tmp_path / name))
-    monkeypatch.setenv("OPENRAL_LINGBOT_VLA_CKPT", str(tmp_path))
+    for name in ("LINGBOT_VLA", "LINGBOT_VLA2"):
+        monkeypatch.setenv(f"OPENRAL_{name}_CKPT", str(tmp_path))
     clients: list[SidecarClient] = []
 
     def _connect(client: SidecarClient) -> None:
@@ -64,9 +65,10 @@ def client_of(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[..., 
         else:
             skill = {
                 "lingbot_vla": "lingbot-vla-4b-robotwin",
+                "lingbot_vla2": "lingbot-vla-4b-robotwin",
                 "diffuser_actor": "3d-diffuser-actor-rlbench",
             }[kind]
-            if kind == "lingbot_vla":
+            if kind.startswith("lingbot"):
                 env.scene.cameras = ["cam_high", "cam_left_wrist", "cam_right_wrist"]
             env.vla = VLASpec(id=kind, weights_uri=str(_ROOT / "rskills" / skill))
             build = POLICIES.get(kind)
@@ -103,7 +105,8 @@ def _said_by(tool: str, client: SidecarClient) -> dict[str, Any]:
     # LingBot's launcher hands these words to its server unchanged.
     args = module._parse_args(argv[script + 1 :])
     if tool == "_lingbot_vla2_server":
-        opened = module._opened_checkpoint(args.model, "OPENRAL_LINGBOT_VLA_CKPT")
+        name = "LINGBOT_VLA" if args.variant == "v1" else "LINGBOT_VLA2"
+        opened = module._opened_checkpoint(args.model, f"OPENRAL_{name}_CKPT")
         said = module._identity(args, opened)
     else:
         said = module._identity(args)
@@ -170,7 +173,7 @@ def test_a_run_refuses_a_scene_sidecar_started_with_other_options(
     ("tool", "kind", "scene", "setting", "value"),
     [
         ("_lingbot_vla2_server", "lingbot_vla", "robotwin_lift_pot", "LINGBOT_VLA_DEVICE", "cpu"),
-        ("_lingbot_vla2_server", "lingbot_vla", "robotwin_lift_pot", "LINGBOT_VLA_ATTN", "sdpa"),
+        ("_lingbot_vla2_server", "lingbot_vla2", "robotwin_lift_pot", "LINGBOT_VLA2_ATTN", "eager"),
         *(
             ("rlbench_3dda_sidecar", "diffuser_actor", "rlbench_open_drawer", name, None)
             for name in ("3DDA_INSTRUCTIONS", "3DDA_BOUNDS")
