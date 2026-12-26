@@ -83,6 +83,7 @@ docker run --rm --name openral-galaxea-a1 --network host \
   --volume "$(pwd)/robots:/workspace/robots:ro" \
   --volume "$(pwd)/scenes:/workspace/scenes:ro" \
   --volume "$(pwd)/tests:/workspace/tests:ro" \
+  --volume openral-state:/root/.local/state \
   openral:x86 \
   --config scenes/deploy/galaxea_a1_bench.yaml
 
@@ -91,6 +92,11 @@ docker exec openral-galaxea-a1 bash -lc \
   'source /opt/ros/jazzy/setup.bash && source /workspace/install/setup.bash && \
    ros2 topic echo /joint_states --once && ros2 topic echo /diagnostics --once'
 ```
+
+Keep the `openral-state` volume: the safety kernel notes there whether the robot was stopped.
+Without the note, every start is a stopped one, and the A1 comes back from a stop only with a new
+start. On the very first start do this once: check the arm, run
+`openral estop reset --robot galaxea_a1`, then end both terminals and start them again.
 
 An optional HAL-level HIL gate can run between Terminal 1 and the full deploy.
 It opens one sidecar session, validates three fresh finite named-joint samples

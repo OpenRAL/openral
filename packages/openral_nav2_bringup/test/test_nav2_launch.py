@@ -460,6 +460,22 @@ def test_nav2_never_commands_a_twist_the_kernel_would_estop(robot: str, config: 
     assert out == base
 
 
+def test_a_bound_of_the_deploy_scene_slows_nav2_and_never_speeds_it_up() -> None:
+    """The kernel enforces the scene's lower bound: Nav2 drove at the manifest's and was stopped."""
+    from openral_core import RobotDescription
+
+    mod = _import_launch_module()
+    g1 = RobotDescription.from_yaml(str(_REPO_ROOT / "robots/g1/robot.yaml"))
+    linear, angular = mod._BASE_SPEED_ARGS
+    slower = mod._tightened(g1, {linear: "0.3", angular: ""}).safety
+    assert (getattr(slower, linear), getattr(slower, angular)) == (0.3, getattr(g1.safety, angular))
+    assert mod._tightened(g1, {linear: "9.0", angular: "9.0"}).safety == g1.safety
+    undeclared = g1.model_copy(
+        update={"safety": g1.safety.model_copy(update=dict.fromkeys(mod._BASE_SPEED_ARGS))}
+    )
+    assert getattr(mod._tightened(undeclared, {linear: "0.3"}).safety, linear) == 0.3
+
+
 def test_speed_cap_bounds_every_corner_of_an_asymmetric_smoother_box() -> None:
     """Mixed-sign corners (max vx with min vy) must sit inside the ‖v‖ disk too."""
     import math

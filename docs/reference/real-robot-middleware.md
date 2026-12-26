@@ -18,14 +18,16 @@ While the connection is out, no stop arrives on either, and one pressed then can
 robot's hardware stop, and press the software stop again until it is confirmed. After such a break,
 restart the deploy.
 
-**Cyclone needs OpenRAL's two settings.** With its own defaults a stop pressed after a break was
+**Cyclone needs OpenRAL's settings.** With its own defaults a stop pressed after a break was
 heard about 7 s late in 40 of 130 tries, and only 32 programs per computer get a ROS node. The next
 one ends with `error creating node: error not set`, whichever it is. The settings are:
 
 - 99 programs instead of 32 (`MaxAutoParticipantIndex` 99). A deploy with Nav2 has about 35.
 - An announcement every second instead of every 8 s (`SPDPInterval`).
+- A receive buffer of up to 4 MB instead of 1 MB (`SocketReceiveBufferSize`). The computer must
+  allow it, see step 3.
 
-Every `openral` command sets both, also for the deploy it starts. A program you start by hand needs
+Every `openral` command sets them, also for the deploy it starts. A program you start by hand needs
 step 4. The cost is a little CPU: 50 idle nodes used 13 % of one core of a 2.1 GHz Xeon.
 
 ## Switch to Cyclone DDS
@@ -60,13 +62,22 @@ step 4. The cost is a little CPU: 50 idle nodes used 13 % of one core of a 2.1 G
    `ros2 topic` for example:
 
     ```bash
-    export CYCLONEDDS_URI='<CycloneDDS><Domain><Discovery><MaxAutoParticipantIndex>99</MaxAutoParticipantIndex><SPDPInterval>1s</SPDPInterval></Discovery></Domain></CycloneDDS>'
+    export CYCLONEDDS_URI='<CycloneDDS><Domain><Discovery><MaxAutoParticipantIndex>99</MaxAutoParticipantIndex><SPDPInterval>1s</SPDPInterval></Discovery><Internal><SocketReceiveBufferSize max="4MB"/></Internal></Domain></CycloneDDS>'
     ```
 
-    Without it the program may not start beside a large deploy. If it does start, it and the deploy
-    hear each other. If you have a `CYCLONEDDS_URI` of your own, OpenRAL leaves it as it is: add
-    both settings to it. `openral deploy run` warns when one is missing. It does not check
-    the values.
+    Without it the program may not start beside a large deploy. The program must also be on the
+    robot's own ROS domain, or it starts without an error and **a stop pressed on it does nothing**.
+    Export what the deploy prints after `other terminals`, for example:
+
+    ```bash
+    export ROS_DOMAIN_ID=43 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+    ```
+
+    Then press the stop once and see that the robot reports it, before you rely on it.
+
+    If you have a `CYCLONEDDS_URI` of your own, OpenRAL leaves it as it is: add these settings to
+    it. `openral deploy run` warns when one of the first two is missing. It does not check the
+    values.
 
 Then start the deploy again. The line `dds_transport_ready: rmw=rmw_cyclonedds_cpp` confirms it.
 
@@ -78,6 +89,9 @@ Then start the deploy again. The line `dds_transport_ready: rmw=rmw_cyclonedds_c
 | --- | --- |
 | 208 kB (emulated through Cyclone's own setting) | 2 of 40 |
 | 4 MB | 40 of 40 |
+
+That was one cloud at a time. By itself Cyclone takes only 1 MB, whatever the computer allows.
+OpenRAL's setting lets it take all 4 MB, for several clouds at once.
 
 The [older table](dds-large-messages.md) says 31 of 40. That was another computer, and its buffer
 was not noted. How many arrive with a small buffer depends on how fast the reader is.

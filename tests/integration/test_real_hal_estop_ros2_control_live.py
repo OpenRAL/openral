@@ -477,3 +477,33 @@ def test_a_refused_vendor_stop_is_reported_unacknowledged_and_still_latches(
         finally:
             dashboard.close()
             h.close()
+
+
+def test_a_signal_during_the_estop_still_stops_the_controllers(tmp_path: Path) -> None:
+    """Ctrl+C or SIGTERM broke off the wait for the controllers, and ``disconnect`` stops none."""
+    hal = _real_hal("ur5e")
+    controllers = _controller_joints(hal)
+    urdf = write_generic_system_urdf(
+        tmp_path / "ur5e.urdf", name="ur5e", joints=hal.ros2_control_joint_names()
+    )
+    config = write_controller_config(tmp_path / "controllers.yaml", controllers)
+    with bring_up(tmp_path, urdf=urdf, config=config, controllers=list(controllers)):
+        h = _Harness("ur5e_signal", _manifest_for("ur5e", tmp_path))
+        try:
+            h.start()
+            seam = h.node._hal._stop_seam
+            waits = seam.deactivate_controllers
+
+            def interrupted(*_args: Any, **_kwargs: Any) -> Any:
+                seam.deactivate_controllers = waits
+                raise KeyboardInterrupt  # what a signal raises here (``one_interrupt_per_burst``)
+
+            seam.deactivate_controllers = interrupted
+            with pytest.raises(KeyboardInterrupt):
+                h.node._on_estop(h._empty())
+            assert all(h.controller_states().get(name) == "active" for name in controllers)
+            h.node.shutdown_hal()
+            states = h.controller_states()
+            assert all(states.get(name) == "inactive" for name in controllers), states
+        finally:
+            h.close()

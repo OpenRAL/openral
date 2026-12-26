@@ -230,25 +230,34 @@ class PlatformBaseHAL:
 
         Needs the node's context to be up: the HAL process keeps it so when a signal ends it
         (``lifecycle._run_hal_node``). Only the platform itself can stop the base when this
-        process is killed: it must time out a silent input. A stop that nobody took is logged.
+        process is killed: it must time out a silent input. A stop that nobody took is logged;
+        one that never got out also raises.
         """
         from rclpy.duration import Duration  # noqa: PLC0415  # reason: ROS-only import
 
-        delivered = False
+        delivered = sent = False
+        failure: Exception | None = None
         if self._pub is not None and self._node.context.ok():
             for _ in range(_HOLD_ZEROS):
-                self._drive(0.0, 0.0, 0.0)
+                try:
+                    self._drive(0.0, 0.0, 0.0)
+                    sent = True
+                except Exception as exc:  # reason: the next repeat may still get out
+                    failure = exc
+                    log.error("platform_base.stop_not_sent", error=str(exc))
                 time.sleep(_HOLD_CHECK_S)
-            if self._pub.get_subscription_count() == 0:
+            if sent and self._pub.get_subscription_count() == 0:
                 log.warning("platform_base.stop_no_subscriber", topic=self._cmd_vel_topic)
                 return
-            delivered = self._pub.wait_for_all_acked(Duration(seconds=_STOP_ACK_LIMIT_S))
+            delivered = sent and self._pub.wait_for_all_acked(Duration(seconds=_STOP_ACK_LIMIT_S))
         if not (delivered and self._node.context.ok()):
             log.critical(
                 "platform_base.stop_not_delivered",
                 topic=self._cmd_vel_topic,
                 hint="If the base still moves, press the independent E-STOP.",
             )
+        if failure is not None and not sent:
+            raise failure  # the caller must not take this for a clean disconnect
 
     def _watch_hold(self) -> None:
         """Send zero once the last twist is older than ``_TWIST_HOLD_S`` (its own thread)."""

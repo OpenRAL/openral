@@ -47,6 +47,8 @@ from launch.substitutions import LaunchConfiguration
 if TYPE_CHECKING:
     from openral_core import RobotDescription
 
+_BASE_SPEED_ARGS = ("max_base_linear_speed_m_s", "max_base_angular_speed_rad_s")
+
 #: How long ``lifecycle_manager_navigation`` waits for a managed server's bond
 #: heartbeat before declaring it dead and tearing down the whole Nav2 stack.
 #:
@@ -150,6 +152,17 @@ def generate_launch_description() -> LaunchDescription:
                 "footprint_polygon. Empty string uses params_file verbatim and "
                 "Nav2's stock navigate_to_pose tree."
             ),
+        ),
+        *(
+            DeclareLaunchArgument(
+                name,
+                default_value="",
+                description=(
+                    "The bound the safety kernel enforces, when a deploy scene set it below the "
+                    "manifest's: Nav2 then slows to it. Empty uses the manifest's."
+                ),
+            )
+            for name in _BASE_SPEED_ARGS
         ),
         DeclareLaunchArgument(
             "payload_scan_filter",
@@ -727,6 +740,17 @@ def _speed_capped_params_file(
     return out.name
 
 
+def _tightened(description: RobotDescription, bounds: dict[str, str]) -> RobotDescription:
+    """``description`` with each non-empty base speed bound taken where it is the lower one."""
+    lower = {
+        name: float(text)
+        for name, text in bounds.items()
+        if text and float(text) < (getattr(description.safety, name) or math.inf)
+    }
+    safety = description.safety.model_copy(update=lower)
+    return description.model_copy(update={"safety": safety})
+
+
 def _nav2_include_with_robot_overrides(context: object) -> list[object]:
     """Rewrite the base Nav2 params with per-robot overrides, then include.
 
@@ -764,7 +788,10 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
             RobotDescription,  # reason: defer schema import to launch time
         )
 
-        description = RobotDescription.from_yaml(robot_yaml)
+        description = _tightened(
+            RobotDescription.from_yaml(robot_yaml),
+            {name: LaunchConfiguration(name).perform(context) for name in _BASE_SPEED_ARGS},
+        )
         rewrites = description.nav2_param_overrides()
         capped = _speed_capped_params_file(
             params_file,
