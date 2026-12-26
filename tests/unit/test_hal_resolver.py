@@ -137,11 +137,12 @@ class TestUnknownDriverSettings:
         monkeypatch.syspath_prepend(str(tmp_path))
         robot = _load("so101_follower")
         robot.hal.real = "openral_broken_driver:Hal"
-        assert robot.hal.parameters.defaults
+        robot.hal.parameters.defaults["prot"] = "/dev/ttyACM0"
         with structlog.testing.capture_logs() as logs:
             refuse_unknown_hal_defaults(robot)
         [warned] = [line for line in logs if line["event"] == "hal.settings_not_checked"]
-        assert "openral_broken_driver" in warned["reason"]
+        assert "openral_broken_driver" in warned["reason"][0]
+        assert "prot" in warned["settings"]
         # The mode that does run it names the driver and the reason.
         with pytest.raises(ROSConfigError, match=r"openral_broken_driver.*OSError.*no_such_vendor"):
             build_hal(robot, mode="real")

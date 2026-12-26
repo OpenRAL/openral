@@ -281,8 +281,8 @@ def refuse_unknown_hal_defaults(description: RobotDescription) -> None:
     the driver's default in force without a word. The block serves both modes: a setting of
     the simulation HAL is fine on a real robot, and the other way round. A composed robot's
     settings are those of its parts. Reads constructor signatures; constructs nothing. A HAL
-    that takes ``**kwargs`` of its own is not checked; with one that cannot be imported here
-    nothing is, which is logged as ``hal.settings_not_checked``.
+    that takes ``**kwargs`` of its own is not checked. When one cannot be imported here, the
+    keys that no other takes may be its own: they are logged (``hal.settings_not_checked``).
 
     Raises:
         ROSConfigError: Names every such key, with the closest real one or the settings.
@@ -304,17 +304,24 @@ def refuse_unknown_hal_defaults(description: RobotDescription) -> None:
     entries = [entry for entry in (hal.real, hal.sim) if entry is not None]
     if not defaults or not (known or entries):
         return
-    try:
-        for entry in entries + part_entries:
+    unread = []
+    for entry in entries + part_entries:
+        try:
             settings, takes_any = _settings_of(_import_object(entry))
-            if takes_any and "parts" not in settings:  # ComposedHAL hands the rest to its parts
-                return
-            known |= settings
-    except ROSConfigError as exc:  # `build_hal` refuses it when it is the one to run
-        log.warning("hal.settings_not_checked", robot=description.name, reason=str(exc))
+        except ROSConfigError as exc:  # `build_hal` refuses it when it is the one to run
+            unread.append(str(exc))
+            continue
+        if takes_any and "parts" not in settings:  # ComposedHAL hands the rest to its parts
+            return
+        known |= settings
+    unknown = sorted(set(defaults) - known)
+    if unknown and unread:  # they may be settings of the driver that could not be read
+        log.warning(
+            "hal.settings_not_checked", robot=description.name, settings=unknown, reason=unread
+        )
         return
     wrong = []
-    for key in sorted(set(defaults) - known):
+    for key in unknown:
         near = difflib.get_close_matches(key, sorted(known), n=1)
         wrong.append(f"`{key}`" + (f" (did you mean `{near[0]}`?)" if near else ""))
     if wrong:
