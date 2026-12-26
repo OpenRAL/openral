@@ -68,7 +68,7 @@ from openral_core import (
 )
 from openral_core.robot_ui import CORRELATION_ID_PATTERN
 from openral_core.ros_log_dir import writable_ros_log_dir
-from openral_core.stop_epoch import KernelStatus, StopAcknowledgement, reset_took_effect
+from openral_core.stop_epoch import KernelStatus, StopAcknowledgement, UnansweredReset
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
     ExportLogsServiceResponse,
@@ -614,30 +614,30 @@ def _released_since(store: Any, generation: int | None) -> bool:
     return generation is None or store is None or store.estop_generation == generation
 
 
-#: How long the dashboard waits for the kernel's answer to a reset, and then for its next status
-#: (one a second).
+#: How long the dashboard waits for the kernel's answer to a reset, and how often it then looks
+#: for the kernel's next status.
 _RESET_ANSWER_S = 15.0
-_RESET_STATUS_S = 3.0
 _RESET_STATUS_LOOK_S = 0.05
 _NO_ANSWER_STOPPED = (
     "the kernel did not answer the reset and reports that it is still stopped: try again"
 )
 _NO_ANSWER_UNKNOWN = (
-    "no answer to the reset and no fresh kernel status: the stop may be released. Treat the robot "
-    "as free to move until the status says stopped; press E-STOP to be sure"
+    "no answer to the reset, and the kernel's status does not tell if it worked. Treat the robot "
+    "as free to move until the status keeps saying stopped; press E-STOP to be sure"
 )
 
 
 async def _released_without_an_answer(asked: KernelStatus, store: Any) -> bool | None:
-    """``reset_took_effect``, by the first status the kernel sends from here on."""
+    """What the reset did, by the statuses the kernel sends from here on (``UnansweredReset``)."""
     if store is None:
         return None
-    timed_out = store.kernel_status
-    for _ in range(int(_RESET_STATUS_S / _RESET_STATUS_LOOK_S)):
-        if store.kernel_status.received != timed_out.received:
-            break
+    reset = UnansweredReset(asked, store.kernel_status)
+    for _ in range(int(reset.WAIT_S / _RESET_STATUS_LOOK_S)):
         await asyncio.sleep(_RESET_STATUS_LOOK_S)
-    return reset_took_effect(asked, timed_out, store.kernel_status)
+        released = reset.by(store.kernel_status, time.monotonic())
+        if released is not None:
+            return released
+    return None
 
 
 async def _estop_reset_response(
@@ -657,7 +657,7 @@ async def _estop_reset_response(
     stops the kernel again and answers 409.
 
     The answer can be lost although the kernel released the stop. Without one the kernel's next
-    status decides (``reset_took_effect``): released answers as an accepted reset, still stopped
+    statuses decide (``UnansweredReset``): released answers as an accepted reset, still stopped
     or unknown is a 504 that says which.
     """
     ros2 = shutil.which("ros2")

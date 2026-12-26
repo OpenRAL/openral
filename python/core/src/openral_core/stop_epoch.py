@@ -40,7 +40,7 @@ __all__ = [
     "KernelStatus",
     "StopAcknowledgement",
     "StopEpochGate",
-    "reset_took_effect",
+    "UnansweredReset",
 ]
 
 #: The ``header.frame_id`` in every ``SafetyStatus`` of the Python ``SafetyPassthroughNode``; the
@@ -175,34 +175,58 @@ class KernelStatus(NamedTuple):
         )
 
 
-def reset_took_effect(
-    asked: KernelStatus, timed_out: KernelStatus, now: KernelStatus
-) -> bool | None:
-    """What a reset did whose answer never came: released (True), still stopped, or unknown (None).
+class UnansweredReset:
+    """What a reset did whose answer never came: released, still stopped, or unknown.
 
     A kernel can grant the reset while its answer is lost: DDS drops an answer to a client that
     the kernel's side has not connected to yet. Silence therefore never means "still stopped". Only
-    a status that came after the time ran out says anything; a live kernel sends one a second.
-    Take ``None`` for released: the robot may move.
+    a status that comes after the time ran out says anything; a live kernel sends one a second.
 
-    Args:
-        asked: The newest status when the reset was sent.
-        timed_out: The newest one when the time for the answer was over.
-        now: The newest one now.
+    One such status that says "released" is enough. "Still stopped" needs a second one: a kernel
+    that was held up first sends the status that was due, and handles the waiting reset after it.
+    A status whose count is not that of the kernel that was asked says nothing: a restarted kernel
+    never got the reset, and starts unstopped in simulation. Take unknown for released: the robot
+    may move.
 
     Example:
-        >>> asked = KernelStatus(4, True, 101)
-        >>> late = KernelStatus(19, False, 101)
-        >>> reset_took_effect(asked, late, late) is None  # nothing new: the kernel may be dead
+        >>> reset = UnansweredReset(KernelStatus(4, True, 101), KernelStatus(19, True, 101))
+        >>> reset.by(KernelStatus(19, True, 101), 0.1) is None  # nothing new yet
         True
-        >>> reset_took_effect(asked, late, KernelStatus(20, False, 101))
+        >>> reset.by(KernelStatus(20, True, 101), 0.2) is None  # maybe from before the reset
+        True
+        >>> reset.by(KernelStatus(21, False, 101), 0.3)
         True
     """
-    if now.received <= timed_out.received:
-        return None
-    if now.latched:
-        return False
-    return True if now.stop_epoch >= asked.stop_epoch else None
+
+    #: How long to wait for the statuses that tell, in seconds: they come one a second, but a
+    #: kernel that was held up may send the second right behind the first, which does not count.
+    WAIT_S: Final[float] = 4.0
+    #: A kernel handles a waiting reset well within this time after its first status.
+    _HANDLED_S: Final[float] = 0.5
+
+    def __init__(self, asked: KernelStatus, timed_out: KernelStatus) -> None:
+        """Start from the newest status at the request, and that when the time ran out."""
+        self._asked = asked
+        self._received = timed_out.received
+        self._stopped_since_s: float | None = None
+
+    def by(self, status: KernelStatus, now_s: float) -> bool | None:
+        """``True`` released, ``False`` still stopped, ``None`` not known yet.
+
+        Args:
+            status: The newest status now.
+            now_s: The time now on a steady clock, in seconds.
+        """
+        if status.received <= self._received:
+            return None
+        self._received = status.received
+        if not 0 <= status.stop_epoch - self._asked.stop_epoch < _RESTARTED:
+            return None
+        if not status.latched:
+            return True
+        if self._stopped_since_s is None:
+            self._stopped_since_s = now_s
+        return False if now_s - self._stopped_since_s >= self._HANDLED_S else None
 
 
 class StopAcknowledgement:
