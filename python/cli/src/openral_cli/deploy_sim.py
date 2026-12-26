@@ -3165,7 +3165,10 @@ def _reap_orphans_with_log(hal_mode: str = "sim", robot_id: str = "") -> None:
 _ORPHAN_GRAPH_NEEDLES: tuple[str | tuple[str, ...], ...] = (
     "deploy_e2e.launch.py",
     "openral_rskill_ros/runtime_node",
-    "install/lib/openral_hal_node/",
+    # Both of colcon's layouts and any folder name: with only `install/lib/...` a driver in
+    # another one stayed, and held its arm up, while its kernel was ended.
+    "/lib/openral_hal_node/",
+    "openral_hal_node/lifecycle_node.py",
     "openral_reasoner_ros/reasoner_node.py",
     "openral_prompt_router/prompt_router_node.py",
     "openral_safety_kernel/safety_kernel_node",
@@ -3245,6 +3248,7 @@ _ORPHAN_GRAPH_NEEDLES: tuple[str | tuple[str, ...], ...] = (
 
 #: The nodes that can stop the robot. Ended last, once no driver of this graph is left.
 _STOP_SOURCE_NEEDLES: tuple[str, ...] = (
+    "openral_safety_kernel/safety_kernel_node",
     "openral_safety_watchdog/deadman_watchdog_node.py",
     "openral_safety_watchdog/hardware_estop_node.py",
     "openral_human_estop/forwarder_node.py",
@@ -3321,29 +3325,35 @@ def _kill_orphan_openral_graph_processes(env: Mapping[str, str] | None = None) -
     SIGKILL failures (permission denied, race) are silently
     skipped. Returns the count of processes killed for logging.
 
-    The nodes that can stop the robot (``_STOP_SOURCE_NEEDLES``) go last, once everything else
-    is gone. While a robot driver, or anything else of this graph, is still there, they stay.
+    The safety kernel and the other nodes that can stop the robot (``_STOP_SOURCE_NEEDLES``) go
+    last, once everything else is gone. While anything else of this graph is still there, or a
+    robot driver that is not known to be of another graph, they stay.
     """
     identity = _graph_identity(os.environ if env is None else env)
-    others = _graph_pids(_cmdline_is_openral_graph_process, identity)
-    killed = _sigkill(others)
 
-    def in_the_way(cmdline: str) -> bool:
-        return any(n in cmdline for n in _DRIVER_NEEDLES) or _cmdline_is_openral_graph_process(
-            cmdline
-        )
+    def is_source(cmdline: str) -> bool:
+        return any(n in cmdline for n in _STOP_SOURCE_NEEDLES)
 
+    def is_other(cmdline: str) -> bool:
+        return _cmdline_is_openral_graph_process(cmdline) and not is_source(cmdline)
+
+    def is_driver(cmdline: str) -> bool:
+        return any(n in cmdline for n in _DRIVER_NEEDLES)
+
+    killed = _sigkill(_graph_pids(is_other, identity))
     give_up = time.monotonic() + _KILLED_GONE_S
-    while left := _graph_pids(in_the_way, identity):
+    while left := sorted(
+        {*_graph_pids(is_other, identity), *_graph_pids(is_driver, identity, or_unknown=True)}
+    ):
         if time.monotonic() > give_up:
             break
         time.sleep(0.02)
-    sources = _graph_pids(lambda c: any(n in c for n in _STOP_SOURCE_NEEDLES), identity)
+    sources = _graph_pids(is_source, identity)
     if left and sources:
         _console.print(
-            f"[red]the E-stop nodes of the old deploy (pids {sources}) stay: its processes {left} "
-            "are still running and may drive the robot. Check the robot, end those processes, "
-            "then start the deploy again.[/red]"
+            f"[red]the safety kernel and E-stop nodes of the old deploy (pids {sources}) stay: "
+            f"the processes {left} are still running and may drive the robot. Check the robot, "
+            "end those processes, then start the deploy again.[/red]"
         )
         return killed
     return killed + _sigkill(sources)
@@ -3358,8 +3368,14 @@ def _sigkill(pids: Iterable[int]) -> int:
     return killed
 
 
-def _graph_pids(matches: Callable[[str], bool], identity: tuple[str, str]) -> list[int]:
-    """This user's running processes of the graph ``identity`` whose command line ``matches``."""
+def _graph_pids(
+    matches: Callable[[str], bool], identity: tuple[str, str], *, or_unknown: bool = False
+) -> list[int]:
+    """This user's running processes of the graph ``identity`` whose command line ``matches``.
+
+    ``or_unknown``: also one on the same ROS domain that no deploy tagged (a driver started by
+    hand), and one whose environment cannot be read.
+    """
     proc_root = Path("/proc")
     if not proc_root.is_dir():
         # No procfs (macOS dev hosts) — nothing to sweep. Deployment
@@ -3393,7 +3409,9 @@ def _graph_pids(matches: Callable[[str], bool], identity: tuple[str, str]) -> li
             continue
         if not matches(cmdline):  # a dead process nobody waited for has none
             continue
-        if _proc_identity(entry) != identity:
+        found_identity = _proc_identity(entry)
+        is_unknown = found_identity is None or found_identity == (identity[0], None)
+        if found_identity != identity and not (or_unknown and is_unknown):
             continue  # another graph's (domain or checkout), or untagged
         found.append(pid)
     return found
