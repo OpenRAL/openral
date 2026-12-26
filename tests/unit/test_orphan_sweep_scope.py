@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import pytest
+from openral_core.exceptions import ROSConfigError
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the sweep reads /proc")
 
@@ -142,6 +143,9 @@ def test_the_sweep_leaves_the_kernel_and_the_deadman_while_a_driver_is_still_the
         assert _kill_orphan_openral_graph_processes(env) == 0
         assert [p.poll() for p in members] == [None] * 3
         assert str(driver.pid) in capsys.readouterr().out
+        with pytest.raises(ROSConfigError, match=str(driver.pid)):  # no new deploy beside them
+            _kill_orphan_openral_graph_processes(env, before_start=True)
+        assert [p.poll() for p in members] == [None] * 3
         driver.kill()
         driver.wait()
         assert _kill_orphan_openral_graph_processes(env) == 2

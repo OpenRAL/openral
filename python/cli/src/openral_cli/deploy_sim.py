@@ -3147,7 +3147,7 @@ def _reap_orphans_with_log(hal_mode: str = "sim", robot_id: str = "") -> None:
     env = os.environ.copy()
     _confine_launch_scope(env, hal_mode=hal_mode, robot_id=robot_id)
     env[GRAPH_ROOT_ENV] = str(repo_root_from(Path(__file__)))
-    killed = _kill_orphan_openral_graph_processes(env)
+    killed = _kill_orphan_openral_graph_processes(env, before_start=True)
     if killed:
         _console.print(
             f"[yellow]reaped {killed} orphan openral-graph process(es) from a prior run[/yellow]"
@@ -3299,7 +3299,9 @@ def _proc_identity(entry: Path) -> tuple[str, str | None] | None:
     return env.get("ROS_DOMAIN_ID") or "0", env.get(GRAPH_ROOT_ENV)
 
 
-def _kill_orphan_openral_graph_processes(env: Mapping[str, str] | None = None) -> int:
+def _kill_orphan_openral_graph_processes(
+    env: Mapping[str, str] | None = None, *, before_start: bool = False
+) -> int:
     """SIGKILL orphaned openral-graph processes from a prior ``openral deploy sim``.
 
     A graceful ``Ctrl-C`` doesn't always propagate through ``ros2
@@ -3328,6 +3330,10 @@ def _kill_orphan_openral_graph_processes(env: Mapping[str, str] | None = None) -
     The safety kernel and the other nodes that can stop the robot (``_STOP_SOURCE_NEEDLES``) go
     last, once everything else is gone. While anything else of this graph is still there, or a
     robot driver that is not known to be of another graph, they stay.
+
+    Raises:
+        ROSConfigError: They had to stay and ``before_start`` is set: a new deploy must not
+            start beside them. The check for ``/joint_states`` misses a driver that hangs.
     """
     identity = _graph_identity(os.environ if env is None else env)
 
@@ -3350,11 +3356,14 @@ def _kill_orphan_openral_graph_processes(env: Mapping[str, str] | None = None) -
         time.sleep(0.02)
     sources = _graph_pids(is_source, identity)
     if left and sources:
-        _console.print(
-            f"[red]the safety kernel and E-stop nodes of the old deploy (pids {sources}) stay: "
+        stay = (
+            f"the safety kernel and E-stop nodes of the old deploy (pids {sources}) stay: "
             f"the processes {left} are still running and may drive the robot. Check the robot, "
-            "end those processes, then start the deploy again.[/red]"
+            "end those processes, then start the deploy again."
         )
+        if before_start:
+            raise ROSConfigError(stay)
+        _console.print(f"[red]{stay}[/red]")
         return killed
     return killed + _sigkill(sources)
 
@@ -4950,7 +4959,11 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
     # 11 GB download. See ``_preflight_scene_assets``.
     _preflight_scene_assets(config)
 
-    _reap_orphans_with_log()
+    try:
+        _reap_orphans_with_log()
+    except ROSConfigError as exc:
+        _console.print(f"[red]refusing to launch:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
 
     # Probe the in-tree rSkill registry against this robot's
     # capabilities. If every capability-matching skill is blocked by a
