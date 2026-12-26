@@ -1104,6 +1104,15 @@ class AlohaHAL(HALBase):
             f"(downstream stop {verdict}: {report.detail})."
         )
 
+    def finish_estop(self, *, timeout_s: float) -> None:
+        """``FinishEStopHAL``: the e-stop once more, each arm with its share of ``timeout_s``.
+
+        Raises:
+            ROSEStopRequested: Always.
+        """
+        self._stop_timeout_s = timeout_s / len(self._arm_namespaces)
+        self.estop()
+
     def _cut_torque(self) -> DownstreamStopReport:
         """Call ``torque_enable(false)`` on every arm and report per-arm acknowledgement."""
         arms = tuple(self._arm_namespaces)

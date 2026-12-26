@@ -25,6 +25,7 @@ from openral_core.schemas import Action, JointState, RobotDescription
 __all__ = [
     "HAL",
     "EStopRecovery",
+    "FinishEStopHAL",
     "HALHealthProvider",
     "HALHealthReport",
     "LifecycleEStopHAL",
@@ -88,6 +89,22 @@ class ResettableLifecycleEStopHAL(LifecycleEStopHAL, Protocol):
 
     def reset_estop(self) -> None:
         """Re-arm the downstream controller after its safety conditions pass."""
+        ...
+
+
+@runtime_checkable
+class FinishEStopHAL(Protocol):
+    """Optional extension: a HAL whose ``disconnect`` leaves something of the e-stop undone.
+
+    The HAL process calls it as it ends, when the e-stop was cut off or not acknowledged.
+    """
+
+    def finish_estop(self, *, timeout_s: float) -> None:
+        """Carry the e-stop out again within ``timeout_s`` and always raise, as ``estop`` does.
+
+        First the stops that need nothing that may end with the same Ctrl+C. What the first
+        try already stopped counts as acknowledged.
+        """
         ...
 
 

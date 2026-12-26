@@ -348,11 +348,39 @@ class ComposedHAL:
         error, the first such error is re-raised (any later failures noted on it),
         so the caller's "hardware estop failed" path runs.
         """
+        self._stop_parts(self._parts, lambda part: part.estop())
+
+    def finish_estop(self, *, timeout_s: float) -> None:
+        """``FinishEStopHAL``: every part's stop once more, the ros2_control parts last.
+
+        They may wait for a ``controller_manager`` that is gone; the base must not wait for
+        them. Each part gets an equal share of what is left of ``timeout_s``.
+        """
+        from openral_hal.protocol import FinishEStopHAL  # noqa: PLC0415
+
+        ros = self._ros_parts()
+        order = sorted(self._parts, key=lambda p: any(p is r for r in ros))
+        deadline = time.monotonic() + timeout_s
+        to_do = len(order)
+
+        def finish(part: HAL) -> None:
+            nonlocal to_do
+            share = max(0.0, deadline - time.monotonic()) / to_do
+            to_do -= 1
+            if isinstance(part, FinishEStopHAL):
+                part.finish_estop(timeout_s=share)
+            else:
+                part.estop()
+
+        self._stop_parts(order, finish)
+
+    def _stop_parts(self, parts: Sequence[HAL], stop: Callable[[HAL], None]) -> None:
+        """Run ``stop`` on every part, then raise as ``estop`` says."""
         self._slot_group.discard()
         failures: list[BaseException] = []
-        for part in self._parts:
+        for part in parts:
             try:
-                part.estop()
+                stop(part)
             except ROSEStopRequested:
                 continue  # the contract's success signal, re-raised once below
             except (
@@ -361,6 +389,7 @@ class ComposedHAL:
                 exc.add_note(f"ComposedHAL: e-stop of part {type(part).__name__} failed.")
                 failures.append(exc)
         if failures:
+            failures.sort(key=lambda e: isinstance(e, Exception))  # an interrupt must get out
             for later in failures[1:]:
                 failures[0].add_note(f"also failed: {type(later).__name__}: {later}")
             log.error(

@@ -225,13 +225,13 @@ class PlatformBaseHAL:
             self._node.destroy_publisher(self._pub)
         self._sub = self._pub = None
 
-    def _stop_base(self) -> None:
+    def _stop_base(self, ack_limit_s: float = _STOP_ACK_LIMIT_S) -> None:
         """Repeat the zero twist, and wait until every subscriber has it.
 
         Needs the node's context to be up: the HAL process keeps it so when a signal ends it
         (``lifecycle._run_hal_node``). Only the platform itself can stop the base when this
         process is killed: it must time out a silent input. A stop that nobody took is logged;
-        one that never got out also raises.
+        one that never got out also raises, unless the context is down or nothing drives.
         """
         from rclpy.duration import Duration  # noqa: PLC0415  # reason: ROS-only import
 
@@ -249,7 +249,7 @@ class PlatformBaseHAL:
             if sent and self._pub.get_subscription_count() == 0:
                 log.warning("platform_base.stop_no_subscriber", topic=self._cmd_vel_topic)
                 return
-            delivered = sent and self._pub.wait_for_all_acked(Duration(seconds=_STOP_ACK_LIMIT_S))
+            delivered = sent and self._pub.wait_for_all_acked(Duration(seconds=ack_limit_s))
         if not (delivered and self._node.context.ok()):
             log.critical(
                 "platform_base.stop_not_delivered",
@@ -393,6 +393,19 @@ class PlatformBaseHAL:
                     "Only this node may publish there."
                 )
         return (vx, vy, vz, wx, wy, wz)
+
+    def finish_estop(self, *, timeout_s: float) -> None:
+        """``FinishEStopHAL``: the repeated, confirmed zero of ``disconnect``, at once.
+
+        ``timeout_s`` bounds the wait for the confirmation.
+
+        Raises:
+            ROSEStopRequested: Always, unless no zero got out.
+        """
+        if self._stop_owed:
+            self._stop_base(min(timeout_s, _STOP_ACK_LIMIT_S))
+            self._stop_owed = False
+        raise ROSEStopRequested(f"Emergency stop on the base of '{self.description.name}'.")
 
     def estop(self) -> None:
         """Command zero twist, then raise.

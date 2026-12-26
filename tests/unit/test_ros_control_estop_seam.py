@@ -261,3 +261,29 @@ def test_a_plain_exception_from_the_seam_is_contained_in_the_report() -> None:
     assert report.vendor_stop == "/vendor/halt"
     with pytest.raises(ROSRuntimeError):
         hal.send_action(_move(0.1))
+
+
+def test_a_finished_estop_deactivates_only_what_is_still_active() -> None:
+    """A STRICT manager refuses a request that names a controller the first try stopped."""
+    from openral_hal.openarm_real import OpenArmRealHAL
+
+    hal = OpenArmRealHAL(require_can_links=False)
+    names = hal.controller_names()
+    transport = SimTransport(n_joints=len(hal.ros2_control_joint_names()), controllers=names)
+    hal.attach_transport(transport.publish, transport.state)
+    hal.attach_controller_stop(transport)
+    hal.connect()
+    transport.deactivate_controllers(names[:1], timeout_s=1.0)
+
+    with pytest.raises(ROSEStopRequested, match="downstream stop acknowledged"):
+        hal.finish_estop(timeout_s=1.0)
+    assert transport.switch_calls[1:] == [("deactivate", tuple(names[1:]))]
+    assert all(transport.controller_state(name) == "inactive" for name in names)
+
+
+def test_a_finished_estop_of_a_manager_that_lists_nothing_is_not_acknowledged() -> None:
+    hal, transport = _wired(controllers=["some_other_controller"])
+    with pytest.raises(ROSEStopRequested, match="NOT acknowledged"):
+        hal.finish_estop(timeout_s=1.0)
+    assert transport.switch_calls == []  # nothing active by that name to ask for
+    assert hal.last_stop_report is not None and not hal.last_stop_report.stopped
