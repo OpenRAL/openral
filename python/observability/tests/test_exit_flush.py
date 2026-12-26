@@ -193,10 +193,13 @@ def test_a_slow_collector_gets_everything(answers_after_s: float) -> None:
     assert any(p == "/v1/logs" and b"last.log" in b for p, b in collector.batches)
 
 
-def test_a_command_waits_as_long_as_the_exporter_for_one_request() -> None:
+@pytest.mark.parametrize(("answers_after_s", "timeout_s"), [(5.0, "10"), (12.0, "20")])
+def test_a_command_waits_as_long_as_the_exporter_for_one_request(
+    answers_after_s: float, timeout_s: str
+) -> None:
     """Only ``ros2 launch`` kills."""
-    with _collector(answers_after_s=5.0) as collector:
-        _, said = _run(collector.url, spans=5)
+    with _collector(answers_after_s) as collector:
+        _, said = _run(collector.url, spans=5, OTEL_EXPORTER_OTLP_TIMEOUT=timeout_s)
     assert collector.spans == {f"span {i}": 1 for i in range(5)}, said
     assert "observability.flush_abandoned" not in said
 

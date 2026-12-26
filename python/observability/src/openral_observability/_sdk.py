@@ -75,7 +75,7 @@ _DEFAULT_SPAN_SCHEDULE_DELAY_MS = 30
 
 #: The exit gives a signal up when its collector has accepted nothing for this long:
 _GONE_S: Final = 1.5  # it refuses, and so does every retry
-_SLOW_S: Final = 10.0  # a request is under way; this is the exporters' own limit
+_SLOW_S: Final = 10.0  # a request is under way; this is the exporters' default
 _SLOW_NODE_S: Final = 3.5  # the same in a ROS node: ``ros2 launch`` sends SIGTERM after 5 s
 _SHARED_S: Final = 10.0  # for the queues of an exporter that goes on, and that may keep filling
 _RETRY_S: Final = 0.5  # between two attempts at exit
@@ -165,11 +165,13 @@ class _Retries(threading.Event):
         self.lost = False
         self._waited = False
         self._exporter: Any = None  # reason: see `watch`
+        self._timeout_s = 0.0
 
     def watch(self, exporter: Any) -> Any:  # reason: six exporter types without a common base
         """Take the place of ``exporter``'s own event, and note what is accepted."""
         # On the exporter itself, or on its HTTP client since OTel 1.45; the name varies too.
         for holder in (exporter, getattr(exporter, "_client", None)):
+            self._timeout_s = float(getattr(holder, "_timeout", None) or self._timeout_s)
             for name, value in dict(getattr(holder, "__dict__", {})).items():
                 if type(value) is threading.Event:
                     setattr(holder, name, self)
@@ -243,7 +245,7 @@ class _Retries(threading.Event):
     @property
     def given_up(self) -> bool:
         """Whether the exit has waited long enough for this collector."""
-        slow_s = _SLOW_NODE_S if "--ros-args" in sys.argv else _SLOW_S
+        slow_s = _SLOW_NODE_S if "--ros-args" in sys.argv else max(_SLOW_S, self._timeout_s)
         now, refused_at = time.monotonic(), self._refused_at
         gone = self._refused and refused_at is not None and now - refused_at > _GONE_S
         return gone or now - self._accepted_at > slow_s
