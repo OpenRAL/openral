@@ -83,7 +83,7 @@ is `RMW_IMPLEMENTATION=rmw_zenoh_cpp`, which knows no range.
 Only `--hil` keeps the shell's graph, and then pytest refuses files outside `tests/hil/`. A test
 that needs a domain nobody else in its run has uses the `ros_domain` fixture
 (`tests/integration/conftest.py`); never pick a number yourself, a robot may be on it. C++ tests run
-without pytest: they set `ROS_AUTOMATIC_DISCOVERY_RANGE=OFF` before `rclcpp::init`.
+without pytest: they start ROS with `init_own_graph()` (`own_graph.hpp`).
 
 ### `tests/hil/`
 

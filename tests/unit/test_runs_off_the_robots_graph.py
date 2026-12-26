@@ -74,12 +74,17 @@ def test_the_domain_helpers_leave_a_robots_domain(robot: str) -> None:
 
 def test_the_cpp_tests_start_ros_on_a_graph_of_their_own() -> None:
     """ctest loads no conftest, so each one has to say it itself, before ``rclcpp::init``."""
-    files = [*_REPO.glob("packages/*/test/*.cpp"), *_REPO.glob("cpp/*/test/*.cpp")]
-    with_ros = [f for f in files if "#include <rclcpp/rclcpp.hpp>" in f.read_text()]
-    assert len(with_ros) > 5
-    own = re.compile(r'init_own_graph\(("LOCALHOST")?\)|"ROS_AUTOMATIC_DISCOVERY_RANGE", "OFF"')
-    shared = [str(f.relative_to(_REPO)) for f in with_ros if not own.search(f.read_text())]
+    tests = [*_REPO.glob("packages/*/test/*.cpp"), *_REPO.glob("cpp/*/test/*.cpp")]
+    shared = [str(f.relative_to(_REPO)) for f in tests if "rclcpp::init(" in f.read_text()]
     assert not shared, f"these run on the shell's ROS graph, maybe a robot's: {shared}"
+    assert sum("init_own_graph(" in f.read_text() for f in tests) > 5
+    copies = {f.read_text() for f in _REPO.glob("*/*/test/own_graph.hpp")}
+    assert len(copies) == 1, "the copies of own_graph.hpp differ"
+    listed = re.compile(r'"((?:ROS|CYCLONEDDS|FAST|ZENOH)[A-Z_]+)"')
+    pytest_clears = (_REPO / "conftest.py").read_text().split("_SHELL_GRAPH_ENV = (")[1]
+    assert set(listed.findall(pytest_clears.split(")")[0])) == {*listed.findall(copies.pop())} - {
+        "ROS_AUTOMATIC_DISCOVERY_RANGE"
+    }
 
 
 def test_a_run_from_a_robots_shell_leaves_its_domain() -> None:

@@ -6,7 +6,6 @@
 
 #include <atomic>
 #include <cmath>
-#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <string>
@@ -20,6 +19,8 @@
 #include <pluginlib/class_loader.hpp>
 
 #include <rclcpp/rclcpp.hpp>
+
+#include "own_graph.hpp"
 
 namespace {
 
@@ -112,11 +113,7 @@ TEST(RuntimeSetRefusal, RefusesTheJointLimits) {
 
 class GuardedSafetyControllerTest : public ::testing::Test {
 protected:
-  static void SetUpTestSuite() {
-    // No other process sees these nodes: ctest runs in a shell that a robot may run in.
-    setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "OFF", 1);
-    rclcpp::init(0, nullptr);
-  }
+  static void SetUpTestSuite() { init_own_graph(); }
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 
   CallbackReturn init_and_configure(double max_blend_ratio_speed,
