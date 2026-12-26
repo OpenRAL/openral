@@ -98,7 +98,6 @@ seconds only: press it again until it is confirmed.
   1.6 %, and under SROS2 11 % instead of 6 %. 8 nodes on a network sent 3.8 kB/s instead of 0.6.
   *Estimate, not measured:* on a Jetson whose cores are half as fast, a graph of that size would use
   about 14 % of one core, or 22 % under SROS2.
-- While the cut lasts nothing helps: a press then is heard about 1 s after the connection is back.
 - Measured with a simulated robot.
 
 **Kernel limits are fixed after configure.** The safety kernel refuses every
