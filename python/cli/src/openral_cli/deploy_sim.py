@@ -40,6 +40,7 @@ import importlib.metadata
 import importlib.util
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -47,6 +48,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -65,6 +67,7 @@ from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRu
 from openral_core.gpu import detect_gpu_vram_gb
 from pydantic import ValidationError
 from rich.console import Console
+from rich.markup import escape
 
 from openral_cli._cyclone import (
     CYCLONEDDS_URI_ENV,
@@ -2916,7 +2919,7 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
         try:
             _reap_orphans_with_log(invocation.hal_mode, invocation.robot_id)
         except ROSConfigError as exc:
-            _console.print(f"[red]refusing to launch:[/red] {exc}")
+            _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
             raise typer.Exit(code=1) from exc
 
         _preflight_palette_deps(
@@ -3146,7 +3149,7 @@ def _reap_orphans_with_log(hal_mode: str = "sim", robot_id: str = "") -> None:
     env = os.environ.copy()
     _confine_launch_scope(env, hal_mode=hal_mode, robot_id=robot_id)
     env[GRAPH_ROOT_ENV] = str(repo_root_from(Path(__file__)))
-    killed = _kill_orphan_openral_graph_processes(env)
+    killed = _kill_orphan_openral_graph_processes(env, before_start=True)
     if killed:
         _console.print(
             f"[yellow]reaped {killed} orphan openral-graph process(es) from a prior run[/yellow]"
@@ -3164,7 +3167,10 @@ def _reap_orphans_with_log(hal_mode: str = "sim", robot_id: str = "") -> None:
 _ORPHAN_GRAPH_NEEDLES: tuple[str | tuple[str, ...], ...] = (
     "deploy_e2e.launch.py",
     "openral_rskill_ros/runtime_node",
-    "install/lib/openral_hal_node/",
+    # Both of colcon's layouts and any folder name: with only `install/lib/...` a driver in
+    # another one stayed, and held its arm up, while its kernel was ended.
+    "/lib/openral_hal_node/",
+    "openral_hal_node/lifecycle_node.py",
     "openral_reasoner_ros/reasoner_node.py",
     "openral_prompt_router/prompt_router_node.py",
     "openral_safety_kernel/safety_kernel_node",
@@ -3242,6 +3248,17 @@ _ORPHAN_GRAPH_NEEDLES: tuple[str | tuple[str, ...], ...] = (
 )
 
 
+#: The nodes that can stop the robot. Ended last, once no driver of this graph is left.
+_STOP_SOURCE_NEEDLES: tuple[str, ...] = (
+    "openral_safety_kernel/safety_kernel_node",
+    "openral_safety_watchdog/deadman_watchdog_node.py",
+    "openral_safety_watchdog/hardware_estop_node.py",
+    "openral_human_estop/forwarder_node.py",
+)
+#: How long a killed process may take to be gone.
+_KILLED_GONE_S: Final[float] = 2.0
+
+
 def _cmdline_is_openral_graph_process(cmdline: str) -> bool:
     """Return True when ``cmdline`` matches an openral deploy-graph process.
 
@@ -3281,7 +3298,9 @@ def _proc_identity(entry: Path) -> tuple[str, str | None] | None:
     return env.get("ROS_DOMAIN_ID") or "0", env.get(GRAPH_ROOT_ENV)
 
 
-def _kill_orphan_openral_graph_processes(env: Mapping[str, str] | None = None) -> int:
+def _kill_orphan_openral_graph_processes(
+    env: Mapping[str, str] | None = None, *, before_start: bool = False
+) -> int:
     """SIGKILL orphaned openral-graph processes from a prior ``openral deploy sim``.
 
     A graceful ``Ctrl-C`` doesn't always propagate through ``ros2
@@ -3306,16 +3325,135 @@ def _kill_orphan_openral_graph_processes(env: Mapping[str, str] | None = None) -
     never touched (#418 Spark, 2026-10-17). A process without the tag is not ours. Best-effort:
     SIGKILL failures (permission denied, race) are silently
     skipped. Returns the count of processes killed for logging.
+
+    The safety kernel and the other nodes that can stop the robot (``_STOP_SOURCE_NEEDLES``) go
+    last, once everything else is gone. While anything else of this graph is still there, or a
+    robot driver that is not known to be of another graph, they stay.
+
+    Raises:
+        ROSConfigError: They had to stay and ``before_start`` is set: a new deploy must not
+            start beside them. The check for ``/joint_states`` misses a driver that hangs.
+    """
+    identity = _graph_identity(os.environ if env is None else env)
+
+    def is_source(argv: Sequence[str]) -> bool:
+        return any(n in " ".join(argv) for n in _STOP_SOURCE_NEEDLES)
+
+    def is_other(argv: Sequence[str]) -> bool:
+        return _cmdline_is_openral_graph_process(" ".join(argv)) and not is_source(argv)
+
+    # Only the ones there now: a deploy that starts meanwhile keeps its own.
+    old_sources = _graph_pids(is_source, identity)
+    killed = _sigkill(_graph_pids(is_other, identity))
+    if not old_sources:
+        return killed
+    give_up = time.monotonic() + _KILLED_GONE_S
+    while left := {
+        **_graph_pids(is_other, identity),
+        **_graph_pids(_is_driver, identity, or_unknown=True),
+    }:
+        if time.monotonic() > give_up:
+            break
+        time.sleep(0.02)
+    sources = sorted(old_sources.keys() & _graph_pids(is_source, identity).keys())
+    if left and sources:
+        stay = (
+            "the safety kernel and E-stop nodes of an old deploy stay, because these processes "
+            "are still running and may drive the robot:\n"
+            + "".join(f"  {text}\n" for _, text in sorted(left.items()))
+            + "The E-stop of OpenRAL may not reach them: use the robot's own stop. Support the "
+            "robot before you end one of them, it can fall. End a driver that you started "
+            "yourself, too: the deploy does not start beside it. Only if none of them is of this "
+            "robot, end the old kernel and E-stop nodes instead:\n"
+            f"  kill -9 {' '.join(map(str, sources))}\n"
+            "Then start the deploy again."
+        )
+        if before_start:
+            raise ROSConfigError(stay)
+        with contextlib.suppress(OSError):  # a closed terminal must not end the clean-up
+            _console.print(stay, style="red", markup=False)
+        return killed
+    return killed + _sigkill(sources)
+
+
+def _program(argv: Sequence[str]) -> str:
+    """The program that ``argv`` runs: a path, or a module's name after ``python -m``.
+
+    Nothing for ``python -c``, whose words are no program.
+
+    Example:
+        >>> _program(["/usr/bin/python3", "-u", "/x/node.py", "--ros-args"])
+        '/x/node.py'
+        >>> _program(["python3", "-X", "dev", "-um", "pytest", "/x/node.py"])
+        'pytest'
+        >>> _program(["vim", "/x/node.py"])
+        'vim'
+        >>> _program(["python3", "-c", "print()", "/x/node.py"])
+        ''
+    """
+    args = list(argv)
+    if not args or not re.fullmatch(r"python[\d.]*", Path(args[0]).name):
+        return args[0] if args else ""
+    at = 1
+    while at < len(args) and args[at].startswith("-"):
+        if given := re.fullmatch(r"-[bBdEiIOPqsSuvx]*([cm])(.*)", args[at], re.DOTALL):
+            return "" if given[1] == "c" else (given[2] or "".join(args[at + 1 : at + 2]))
+        at += 2 if args[at] in ("-W", "-X", "--check-hash-based-pycs") else 1
+    return "".join(args[at : at + 1])
+
+
+def _is_driver(argv: Sequence[str]) -> bool:
+    """Whether ``argv`` runs a robot's driver, not only names its file as an editor does.
+
+    That is an OpenRAL one, or a vendor's ros2_control node (``ur_ros2_control_node``, too),
+    which finishes a trajectory on its own.
+    """
+    program = _program(argv)
+    return "/openral_hal_" in f"/{program}" or program.endswith("ros2_control_node")
+
+
+def _sigkill(pids: Iterable[int]) -> int:
+    killed = 0
+    for pid in pids:
+        with contextlib.suppress(OSError):  # it is gone, or not ours to kill
+            os.kill(pid, signal.SIGKILL)
+            killed += 1
+    return killed
+
+
+def _cmdline(entry: Path) -> tuple[Path, bytes]:
+    """The raw command line of ``/proc/<pid>``, and the part of ``/proc`` that tells it.
+
+    Linux shows none once the main thread has ended, also while other threads still run and
+    drive a robot. Then one of those tells it. A dead process has none at all.
+    """
+    if raw := (entry / "cmdline").read_bytes():
+        return entry, raw
+    for thread in (entry / "task").iterdir():
+        with contextlib.suppress(OSError):  # it ended meanwhile
+            if raw := (thread / "cmdline").read_bytes():
+                return thread, raw
+    return entry, b""
+
+
+def _graph_pids(
+    matches: Callable[[Sequence[str]], bool], identity: tuple[str, str], *, or_unknown: bool = False
+) -> dict[int, str]:
+    """This user's running processes of the graph ``identity`` whose arguments ``matches``.
+
+    Each pid comes with a text for the operator.
+
+    ``or_unknown``: also one on the same ROS domain that no deploy tagged (a driver started by
+    hand), and one whose environment cannot be read.
     """
     proc_root = Path("/proc")
     if not proc_root.is_dir():
         # No procfs (macOS dev hosts) — nothing to sweep. Deployment
         # targets are Linux; on Darwin the reap is a no-op rather than a
         # FileNotFoundError crash inside _run_launch.
-        return 0
+        return {}
     me = os.getuid()
-    identity = _graph_identity(os.environ if env is None else env)
-    killed = 0
+    found: dict[int, str] = {}
     for entry in proc_root.iterdir():
         if not entry.name.isdigit():
             continue
@@ -3329,24 +3467,20 @@ def _kill_orphan_openral_graph_processes(env: Mapping[str, str] | None = None) -
         if st.st_uid != me:
             continue  # other users' processes are not ours to kill
         try:
-            cmdline = (
-                (entry / "cmdline")
-                .read_bytes()
-                .replace(b"\x00", b" ")
-                .decode(
-                    errors="replace",
-                )
-            )
-        except (FileNotFoundError, PermissionError):
+            alive, raw = _cmdline(entry)
+        except OSError:
             continue
-        if not _cmdline_is_openral_graph_process(cmdline):
+        argv = raw.decode(errors="replace").rstrip("\x00").split("\x00")
+        if not matches(argv):  # a dead process nobody waited for has none
             continue
-        if _proc_identity(entry) != identity:
+        found_identity = _proc_identity(alive)
+        is_unknown = found_identity is None or found_identity == (identity[0], None)
+        if found_identity != identity and not (or_unknown and is_unknown):
             continue  # another graph's (domain or checkout), or untagged
-        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-            os.kill(pid, signal.SIGKILL)
-            killed += 1
-    return killed
+        command = "".join(c if c.isprintable() else "?" for c in " ".join(argv)[:600])
+        unknown = " (its ROS domain cannot be read)" if found_identity is None else ""
+        found[pid] = f"pid {pid}{unknown}: {command}"
+    return found
 
 
 def _terminate_launch_group(proc: subprocess.Popen[bytes], *, grace_s: float = 12.0) -> None:
@@ -4882,7 +5016,11 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
     # 11 GB download. See ``_preflight_scene_assets``.
     _preflight_scene_assets(config)
 
-    _reap_orphans_with_log()
+    try:
+        _reap_orphans_with_log()
+    except ROSConfigError as exc:
+        _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
+        raise typer.Exit(code=1) from exc
 
     # Probe the in-tree rSkill registry against this robot's
     # capabilities. If every capability-matching skill is blocked by a
