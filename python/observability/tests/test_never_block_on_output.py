@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -28,6 +29,35 @@ def test_an_unread_pipe_costs_lines_not_the_process(tmp_path: Path) -> None:
     os.close(write)
     os.close(read)
     assert done.read_text() == "done"
+
+
+def test_text_from_before_does_not_block_on_a_full_pipe(tmp_path: Path) -> None:
+    """``print`` to a pipe is only buffered; somebody has to write it out."""
+    done = tmp_path / "done"
+    read, write = os.pipe()
+    os.set_blocking(write, False)
+    for size in (4096, 1):
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                os.write(write, b"x" * size)
+    os.set_blocking(write, True)
+    before = "print('from before')\n" + _PRINTS
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+    argv = [sys.executable, "-c", before, "3", str(done)]
+    try:
+        subprocess.run(
+            argv, stdout=write, stderr=subprocess.DEVNULL, timeout=30, check=True, env=env
+        )
+    finally:
+        os.close(write)
+        os.close(read)
+    assert done.read_text() == "done"
+
+
+def test_text_from_before_is_not_lost(tmp_path: Path) -> None:
+    argv = [sys.executable, "-c", "print('from before')" + _PRINTS, "1", str(tmp_path / "done")]
+    ran = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=True)
+    assert ran.stdout.splitlines() == ["from before", "line 0"]
 
 
 def test_a_pipe_that_is_read_gets_every_line(tmp_path: Path) -> None:

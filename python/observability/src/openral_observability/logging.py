@@ -143,7 +143,9 @@ def never_block_on_output() -> None:
     is affected, except a child process started later. A regular file never blocks and stays as
     it is. ``print``, ``logging``, structlog and ROS's console log then drop a line that does
     not fit; what goes to ``/rosout``, OTLP and the ROS log files is not affected. A terminal
-    of another user (``sudo -u``) cannot be opened again and still blocks.
+    of another user (``sudo -u``) cannot be opened again and still blocks. A socket (a service
+    that ``systemd`` starts) cannot either: it stops blocking for everybody who shares it, and
+    they can lose lines too. A motor that does not stop would be worse.
 
     Example:
         >>> never_block_on_output()  # doctest: +SKIP
@@ -155,10 +157,6 @@ def never_block_on_output() -> None:
             continue
         if not (stat.S_ISFIFO(mode) or stat.S_ISCHR(mode) or stat.S_ISSOCK(mode)):
             continue
-        stream = getattr(sys, name)
-        if stream is not None:
-            with contextlib.suppress(OSError, ValueError):
-                stream.flush()
         try:  # Linux: opens the same pipe or terminal again
             own = os.open(f"/proc/self/fd/{fd}", os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)
             os.dup2(own, fd)
@@ -166,6 +164,10 @@ def never_block_on_output() -> None:
         except OSError:  # a socket, a pipe without a reader, another system
             if not stat.S_ISCHR(mode):  # a terminal is shared with the shell
                 os.set_blocking(fd, False)
+        stream = getattr(sys, name)
+        if stream is not None and not os.get_blocking(fd):  # not before: it could block here
+            with contextlib.suppress(OSError, ValueError):
+                stream.flush()
         lossy = io.BufferedWriter(_LossyOutput(fd, "w", closefd=False))
         text = io.TextIOWrapper(lossy, "utf-8", "backslashreplace", line_buffering=True)
         setattr(sys, name, text)

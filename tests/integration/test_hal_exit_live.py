@@ -32,7 +32,11 @@ from std_msgs.msg import Empty  # noqa: E402
 
 from tests.unit.fakes.fake_feetech_serial import FakeFeetechSerial  # noqa: E402
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="pty + pidfd are Linux-only")
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason="pty + pidfd are Linux-only"),
+    # These tests publish an e-stop. It must not reach a robot that runs on this network.
+    pytest.mark.usefixtures("ros_domain"),
+]
 
 _JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
 _NODE = "openral_hal_exit_test"
