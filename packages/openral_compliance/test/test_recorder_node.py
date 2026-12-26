@@ -185,6 +185,16 @@ class _Graph:
                 depth=1,
             ),
         )
+        #: How many the recorder has worked through: a busy machine needs more turns for one.
+        self.statuses = 0
+        on_status = self.node._on_safety_status
+
+        def counted(msg: SafetyStatus) -> None:
+            on_status(msg)
+            self.statuses += 1
+
+        # Subscribed when it is configured.
+        self.node._on_safety_status = counted  # type: ignore[method-assign]  # reason: a counter
         self.executor = SingleThreadedExecutor()
         self.executor.add_node(self.node)
         self.executor.add_node(self.helper)
@@ -200,9 +210,9 @@ class _Graph:
         msg = SafetyStatus(stop_epoch=stop_epoch)
         msg.latched = latched
         msg.drop_reason = drop_reason
+        before = self.statuses
         self.status.publish(msg)
-        for _ in range(4):  # the repeated stop's timer can take a turn of its own
-            self.executor.spin_once(timeout_sec=0.1)
+        assert _spin_until(self.executor, lambda: self.statuses > before)
 
     def start_kernel(self, estops: list[Any]) -> None:
         """From now on report every stop heard, as the kernel does: latched, with its count."""
@@ -286,7 +296,7 @@ def test_replayed_latch_and_inactive_node_record_nothing(ros_context: None) -> N
     _EXPORTER.clear()
     g = _Graph("compliance_recorder_replay")
     try:
-        g.publish_status(latched=True, drop_reason=SafetyStatus.KIND_COLLISION)  # durable
+        g.status.publish(SafetyStatus(latched=True, drop_reason=SafetyStatus.KIND_COLLISION))
         assert g.node.trigger_configure() == TransitionCallbackReturn.SUCCESS
         g.executor.spin_once(timeout_sec=0.3)
         g.publish_failure(FailureTrigger.KIND_COLLISION)
@@ -365,15 +375,19 @@ def _announce(
     from openral_compliance.recorder_node import OPERATOR_ACTION_TOPIC
     from openral_msgs.msg import OperatorAction
 
+    def taken() -> int:  # recorded at once, or kept for the reset it explains
+        return len(g.node._actions) + len(_interventions())
+
     pub = g.helper.create_publisher(OperatorAction, OPERATOR_ACTION_TOPIC, 10)
-    g.executor.spin_once(timeout_sec=0.2)
+    assert _spin_until(g.executor, lambda: pub.get_subscription_count() == 1)
     msg = OperatorAction()
     msg.action = action
     msg.channel_label = channel
     msg.actor_id = actor_id
     msg.detail = detail
+    before = taken()
     pub.publish(msg)
-    g.executor.spin_once(timeout_sec=0.2)
+    assert _spin_until(g.executor, lambda: taken() > before)
 
 
 def test_an_announced_reset_is_attributed(ros_context: None) -> None:
