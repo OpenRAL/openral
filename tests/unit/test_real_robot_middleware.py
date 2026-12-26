@@ -8,10 +8,11 @@ import pytest
 from openral_cli import deploy_sim
 from openral_cli._cyclone import CYCLONE_CONFIG
 from openral_cli.deploy_sim import _warn_about_middleware
+from openral_core import RobotDescription, SensorSpec
 
 _ROBOTS = Path(__file__).resolve().parents[2] / "robots"
-_ARM_WITH_CAMERAS = _ROBOTS / "openarm" / "robot.yaml"
-_ARM_WITHOUT = _ROBOTS / "ur5e" / "robot.yaml"
+_ARM_WITH_CAMERAS = RobotDescription.from_yaml(str(_ROBOTS / "openarm" / "robot.yaml")).sensors
+_ARM_WITHOUT = RobotDescription.from_yaml(str(_ROBOTS / "ur5e" / "robot.yaml")).sensors
 _CYCLONE = {"RMW_IMPLEMENTATION": "rmw_cyclonedds_cpp"}
 _UBUNTU, _ENOUGH = 212_992, 4_194_304
 
@@ -34,7 +35,7 @@ def test_fast_dds_names_the_dangers_and_the_way_out(
     ("robot", "rmem_max"), [(_ARM_WITH_CAMERAS, _ENOUGH), (_ARM_WITHOUT, _UBUNTU)]
 )
 def test_the_buffer_is_named_only_where_it_matters(
-    robot: Path, rmem_max: int, capsys: pytest.CaptureFixture[str]
+    robot: list[SensorSpec], rmem_max: int, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _warn_about_middleware({}, robot, rmem_max=rmem_max)
     assert "rmem_max" not in capsys.readouterr().out
@@ -47,6 +48,25 @@ def test_cyclone_with_cameras_and_a_small_buffer(capsys: pytest.CaptureFixture[s
     out = capsys.readouterr().out
     assert "net.core.rmem_max is 212992" in out
     assert "Fast DDS" not in out
+
+
+def test_a_camera_of_the_scene_alone_counts(tmp_path: Path) -> None:
+    config = tmp_path / "scene.yaml"
+    config.write_text(
+        "scene:\n  id: ur5e_cell\nrobot_id: ur5e\nhal:\n  defaults:\n    robot_ip: 192.0.2.1\n"
+        "sensors:\n  - name: cell_camera\n    modality: rgb\n    frame_id: base_link\n"
+        "    rate_hz: 30.0\n"
+        "    deploy_binding: {backend: opencv_thread, backend_params: {device: /dev/video0}}\n"
+    )
+    invocation = deploy_sim.resolve_launch_invocation(
+        config=config,
+        robot_override=None,
+        dashboard_port=4318,
+        reset_to_pose_service=None,
+        hal_mode="real",
+    )
+    names = [sensor.name for sensor in invocation.sensors]
+    assert names == [*(sensor.name for sensor in _ARM_WITHOUT), "cell_camera"]
 
 
 def test_an_own_cyclone_config_without_the_limit_is_named(

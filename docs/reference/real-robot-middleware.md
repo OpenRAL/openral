@@ -14,7 +14,9 @@ simulation runs on either.
 | **Programs on one computer** | No limit found: 50 of 50 start. | 99. |
 | **Large depth clouds** | Arrive, with the profile that the deploy sets. | Arrive with a larger network buffer, see step 3. |
 
-While the connection is out, no stop arrives on either. After such a break, restart the deploy.
+While the connection is out, no stop arrives on either, and one pressed then can be lost. Use the
+robot's hardware stop, and press the software stop again until it is confirmed. After such a break,
+restart the deploy.
 
 **Cyclone needs OpenRAL's two settings.** With its own defaults a stop pressed after a break was
 heard about 7 s late in 40 of 130 tries, and only 32 programs per computer get a ROS node. The next
@@ -63,7 +65,8 @@ step 4. The cost is a little CPU: 50 idle nodes used 13 % of one core of a 2.1 G
 
     Without it the program may not start beside a large deploy. If it does start, it and the deploy
     hear each other. If you have a `CYCLONEDDS_URI` of your own, OpenRAL leaves it as it is: add
-    both settings to it. `openral deploy run` warns when one is missing.
+    both settings to it. `openral deploy run` warns when one is missing. It does not check
+    the values.
 
 Then start the deploy again. The line `dds_transport_ready: rmw=rmw_cyclonedds_cpp` confirms it.
 

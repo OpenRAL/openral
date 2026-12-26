@@ -12,7 +12,7 @@ from openral_core.stop_epoch import (
     KernelStatus,
     StopAcknowledgement,
     StopEpochGate,
-    reset_took_effect,
+    UnansweredReset,
 )
 
 BASE = 1_765_000_000_000_000  # a kernel's wall-clock microsecond seed
@@ -162,16 +162,27 @@ def test_the_first_status_ever_acknowledges_nothing() -> None:
 
 
 @pytest.mark.parametrize(
-    ("now", "released"),
+    ("statuses", "released"),
     [
-        (KernelStatus(9, False, 101), None),  # nothing since the time ran out: it may be dead
-        (KernelStatus(10, False, 101), True),
-        (KernelStatus(10, True, 101), False),
-        (KernelStatus(10, True, 102), False),  # released, and stopped again
-        (KernelStatus(10, False, 100), None),  # another kernel, or an older status
+        ([], None),  # nothing since the time ran out: the kernel may be dead
+        ([(0.9, False, 101)], True),
+        ([(0.1, True, 101)], None),  # held up: this one can be from before the reset
+        ([(0.1, True, 101), (0.2, False, 101)], True),
+        ([(0.1, True, 101), (0.2, True, 101)], None),  # right behind it: no better
+        ([(0.1, True, 101), (0.2, True, 101), (1.1, True, 101)], False),
+        ([(0.1, True, 102), (1.1, True, 102)], False),  # released, and stopped again
+        ([(0.9, False, 100)], None),  # another kernel, with an older clock
+        ([(0.9, False, 101 + 1_000_000), (1.9, False, 101 + 1_000_000)], None),  # restarted
+        ([(0.9, True, 101 + 1_000_000), (1.9, True, 101 + 1_000_000)], None),
     ],
 )
-def test_what_a_reset_without_an_answer_did(now: KernelStatus, released: bool | None) -> None:
-    asked = KernelStatus(4, True, 101)
-    timed_out = KernelStatus(9, now.latched, now.stop_epoch)
-    assert reset_took_effect(asked, timed_out, now) is released
+def test_what_a_reset_without_an_answer_did(
+    statuses: list[tuple[float, bool, int]], released: bool | None
+) -> None:
+    timed_out = KernelStatus(9, True, 101)
+    reset = UnansweredReset(KernelStatus(4, True, 101), timed_out)
+    told = [reset.by(timed_out, 0.0)]
+    for received, (at_s, latched, stop_epoch) in enumerate(statuses, start=10):
+        told.append(reset.by(KernelStatus(received, latched, stop_epoch), at_s))
+    assert told[-1] is released
+    assert not any(answer is not None for answer in told[:-1])
