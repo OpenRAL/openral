@@ -25,6 +25,10 @@ from rich.console import Console
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the sweep reads /proc")
 
+#: This run's own: the sweep rightly waits for an untagged driver on its domain, also for one of
+#: another test run on the same computer. No ROS runs here, so any text will do.
+_DOMAIN, _OTHER_DOMAIN = f"{os.getpid()}-a", f"{os.getpid()}-b"
+
 
 def _fake_member(domain: str, root: str) -> subprocess.Popen[bytes]:
     env = {**os.environ, "ROS_DOMAIN_ID": domain, "OPENRAL_DEPLOY_GRAPH_ROOT": root}
@@ -38,9 +42,9 @@ def test_the_sweep_spares_other_domains_and_other_checkouts(tmp_path: Path) -> N
     from openral_cli.deploy_sim import _kill_orphan_openral_graph_processes
 
     mine_root, other_root = str(tmp_path / "wt-a"), str(tmp_path / "wt-b")
-    mine = _fake_member("91", mine_root)
-    other_domain = _fake_member("92", mine_root)
-    other_checkout = _fake_member("91", other_root)
+    mine = _fake_member(_DOMAIN, mine_root)
+    other_domain = _fake_member(_OTHER_DOMAIN, mine_root)
+    other_checkout = _fake_member(_DOMAIN, other_root)
     members = (mine, other_domain, other_checkout)
     try:
         deadline = time.monotonic() + 5.0
@@ -48,7 +52,7 @@ def test_the_sweep_spares_other_domains_and_other_checkouts(tmp_path: Path) -> N
             b"deploy_e2e" in Path(f"/proc/{p.pid}/cmdline").read_bytes() for p in members
         ):
             time.sleep(0.01)
-        env = {"ROS_DOMAIN_ID": "91", "OPENRAL_DEPLOY_GRAPH_ROOT": mine_root}
+        env = {"ROS_DOMAIN_ID": _DOMAIN, "OPENRAL_DEPLOY_GRAPH_ROOT": mine_root}
         assert _kill_orphan_openral_graph_processes(env) == 1
         assert mine.wait(timeout=5) == -9
         for p in (other_domain, other_checkout):
@@ -69,7 +73,7 @@ _SLEEP = shutil.which("sleep") or "/bin/sleep"
 
 def _members(tmp_path: Path, *exes: str, tagged: bool = True) -> list[subprocess.Popen[bytes]]:
     """Real processes with the command lines that ROS gives such programs."""
-    env = {**os.environ, "ROS_DOMAIN_ID": "91"}
+    env = {**os.environ, "ROS_DOMAIN_ID": _DOMAIN}
     env.pop(_ROOT, None)
     if tagged:
         env[_ROOT] = str(tmp_path)
@@ -124,7 +128,7 @@ def test_the_sweep_ends_the_stop_sources_after_the_robots_driver(
 
     monkeypatch.setattr(os, "kill", watch)
     try:
-        env = {"ROS_DOMAIN_ID": "91", _ROOT: str(tmp_path)}
+        env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
         assert deploy_sim._kill_orphan_openral_graph_processes(env) == 5
         assert order[0] == (hal.pid, True)
         assert sorted(order[1:]) == sorted((p.pid, False) for p in members[:-1])
@@ -156,7 +160,7 @@ def test_the_sweep_leaves_the_kernel_and_the_deadman_while_a_driver_is_still_the
         *_members(tmp_path, driver_exe, tagged=not by_hand),
     ]
     kernel, deadman, driver = members
-    env = {"ROS_DOMAIN_ID": "91", _ROOT: str(tmp_path)}
+    env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
     try:
         assert _kill_orphan_openral_graph_processes(env) == 0
         assert [p.poll() for p in members] == [None] * 3
@@ -187,7 +191,7 @@ def test_a_closed_terminal_does_not_end_the_clean_up(
     members = [*_members(tmp_path, _KERNEL), *_members(tmp_path, _HAL, tagged=False)]
     master, slave = os.openpty()
     os.close(master)
-    env = {"ROS_DOMAIN_ID": "91", _ROOT: str(tmp_path)}
+    env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
     try:
         with os.fdopen(slave, "w", buffering=1, closefd=True) as gone:
             with pytest.raises(OSError):
@@ -212,11 +216,11 @@ def test_a_program_that_only_names_a_drivers_file_does_not_hold_up_the_start(
     log.parent.mkdir(parents=True)
     log.touch()
     (kernel,) = _members(tmp_path, _KERNEL)
-    env = {**os.environ, "ROS_DOMAIN_ID": "91"}
+    env = {**os.environ, "ROS_DOMAIN_ID": _DOMAIN}
     env.pop(_ROOT, None)
     tail = subprocess.Popen(["tail", "-f", str(log)], env=env)
     try:
-        sweep = {"ROS_DOMAIN_ID": "91", _ROOT: str(tmp_path)}
+        sweep = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
         assert _kill_orphan_openral_graph_processes(sweep, before_start=True) == 1
         assert kernel.wait(timeout=5) == -9
         assert tail.poll() is None
@@ -261,11 +265,11 @@ def test_a_driver_whose_main_thread_ended_still_counts(tmp_path: Path) -> None:
         # The system call `exit`: it ends this one thread, without unwinding its stack.
         "ctypes.CDLL(None).syscall({'x86_64': 60, 'aarch64': 93}[os.uname().machine], 0)\n"
     )
-    env = {**os.environ, "ROS_DOMAIN_ID": "91"}
+    env = {**os.environ, "ROS_DOMAIN_ID": _DOMAIN}
     env.pop(_ROOT, None)
     (kernel,) = _members(tmp_path, _KERNEL)
     driver = subprocess.Popen([sys.executable, str(hal)], env=env, stdout=subprocess.PIPE)
-    sweep = {"ROS_DOMAIN_ID": "91", _ROOT: str(tmp_path)}
+    sweep = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
     try:
         assert driver.stdout is not None and driver.stdout.readline() == b"started\n"
         cmdline = Path(f"/proc/{driver.pid}/cmdline")
@@ -302,7 +306,9 @@ def test_the_sweep_spares_the_kernel_of_a_deploy_that_starts_meanwhile(tmp_path:
     other = threading.Thread(target=next_deploy)
     other.start()
     try:
-        assert _kill_orphan_openral_graph_processes({"ROS_DOMAIN_ID": "91", _ROOT: str(tmp_path)})
+        assert _kill_orphan_openral_graph_processes(
+            {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+        )
         other.join()
         assert old.wait(timeout=5) == -9
         assert [p.poll() for p in started] == [None]
