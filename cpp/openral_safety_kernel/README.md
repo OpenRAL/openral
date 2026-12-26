@@ -228,11 +228,16 @@ the reason in `SafetyStatus.detail`:
 | --- | --- |
 | Clean exit, not latched | unlatched |
 | Clean exit, latched | latched, with the reason of the first stop, through any number of restarts |
-| Crash, SIGKILL or power cut, latched or not | latched |
+| Crash or SIGKILL of the kernel itself, or a crash or power cut of the computer, latched or not | latched |
 | No file (first start, lost file, a container without a persistent volume), or a damaged one | latched |
 
-So the first start on a machine needs one `openral estop reset`, and so does every start after a
-crash. The record is one file per robot **per user on one computer**: it is in that user's home
+So the first start on a machine needs one `openral estop reset`, and so does every start after the
+kernel or the computer crashed. **A crash of another process does not.** The launch then ends the
+kernel with a SIGINT, a clean exit: the next one comes up free unless a stop had reached this one. The
+same holds for a hardware E-stop that no driver connects to `/openral/estop`: the kernel never heard
+of it.
+
+The record is one file per robot **per user on one computer**: it is in that user's home
 directory. Another user, `sudo`, a container without the volume and a second computer each have
 their own, so a stop is not carried from one to the other. Start a real robot always as the same
 user on the same computer. Their own first start comes up latched, like any first start; a later
