@@ -822,24 +822,26 @@ _`openral prompt "do X"` CLI adapter. Publishes a one-shot `PromptStamped` onto 
 ### `python/observability/src/openral_observability/_sdk.py`
 _Idempotent OTel SDK setup + flush helper._
 
-- `configure_observability(*, service_name="openral", endpoint=None, sample_ratio=None) -> bool` — Install OTLP/gRPC tracer + meter + logger providers; reads `OTEL_EXPORTER_OTLP_ENDPOINT` when `endpoint` is None; `True` if exporters were installed, `False` for the no-op path. On success also starts the system-metrics collector and registers `shutdown_observability` via `atexit`. `sample_ratio` (or `OPENRAL_OTEL_SAMPLE_RATIO`) selects the trace sampler: `None`/`1.0` → always-on, else a parent-based ratio sampler. (L132)
-- `configure_worker_observability(service_name, *, endpoint=None, sample_ratio=None) -> bool` — Cross-process bootstrap for a spawned worker: calls `configure_observability` then attaches the parent trace context from env, so a child spawned with `env={**os.environ, **traceparent_env()}` joins the parent trace. (L252)
-- `_resolve_sampler(sample_ratio) -> Sampler` — Resolve the trace sampler from arg + env, defaulting to always-on; a garbage env value also falls back to always-on rather than silently dropping every span. (L365)
-- `shutdown_observability() -> None` — Flush + shut down all three providers; idempotent and safe with no exporter installed. Stops the system-metrics collector before draining the meter so the final sample lands in the export batch. (L422)
+- `configure_observability(*, service_name="openral", endpoint=None, sample_ratio=None) -> bool` — Install OTLP/gRPC tracer + meter + logger providers; reads `OTEL_EXPORTER_OTLP_ENDPOINT` when `endpoint` is None; `True` if exporters were installed, `False` for the no-op path. On success also starts the system-metrics collector and registers `shutdown_observability` via `atexit`. `sample_ratio` (or `OPENRAL_OTEL_SAMPLE_RATIO`) selects the trace sampler: `None`/`1.0` → always-on, else a parent-based ratio sampler. (L135)
+- `configure_worker_observability(service_name, *, endpoint=None, sample_ratio=None) -> bool` — Cross-process bootstrap for a spawned worker: calls `configure_observability` then attaches the parent trace context from env, so a child spawned with `env={**os.environ, **traceparent_env()}` joins the parent trace. (L261)
+- `_resolve_sampler(sample_ratio) -> Sampler` — Resolve the trace sampler from arg + env, defaulting to always-on; a garbage env value also falls back to always-on rather than silently dropping every span. (L374)
+- `shutdown_observability() -> None` — Flush + shut down all three providers; idempotent and safe with no exporter installed. Stops the system-metrics collector before draining the meter so the final sample lands in the export batch. (L431)
 
 ### `python/observability/src/openral_observability/otlp.py`
 _How OpenRAL talks OTLP: the transport, no proxy for a collector on this machine, and what counts as accepted._
 
-- `otlp_protocol() -> "grpc" | "http/protobuf"` (L76) — `$OTEL_EXPORTER_OTLP_PROTOCOL`, any case; `ROSConfigError` for one OpenRAL cannot speak (`http/json`). `configure_observability` then warns and uses gRPC, so a node still starts; `openral compliance ship` exits 2.
-- `is_loopback_url(url) -> bool` (L94) — `localhost`, `*.localhost`, 127.0.0.0/8 or `::1`; a bare `host:port` works too.
-- `without_password(endpoint) -> str` (L105) — `endpoint` without `user:password@`, for a log line.
-- `on_own_network(endpoint) -> bool` (L115) — Whether a collector is certainly the deployer's own: a loopback, private or link-local address, a dotless host name, a Unix socket. Everything else is not, also what cannot be read (gRPC's `dns:///…`, `ipv4:…`, a number as host).
-- `credential_variables() -> list[str]` (L148) — The OTLP header and credential-provider variables that are set. Whoever points a process at the dashboard takes them out.
-- `open_url(request, *, timeout) -> HTTPResponse` (L164) — `urllib.request.urlopen` that never sends a loopback URL to a proxy (the dashboard probe, `DashboardTraceClient`).
-- `exporter_kwargs(endpoint, signal, protocol) -> dict` (L175) — Constructor arguments of an OTLP exporter for one signal: the `/v1/<signal>` URL over HTTP, and no proxy when the endpoint is on loopback.
-- `log_exporter(endpoint) -> LogRecordExporter` (L217) — An OTLP log exporter over the protocol `otlp_protocol` names.
-- `@dataclass class Answer(accepted, why="", try_later=False)` (L244) — What a collector answered to one log export; `try_later` (busy, or a gateway with nothing behind it) is the same as unreachable.
-- `watch_answers(exporter, note) -> bool` (L259) — Calls `note(Answer)` for each answer an OTLP log exporter gets, over HTTP or gRPC; `False` for another exporter. Accepted is only a 2xx to the POST itself with an empty or OTLP body (gRPC: OK) without rejected records: not a login page, a redirect or a 4xx. `why` quotes the collector, at most 200 characters, with credentials masked.
+- `otlp_protocol() -> "grpc" | "http/protobuf"` (L84) — `$OTEL_EXPORTER_OTLP_PROTOCOL`, any case; `ROSConfigError` for one OpenRAL cannot speak (`http/json`). `configure_observability` then warns and uses gRPC, so a node still starts; `openral compliance ship` exits 2.
+- `is_loopback_url(url) -> bool` (L102) — `localhost`, `*.localhost`, 127.0.0.0/8 or `::1`; a bare `host:port` works too.
+- `without_password(endpoint) -> str` (L113) — `endpoint` without `user:password@`, for a log line.
+- `on_own_network(endpoint) -> bool` (L123) — Whether a collector is certainly the deployer's own: a loopback, private or link-local address, a dotless host name, a Unix socket. Everything else is not, also what cannot be read (gRPC's `dns:///…`, `ipv4:…`, a number as host).
+- `credential_variables() -> list[str]` (L156) — The OTLP header and credential-provider variables that are set. Whoever points a process at the dashboard takes them out.
+- `is_insecure(endpoint, signal) -> bool` (L186) — Whether gRPC goes without TLS: never for `https://`, else `$OTEL_EXPORTER_OTLP_INSECURE` (or the signal's own) if it is `true`/`1` or `false`/`0`, else for `http://` and one's own network.
+- `build_exporter(cls, endpoint, signal, protocol) -> exporter` (L213) — One OTLP exporter for `configure_observability`: gRPC with TLS as `is_insecure` says, and without a token or password it would send in clear text outside the deployer's own network. Warns once on stderr: `telemetry.headers_withheld`, `telemetry.tls_assumed`.
+- `open_url(request, *, timeout) -> HTTPResponse` (L259) — `urllib.request.urlopen` that never sends a loopback URL to a proxy (the dashboard probe, `DashboardTraceClient`).
+- `exporter_kwargs(endpoint, signal, protocol) -> dict` (L270) — Constructor arguments of an OTLP exporter for one signal: the `/v1/<signal>` URL over HTTP, and no proxy when the endpoint is on loopback.
+- `log_exporter(endpoint) -> LogRecordExporter` (L312) — An OTLP log exporter over the protocol `otlp_protocol` names. `ROSConfigError` if a token would go in clear text outside the deployer's own network.
+- `@dataclass class Answer(accepted, why="", try_later=False)` (L350) — What a collector answered to one log export; `try_later` (busy, or a gateway with nothing behind it) is the same as unreachable.
+- `watch_answers(exporter, note) -> bool` (L365) — Calls `note(Answer)` for each answer an OTLP log exporter gets, over HTTP or gRPC; `False` for another exporter. Accepted is only a 2xx to the POST itself with an empty or OTLP body (gRPC: OK) without rejected records: not a login page, a redirect or a 4xx. `why` quotes the collector, at most 200 characters, with credentials masked.
 
 ### `python/observability/src/openral_observability/tracing.py`
 _Span-context-manager helpers; safe to call before `configure_observability`._

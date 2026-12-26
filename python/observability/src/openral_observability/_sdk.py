@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import logging
 import os
 import threading
 from typing import Any, Literal
@@ -48,13 +49,15 @@ from opentelemetry.sdk.trace.sampling import (
 )
 
 from openral_observability import semconv
-from openral_observability.otlp import exporter_kwargs, otlp_protocol
+from openral_observability.otlp import build_exporter, otlp_protocol
 
 __all__ = [
     "configure_observability",
     "configure_worker_observability",
     "shutdown_observability",
 ]
+
+_LOG = logging.getLogger(__name__)
 
 _ENV_ENDPOINT = "OTEL_EXPORTER_OTLP_ENDPOINT"
 _ENV_METRIC_INTERVAL_MS = "OPENRAL_OTEL_METRIC_INTERVAL_MS"
@@ -157,7 +160,7 @@ def configure_observability(
 
     Returns:
         ``True`` if exporters were installed; ``False`` if no endpoint was
-        resolved (no-op mode).
+        resolved (no-op mode), or if an exporter cannot be made (logged).
     """
     global \
         _service_name, \
@@ -189,14 +192,20 @@ def configure_observability(
 
         protocol = _protocol()
         span_exporter_cls, metric_exporter_cls, log_exporter_cls = _load_exporters(protocol)
-        insecure = {"insecure": True} if protocol == "grpc" else {}
-        span_exporter = span_exporter_cls(
-            **exporter_kwargs(resolved, "traces", protocol), **insecure
-        )
-        metric_exporter = metric_exporter_cls(
-            **exporter_kwargs(resolved, "metrics", protocol), **insecure
-        )
-        log_exporter = log_exporter_cls(**exporter_kwargs(resolved, "logs", protocol), **insecure)
+        try:
+            span_exporter = build_exporter(span_exporter_cls, resolved, "traces", protocol)
+            metric_exporter = build_exporter(metric_exporter_cls, resolved, "metrics", protocol)
+            log_exporter = build_exporter(log_exporter_cls, resolved, "logs", protocol)
+        except (RuntimeError, OSError, ValueError) as exc:
+            # Such as a credential provider that is not installed. A robot node starts
+            # without its telemetry then.
+            _LOG.error("observability.exporter_failed: no telemetry is sent: %s", exc)
+            _service_name = service_name
+            _endpoint = None
+            from openral_observability.logging import apply_structlog_level_floor
+
+            apply_structlog_level_floor()
+            return False
 
         sampler = _resolve_sampler(sample_ratio)
         tracer_provider = TracerProvider(resource=resource, sampler=sampler)

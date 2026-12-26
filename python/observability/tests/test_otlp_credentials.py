@@ -1,4 +1,8 @@
-"""A collector's token goes to that collector, not to the dashboard."""
+"""A collector's token goes to that collector, and never in clear text to others.
+
+Real exporters and real servers on loopback. ``dns:///127.0.0.1`` and ``http://0x7f000001``
+reach them too, but nothing in the name proves it: OpenRAL takes both for somebody else's.
+"""
 
 from __future__ import annotations
 
@@ -6,21 +10,238 @@ import json
 import os
 import subprocess
 import sys
+import threading
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import grpc
 import pytest
+from openral_core.exceptions import ROSConfigError
+from openral_observability import _sdk, otlp
 from openral_observability.dashboard import attach
 from openral_observability.dashboard.attach import spawn_dashboard
 from openral_observability.dashboard.server import _spawn_child
-from openral_observability.otlp import credential_variables
+from openral_observability.otlp import credential_variables, is_insecure, log_exporter
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+    ExportTraceServiceRequest,
+    ExportTraceServiceResponse,
+)
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2_grpc import (
+    TraceServiceServicer,
+    add_TraceServiceServicer_to_server,
+)
+
+_TOKEN = "Bearer s3cret"
 
 
 @pytest.fixture(autouse=True)
-def with_a_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in credential_variables():
-        monkeypatch.delenv(name)
+def with_a_token(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    otlp._warn_of_withheld.cache_clear()
+    otlp._warn_of_tls.cache_clear()
+    for name in ("_service_name", "_endpoint"):
+        monkeypatch.setattr(_sdk, name, None)
+    for name in list(os.environ):
+        if "_OTLP_" in name:
+            monkeypatch.delenv(name)
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20s3cret")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "authorization=Bearer%20s3cret")
+    yield
+    _sdk.shutdown_observability()
+
+
+@contextmanager
+def _grpc_collector() -> Iterator[tuple[int, list[str | None]]]:
+    tokens: list[str | None] = []
+
+    class Traces(TraceServiceServicer):
+        def Export(  # noqa: N802  # reason: the service's own name
+            self, request: ExportTraceServiceRequest, context: grpc.ServicerContext
+        ) -> ExportTraceServiceResponse:
+            tokens.append(dict(context.invocation_metadata()).get("authorization"))
+            return ExportTraceServiceResponse()
+
+    server = grpc.server(ThreadPoolExecutor(2))
+    add_TraceServiceServicer_to_server(Traces(), server)
+    port = server.add_insecure_port("127.0.0.1:0")
+    server.start()
+    try:
+        yield port, tokens
+    finally:
+        server.stop(None).wait()
+
+
+@contextmanager
+def _http_collector() -> Iterator[tuple[int, list[str | None]]]:
+    tokens: list[str | None] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/v1/traces":
+                tokens.append(self.headers["Authorization"])
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            return None
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield server.server_port, tokens
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def _send_a_span(endpoint: str) -> None:
+    assert _sdk.configure_observability(service_name="test-token", endpoint=endpoint)
+    provider = _sdk._tracer_provider  # the global one may be another test's
+    assert provider is not None
+    provider.get_tracer(__name__).start_span("a-span").end()
+    assert provider.force_flush()
+
+
+def test_grpc_in_clear_text_to_others_has_no_token(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_INSECURE", "true")
+    with _grpc_collector() as (port, tokens):
+        _send_a_span(f"dns:///127.0.0.1:{port}")
+    assert tokens == [None]
+    assert caplog.text.count("telemetry.headers_withheld") == 1
+    assert os.environ["OTEL_EXPORTER_OTLP_HEADERS"]  # hidden from the exporters only
+
+
+def test_grpc_on_ones_own_network_keeps_the_token(caplog: pytest.LogCaptureFixture) -> None:
+    with _grpc_collector() as (port, tokens):
+        _send_a_span(f"127.0.0.1:{port}")
+    assert tokens == [_TOKEN]
+    assert "headers_withheld" not in caplog.text
+
+
+@pytest.mark.parametrize(("host", "token"), [("0x7f000001", None), ("127.0.0.1", _TOKEN)])
+def test_http_in_clear_text_to_others_has_no_token(
+    monkeypatch: pytest.MonkeyPatch, host: str, token: str | None
+) -> None:
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    with _http_collector() as (port, tokens):
+        _send_a_span(f"http://{host}:{port}")
+    assert tokens == [token]
+
+
+@pytest.mark.parametrize(("host", "token"), [("0x7f000001", None), ("127.0.0.1", "Basic cjpw")])
+def test_a_password_in_the_url_is_not_sent_in_clear_text_to_others(
+    monkeypatch: pytest.MonkeyPatch, host: str, token: str | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    for name in credential_variables():
+        monkeypatch.delenv(name)
+    with _http_collector() as (port, tokens):
+        _send_a_span(f"http://r:p@{host}:{port}")
+    assert tokens == [token]
+    assert "r:p@" not in caplog.text
+
+
+@pytest.mark.parametrize("protocol", ["grpc", "http/protobuf"])
+def test_the_compliance_log_is_not_shipped_with_a_token_in_clear_text(
+    monkeypatch: pytest.MonkeyPatch, protocol: str
+) -> None:
+    """Nor without it: a record that a collector took under another tenant is not sent again."""
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", protocol)
+    with pytest.raises(ROSConfigError, match="clear text"):
+        log_exporter("http://otlp.example.com:4318")
+    log_exporter("https://otlp.example.com:4318").shutdown()
+    log_exporter("http://otelcol:4318").shutdown()
+    for name in credential_variables():
+        monkeypatch.setenv(name, "")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-scope-orgid=traces-only")
+    log_exporter("http://otlp.example.com:4318").shutdown()
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "asked", "insecure"),
+    [
+        ("otelcol:4317", None, False),
+        ("otelcol:4317", "1", True),
+        ("http://otelcol:4317", None, True),
+        ("http://otelcol:4317", "false", False),
+    ],
+)
+def test_the_compliance_log_goes_with_tls_unless_told_otherwise(
+    monkeypatch: pytest.MonkeyPatch, endpoint: str, asked: str | None, insecure: bool
+) -> None:
+    if asked is not None:
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_INSECURE", asked)
+    exporter = log_exporter(endpoint)
+    assert exporter._insecure is insecure  # type: ignore[attr-defined]  # reason: OTel's own
+    exporter.shutdown()
+
+
+def test_a_node_starts_without_the_provider_that_the_environment_names(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The exporters look for it only with TLS."""
+    monkeypatch.setenv("OTEL_PYTHON_EXPORTER_OTLP_GRPC_TRACES_CREDENTIAL_PROVIDER", "missing")
+    monkeypatch.setenv("OTEL_PYTHON_EXPORTER_OTLP_GRPC_CREDENTIAL_PROVIDER", "missing")
+    monkeypatch.setattr(_sdk, "_tracer_provider", None)
+    assert not _sdk.configure_observability(
+        service_name="test-provider", endpoint="otlp.example.com:4317"
+    )
+    assert _sdk._tracer_provider is None
+    assert "observability.exporter_failed" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "asked", "insecure"),
+    [
+        ("https://otelcol:4317", "true", False),
+        ("http://otelcol:4317", None, True),
+        ("otelcol:4317", None, True),
+        ("otelcol:4317", "", True),  # empty is unset
+        ("otelcol:4317", "false", False),
+        ("http://otelcol:4317", "false", False),
+        ("http://otlp.example.com:4317", None, True),
+        ("otlp.example.com:4317", None, False),
+        ("dns:///otlp.example.com:4317", None, False),
+        ("otlp.example.com:4317", "True", True),
+        ("http://otelcol:4317", "1", True),
+        ("grpc://10.0.0.5:4317", None, True),  # the exporters drop such a scheme
+        ("grpc://otlp.example.com:4317", None, False),
+        ("otel.localhost:4317", None, True),
+        ("http://otelcol:4317", "maybe", True),  # as if it were not set
+    ],
+)
+def test_who_decides_about_tls(
+    monkeypatch: pytest.MonkeyPatch, endpoint: str, asked: str | None, insecure: bool
+) -> None:
+    if asked is not None:
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_INSECURE", asked)
+    assert is_insecure(endpoint, "traces") is insecure
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_INSECURE", "true")
+    assert is_insecure(endpoint, "traces") is insecure  # another signal's
+    assert is_insecure(endpoint, "logs") is not endpoint.startswith("https")
+
+
+def test_a_public_collector_without_a_scheme_is_reached_with_tls(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A plain server cannot read it, so nothing arrives there."""
+    with _grpc_collector() as (port, tokens):
+        assert _sdk.configure_observability(
+            service_name="test-tls", endpoint=f"dns:///127.0.0.1:{port}"
+        )
+        assert _sdk._tracer_provider is not None
+        _sdk._tracer_provider.get_tracer(__name__).start_span("a-span").end()
+        _sdk._tracer_provider.force_flush(1_000)
+    assert tokens == []
+    assert caplog.text.count("telemetry.tls_assumed") == 1
 
 
 def test_a_child_of_the_dashboard_gets_no_token(tmp_path: Path) -> None:
