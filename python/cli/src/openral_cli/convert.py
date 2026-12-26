@@ -7,11 +7,14 @@ is parsed and compared with the original before it is returned: no other value m
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import difflib
+import os
 import re
+import reprlib
+import stat
 from collections.abc import Mapping
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +29,7 @@ from openral_core.schemas import (
     UNKNOWN_KEY_ERROR,
     RSkillManifest,
 )
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from pydantic_core import ErrorDetails
 
 __all__ = ["ConvertError", "Converted", "convert_file", "convert_text"]
@@ -37,21 +40,29 @@ _NEW_STALENESS = "joint_state_staleness_limit_s"
 
 
 class ConvertError(ROSConfigError):
-    """The file needs a decision only its author can make; nothing was changed."""
+    """The file needs a decision only its author can make; nothing was changed.
+
+    Example:
+        >>> str(ConvertError("which limit did you mean?"))
+        'which limit did you mean?'
+    """
 
 
-@dataclass
-class Converted:
+class Converted(BaseModel):
     """Result of one conversion.
 
     Attributes:
         text: The updated file.
         changes: What changed, one sentence each; empty when the file is current.
-        remaining: Why the updated file still does not load; empty when it does.
+        remaining: Why the updated file still does not load or start; empty when it does.
+
+    Example:
+        >>> Converted(text="scene: {id: x}").changes
+        []
     """
 
     text: str
-    changes: list[str] = field(default_factory=list)
+    changes: list[str] = Field(default_factory=list)
     remaining: str = ""
 
 
@@ -187,7 +198,7 @@ def convert_text(text: str, *, path: Path | None = None) -> Converted:
     if not isinstance(settings, Mapping):
         raise ConvertError(f"`{block}` must be a mapping.")
     editor, expected = _Editor(text), copy.deepcopy(data)
-    done = Converted(text)
+    done = Converted(text=text)
     dead = [key for key in RETIRED_SAFETY_FIELDS if key in settings]
     header = _child(root, block)
     if kind == "rskill" and _drop_empty_envelope(root, editor, expected, done):
@@ -216,7 +227,7 @@ def convert_text(text: str, *, path: Path | None = None) -> Converted:
         result = safe_load(done.text)
     except yaml.YAMLError as exc:
         raise ConvertError(f"cannot edit this layout safely; edit it by hand: {exc}") from exc
-    if result != expected:
+    if not _same(result, expected, set()):
         raise ConvertError("cannot edit this layout safely; edit it by hand.")
     done.remaining = _load_errors(kind, expected, path)[0]
     if kind == "rskill" and expected.get(block):
@@ -225,11 +236,32 @@ def convert_text(text: str, *, path: Path | None = None) -> Converted:
     return done
 
 
+def _same(left: object, right: object, seen: set[tuple[int, int]]) -> bool:
+    """``left == right`` for loaded YAML, with every pair of lists or mappings compared once.
+
+    Aliases share their value. ``==`` follows each of them again, so a small file with nested
+    ones takes for ever.
+    """
+    if not isinstance(left, (dict, list)) or type(left) is not type(right):
+        return left == right
+    if (id(left), id(right)) in seen:
+        return True
+    seen.add((id(left), id(right)))
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(_same(left[k], right[k], seen) for k in left)
+    assert isinstance(left, list) and isinstance(right, list)
+    return len(left) == len(right) and all(
+        _same(one, other, seen) for one, other in zip(left, right, strict=True)
+    )
+
+
 def _drop_empty_envelope(
     root: yaml.Node, editor: _Editor, expected: dict[str, Any], done: Converted
 ) -> bool:
     """Comment out a skill's ``envelope`` that holds no limit: an empty one refuses the skill."""
     header, limits = _child(root, "envelope"), expected.get("envelope")
+    if limits is not None and not isinstance(limits, Mapping):
+        raise ConvertError("`envelope` must be a mapping.")
     if header is None or limits is None or set(limits) - set(RETIRED_SAFETY_FIELDS):
         return False
     editor.comment_out(*header, "openral robot convert: it held no limit, removed.")
@@ -261,7 +293,8 @@ def _drop_ignored_keys(
                 editor.comment_out(
                     *found, f"openral robot convert: never did anything; {ignored[name]}"
                 )
-                value = entry.pop(name)
+                # Shortened as it is written: nested aliases would make the text endless.
+                value = reprlib.repr(entry.pop(name))
                 done.changes.append(
                     f"{where}: commented out (was {value}); it never did anything. "
                     f"For you to check: {ignored[name]}"
@@ -335,15 +368,20 @@ def _convert_robot(
 def _load_errors(
     kind: str, data: Mapping[str, Any], path: Path | None
 ) -> tuple[str, list[ErrorDetails]]:
-    """Why ``data`` does not load: the message (empty when it does) and pydantic's details."""
+    """Why ``data`` does not load or start, empty when it does, and pydantic's details."""
     context = {"manifest_path": path} if path else None
     try:
         if kind == "robot":
-            RobotDescription.model_validate(data, context=context)
+            from openral_hal.resolver import (  # noqa: PLC0415  # reason: only for a robot file
+                refuse_unknown_hal_defaults,
+            )
+
+            # A deploy refuses the driver settings this refuses.
+            refuse_unknown_hal_defaults(RobotDescription.model_validate(data, context=context))
         elif kind == "rskill":
             RSkillManifest.model_validate(data, context=context)
         else:  # the parts of a scene this command knows: any tier may be passed
-            parts = {key: data[key] for key in ("safety", "sensors") if data.get(key)}
+            parts = {key: data[key] for key in ("safety", "sensors") if key in data}
             _SceneParts.model_validate(parts, context=context)
     except ValidationError as exc:
         return str(exc), exc.errors()
@@ -355,10 +393,19 @@ def _load_errors(
 def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
     """Convert one file; returns the result and its unified diff.
 
-    With ``write``, copies the original to ``<path>.bak`` first and then replaces it.
+    With ``write``, copies the original to ``<path>.bak`` first and then replaces it in one step.
+    Both keep its permissions, and as root its owner. A link stays a link. When the replacement
+    fails, the copy is removed again.
 
     Raises:
-        ConvertError: See ``convert_text``; also when ``<path>.bak`` already exists.
+        ConvertError: See ``convert_text``; also when ``<path>.bak`` already exists, or when the
+            file was changed meanwhile.
+        OSError: The file cannot be read, or it or its copy cannot be written.
+
+    Example:
+        >>> done, diff = convert_file(Path("robots/ur5e/robot.yaml"), write=False)
+        >>> done.changes, done.remaining, diff
+        ([], '', '')
     """
     original = path.read_bytes()
     try:
@@ -377,9 +424,42 @@ def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
     if write and done.changes:
         backup = path.with_name(path.name + ".bak")
         try:
-            with backup.open("xb") as copied:
-                copied.write(original)
+            _write_new(backup, original, like=path)
         except FileExistsError as exc:
             raise ConvertError(f"{backup} already exists; move it away first.") from exc
-        path.write_bytes(done.text.encode("utf-8"))
+        try:
+            _replace(path.resolve(), original, done.text.encode("utf-8"))
+        except BaseException:
+            backup.unlink(missing_ok=True)  # the original is untouched; a second run needs the name
+            raise
     return done, diff
+
+
+def _write_new(path: Path, content: bytes, *, like: Path) -> None:
+    """Create ``path``, readable by nobody else until it has the owner and mode of ``like``."""
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as new:
+        try:
+            theirs = like.stat()
+            if (theirs.st_uid, theirs.st_gid) != (os.geteuid(), os.getegid()):
+                with contextlib.suppress(PermissionError):  # only root may give a file away
+                    os.fchown(new.fileno(), theirs.st_uid, theirs.st_gid)
+            os.fchmod(new.fileno(), stat.S_IMODE(theirs.st_mode))
+            new.write(content)
+            new.flush()
+            os.fsync(new.fileno())
+        except BaseException:
+            path.unlink()
+            raise
+
+
+def _replace(path: Path, original: bytes, content: bytes) -> None:
+    """Replace ``path`` in one step, unless it no longer holds ``original``."""
+    written = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    _write_new(written, content, like=path)
+    try:
+        if path.read_bytes() != original:
+            raise ConvertError("the file was changed meanwhile; nothing was written, run it again.")
+        written.replace(path)
+    except BaseException:
+        written.unlink(missing_ok=True)
+        raise

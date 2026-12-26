@@ -500,8 +500,16 @@ def test_the_hal_nodes_reset_episode_service_forgets_the_payload() -> None:
         item = ObjectMsg()
         payload.fill_idl(item, primitive_factory=PrimitiveMsg)
         msg.objects.append(item)
-        state_pub.publish(msg)
-        assert wait_until(lambda: bridge._attachment_revision >= 1), "revision 1 never staged"
+
+        def staged() -> bool:
+            # Not once: the bridge repeats its own state at 5 Hz on this topic, and a queue of
+            # one keeps only the newest. A busy executor (the first renders) loses the other.
+            if bridge._attachment_revision >= 1:
+                return True
+            state_pub.publish(msg)
+            return False
+
+        assert wait_until(staged), "revision 1 never staged"
         applied_pub.publish(UInt64(data=1))
         assert wait_until(lambda: bool(hal.read_attached_body_ids())), "payload never masked"
 
