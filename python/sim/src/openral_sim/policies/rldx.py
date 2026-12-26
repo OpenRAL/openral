@@ -909,6 +909,8 @@ class _Gr00tFamilySidecarAdapter:
         not also abort the multi-minute first-boot ``uv sync``. We rely
         on ``close`` / atexit to clean up.
         """
+        from openral_sim.sidecar import _register_spawned_child
+
         if self._is_port_busy():
             # Race: somebody else just bound the port between our ping
             # failure and this call. Skip the spawn and let the next
@@ -949,6 +951,7 @@ class _Gr00tFamilySidecarAdapter:
             stdin=subprocess.DEVNULL,
             start_new_session=True,
         )
+        _register_spawned_child(self._child)  # ended with this process, if close() never runs
 
     def _wait_for_boot(self) -> bool:
         """Poll ``ping`` until success, child death, or timeout."""
@@ -1006,13 +1009,14 @@ class _Gr00tFamilySidecarAdapter:
 
     def _terminate_child(self) -> None:
         """End the child we own and what it started; no-op without one."""
-        from openral_sim.sidecar import end_process_group
+        from openral_sim.sidecar import _deregister_spawned_child, end_process_group
 
         child = self._child
         if child is None:
             return
         _log.info("rldx_sidecar_terminating", pid=child.pid)
         end_process_group(child)
+        _deregister_spawned_child(child)
         self._child = None
 
     def _is_port_busy(self) -> bool:

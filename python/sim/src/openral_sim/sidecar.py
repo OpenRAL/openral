@@ -78,12 +78,10 @@ _exit_reaper_installed: set[str] = set()
 
 
 def _reap_spawned_children() -> None:
-    """SIGTERM the process group of every still-running sidecar we spawned."""
-    for child in list(_spawned_children):
-        if child.poll() is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                os.killpg(os.getpgid(child.pid), signal.SIGTERM)
+    """End every sidecar we spawned and still own, with what its launcher started."""
+    children = list(_spawned_children)
     _spawned_children.clear()
+    end_process_group(*children)
 
 
 def _install_exit_reaper() -> None:
@@ -141,34 +139,42 @@ def _group_runs(pgid: int) -> bool:
     return False
 
 
-def end_process_group(child: subprocess.Popen[bytes]) -> None:
-    """End ``child`` and what it started: SIGTERM, then SIGKILL for whatever is left.
-
-    ``child`` was started with ``start_new_session=True``, so its pid is its group's id. A
-    launcher builds the sidecar's environment in children of its own (``git``, ``uv``), which
-    would go on without it. They are ended also if the launcher itself has gone already.
-    """
-    pgid = child.pid
+def _owned_group(child: subprocess.Popen[bytes]) -> int | None:
+    """The id of ``child``'s process group, or ``None`` once the number may be another's."""
     if child.poll() is not None:
         try:
-            os.kill(pgid, 0)
+            os.kill(child.pid, 0)
         except ProcessLookupError:
             pass  # free, or still the id of a group that goes on without its launcher
         except PermissionError:
-            return
+            return None
         else:
-            return  # its group is empty, and the number belongs to another process by now
+            return None  # its group is empty, and another process got the number
+    return child.pid
+
+
+def end_process_group(*children: subprocess.Popen[bytes]) -> None:
+    """End each child and what it started: SIGTERM, then SIGKILL for whatever is left.
+
+    Each was started with ``start_new_session=True``, so its pid is its group's id. A launcher
+    builds the sidecar's environment in children of its own (``git``, ``uv``), which would go
+    on without it. They are ended also if the launcher itself has gone already. All groups
+    share one wait of 15 s.
+    """
+    groups = [group for child in children if (group := _owned_group(child)) is not None]
     for signum, wait_s in ((signal.SIGTERM, _TERM_WAIT_S), (signal.SIGKILL, 5.0)):
-        if not _group_runs(pgid):
-            break
-        with contextlib.suppress(OSError):
-            os.killpg(pgid, signum)
+        groups = [group for group in groups if _group_runs(group)]
+        for group in groups:
+            with contextlib.suppress(OSError):
+                os.killpg(group, signum)
         deadline = time.monotonic() + wait_s
-        while time.monotonic() < deadline and _group_runs(pgid):
-            child.poll()
+        while time.monotonic() < deadline and any(_group_runs(group) for group in groups):
+            for child in children:
+                child.poll()
             time.sleep(0.05)
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        child.wait(timeout=5.0)
+    for child in children:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            child.wait(timeout=5.0)
 
 
 def encode_ndarray(obj: Any) -> Any:

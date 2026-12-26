@@ -137,6 +137,82 @@ def test_the_build_of_a_launcher_that_failed_is_ended(boot: _Boot) -> None:
     assert not _runs(boot.build_pid())
 
 
+#: A run that starts a sidecar's launcher and ends without closing it.
+_RUN = """
+import sys, time
+sys.path[:0] = {path!r}
+from openral_sim import sidecar
+sidecar._TERM_WAIT_S = 1.0
+if {family!r} == "shared":
+    client = sidecar.SidecarClient(
+        name="policy", host="127.0.0.1", port={port}, timeout_ms=200, boot_timeout_s=30.0,
+        launch_argv=[sys.executable, {script!r}], auto_spawn=True,
+    )
+    client._spawn()
+else:
+    from openral_core import VLASpec
+    from openral_sim.policies.rldx import _RLDXSidecarAdapter
+    client = _RLDXSidecarAdapter.__new__(_RLDXSidecarAdapter)  # its init waits for the boot
+    client.spec = VLASpec(id="rldx", weights_uri="hf://org/asked")
+    client.host, client.port, client.model_id = "127.0.0.1", {port}, "org/asked"
+    client._spawn_sidecar()
+if {launcher_gone}:
+    client._child.wait(timeout=30)
+print("launcher", client._child.pid, flush=True)
+sys.stdin.readline()
+"""
+
+
+@pytest.mark.parametrize("way", ["exit", "sigterm"])
+@pytest.mark.parametrize(
+    ("family", "command", "then"),
+    [
+        ("shared", _STUBBORN_BUILD, "build.wait()"),
+        ("shared", _BUILD, "sys.exit(1)"),
+        ("rldx", _BUILD, "build.wait()"),
+    ],
+    ids=["ignores_sigterm", "launcher_gone", "rldx"],
+)
+def test_a_run_that_ends_without_closing_a_sidecar_ends_its_build(
+    way: str, family: str, command: str, then: str, boot: _Boot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENRAL_RLDX_SIDECAR_SCRIPT", str(boot.script))
+    boot.write(command, then=then)
+    code = _RUN.format(
+        path=sys.path,
+        family=family,
+        port=_free_port(),
+        script=str(boot.script),
+        launcher_gone=then != "build.wait()",
+    )
+    run = subprocess.Popen(
+        [sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    launcher = 0
+    try:
+        assert run.stdout is not None and run.stdin is not None
+        while not (line := run.stdout.readline()).startswith("launcher "):
+            assert line, "the run ended"
+        launcher = int(line.split()[1])
+        build = boot.build_pid()
+        assert _runs(build)
+        if way == "sigterm":
+            run.send_signal(signal.SIGTERM)
+        else:
+            run.stdin.write("\n")
+            run.stdin.flush()
+        assert run.wait(timeout=30) == (-signal.SIGTERM if way == "sigterm" else 0)
+        assert not _runs(launcher) and not _runs(build)
+    finally:
+        run.kill()
+        run.wait(timeout=10)
+        for pipe in (run.stdin, run.stdout):
+            if pipe is not None:
+                pipe.close()
+        if launcher and _runs(launcher):
+            os.kill(launcher, signal.SIGKILL)
+
+
 def test_a_process_that_got_the_number_of_an_ended_launcher_is_left_alone(boot: _Boot) -> None:
     """A launcher that was waited for frees its pid once its group is empty."""
     boot.write(_BUILD, then="build.kill()")
