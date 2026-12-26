@@ -38,6 +38,8 @@ from openral_rskill.ros_action_rskill import ROSActionRskill
 from openral_rskill_ros.compose import compose_so100_runtime
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.parameter import Parameter
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from std_msgs.msg import Empty
 manifest = RSkillManifest.from_yaml(
     str(intree_repo_root() / "rskills/rskill-nav2-navigate-to-pose/rskill.yaml")
 ).model_copy(update={"embodiment_tags": ["so100_follower"]})
@@ -53,6 +55,9 @@ runtime.skill_runner_node.set_parameters([
 executor = MultiThreadedExecutor(num_threads=4)
 for node in (runtime.world_state_node, runtime.skill_runner_node):
     executor.add_node(node); node.trigger_configure(); node.trigger_activate()
+heard = node.create_publisher(Empty, "/kernel_heard_by_runner",
+    QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+node.create_timer(0.1, lambda: node._kernel_alive_monotonic is not None and heard.publish(Empty()))
 executor.spin()
 """
 
@@ -79,17 +84,19 @@ from openral_msgs.msg import FailureTrigger, ResultOnlyGoal, SafetyStatus
 from rclpy.action import ActionClient
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.qos import DurabilityPolicy, QoSProfile
+from std_msgs.msg import Empty
 from tests.integration.fakes.action_servers import held_navigate_to_pose_server
 runner_code, deadman_code, kernel, happens = json.loads(sys.argv[1])
 rclpy.init(); node = rclpy.create_node("openral_runner_silent_driver")
 executor = MultiThreadedExecutor(num_threads=4); executor.add_node(node)
-latched, operations, repeats, driving, seen = [], [], [], [], {}
+latched, operations, repeats, driving, heard, seen = [], [], [], [], [], {}
 latest = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 node.create_subscription(SafetyStatus, "/openral/safety_status",
     lambda m: latched.append(m.latched), latest)
 node.create_subscription(FailureTrigger, "/openral/failure/safety",
     lambda m: operations.append(json.loads(m.evidence_json).get("operation")), 10)
 node.create_subscription(ResultOnlyGoal, "/openral/result_only_goal", repeats.append, latest)
+node.create_subscription(Empty, "/kernel_heard_by_runner", heard.append, latest)
 nav2 = held_navigate_to_pose_server(node, driving, hold_s=300.0)
 client = ActionClient(node, ExecuteRskill, "/openral/execute_rskill")
 change = node.create_client(ChangeState, "/openral_safety_kernel/change_state")
@@ -119,9 +126,8 @@ try:
         handle = answer(client.send_goal_async(goal))
         assert handle.accepted
         return handle
-    # Until the runner has the kernel's status it may refuse.
-    assert until(lambda: latched and not latched[-1], 30.0)
-    until(lambda: False, 2.0)
+    # Until the runner has heard a live kernel it refuses.
+    assert until(lambda: latched and not latched[-1] and heard, 60.0), (latched, heard)
     handle = drive()
     assert until(lambda: driving and len(repeats) >= 4, 30.0), (driving, len(repeats))
     result = handle.get_result_async()
