@@ -284,6 +284,49 @@ def test_a_reset_without_an_answer_goes_by_the_kernels_next_statuses(
         rclpy.try_shutdown()
 
 
+def test_the_operator_is_announced_right_before_the_reset() -> None:
+    """The recorder names an operator for 2 s only; asking why the robot stopped took them all.
+
+    Here no kernel says why, the slowest case.
+    """
+    rclpy = pytest.importorskip("rclpy")
+    from openral_msgs.msg import OperatorAction
+    from rclpy.executors import SingleThreadedExecutor
+    from std_srvs.srv import Trigger
+
+    announced: list[float] = []
+    asked: list[float] = []
+
+    def reset(_request: object, response: Any) -> Any:
+        asked.append(time.monotonic())
+        response.success = True
+        return response
+
+    rclpy.init()
+    kernel = rclpy.create_node("openral_estop_reset_silent_kernel")
+    kernel.create_subscription(
+        OperatorAction,
+        "/openral/operator_action",
+        lambda _msg: announced.append(time.monotonic()),
+        10,
+    )
+    kernel.create_service(Trigger, "/openral/estop_reset", reset)
+    executor = SingleThreadedExecutor()
+    executor.add_node(kernel)
+    spinner = threading.Thread(target=executor.spin, daemon=True)
+    spinner.start()
+    try:
+        done = _openral_estop_reset()
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert len(announced) == len(asked) == 1
+        assert abs(asked[0] - announced[0]) < 1.0  # two topics: either may arrive first
+    finally:
+        executor.shutdown()
+        spinner.join(timeout=5.0)
+        kernel.destroy_node()
+        rclpy.try_shutdown()
+
+
 @pytest.mark.parametrize("restarted", [False, True], ids=["held-up", "restarted"])
 def test_a_kernel_that_has_not_seen_the_reset_yet_is_not_taken_at_its_first_word(
     restarted: bool, tmp_path: Path

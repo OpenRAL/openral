@@ -113,7 +113,6 @@ def estop_reset_command(
             "openral estop reset", node, robot_id=robot, timeout_s=discovery_wait_s
         )
         kernel = _KernelWatch(node)
-        _announce_reset(node, operator, discovery_wait_s)
         client = node.create_client(Trigger, RESET_SERVICE)
         if not client.wait_for_service(timeout_sec=service_timeout_s):
             typer.echo(
@@ -125,6 +124,8 @@ def estop_reset_command(
             )
             raise typer.Exit(code=3)
         why = kernel.stop_reason()
+        # Last before the call: the recorder names an operator only for 2 s after this.
+        _announce_reset(node, operator, discovery_wait_s)
         typer.echo(f"openral estop reset: {why}")
         asked = kernel.status
         future = client.call_async(Trigger.Request())
