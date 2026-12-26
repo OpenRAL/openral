@@ -3363,8 +3363,8 @@ def _kill_orphan_openral_graph_processes(
             + "".join(f"  {text}\n" for _, text in sorted(left.items()))
             + "The E-stop of OpenRAL may not reach them: use the robot's own stop. Support the "
             "robot before you end one of them, it can fall. End a driver that you started "
-            "yourself, too: the deploy starts its own. Only if none of them is of this robot, "
-            "end the old kernel and E-stop nodes instead:\n"
+            "yourself, too: the deploy does not start beside it. Only if none of them is of this "
+            "robot, end the old kernel and E-stop nodes instead:\n"
             f"  kill -9 {' '.join(map(str, sources))}\n"
             "Then start the deploy again."
         )
