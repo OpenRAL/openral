@@ -303,10 +303,11 @@ def test_a_dashboard_beside_another_collector_gets_the_workload_too() -> None:
 root = trace.get_tracer("t").start_span("allowed for the first one")
 configure_observability(service_name="exit-flush", endpoint={!r})
 root.end()
-trace.get_tracer("t").start_span("work").end()
+trace.get_tracer("t").start_span("work", start_time=1).end()  # the clock was set back
 structlog.get_logger("x").warning("work.log")
 metrics.get_meter("m").create_counter("last.count").add(1)
 shutdown_observability()  # long before the first metric interval ends
+shutdown_observability()  # the workload's own; it is not the first collector's
 trace.get_tracer("t").start_span("later").end()
 """
     with _collector() as collector, _collector() as dashboard:
@@ -373,6 +374,36 @@ import os; os._exit(0)
     assert "observability.flush_abandoned" not in said
 
 
+def test_a_dashboard_that_is_up_at_last_gets_what_waits_for_it() -> None:
+    """Its place was in the environment, so the exporters sleep between two attempts."""
+    then = """
+time.sleep(3.9)
+configure_observability(service_name="x", endpoint=sys.argv[1].replace("localhost", "127.0.0.1"))
+shutdown_observability()
+import os; os._exit(0)
+"""
+    first: list[float] = []
+
+    def down(_path: str) -> bool:
+        first.append(time.monotonic())
+        return first[-1] - first[0] < 3.8
+
+    with _collector(refuses=down) as collector:
+        _, said = _run(f"http://localhost:{collector.server_port}", spans=5, then=then)
+    assert collector.spans == {f"span {i}": 1 for i in range(5)}, said
+
+
+def test_what_the_exit_says_does_not_go_to_stdout(unused_tcp_port: int) -> None:
+    """A command's JSON is there."""
+    done = subprocess.run(
+        [sys.executable, "-c", _NODE, f"http://127.0.0.1:{unused_tcp_port}", "5"],
+        env={**os.environ, "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf"},
+        capture_output=True, text=True, timeout=60, check=True,
+    )  # fmt: skip
+    assert "observability.flush_abandoned" in done.stderr
+    assert "observability" not in done.stdout
+
+
 def test_the_environments_token_goes_with_the_environments_endpoint() -> None:
     then = """
 configure_observability(service_name="exit-flush")
@@ -386,7 +417,7 @@ trace.get_tracer("t").start_span("work").end()
             OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer%20s3cret",
         )
     assert hosted.spans == {"work": 1}
-    assert hosted.tokens == {"Bearer s3cret"}
+    assert (local.tokens, hosted.tokens) == ({None}, {"Bearer s3cret"})
 
 
 def test_an_ended_collector_is_named_until_nothing_goes_there(unused_tcp_port: int) -> None:

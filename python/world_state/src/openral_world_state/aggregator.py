@@ -773,7 +773,8 @@ class WorldStateAggregator:
                 },
             )
 
-        ral_metrics.get_world_state_components_stale().set(components_stale)
+        if components_stale != len(self._prev_stale_components):
+            ral_metrics.get_world_state_components_stale().set(components_stale)
 
         # Transition-only events: stale on this tick that wasn't stale last
         # tick, error latched this tick that wasn't latched last tick.
