@@ -109,7 +109,8 @@ _RUNNER_GONE = (
 )
 _NEVER_REPEATED = (
     " The deadman heard only the first announcement of the goal, no repeat: the runner died or "
-    "hung at once, or it is older than this deadman and does not repeat. Both must be of one release."
+    "hung at once, or it is older than this deadman and does not repeat. Both must be of one "
+    "release."
 )
 
 _OWN_GAP_S = 0.5
