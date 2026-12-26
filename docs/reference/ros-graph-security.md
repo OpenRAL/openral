@@ -96,6 +96,9 @@ seconds only: press it again until it is confirmed.
   0.6 s. Without the setting 11 of 12 came up to 4 s late.
 - Cost, measured on a 2.1 GHz Xeon: 32 idle nodes on one host used 6.7 % of one CPU core instead of
   1.6 %, and under SROS2 11 % instead of 6 %. 8 nodes on a network sent 3.8 kB/s instead of 0.6.
+  With `ROS_STATIC_PEERS` each program announces itself 99 times a second to **each** peer: 38 kB/s
+  instead of 1.5, measured without SROS2. For 35 programs that is about 11 Mbit/s for each peer, so
+  on Wi-Fi use `SUBNET` where multicast works.
   *Estimate, not measured:* on a Jetson whose cores are half as fast, a graph of that size would use
   about 14 % of one core, or 22 % under SROS2.
 - Measured with a simulated robot.

@@ -65,8 +65,15 @@ step 4. The cost is a little CPU: 50 idle nodes used 13 % of one core of a 2.1 G
     export CYCLONEDDS_URI='<CycloneDDS><Domain><Discovery><MaxAutoParticipantIndex>99</MaxAutoParticipantIndex><SPDPInterval>1s</SPDPInterval></Discovery><Internal><SocketReceiveBufferSize max="4MB"/></Internal></Domain></CycloneDDS>'
     ```
 
-    Without it the program may not start beside a large deploy. If it does start, it and the deploy
-    hear each other. If you have a `CYCLONEDDS_URI` of your own, OpenRAL leaves it as it is: add
+    Without it the program may not start beside a large deploy. The program must also be on the
+    robot's own ROS domain, or it starts without an error and **a stop pressed on it does nothing**.
+    Export what the deploy prints after `other terminals`, for example:
+
+    ```bash
+    export ROS_DOMAIN_ID=43 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+    ```
+
+    Then press the stop once and see that the robot reports it, before you rely on it. If you have a `CYCLONEDDS_URI` of your own, OpenRAL leaves it as it is: add
     these settings to it. `openral deploy run` warns when one of the first two is missing. It does
     not check the values.
 
