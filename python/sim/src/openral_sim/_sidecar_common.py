@@ -24,6 +24,7 @@ the sidecar, *then* ``exec`` into the isolated 3.10 venv. The isolation
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import importlib.metadata
 import json
@@ -96,6 +97,30 @@ _SIDECAR_REGISTRY_DIR = Path.home() / ".cache" / "openral" / "sidecars"
 def sidecar_identity_path(port: int) -> Path:
     """Return the on-disk identity record path for a sidecar bound to ``port``."""
     return _SIDECAR_REGISTRY_DIR / f"port-{port}.json"
+
+
+def listening_socket(port: int) -> str | None:
+    """The inode of the TCP socket that listens on ``port``; ``None``: none, or not readable.
+
+    It stays the same as long as the same server has the port.
+    """
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        with contextlib.suppress(OSError):
+            for line in Path(table).read_text().splitlines()[1:]:
+                fields = line.split()
+                if fields[3] == "0A" and int(fields[1].rpartition(":")[2], 16) == port:
+                    return fields[9]
+    return None
+
+
+def socket_owners(inode: str) -> set[int]:
+    """The processes that hold the socket; empty when they are another user's or container's."""
+    owners = set()
+    for fd in Path("/proc").glob("[0-9]*/fd/*"):
+        with contextlib.suppress(OSError):  # it ended meanwhile, or is not ours to read
+            if str(fd.readlink()) == f"socket:[{inode}]":
+                owners.add(int(fd.parts[2]))
+    return owners
 
 
 def write_sidecar_identity(
@@ -666,6 +691,9 @@ def run_sidecar(
     source = ensure_source(label, work, repo_url, repo_sha)
     venv = install_deps(source=source, uv=uv, quantization=args.quantization)
     wrapper = make_wrapper(work=work, source=source, args=args)
+    if listening_socket(int(args.port)) is not None:
+        # The server could not bind it, and the record of the one that serves has to stay.
+        raise SystemExit(f"[{label}] port {args.port} is in use by another process")
     # Stamp the identity record before exec: the server binds the port within
     # the same process (execvpe keeps the PID), so by the time the adapter's
     # ping succeeds this file is already in place.

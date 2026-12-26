@@ -543,6 +543,29 @@ def _decode_ndarray(obj: dict[str, Any]) -> Any:
     return obj
 
 
+def _runs(pid: str | None) -> bool:
+    try:
+        os.kill(int(pid or ""), 0)
+    except (ValueError, ProcessLookupError):
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _started_as(owners: set[int], pid: str | None) -> bool:
+    """Whether a port's owner is the process ``pid`` or of the group that it leads.
+
+    In a container a process has another pid than here, and its launcher recorded that one.
+    """
+    for owner in owners:
+        with contextlib.suppress(OSError):
+            for line in Path(f"/proc/{owner}/status").read_text().splitlines():
+                if line.startswith(("NSpid:", "NSpgid:")) and pid in line.split()[1:]:
+                    return True
+    return False
+
+
 @dataclass
 class _Gr00tFamilySidecarAdapter:
     """ZMQ-sidecar-backed adapter for the GR00T policy family.
@@ -600,8 +623,9 @@ class _Gr00tFamilySidecarAdapter:
     _video_keys: tuple[str, ...] = ()
     _ctx: Any = None
     _socket: Any = None
-    # The launcher's record of the sidecar on the port when it was last compared; `{}`: not yet.
+    # The sidecar that was compared last: its launcher's record (`{}`: not yet) and its socket.
     _record: dict[str, str] | None = field(default_factory=dict)
+    _server: str | None = None
     # PID we forked; None if we connected to a pre-existing sidecar.
     # close() only tears down what we spawned ourselves.
     _child: subprocess.Popen[bytes] | None = None
@@ -692,6 +716,11 @@ class _Gr00tFamilySidecarAdapter:
             returncode = self._child.poll() if self._child is not None else None
             self._terminate_child()
             raise self._boot_failure_error(endpoint, returncode)
+        try:
+            self._verify_existing_identity(endpoint)  # another may have been faster
+        except ROSConfigError:
+            self._terminate_child()
+            raise
         _log.info("rldx_sidecar_connected", endpoint=endpoint, mode="auto-spawned")
 
     # ─── Public PolicyAdapter contract ───────────────────────────────
@@ -839,23 +868,37 @@ class _Gr00tFamilySidecarAdapter:
 
         A missing record (sidecar booted before this control, or by some
         other path) is unverifiable, not a mismatch: we log and proceed,
-        preserving the operator-managed-sidecar workflow.
+        preserving the operator-managed-sidecar workflow. So is the record
+        of a process that is gone, when another one has the port.
 
         Raises:
             ROSConfigError: when the recorded identity disagrees with what
-                this adapter is configured to serve.
+                this adapter is configured to serve, or is that of a process
+                that runs but does not have the port.
         """
-        from openral_sim._sidecar_common import read_sidecar_identity
+        from openral_sim._sidecar_common import read_sidecar_identity, socket_owners
 
+        server = self._listening_socket()
         recorded = read_sidecar_identity(self.port)
+        owners = socket_owners(server) if server is not None else set()
+        if recorded is not None and owners and not _started_as(owners, recorded.get("pid")):
+            if _runs(recorded.get("pid")):
+                raise ROSConfigError(
+                    f"The {self.family} sidecar on {endpoint} (pid {min(owners)}) is not the one "
+                    f"that was started last for this port (pid {recorded['pid']}, "
+                    f"{recorded.get('model')!r}), so it is unknown what it serves. Stop one of "
+                    f"them, or give this run a port of its own (OPENRAL_{self.family.upper()}_PORT "
+                    "/ vla.extra.port)."
+                )
+            recorded = None
         if recorded is None:
             _log.warning(
                 "rldx_sidecar_identity_unverified",
                 endpoint=endpoint,
                 port=self.port,
-                reason="no identity record on disk; trusting pre-existing sidecar",
+                reason="no identity record of this sidecar on disk; trusting it",
             )
-            self._record = None
+            self._record, self._server = None, server
             return
         want = {
             "family": self.family,
@@ -878,7 +921,7 @@ class _Gr00tFamilySidecarAdapter:
                 "By default each checkpoint derives its own port, so this "
                 "usually means two runs pinned the same port explicitly."
             )
-        self._record = recorded
+        self._record, self._server = recorded, server
         _log.info(
             "rldx_sidecar_identity_verified",
             endpoint=endpoint,
@@ -887,11 +930,23 @@ class _Gr00tFamilySidecarAdapter:
         )
 
     def _verify_changed_identity(self) -> None:
-        """Compare the launcher's record again if it is not the one compared last."""
+        """Compare again if another process may have the port than when it was compared last.
+
+        A changed record alone says nothing: a launcher writes it before its server has the
+        port, and may never get it. It decides only where the port's owner cannot be read.
+        """
         from openral_sim._sidecar_common import read_sidecar_identity
 
-        if read_sidecar_identity(self.port) != self._record:
+        server = self._listening_socket()
+        if server is not None and server == self._server:
+            return
+        if server is not None or read_sidecar_identity(self.port) != self._record:
             self._verify_existing_identity(f"tcp://{self.host}:{self.port}")
+
+    def _listening_socket(self) -> str | None:
+        from openral_sim._sidecar_common import listening_socket
+
+        return listening_socket(self.port) if self.host in ("127.0.0.1", "localhost") else None
 
     def _spawn_sidecar(self) -> None:
         """Fork ``tools/rldx_sidecar.py`` for the rSkill's checkpoint.
@@ -1097,9 +1152,9 @@ class _Gr00tFamilySidecarAdapter:
 
         A request that is not answered in time reopens the REQ socket, which else refuses every
         later one (EFSM); the late reply goes to the closed socket. The upstream server does not
-        say in its replies what it loaded, so its launcher's record is compared again when it
-        changed, before a request and after the answer: a request waits for whoever binds the
-        port next.
+        say in its replies what it loaded, so its launcher's record is compared again when
+        another process has the port, before a request and after the answer: a request waits for
+        whoever binds the port next.
 
         Raises:
             ROSConfigError: The record names another model. Its answer is not used.

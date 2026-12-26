@@ -450,7 +450,7 @@ def test_the_gr00t_family_client_goes_on_after_a_timeout(
 
     monkeypatch.setattr("openral_sim._sidecar_common._SIDECAR_REGISTRY_DIR", tmp_path)
     record = {"family": "rldx", "embodiment_tag": "GENERAL_EMBODIMENT", "quantization": "nf4"}
-    with _slow_sidecar(["asked"] * 3) as (port, asked):
+    with _slow_sidecar(["asked"] * 2) as (port, asked):
         write_sidecar_identity(port=port, model="org/asked", **record)
         adapter = _Gr00tFamilySidecarAdapter.__new__(_Gr00tFamilySidecarAdapter)
         adapter._ctx, adapter._socket = zmq.Context.instance(), None
@@ -463,12 +463,6 @@ def test_the_gr00t_family_client_goes_on_after_a_timeout(
             adapter._socket.setsockopt(zmq.RCVTIMEO, 10_000)
             # Not the late reply to the first one.
             assert adapter._call("get_action", {})["answer_to"] == "get_action"
-            adapter._socket.setsockopt(zmq.RCVTIMEO, 400)
-            with pytest.raises(zmq.Again):
-                adapter._call("slow", {})
-            write_sidecar_identity(port=port, model="org/another", **record)
-            with pytest.raises(ROSConfigError, match="org/another"):
-                adapter._call("get_action", {})
         finally:
             adapter._socket.close(linger=0)
-    assert asked == ["slow", "get_action", "slow"]
+    assert asked == ["slow", "get_action"]
