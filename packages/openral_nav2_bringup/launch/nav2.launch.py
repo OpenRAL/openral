@@ -741,12 +741,27 @@ def _speed_capped_params_file(
 
 
 def _tightened(description: RobotDescription, bounds: dict[str, str]) -> RobotDescription:
-    """``description`` with each non-empty base speed bound taken where it is the lower one."""
-    lower = {
-        name: float(text)
-        for name, text in bounds.items()
-        if text and float(text) < (getattr(description.safety, name) or math.inf)
-    }
+    """``description`` with each non-empty base speed bound taken where it is the lower one.
+
+    Raises:
+        ROSConfigError: A bound that is not a finite, positive number.
+    """
+    from openral_core.exceptions import (
+        ROSConfigError,  # reason: defer schema import to launch time
+    )
+
+    lower: dict[str, float] = {}
+    for name, text in bounds.items():
+        if not text:
+            continue
+        try:
+            bound = float(text)
+        except ValueError:
+            bound = math.nan
+        if not (math.isfinite(bound) and bound > 0):
+            raise ROSConfigError(f"nav2.launch.py: {name} must be finite and > 0, got {text!r}.")
+        if bound < (getattr(description.safety, name) or math.inf):
+            lower[name] = bound
     safety = description.safety.model_copy(update=lower)
     return description.model_copy(update={"safety": safety})
 

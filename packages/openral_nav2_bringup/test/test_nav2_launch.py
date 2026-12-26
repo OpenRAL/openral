@@ -476,6 +476,18 @@ def test_a_bound_of_the_deploy_scene_slows_nav2_and_never_speeds_it_up() -> None
     assert getattr(mod._tightened(undeclared, {linear: "0.3"}).safety, linear) == 0.3
 
 
+@pytest.mark.parametrize("bound", ["-3", "0", "nan", "inf", "fast"])
+def test_a_speed_bound_that_is_none_is_refused(bound: str) -> None:
+    """-3 counted as lower than the manifest's bound, and gave Nav2 a limit of 3."""
+    from openral_core import RobotDescription
+    from openral_core.exceptions import ROSConfigError
+
+    mod = _import_launch_module()
+    g1 = RobotDescription.from_yaml(str(_REPO_ROOT / "robots/g1/robot.yaml"))
+    with pytest.raises(ROSConfigError, match="finite and > 0"):
+        mod._tightened(g1, {mod._BASE_SPEED_ARGS[1]: bound})
+
+
 def test_speed_cap_bounds_every_corner_of_an_asymmetric_smoother_box() -> None:
     """Mixed-sign corners (max vx with min vy) must sit inside the ‖v‖ disk too."""
     import math
