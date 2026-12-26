@@ -16,6 +16,8 @@
 #include <thread>
 #include <vector>
 
+#include <unistd.h>
+
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <gtest/gtest.h>
 #include <sensor_msgs/msg/joint_state.hpp>
@@ -33,7 +35,8 @@ using namespace std::chrono_literals;
 namespace {
 
 // The two graphs of this test, on this machine alone: OFF would also part the peer from the
-// producer's reader of it. Neither is the domain of the shell, which may be a robot's.
+// producer's reader of it. Two of the domains reserved for tests (50-99), by process, and
+// neither the simulator's (77) nor the shell's, which may be a robot's.
 struct Domains {
   std::size_t own;
   std::size_t peer;
@@ -41,8 +44,15 @@ struct Domains {
 
 Domains own_domains() {
   const char* env = std::getenv("ROS_DOMAIN_ID");
-  const long shell = env != nullptr ? std::strtol(env, nullptr, 10) : 0;
-  return {shell == 78 ? 79U : 78U, shell == 77 ? 79U : 77U};
+  const std::string shell = env != nullptr ? env : "";
+  std::vector<std::size_t> free;
+  for (std::size_t domain = 50; domain < 100; ++domain) {
+    if (domain != 77 && std::to_string(domain) != shell) {
+      free.push_back(domain);
+    }
+  }
+  const auto pid = static_cast<std::size_t>(getpid());
+  return {free[pid % free.size()], free[(pid + 1) % free.size()]};
 }
 
 geometry_msgs::msg::TransformStamped identity(const std::string& child) {
