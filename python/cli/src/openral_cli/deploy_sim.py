@@ -3785,6 +3785,10 @@ def _is_policy(argv: Sequence[str]) -> bool:
     return any(program.endswith(_POLICY_NODES) for program in _debugged_args(argv)[0][:1])
 
 
+def _is_navigation(argv: Sequence[str]) -> bool:
+    return any("/nav2_" in program for program in _program_args(argv)[0][:1])
+
+
 def _stay(
     left: Mapping[int, str],
     identity: tuple[str, str],
@@ -3804,12 +3808,18 @@ def _stay(
     if going:
         ended = (
             f"The policy of the old deploy (pid {_pids(going)}) got SIGINT and still runs: it may "
-            "still move the robot.\n"
+            f"still move the robot. To end it: kill -9 {_pids(going)}\n"
         )
     elif policy:
         ended = (
             f"The policy of the old deploy (pid {_pids(policy)}) was ended. The robot may still "
             "hold a pose under power.\n"
+        )
+    drives_on = {} if stopped else _graph_pids(_is_navigation, identity)
+    if drives_on:
+        ended += (
+            f"The navigation of the old deploy (pid {_pids(drives_on)}) still runs: it may drive "
+            "the robot on to its goal.\n"
         )
     launches = _graph_pids(lambda a: "deploy_e2e.launch.py" in " ".join(a), identity)
     hals = _graph_pids(lambda a: _is_driver(a) and _is_graph_node(a), identity)

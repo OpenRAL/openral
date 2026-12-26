@@ -824,7 +824,27 @@ def test_a_policy_that_ignores_the_request_is_named_and_left(
             deploy_sim._stop_leftover_graph(env, grace_s=0.5)
         text = str(refused.value)
         assert f"(pid {policy.pid}) got SIGINT and still runs: it may still move" in text
+        assert f"To end it: kill -9 {policy.pid}\n" in text
         assert "was ended" not in text
         assert [p.poll() for p in (kernel, vendor, policy)] == [None] * 3
     finally:
         _spare([kernel, vendor, policy])
+
+
+def test_a_refused_start_says_that_an_old_navigation_goal_goes_on(tmp_path: Path) -> None:
+    """Nav2 does not stop when the policy that sent the goal is gone."""
+    from openral_cli.deploy_sim import _stop_leftover_graph
+
+    controller = "/opt/ros/jazzy/lib/nav2_controller/controller_server"
+    members = [
+        *_members(tmp_path, _KERNEL, _RUNTIME, controller),
+        *_members(tmp_path, _VENDOR, tagged=False),
+    ]
+    try:
+        with pytest.raises(ROSConfigError) as refused:
+            _stop_leftover_graph({"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}, grace_s=0.5)
+        said = f"navigation of the old deploy (pid {members[2].pid}) still runs"
+        assert said in str(refused.value)
+        assert [members[k].poll() for k in (0, 2, 3)] == [None] * 3
+    finally:
+        _spare(members)
