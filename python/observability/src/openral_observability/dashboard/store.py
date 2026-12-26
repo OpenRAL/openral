@@ -864,7 +864,7 @@ class TelemetryStore:
         now = time.time()
         with self._lock:
             self._kernel_status = KernelStatus(
-                self._kernel_status.received + 1, bool(latched), int(stop_epoch)
+                self._kernel_status.received + 1, bool(latched), int(stop_epoch), int(drop_reason)
             )
             prev = self._topics.get("safety_status") or {}
             was_latched = prev.get("latched") is True

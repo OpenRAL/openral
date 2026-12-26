@@ -3935,7 +3935,7 @@ def robot_convert(
     for path in files:
         try:
             done, diff = convert_file(path, write=write)
-        except ConvertError as exc:
+        except (ConvertError, OSError) as exc:
             typer.echo(f"{path}: {exc}", err=True)
             exit_code = 2
             continue
