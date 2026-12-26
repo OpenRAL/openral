@@ -267,6 +267,8 @@ def test_components_stale_gauge(
     # Refresh one of them.
     agg.update_image("cam0", "/cam0/image_raw", clock.now)
     agg.snapshot()  # 1 stale (only joint_state)
+    memory_metric_reader.get_metrics_data()  # one interval ends here
+    agg.snapshot()  # still 1
 
     for reader in (memory_metric_reader, late):
         data = reader.get_metrics_data()

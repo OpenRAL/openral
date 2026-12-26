@@ -198,6 +198,22 @@ def test_a_provider_that_fails_at_exit_costs_the_others_nothing() -> None:
     assert "fails at exit" in said, said
 
 
+def test_a_failure_at_exit_does_not_print_the_password() -> None:
+    """Rich, which the CLI installs, prints the local variables of every frame."""
+    pytest.importorskip("rich")
+    then = """
+from openral_observability import _sdk
+part, _ = _sdk._pipelines[0].parts["traces"]
+def fails():
+    raise RuntimeError("fails at exit")
+part.shutdown = fails
+"""
+    with _collector() as collector:
+        _, said = _run(collector.url.replace("//", "//robot:s3cret-token@"), spans=5, then=then)
+    assert "fails at exit" in said, said
+    assert "s3cret" not in said, said
+
+
 def test_a_signal_that_is_refused_costs_the_others_nothing() -> None:
     """A collector whose trace pipeline is full. The metrics waited behind the traces."""
     with _collector(refuses=lambda path: path == "/v1/traces") as collector:

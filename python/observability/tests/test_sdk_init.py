@@ -89,6 +89,12 @@ def test_a_later_collector_sees_no_credentials_of_the_first(
     assert [os.environ[name] for name in names] == ["x"] * len(names)
 
 
+def test_a_token_for_https_is_not_for_http() -> None:
+    https, http = "https://otlp.example.com:4317", "http://otlp.example.com:4317"
+    assert _sdk._account(https) != _sdk._account(http)
+    assert _sdk._account(https) == _sdk._account(https + "/")
+
+
 def test_shutdown_is_safe_when_unconfigured() -> None:
     """shutdown_observability() must be a no-op if no exporter was installed."""
     shutdown_observability()

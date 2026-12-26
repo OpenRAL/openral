@@ -299,7 +299,7 @@ class _Pipeline:
 
 _pipelines: list[_Pipeline] = []  # not shut down yet
 _latest: _Pipeline | None = None  # what `shutdown_observability` ends; once
-_env_headers_for: tuple[str | None, str, str] | None = None  # the first collector's place
+_env_headers_for: tuple[str | None, ...] | None = None  # the first collector's `_account`
 
 
 def configure_observability(
@@ -372,7 +372,7 @@ def configure_observability(
         else:
             options: dict[str, Any] = {"insecure": True} if protocol == "grpc" else {}
             retries = {name: _Retries() for name in _SIGNALS}
-            with _env_headers(endpoint is None or _place(resolved) == _env_headers_for):
+            with _env_headers(endpoint is None or _account(resolved) == _env_headers_for):
                 span_exporter, metric_exporter, log_exporter = (
                     retries[name].watch(cls(**exporter_kwargs(resolved, name, protocol), **options))
                     for name, cls in zip(_SIGNALS, _load_exporters(protocol), strict=True)
@@ -438,8 +438,8 @@ def _providers(
         _logger_provider = LoggerProvider(resource=resource, shutdown_on_exit=False)
         set_logger_provider(_logger_provider)
         named = os.environ.get(_ENV_ENDPOINT)  # the headers are for this one
-        if named is None or _place(named) == _place(endpoint):
-            _env_headers_for = _place(endpoint)
+        if named is None or _account(named) == _account(endpoint):
+            _env_headers_for = _account(endpoint)
     return _tracer_provider, _meter_provider, _logger_provider
 
 
@@ -763,7 +763,10 @@ def _stderr() -> Any:  # reason: structlog's own type for a wrapped logger
         processors=[
             structlog.processors.add_log_level,
             structlog.processors.TimeStamper(fmt="iso"),
-            structlog.dev.ConsoleRenderer(colors=False),
+            # Not Rich's traceback: it prints local variables, and a URL can hold a password.
+            structlog.dev.ConsoleRenderer(
+                colors=False, exception_formatter=structlog.dev.plain_traceback
+            ),
         ],
         wrapper_class=structlog.BoundLogger,
     )
@@ -792,6 +795,11 @@ def _place(endpoint: str) -> tuple[str | None, str, str]:
     url = urlsplit(endpoint if "//" in endpoint else f"//{endpoint}")
     host = "loopback" if is_loopback_url(endpoint) else url.hostname
     return host, url.netloc.rpartition(":")[2], url.path.rstrip("/")
+
+
+def _account(endpoint: str) -> tuple[str | None, ...]:
+    """What a token is for: the place and the scheme, so none meant for https goes over http."""
+    return urlsplit(endpoint).scheme, *_place(endpoint)
 
 
 def _host(endpoint: str) -> str | None:
