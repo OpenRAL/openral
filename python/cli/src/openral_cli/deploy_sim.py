@@ -3418,6 +3418,7 @@ def _reap_orphans_with_log(hal_mode: str = "sim", robot_id: str = "") -> socket.
 _ORPHAN_GRAPH_NEEDLES: tuple[str | tuple[str, ...], ...] = (
     "deploy_e2e.launch.py",
     "openral_rskill_ros/runtime_node",
+    "openral_rskill_ros/rskill_runner_node",
     # Both of colcon's layouts and any folder name: with only `install/lib/...` a driver in
     # another one stayed, and held its arm up, while its kernel was ended.
     "/lib/openral_hal_node/",
@@ -3743,14 +3744,23 @@ def _drivers(identity: tuple[str, str], robots: frozenset[str], *, real: bool) -
     for pid, text in _graph_pids(_is_driver, identity, or_unknown=True, any_user=True).items():
         if pid in drivers or (process := _graph_process(pid)) is None:
             continue
-        # Another user's environment cannot be read: what else is in its group says it, too.
-        group = [p for p in map(_graph_process, _in_group(process.pgid)) if p is not None]
-        named = {process.whose[0]} - {""} or {p.whose[0] for p in group} - {""}
-        modes = {p.sim for p in group if p.launch}
-        sim = process.sim or (process.env is None and modes == {True})
-        if not sim and not (named and robots and named.isdisjoint(robots)):
+        # Another user's environment cannot be read, but the launch that started it says it. No
+        # other process does: a script may start the drivers of two robots.
+        launch = _launch_above(pid) if process.env is None else None
+        robot = process.whose[0] or (launch.whose[0] if launch else "")
+        sim = process.sim or bool(launch and launch.sim)
+        if not sim and not (robot and robots and robot not in robots):
             drivers[pid] = text
     return drivers
+
+
+def _launch_above(pid: int) -> _GraphProcess | None:
+    """The launch of a deploy graph that ``pid`` descends from."""
+    while (stat := _stat(pid)) is not None and stat[0] > 0:
+        pid = stat[0]
+        if (process := _graph_process(pid)) is not None and process.launch:
+            return process
+    return None
 
 
 def _is_graph_node(argv: Sequence[str]) -> bool:
@@ -3944,8 +3954,8 @@ _RUN_ANOTHER: Final[Mapping[str, tuple[str, ...]]] = {
     "debugpy": (
         "--listen", "--connect", "--log-to", "--adapter-access-token", "--parent-session-pid", "-c",
     ),
-    "pdb": ("-c",),
-    "cProfile": ("-o", "-s"),
+    "pdb": ("-c", "--command"),
+    "cProfile": ("-o", "--outfile", "-s", "--sort"),
     "valgrind": (),
 }  # fmt: skip
 

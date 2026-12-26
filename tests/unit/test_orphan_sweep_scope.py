@@ -11,6 +11,7 @@ fake graph members differing only in domain and checkout.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shutil
 import subprocess
@@ -258,6 +259,8 @@ def test_a_program_that_only_names_a_drivers_file_does_not_hold_up_the_start(
         ("python3 -m debugpy --connect 127.0.0.1:5 -m openral_hal_node.lifecycle_node", True),
         ("valgrind -s /opt/ros/jazzy/lib/controller_manager/ros2_control_node --ros-args", True),
         ("python3 -m debugpy --connect h:5 --parent-session-pid 42 /w/openral_hal_x/d.py", True),
+        ("python3 -m cProfile --sort time /ws/lib/openral_hal_node/lifecycle_node.py", True),
+        ("python3 -m pdb --command c /ws/lib/openral_hal_node/lifecycle_node.py", True),
         ("python3 -m cProfile -s time /ws/lib/openral_hal_node/lifecycle_node.py", True),
         ("valgrind python3 /ws/lib/openral_hal_node/lifecycle_node.py", True),
         ("python3 -m debugpy --connect h:5 -m pytest packages/openral_hal_node/t.py", False),
@@ -660,15 +663,17 @@ def test_the_robot_of_an_old_graph_is_known_after_its_hal_has_ended(tmp_path: Pa
 
 
 @pytest.mark.parametrize(
-    ("launch", "stays"),
+    ("by", "launch", "stays"),
     [
-        ("hal_node_name:=openral_hal_otherarm hal_mode:=real", False),
-        ("hal_node_name:=openral_hal_arm hal_mode:=sim", False),
-        ("hal_node_name:=openral_hal_arm hal_mode:=real", True),
+        ("a launch", "hal_node_name:=openral_hal_otherarm hal_mode:=real", False),
+        ("a launch", "hal_node_name:=openral_hal_arm hal_mode:=sim", False),
+        ("a launch", "hal_node_name:=openral_hal_arm hal_mode:=real", True),
+        # It may start the drivers of two robots.
+        ("a script", "hal_node_name:=openral_hal_otherarm hal_mode:=real", True),
     ],
 )
 def test_another_users_launch_says_whose_its_driver_is(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launch: str, stays: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by: str, launch: str, stays: bool
 ) -> None:
     """For who is not root, the driver itself says nothing: its environment is hidden."""
     from openral_cli import deploy_sim
@@ -679,22 +684,30 @@ def test_another_users_launch_says_whose_its_driver_is(
     env = {**os.environ, "ROS_DOMAIN_ID": _DOMAIN}
     env.pop(_ROOT, None)
     env.pop("OPENRAL_DEPLOY_ROBOT", None)
-    wait = "import time; print(flush=True); time.sleep(60)"
-    group = None
-    for argv in (
-        ["/opt/ros/jazzy/bin/ros2", "-c", wait, "launch", "deploy_e2e.launch.py", *launch.split()],
-        [_VENDOR, "-c", wait],
-    ):
-        members.append(
-            subprocess.Popen(
-                argv, executable="/usr/bin/python3", env=env, user=65534,
-                stdout=subprocess.PIPE, process_group=group or 0,
-            )
-        )  # fmt: skip
-        group = group or members[-1].pid
-        assert members[-1].stdout is not None and members[-1].stdout.readline()
+    code = """
+import json, subprocess, sys, time
+wait = "import time; print(flush=True); time.sleep(60)"
+for name, *args in json.loads(sys.argv[1]):
+    child = subprocess.Popen([name, "-c", wait, *args], executable="/usr/bin/python3",
+                             stdout=subprocess.PIPE)
+    child.stdout.readline()
+    print(child.pid, flush=True)
+time.sleep(60)
+"""
+    (kernel,) = members
+    other = [_HAL, "--ros-args", "-r", "__node:=openral_hal_otherarm"]
+    children = [[_VENDOR], *([other] if by == "a script" else [])]
+    first = "/bin/script" if by == "a script" else "/opt/ros/jazzy/bin/ros2"
+    started = subprocess.Popen(
+        [first, "-c", code, json.dumps(children), "launch", "deploy_e2e.launch.py", *launch.split()],
+        executable="/usr/bin/python3", env=env, user=65534, stdout=subprocess.PIPE,
+        start_new_session=True,
+    )  # fmt: skip
+    assert started.stdout is not None
+    pids = [int(started.stdout.readline()) for _ in children]
+    driver = pids[0]
     # Root may read it, so the kernel's answer to another user is given here.
-    theirs, read = {p.pid for p in members[1:]}, deploy_sim._read_environ
+    theirs, read = {started.pid, *pids}, deploy_sim._read_environ
     monkeypatch.setattr(
         deploy_sim,
         "_read_environ",
@@ -703,12 +716,13 @@ def test_another_users_launch_says_whose_its_driver_is(
     old = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
     try:
         if stays:
-            with pytest.raises(ROSConfigError, match=f"pid {members[2].pid} of user "):
+            with pytest.raises(ROSConfigError, match=f"pid {driver} of user "):
                 deploy_sim._kill_orphan_openral_graph_processes(old, before_start=True)
         else:
             assert deploy_sim._kill_orphan_openral_graph_processes(old, before_start=True) == 1
     finally:
-        _spare(members)
+        os.killpg(started.pid, 9)
+        _spare([kernel, started])
 
 
 def test_the_kernel_is_not_ended_silently_beside_the_driver_of_alohas_arms(
@@ -849,5 +863,17 @@ def test_a_refused_start_says_that_an_old_navigation_goal_goes_on(tmp_path: Path
         said = f"navigation of the old deploy (pid {members[2].pid}) still runs"
         assert said in str(refused.value)
         assert [members[k].poll() for k in (0, 2, 3)] == [None] * 3
+    finally:
+        _spare(members)
+
+
+def test_an_older_versions_policy_node_is_ended_too(tmp_path: Path) -> None:
+    """It hung, was asked once, and commanded the robot on beside the new graph."""
+    from openral_cli.deploy_sim import _kill_orphan_openral_graph_processes
+
+    members = _members(tmp_path, _KERNEL, "/ws/lib/openral_rskill_ros/rskill_runner_node")
+    try:
+        env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+        assert _kill_orphan_openral_graph_processes(env, before_start=True) == 2
     finally:
         _spare(members)
