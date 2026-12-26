@@ -191,6 +191,8 @@ TARGETS=(
     # `openral estop reset` clears the kernel, then the runner; a latched
     # goal rejection logs a WARNING naming the recovery.
     tests/integration/test_estop_reset_cli_live.py
+    # A node that nobody woke ends with its ROS context.
+    tests/integration/test_first_signal_ends_a_node_live.py
     # Our own stop tests, started from a robot's shell, reach nothing on that robot's domain.
     tests/integration/test_a_stop_test_stays_off_the_robot_live.py
     # Issue #557: `openral prompt` / `estop reset --robot ID` reach a real deploy's

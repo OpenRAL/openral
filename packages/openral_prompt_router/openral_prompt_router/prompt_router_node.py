@@ -302,6 +302,7 @@ class PromptRouterNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy un
 
 def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_prompt_router prompt_router_node``."""
+    from openral_core.ros_signals import spin_until_signal
     from openral_observability import configure_observability
 
     # Idempotent + no-op when OTEL_EXPORTER_OTLP_ENDPOINT is unset.
@@ -311,7 +312,7 @@ def main(args: list[str] | None = None) -> int:
     try:
         node = PromptRouterNode()
         try:
-            rclpy.spin(node)
+            spin_until_signal(node)
         except (KeyboardInterrupt, ExternalShutdownException):
             pass  # context already shut down by the SIGINT handler
         finally:

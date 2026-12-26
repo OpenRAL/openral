@@ -92,7 +92,7 @@ def test_uses_try_shutdown() -> None:
 
 
 def test_spin_wrapped_in_sigint_except() -> None:
-    """``rclpy.spin(node)`` must be inside ``try / except (KI, ESE) / finally``."""
+    """``spin_until_signal(node)`` must be inside ``try / except (KI, ESE) / finally``."""
     tree = _parse()
     spin_trys: list[ast.Try] = []
     for node in ast.walk(tree):
@@ -102,8 +102,8 @@ def test_spin_wrapped_in_sigint_except() -> None:
             for sub in ast.walk(stmt):
                 if (
                     isinstance(sub, ast.Call)
-                    and isinstance(sub.func, ast.Attribute)
-                    and sub.func.attr == "spin"
+                    and isinstance(sub.func, ast.Name)
+                    and sub.func.id == "spin_until_signal"
                 ):
                     spin_trys.append(node)
                     break
@@ -111,7 +111,7 @@ def test_spin_wrapped_in_sigint_except() -> None:
                 continue
             break
     assert spin_trys, (
-        "no `try:` block wraps a `.spin()` call in rskill_runner_node — the "
+        "no `try:` block wraps a `spin_until_signal()` call in rskill_runner_node — the "
         "SIGINT teardown contract requires one (see this test's docstring)."
     )
 
@@ -128,7 +128,7 @@ def test_spin_wrapped_in_sigint_except() -> None:
             qualifying.append(try_node)
 
     assert qualifying, (
-        "the try-block wrapping rclpy.spin() must `except "
+        "the try-block wrapping spin_until_signal() must `except "
         "(KeyboardInterrupt, ExternalShutdownException)` so the SIGINT "
         "teardown path doesn't print a traceback. Found "
         f"{len(spin_trys)} spin-wrapping Try block(s), none catch both."
