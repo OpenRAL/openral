@@ -66,7 +66,7 @@ from geometry_msgs.msg import Twist
 rclpy.init()
 node = rclpy.create_node("platform")
 node.create_subscription(
-    Twist, "/platform/twist", lambda m: print(time.monotonic(), m.linear.x, flush=True), 10
+    Twist, "/platform/twist", lambda m: print("twist", time.monotonic(), m.linear.x, flush=True), 10
 )
 nav = node.create_publisher(Twist, "/platform/nav_twist", 10)
 
@@ -91,8 +91,9 @@ def _until(reached: Callable[[], bool], timeout_s: float) -> bool:
 
 
 def _twists(log: Path) -> list[tuple[float, float]]:
+    # The log also holds what the middleware warns about, and perhaps half a line at its end.
     lines = [line.split() for line in log.read_text().splitlines(keepends=True) if line[-1] == "\n"]
-    return [(float(t), float(v)) for t, v in lines]
+    return [(float(line[1]), float(line[2])) for line in lines if line[0:1] == ["twist"]]
 
 
 @pytest.fixture(params=["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
