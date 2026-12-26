@@ -562,8 +562,8 @@ def _hal_duration_metric(metric_name: str, hal_adapter: str) -> Iterator[None]:
 
     Pairs with the `hal.read_state` / `hal.send_action` spans so trace and
     metric are emitted from one place. Both instruments were previously
-    recorded only by ``openral_runner.DeployRunner``, which the ROS
-    deploy graph does not instantiate — `rskill_runner_node` runs its own
+    recorded only by a library runner that the ROS
+    deploy graph did not instantiate — `rskill_runner_node` runs its own
     tick loop — so a live `openral deploy run` produced the spans and no
     latency histogram whatsoever.
 
@@ -1837,8 +1837,8 @@ if _ROS2_AVAILABLE:
             hal_adapter_label = type(self._hal).__name__.lower()
             robot_model = getattr(self._hal.description, "name", self._node_name)
             # Record the duration histogram alongside the span. These two
-            # instruments used to live only in `openral_runner.DeployRunner`,
-            # which the ROS deploy graph never instantiates — so a real
+            # instruments used to live only in a library runner
+            # the ROS deploy graph never instantiated — so a real
             # `deploy run` emitted HAL spans and no HAL latency metric at all.
             # Emitting both from the one site is what keeps them consistent.
             with (

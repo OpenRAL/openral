@@ -5317,6 +5317,12 @@ void SafetyKernelLifecycleNode::set_safety_status(bool latched, std::uint8_t dro
   if (latched && latched_by_.empty()) {
     latched_by_ = last_drop_reason_;  // every chunk dropped from here on overwrites that one
   }
+  // An open jog session reads as one in every status, or a reader takes the robot for reset. What
+  // a step lacked is in its refusal, which names last_drop_reason_ (on_jog_step).
+  if (!latched && jog_active_ && drop_reason != openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE &&
+      drop_reason != openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED) {
+    return;
+  }
   if (status_msg_.latched == latched && status_msg_.drop_reason == drop_reason) {
     return;  // not a transition — see the header comment for why this gates
   }

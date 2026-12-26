@@ -7,9 +7,12 @@ is parsed and compared with the original before it is returned: no other value m
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import difflib
+import os
 import re
+import reprlib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -256,6 +259,8 @@ def _drop_empty_envelope(
 ) -> bool:
     """Comment out a skill's ``envelope`` that holds no limit: an empty one refuses the skill."""
     header, limits = _child(root, "envelope"), expected.get("envelope")
+    if limits is not None and not isinstance(limits, Mapping):
+        raise ConvertError("`envelope` must be a mapping.")
     if header is None or limits is None or set(limits) - set(RETIRED_SAFETY_FIELDS):
         return False
     editor.comment_out(*header, "openral robot convert: it held no limit, removed.")
@@ -287,7 +292,8 @@ def _drop_ignored_keys(
                 editor.comment_out(
                     *found, f"openral robot convert: never did anything; {ignored[name]}"
                 )
-                value = entry.pop(name)
+                # Shortened as it is written: nested aliases would make the text endless.
+                value = reprlib.repr(entry.pop(name))
                 done.changes.append(
                     f"{where}: commented out (was {value}); it never did anything. "
                     f"For you to check: {ignored[name]}"
@@ -386,10 +392,14 @@ def _load_errors(
 def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
     """Convert one file; returns the result and its unified diff.
 
-    With ``write``, copies the original to ``<path>.bak`` first and then replaces it.
+    With ``write``, copies the original to ``<path>.bak`` first, which only the file's owner can
+    read, and then writes the file in place, so its owner, its permissions, a link and a mount
+    stay. When that fails, as on a full disk, the file gets its original text back and the copy
+    goes; the copy stays if even that fails.
 
     Raises:
-        ConvertError: See ``convert_text``; also when ``<path>.bak`` already exists.
+        ConvertError: See ``convert_text``; also when ``<path>.bak`` already exists, or when the
+            file was changed meanwhile.
         OSError: The file cannot be read, or it or its copy cannot be written.
 
     Example:
@@ -412,11 +422,59 @@ def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
         )
     )
     if write and done.changes:
-        backup = path.with_name(path.name + ".bak")
-        try:
-            with backup.open("xb") as copied:
-                copied.write(original)
-        except FileExistsError as exc:
-            raise ConvertError(f"{backup} already exists; move it away first.") from exc
-        path.write_bytes(done.text.encode("utf-8"))
+        with path.open("r+b", buffering=0) as file:  # raises if it may not be written to
+            _write_in_place(file.fileno(), original, done.text.encode("utf-8"), path)
     return done, diff
+
+
+def _write_in_place(fd: int, original: bytes, content: bytes, path: Path) -> None:
+    """Write ``content`` over ``original`` in ``fd``, open at ``path``, after a copy of it."""
+    backup = path.with_name(path.name + ".bak")
+    try:
+        _write_backup(backup, original, like=os.fstat(fd))
+    except FileExistsError as exc:
+        raise ConvertError(f"{backup} already exists; move it away first.") from exc
+    # Last thing before the write, by path: an editor may have put a new file there.
+    try:
+        same = path.read_bytes() == original and os.path.samestat(path.stat(), os.fstat(fd))
+    except OSError:
+        same = False
+    if not same:
+        backup.unlink()
+        raise ConvertError("the file was changed meanwhile; nothing was written, run it again.")
+    try:
+        _overwrite(fd, content)
+    except OSError as exc:
+        try:
+            _overwrite(fd, original)
+        except OSError:
+            raise ConvertError(
+                f"writing failed ({exc}); the file may be half written; the original is {backup}."
+            ) from exc
+        backup.unlink()  # a second run needs the name
+        raise
+
+
+def _write_backup(path: Path, content: bytes, *, like: os.stat_result) -> None:
+    """Create ``path`` for its owner alone: ``like``'s, as far as this process may say so."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        if os.geteuid() != like.st_uid:
+            with contextlib.suppress(OSError):  # only root may, and not for an unmapped user
+                os.fchown(fd, like.st_uid, -1)
+        _overwrite(fd, content)
+    except BaseException:
+        path.unlink()
+        raise
+    finally:
+        os.close(fd)
+
+
+def _overwrite(fd: int, content: bytes) -> None:
+    """Make ``content`` all that the open file ``fd`` holds."""
+    os.lseek(fd, 0, os.SEEK_SET)
+    left = memoryview(content)
+    while left:
+        left = left[os.write(fd, left) :]
+    os.ftruncate(fd, len(content))
+    os.fsync(fd)

@@ -9,19 +9,14 @@ from __future__ import annotations
 
 import pytest
 from openral_core import (
-    Action,
-    ControlMode,
     DeadlineOverrunPolicy,
     TickResult,
 )
 from openral_core.exceptions import (
     ROSDeadlineMissed,
-    ROSSafetyViolation,
-    ROSWorkspaceViolation,
 )
 from openral_observability import semconv
 from openral_runner.base import InferenceRunnerBase
-from openral_runner.safety import NullSafetyClient
 from opentelemetry import trace
 from opentelemetry.sdk.metrics.export import (
     InMemoryMetricReader,
@@ -155,19 +150,3 @@ def test_deadline_overrun_raise_policy_records_exception(
     assert deadline_metric is not None
     budget_metric = _find_metric(memory_metric_reader, semconv.METRIC_TICK_BUDGET_VIOLATIONS)
     assert budget_metric is not None
-
-
-def test_safety_violation_exception_recorded_on_tick_span() -> None:
-    """``ROSSafetyViolation`` raised by ``check_action`` is observable via attrs.
-
-    We don't go through the DeployRunner here (it requires HAL + sensors);
-    instead we cover the ``NullSafetyClient`` happy path and document the
-    DeployRunner branch with a separate test (``test_deploy_runner.py``
-    in this PR adds the matching coverage).
-    """
-    client = NullSafetyClient()
-    action = Action(control_mode=ControlMode.JOINT_POSITION)
-    # NullSafetyClient is always permissive — never raises.
-    client.check_action(action)
-    # The exception family hierarchy is the contract used by the runner.
-    assert issubclass(ROSWorkspaceViolation, ROSSafetyViolation)

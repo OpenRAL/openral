@@ -127,7 +127,6 @@
 1 tests/unit/test_reasoner_subdivision.py
 1 tests/unit/test_ros2_image_sensor_reader.py
 0 packages/openral_human_estop/test/test_forwarder_node_sigint_shape.py
-0 packages/openral_safety/test/test_supervisor_node_sigint_shape.py
 0 packages/openral_safety/test/test_urdf_lowering_fk.py
 0 packages/openral_safety_watchdog/test/test_hardware_estop_node_sigint_shape.py
 0 packages/openral_slam_bringup/test/test_pycuvslam_node.py

@@ -149,7 +149,7 @@ def get_hal_send_action_duration() -> Histogram:
 
 
 def get_sensors_age_ms() -> Histogram:
-    """``openral.sensors.age_ms`` — sensor freshness histogram, unit ``ms``."""
+    """``openral.sensors.age_ms`` — sensor freshness histogram, unit ``ms``. NOT RECORDED today."""
     return _cached(
         semconv.METRIC_SENSORS_AGE_MS,
         lambda meter, name: meter.create_histogram(
@@ -248,7 +248,7 @@ def get_hal_estop_count() -> Counter:
 
 
 def get_sensors_stale_reads() -> Counter:
-    """``openral.sensors.stale_reads`` — sensor reads that exceeded their age budget."""
+    """``openral.sensors.stale_reads`` — reads past their age budget. NOT RECORDED today."""
     return _cached(
         semconv.METRIC_SENSORS_STALE_READS,
         lambda meter, name: meter.create_counter(

@@ -75,7 +75,7 @@ _Registries that map ID strings to backend factories._
 ### `python/sim/src/openral_sim/sim_runner.py`
 _Per-step `InferenceRunner` for the simulation runtime._
 
-- `class SimRunner(InferenceRunnerBase)` — One-tick = one-env-step inference runner that drives a `SimEnvironment` for `n_episodes` episodes. Subclasses `InferenceRunnerBase` so sim and hardware (`DeployRunner`) share the `InferenceRunner` Protocol. (L327)
+- `class SimRunner(InferenceRunnerBase)` — One-tick = one-env-step inference runner that drives a `SimEnvironment` for `n_episodes` episodes. Subclasses `InferenceRunnerBase` the `InferenceRunner` contract. (L327)
 - `SimRunner.__init__(env_cfg, *, view=False, strict_view=False, instruction_override=None, deadline_overrun_policy=WARN, recorder=None)` — Defers env/policy construction to `activate()`; `rate_hz` is fixed at 1000 Hz (sim is not real-time). `instruction_override` (the `--instruction` CLI value) wins over a scene's per-episode language instruction. `recorder` is an optional `RolloutRecorder` fanned out alongside the episode buffer, additive not a substitute. (L371)
 - `SimRunner._record_to_recorder(action, reward, terminated, truncated) -> None` — Extracts per-step state/rendered frame/action and forwards to the attached recorder; broadcasts the single rendered viewpoint to every camera key declared on the robot. Errors are logged, not raised. (L380-ish)
 - `SimRunner.activate() -> None` — Validates the manifest, builds env + policy concurrently, arms the first reset-tick, opens the outer `sim.run` OTel span. (L451)
