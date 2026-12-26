@@ -368,6 +368,24 @@ def test_one_failed_flush_does_not_end_the_cut(
     assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS)
 
 
+def test_a_port_that_another_process_reads_is_reported_after_the_cut(
+    bus: FakeFeetechSerial, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retry can succeed. A HAL that asked for the cut and still holds the port was then left
+    alive with it, could command the servos again, and nothing said so."""
+    drain, errors = termios.tcdrain, [OSError("multiple access on port?")]
+
+    def fails_once(fd: int) -> None:
+        if errors:
+            raise errors.pop()
+        drain(fd)
+
+    monkeypatch.setattr(termios, "tcdrain", fails_once)
+    with pytest.raises(OSError, match="multiple access on port"):
+        feetech_torque_watcher.cut_torque(bus.path, _IDS, _BAUD)
+    assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS)
+
+
 def test_cut_torque_refuses_a_missing_port() -> None:
     with pytest.raises(OSError, match="cannot open"):
         feetech_torque_watcher.cut_torque("/dev/openral-no-such-port", _IDS, _BAUD)
