@@ -255,21 +255,25 @@ def test_a_driver_whose_main_thread_ended_still_counts(tmp_path: Path) -> None:
     hal = tmp_path / "lib/openral_hal_node/lifecycle_node.py"
     hal.parent.mkdir(parents=True)
     hal.write_text(
-        "import ctypes, threading, time\n"
+        "import ctypes, os, threading, time\n"
         "threading.Thread(target=time.sleep, args=(60,)).start()\n"
-        "ctypes.CDLL(None).pthread_exit(None)\n"
+        "print('started', flush=True)\n"
+        # The system call `exit`: it ends this one thread, without unwinding its stack.
+        "ctypes.CDLL(None).syscall({'x86_64': 60, 'aarch64': 93}[os.uname().machine], 0)\n"
     )
     env = {**os.environ, "ROS_DOMAIN_ID": "91"}
     env.pop(_ROOT, None)
     (kernel,) = _members(tmp_path, _KERNEL)
-    driver = subprocess.Popen([sys.executable, str(hal)], env=env)
+    driver = subprocess.Popen([sys.executable, str(hal)], env=env, stdout=subprocess.PIPE)
     sweep = {"ROS_DOMAIN_ID": "91", _ROOT: str(tmp_path)}
     try:
+        assert driver.stdout is not None and driver.stdout.readline() == b"started\n"
         cmdline = Path(f"/proc/{driver.pid}/cmdline")
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline and cmdline.read_bytes():
             time.sleep(0.01)
-        assert not cmdline.read_bytes() and driver.poll() is None
+        assert not cmdline.read_bytes(), Path(f"/proc/{driver.pid}/status").read_text()
+        assert driver.poll() is None
         with pytest.raises(ROSConfigError, match=f"pid {driver.pid}: .*lifecycle_node.py"):
             _kill_orphan_openral_graph_processes(sweep, before_start=True)
         assert kernel.poll() is None
