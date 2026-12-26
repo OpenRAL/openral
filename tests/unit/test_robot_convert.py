@@ -9,7 +9,14 @@ from pathlib import Path
 
 import pytest
 import yaml
-from openral_cli.convert import ConvertError, _replace, _write_new, convert_file, convert_text
+from openral_cli import convert
+from openral_cli.convert import (
+    Converted,
+    ConvertError,
+    _write_new,
+    convert_file,
+    convert_text,
+)
 from openral_cli.main import app
 from openral_core import RobotDescription
 from openral_core.exceptions import ROSConfigError
@@ -252,7 +259,7 @@ def test_a_private_file_stays_private_and_a_link_a_link(tmp_path: Path) -> None:
 def test_a_write_that_fails_leaves_the_original(tmp_path: Path) -> None:
     """A full disk, by the file size limit: the longer new file does not fit, the backup does.
 
-    The backup goes again, so that a second run is not refused.
+    No backup is left, so that a second run is not refused.
     """
     path = tmp_path / "robot.yaml"
     original = _with_dead_fields(_OPENARM_01).encode("utf-8")
@@ -314,10 +321,72 @@ def test_another_users_file_keeps_its_group_or_loses_the_groups_rights(
     assert (info.st_uid, info.st_gid, info.st_mode & 0o777) == (1000, gid, mode)
 
 
-def test_a_change_saved_meanwhile_is_not_overwritten(tmp_path: Path) -> None:
+def test_a_change_saved_meanwhile_is_not_overwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = tmp_path / "robot.yaml"
-    path.write_bytes(b"newer")
+    path.write_bytes(_OPENARM_01.read_bytes())
+
+    def saved_while_converting(text: str, *, path: Path) -> Converted:
+        path.write_bytes(b"newer")
+        return convert_text(text, path=path)
+
+    monkeypatch.setattr(convert, "convert_text", saved_while_converting)
     with pytest.raises(ConvertError, match="changed meanwhile"):
-        _replace(path, b"as it was read", b"converted")
+        convert_file(path, write=True)
     assert path.read_bytes() == b"newer"
     assert [p.name for p in tmp_path.iterdir()] == ["robot.yaml"]
+
+
+def test_the_file_stays_the_same_file(tmp_path: Path) -> None:
+    """Written in place: a rename would fail on a file mounted into a container."""
+    path = tmp_path / "robot.yaml"
+    path.write_bytes(_OPENARM_01.read_bytes())
+    before = path.stat().st_ino
+    convert_file(path, write=True)
+    assert path.stat().st_ino == before
+    assert path.read_bytes() != _OPENARM_01.read_bytes()
+
+
+def test_a_file_that_may_not_be_written_to_is_left_alone(tmp_path: Path) -> None:
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    folder.chmod(0o777)
+    path = folder / "robot.yaml"
+    path.write_bytes(_OPENARM_01.read_bytes())
+    path.chmod(0o444)
+    child = os.fork()
+    if child == 0:  # by a relative path: the parents of tmp_path are the owner's alone
+        try:
+            os.chdir(folder)
+            if os.geteuid() == 0:
+                os.setgroups([])
+                os.setgid(1000)
+                os.setuid(1000)
+            convert_file(Path("robot.yaml"), write=True)
+        except PermissionError:
+            os._exit(7)
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+    assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 7
+    assert path.read_bytes() == _OPENARM_01.read_bytes()
+    assert [p.name for p in folder.iterdir()] == ["robot.yaml"]
+
+
+def test_an_interrupt_while_writing_leaves_the_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "robot.yaml"
+    path.write_bytes(_OPENARM_01.read_bytes())
+    synced: list[int] = []
+
+    def interrupted(fd: int) -> None:
+        synced.append(fd)
+        if len(synced) == 2:  # the copy is synced first, then the file itself
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "fsync", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        convert_file(path, write=True)
+    assert (tmp_path / "robot.yaml.bak").read_bytes() == _OPENARM_01.read_bytes()

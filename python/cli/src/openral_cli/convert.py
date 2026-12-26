@@ -16,7 +16,7 @@ import reprlib
 import stat
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import yaml
 from openral_core import RobotDescription, SafetyEnvelope, SensorSpec
@@ -393,9 +393,9 @@ def _load_errors(
 def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
     """Convert one file; returns the result and its unified diff.
 
-    With ``write``, copies the original to ``<path>.bak`` first and then replaces it in one step.
-    Both keep its permissions and group (without the group, its rights go), and as root its owner.
-    A link stays a link. When the replacement fails, the copy is removed again.
+    With ``write``, copies the original to ``<path>.bak`` first and then writes the file in place,
+    so its owner, its permissions, a link and a mount stay. Nothing is written, and no copy is
+    left, when the file may not be written to or its disk has no room for the new content.
 
     Raises:
         ConvertError: See ``convert_text``; also when ``<path>.bak`` already exists, or when the
@@ -422,16 +422,12 @@ def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
         )
     )
     if write and done.changes:
-        backup = path.with_name(path.name + ".bak")
-        try:
-            _write_new(backup, original, like=path)
-        except FileExistsError as exc:
-            raise ConvertError(f"{backup} already exists; move it away first.") from exc
-        try:
-            _replace(path.resolve(), original, done.text.encode("utf-8"))
-        except BaseException:
-            backup.unlink(missing_ok=True)  # the original is untouched; a second run needs the name
-            raise
+        with path.open("r+b") as file:  # raises for a file that may not be written to
+            if file.read() != original:
+                raise ConvertError(
+                    "the file was changed meanwhile; nothing was written, run it again."
+                )
+            _write_in_place(file, original, done.text.encode("utf-8"), path)
     return done, diff
 
 
@@ -459,14 +455,24 @@ def _write_new(path: Path, content: bytes, *, like: Path) -> None:
             raise
 
 
-def _replace(path: Path, original: bytes, content: bytes) -> None:
-    """Replace ``path`` in one step, unless it no longer holds ``original``."""
-    written = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    _write_new(written, content, like=path)
+def _write_in_place(file: BinaryIO, original: bytes, content: bytes, path: Path) -> None:
+    """Write ``content`` over ``original`` in ``file``, open at ``path``, after a copy of it."""
     try:
-        if path.read_bytes() != original:
-            raise ConvertError("the file was changed meanwhile; nothing was written, run it again.")
-        written.replace(path)
-    except BaseException:
-        written.unlink(missing_ok=True)
+        os.posix_fallocate(file.fileno(), 0, len(content))  # no room: found before any change
+    except OSError:
+        os.ftruncate(file.fileno(), len(original))
         raise
+    backup = path.with_name(path.name + ".bak")
+    try:
+        _write_new(backup, original, like=path)
+    except BaseException as exc:
+        os.ftruncate(file.fileno(), len(original))
+        if isinstance(exc, FileExistsError):
+            raise ConvertError(f"{backup} already exists; move it away first.") from exc
+        raise
+    # From here on the copy stays, whatever happens: the file may be half written.
+    file.seek(0)
+    file.write(content)
+    file.truncate()
+    file.flush()
+    os.fsync(file.fileno())
