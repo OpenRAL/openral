@@ -17,7 +17,7 @@ External analogue: PACS
 
 One worker = one scene/gate/N rounds, launched in parallel by
 ``tools/ceiling_battery.sh``. Each needs its own ``ROS_DOMAIN_ID``
-(``SimSensorBridge`` uses ``count_publishers``, see ``tests/sim/conftest.py``)
+(``SimSensorBridge`` uses ``count_publishers``)
 and its own XR-1 sidecar port: the sidecar's resettable policy object
 (``tools/_xr1_server.py`` ``reset`` endpoint) is not safe to share across
 concurrent clients.

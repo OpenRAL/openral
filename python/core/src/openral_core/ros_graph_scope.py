@@ -49,7 +49,7 @@ ALLOW_NETWORK_ROS_ENV: Final[str] = "OPENRAL_ALLOW_NETWORK_ROS"
 #:   launch tests and ``tests/sim/safety``, ``60 + pid % 40`` in the OTel test),
 #:   which also cover the lab harnesses' fixed domains (76, 80-89, 85, 87, 88 in
 #:   ``docs/reference/dds-large-messages.md``, 90, 91, 92);
-#: * ``100-101`` — the bottom of the package test conftests' ``100 + pid % 100``.
+#: * ``100-101`` — the bottom of the integration tests' ``ros_domain`` fixture (100-199).
 #:
 #: Exporting ``ROS_DOMAIN_ID`` still wins over all of this.
 RESERVED_DOMAINS: Final[frozenset[int]] = frozenset({0, 42, 77}) | frozenset(range(50, 102))

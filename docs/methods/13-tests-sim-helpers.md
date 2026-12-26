@@ -21,9 +21,9 @@ _A real `ros2_control` graph with only the motors left out — `controller_manag
 - `write_generic_system_urdf(path, *, name, joints) -> Path` — Minimal serial-chain URDF whose `<ros2_control>` block is `GenericSystem`, one revolute joint per name with a position command interface and position + velocity state interfaces. The mock echoes commands into state, so a joint reads back what it was last told. (L79)
 - `write_controller_config(path, controllers, *, update_rate=100) -> Path` — `controller_manager` params: a broadcaster plus one JTC per `{name: joints}` entry. (L118)
 - `spawn(argv, log, env)` / `terminate(process)` — One ROS node per process group; SIGINT → SIGKILL teardown that takes `ros2 run`'s child with it. (L141)
-- `bring_up(tmp, *, urdf, config, controllers)` [contextmanager] — `robot_state_publisher` + `ros2_control_node`, then the spawner per controller (its exit code is the readiness signal). Children inherit `ROS_DOMAIN_ID`; never sets `ROS_AUTOMATIC_DISCOVERY_RANGE` (see `tests/sim/conftest.py` for the hang). (L164)
-- `driver_node(name)` [contextmanager] — `(node, spin)` on a private rclpy context. (L254)
-- `wait_until(spin, predicate, timeout_s) -> bool` — Poll, never a bare sleep; DDS discovery takes a beat. (L286)
+- `bring_up(tmp, *, urdf, config, controllers)` [contextmanager] — `robot_state_publisher` + `ros2_control_node`, then the spawner per controller (its exit code is the readiness signal). Children inherit the run's `ROS_DOMAIN_ID` and discovery range (root `conftest.py`). (L164)
+- `driver_node(name)` [contextmanager] — `(node, spin)` on a private rclpy context. (L253)
+- `wait_until(spin, predicate, timeout_s) -> bool` — Poll, never a bare sleep; DDS discovery takes a beat. (L285)
 
 ### `tests/integration/_ros_pkg.py`
 _The skip probe for pure-ament packages (an RMW, a vendor launch package) that have no Python module to `importorskip`. Shared by the integration `conftest.py` (MoveIt demo), `test_cumotion_moveit_franka.py`, `test_large_cloud_transport_live.py` and `test_sros2_enclaves_live.py`._
@@ -34,4 +34,4 @@ _The skip probe for pure-ament packages (an RMW, a vendor launch package) that h
 _The `deploy_e2e.launch.py` loader and launch walker for launch tests, plus the ROS scope those tests compose under. `tests/integration/test_real_bringup_graph_gate_live.py` loads it by path._
 
 - `ROS_SCOPE_VARS: tuple[str, ...]` — Every variable `openral_core.ros_graph_scope` reads to decide a graph's reach (range, peers, opt-in, RMW, discovery server, vendor XML, SROS2 trio). (L24)
-- `set_ros_scope(monkeypatch, env) -> None` — Clear every `ROS_SCOPE_VARS` entry, then export `env`, for one test. Only for a graph that runs in that environment alone (a LOCALHOST range across a process boundary the test does not launch hangs, see `tests/sim/conftest.py`). The package conftest's `host_confined_ros_graph` fixture applies the scope `openral deploy run` gives a real robot through it. (L40)
+- `set_ros_scope(monkeypatch, env) -> None` — Clear every `ROS_SCOPE_VARS` entry, then export `env`, for one test. Only for a graph that runs in that environment alone, since it also drops the range that keeps a test run on this host. The package conftest's `host_confined_ros_graph` fixture applies the scope `openral deploy run` gives a real robot through it. (L40)
