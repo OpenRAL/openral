@@ -70,6 +70,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from openral_cli._cyclone import (
+    CYCLONE_CONFIG,
     CYCLONEDDS_URI_ENV,
     apply_cyclone_config,
     missing_cyclone_settings,
@@ -2719,7 +2720,8 @@ def _confine_launch_scope(env: dict[str, str], *, hal_mode: str, robot_id: str) 
         env[ENCLAVE_OVERRIDE_ENV] = LAUNCH_ENCLAVE
 
 
-#: The variables that decide which ROS graph a process joins, in print order.
+#: The variables that decide which ROS graph a process joins, in print order. Across two
+#: middlewares topics mostly work and services do not: `estop reset` gets no answer.
 _ROS_SCOPE_VARS: Final[tuple[str, ...]] = (
     "ROS_DOMAIN_ID",
     "ROS_LOCALHOST_ONLY",
@@ -2728,6 +2730,7 @@ _ROS_SCOPE_VARS: Final[tuple[str, ...]] = (
     "ROS_SECURITY_ENABLE",
     "ROS_SECURITY_STRATEGY",
     "ROS_SECURITY_KEYSTORE",
+    "RMW_IMPLEMENTATION",
 )
 
 
@@ -2743,20 +2746,28 @@ def _print_ros_scope(env: Mapping[str, str], *, hal_mode: str = "sim", robot_id:
     from openral_cli._dds_scope import real_domain_id  # reason: deferred
 
     scope = {k: env[k].strip() for k in _ROS_SCOPE_VARS if env.get(k, "").strip()}
+    if (own := env.get(CYCLONEDDS_URI_ENV, "").strip()) not in ("", CYCLONE_CONFIG):
+        scope[CYCLONEDDS_URI_ENV] = own  # OpenRAL's own is set by every ``openral`` command
     shown = {"ROS_DOMAIN_ID": "0 (unset)", **scope}
     if scope.get("ROS_LOCALHOST_ONLY") != "1":  # it overrides the range, as in rcl
         shown.setdefault("ROS_AUTOMATIC_DISCOVERY_RANGE", "SUBNET (unset)")
     _console.print("  ros scope: " + " ".join(f"{k}={v}" for k, v in shown.items()))
     if scope:
         exports = " ".join(f"{k}={shlex.quote(v)}" for k, v in scope.items())
-        _console.print(f"  other terminals (openral prompt / estop reset): export {exports}")
+        _console.print(
+            f"  other terminals (openral prompt / estop reset): export {exports}",
+            soft_wrap=True,
+            markup=False,
+        )
     if (
         hal_mode == "real"
         and robot_id
         and scope.get("ROS_DOMAIN_ID") == real_domain_id(robot_id)
         and scope.get("ROS_AUTOMATIC_DISCOVERY_RANGE") == "LOCALHOST"
     ):
-        _console.print(f"  or pass them --robot {robot_id} instead of exporting")
+        rmw = scope.get("RMW_IMPLEMENTATION")
+        but = f", but export RMW_IMPLEMENTATION={rmw}" if rmw else ""
+        _console.print(f"  or pass them --robot {robot_id} instead of exporting{but}")
 
 
 #: Camera images and depth clouds need this much kernel socket buffer under Cyclone, which sends

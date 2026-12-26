@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from openral_cli import _dds_scope
+from openral_cli._cyclone import CYCLONE_CONFIG
 from openral_cli.main import app
 from openral_core.exceptions import ROSConfigError
 from typer.testing import CliRunner
@@ -135,6 +136,20 @@ class TestDeployHint:
         env = {"ROS_AUTOMATIC_DISCOVERY_RANGE": "SUBNET"}
         _dds_scope.confine_real_scope(env, robot_id="openarm")
         assert "pass them --robot openarm" in self._printed(env, "real", capsys)
+
+    def test_another_terminal_is_told_the_middleware(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """On another one it sees the robot, but `estop reset` gets no answer."""
+        env = {"ROS_AUTOMATIC_DISCOVERY_RANGE": "SUBNET"}
+        env |= {"RMW_IMPLEMENTATION": "rmw_cyclonedds_cpp", "CYCLONEDDS_URI": CYCLONE_CONFIG}
+        _dds_scope.confine_real_scope(env, robot_id="openarm")
+        out = self._printed(env, "real", capsys)
+        export = next(line for line in out.splitlines() if "other terminals" in line)
+        assert export.endswith(" RMW_IMPLEMENTATION=rmw_cyclonedds_cpp")
+        assert "--robot openarm instead of exporting, but export RMW_IMPLEMENTATION=" in out
+        env["CYCLONEDDS_URI"] = "file:///etc/openral/site.xml"
+        assert "CYCLONEDDS_URI=file:///etc/openral/site.xml" in self._printed(env, "real", capsys)
 
     def test_an_exported_domain_or_a_sim_gets_no_hint(
         self, capsys: pytest.CaptureFixture[str]
