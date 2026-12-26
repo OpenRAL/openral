@@ -3012,6 +3012,8 @@ if _ROS2_AVAILABLE:
                         inf_span.set_attribute("rskill.role", skill_role)
                     try:
                         if isinstance(skill, ROSActionRskill) and skill.let_abandoned_plans_end():
+                            # The goal does not pay for the plan of an earlier one.
+                            budget = self._new_execution_budget(deadline_s)
                             snapshot = self._aggregator.snapshot()
                         step_result = skill.step(snapshot)
                     except ROSRskillGoalSatisfied as completion:

@@ -3042,10 +3042,14 @@ def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(ends: str, plan:
         assert "grasp declaration is about to lapse" in str(ended[0])
 
 
+@pytest.mark.parametrize("move", ["runner's own", "goal"])
 def test_a_plan_after_an_abandoned_one_starts_from_the_state_of_then(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, move: str
 ) -> None:
-    """It waits for MoveIt to end the abandoned plan, up to 15 s: the arm may have sagged."""
+    """It waits for MoveIt to end the abandoned plan, up to 15 s: the arm may have sagged.
+
+    Nor does the goal pay for that wait: its budget starts again.
+    """
     from types import SimpleNamespace
 
     from openral_core import RSkillManifest
@@ -3061,16 +3065,25 @@ def test_a_plan_after_an_abandoned_one_starts_from_the_state_of_then(
             raise ROSRskillGoalSatisfied("done")
 
     def done() -> bool:
-        if len(seen) < 3:
-            seen.append("abandoned plan runs")
-        return len(seen) >= 3
+        if seen.count("abandoned plan runs") == 3:
+            return True
+        seen.append("abandoned plan runs")
+        return False
 
     with _compose_harness(resolver=_nav2_skill_resolver()) as (_executor, runtime, _s, _observed):
         runner = runtime.skill_runner_node
-        snapshot = runner._aggregator.snapshot
-        monkeypatch.setattr(
-            runner._aggregator, "snapshot", lambda: (seen.append("state"), snapshot())[1]
-        )
+        snapshot, new_budget = runner._aggregator.snapshot, runner._new_execution_budget
+
+        def state() -> Any:
+            seen.append("state")
+            return snapshot()
+
+        def budget(seconds: float) -> Any:
+            seen.append("budget")
+            return new_budget(seconds)
+
+        monkeypatch.setattr(runner._aggregator, "snapshot", state)
+        monkeypatch.setattr(runner, "_new_execution_budget", budget)
         ended = SimpleNamespace(done=done)
         plan = mod._AbandonedPlan(runner, object(), ended, time.monotonic() + 30.0)
         monkeypatch.setattr(mod, "_ABANDONED_PLANS", [plan])
@@ -3082,8 +3095,15 @@ def test_a_plan_after_an_abandoned_one_starts_from_the_state_of_then(
             prompt_metadata_json="",
         )
         goal = SimpleNamespace(is_cancel_requested=False, goal_id=SimpleNamespace(uuid=[7] * 16))
-        assert runner._run_approach_skill(skill, goal) is True
-    assert seen == ["abandoned plan runs"] * 3 + ["state", "plan"]
+        if move == "goal":
+            ended_as = runner._run_until_done_or_deadline(
+                goal_handle=goal, skill=skill, deadline_s=30.0
+            )
+            assert ended_as == "completed"
+        else:
+            assert runner._run_approach_skill(skill, goal) is True
+    after = seen[len(seen) - seen[::-1].index("abandoned plan runs") :]
+    assert after == (["budget"] if move == "goal" else []) + ["state", "plan"], seen
 
 
 def test_a_nav2_goal_longer_than_the_first_chunk_window_is_not_braked() -> None:

@@ -1559,7 +1559,9 @@ def test_a_waypoint_not_yet_commanded_is_never_taken_as_reached() -> None:
     assert sent == [[[0.0, 0.0]], [[0.0, 1.0]], [[0.0, 1.0]], [[0.0, 1.0]]]  # waits at the detour
 
 
-def test_a_retired_action_client_is_destroyed_despite_jazzys_second_removal() -> None:
+def test_a_retired_action_client_is_destroyed_despite_jazzys_second_removal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Jazzy's ``ActionClient.destroy`` removes the waitable we already removed: ValueError."""
     from types import SimpleNamespace
 
@@ -1580,6 +1582,7 @@ def test_a_retired_action_client_is_destroyed_despite_jazzys_second_removal() ->
         _node=SimpleNamespace(remove_waitable=removed.append),
         unterminated_result_future=None,
     )
+    monkeypatch.setattr(mod, "_ABANDONED_PLANS", [])
     mod._RETIRED_ACTION_CLIENTS[:] = [_JazzyClient()]
     try:
         mod.ROSActionRskill._shutdown_impl(fake)  # type: ignore[arg-type]  # duck-typed self
@@ -1591,7 +1594,9 @@ def test_a_retired_action_client_is_destroyed_despite_jazzys_second_removal() ->
         mod._RETIRED_ACTION_CLIENTS.clear()
 
 
-def test_a_client_whose_goal_never_confirmed_ended_stays_in_the_wait_set() -> None:
+def test_a_client_whose_goal_never_confirmed_ended_stays_in_the_wait_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The runner refuses goals until that result future completes: it must be able to."""
     from types import SimpleNamespace
 
@@ -1604,6 +1609,7 @@ def test_a_client_whose_goal_never_confirmed_ended_stays_in_the_wait_set() -> No
         _node=SimpleNamespace(remove_waitable=removed.append),
         unterminated_result_future=SimpleNamespace(done=lambda: False),
     )
+    monkeypatch.setattr(mod, "_ABANDONED_PLANS", [])
     before = list(mod._RETIRED_ACTION_CLIENTS)
     client = fake._client
     done = {"v": False}
