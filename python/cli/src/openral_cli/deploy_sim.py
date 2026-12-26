@@ -244,6 +244,8 @@ class LaunchInvocation:
     robot_id: str
     robot_yaml: Path
     robot_manifest_name: str
+    sensors: tuple[SensorSpec, ...]
+    """The sensors the launch gets: the robot manifest's plus the deploy scene's."""
     hal: _HalSpec
     hal_params: dict[str, object]
     hal_mode: str
@@ -2564,6 +2566,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
         robot_id=robot_id,
         robot_yaml=robot_yaml,
         robot_manifest_name=description.name,
+        sensors=tuple(estimated_sensors),
         hal=hal,
         enable_slam=enable_slam,
         slam_backend=slam_backend,
@@ -2758,14 +2761,14 @@ _CAMERA_RMEM_MAX: Final = 4_194_304
 
 
 def _warn_about_middleware(
-    env: Mapping[str, str], robot_yaml: Path, *, rmem_max: int | None = None
+    env: Mapping[str, str], sensors: Sequence[SensorSpec], *, rmem_max: int | None = None
 ) -> None:
     """Say before a real robot starts what its ROS middleware cannot be trusted with.
 
-    Refuses and changes nothing. ``rmem_max`` is the machine's ``net.core.rmem_max``, read when
-    not given.
+    Refuses and changes nothing. ``sensors`` are those of the robot and its deploy scene.
+    ``rmem_max`` is the machine's ``net.core.rmem_max``, read when not given.
     """
-    from openral_core import RobotDescription, SensorModality
+    from openral_core import SensorModality
 
     rmw = env.get("RMW_IMPLEMENTATION", "")
     fast_dds = not rmw or "fastrtps" in rmw
@@ -2801,12 +2804,11 @@ def _warn_about_middleware(
         SensorModality.IR,
         SensorModality.POINT_CLOUD,
     }
-    sensors = RobotDescription.from_yaml(str(robot_yaml)).sensors
     if (rmem_max or _CAMERA_RMEM_MAX) < _CAMERA_RMEM_MAX and any(
         s.modality in cameras for s in sensors
     ):
         warnings.append(
-            ("Cyclone DDS also" if fast_dds else "this robot has cameras, and Cyclone DDS")
+            ("Cyclone DDS also" if fast_dds else "this deploy has cameras, and Cyclone DDS")
             + f" needs a larger network buffer (net.core.rmem_max is {rmem_max}), or it loses "
             "most depth clouds and large images, and the safety kernel refuses motion that needs "
             "them. Until the next reboot:\n"
@@ -2962,7 +2964,7 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
             raise typer.Exit(code=1) from exc
         _print_ros_scope(venv_env, hal_mode=invocation.hal_mode, robot_id=invocation.robot_id)
         if invocation.hal_mode == "real":
-            _warn_about_middleware(venv_env, Path(invocation.robot_yaml))
+            _warn_about_middleware(venv_env, invocation.sensors)
         # Both directions, one rule: a sim must not start beside a robot and a
         # robot must not start beside a sim (#227). Checked against the scope
         # actually about to be used, so a confined sim sees the empty graph it

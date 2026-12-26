@@ -83,6 +83,10 @@ up to 7 s. Every `openral` command therefore sets `CYCLONEDDS_URI` to announce e
 within 0.15 s, 22 of them with the setting on the robot's side only, so a stop device started by
 hand on another machine needs nothing.
 
+This is about a stop pressed **after** the link is back. During the cut use the robot's
+hardware stop. A software stop pressed then can be lost, because a program repeats it for a few
+seconds only: press it again until it is confirmed.
+
 - Your own `CYCLONEDDS_URI` is left as it is; add both settings from
   [Middleware on a real robot](real-robot-middleware.md) to it. The `dds_transport_ready:` line
   says whose config is used (`cyclonedds_uri=openral` or `operator`).

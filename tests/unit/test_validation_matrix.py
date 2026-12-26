@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from openral_cli._cyclone import CYCLONE_CONFIG, CYCLONEDDS_URI_ENV
 from openral_core import ValidationRoundVerdicts, ValidationSceneVerdict, ValidationStopEvidence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1865,3 +1866,12 @@ def test_a_link_pair_left_unsolved_by_the_budget_is_never_a_real_contact() -> No
     assert adjudication is not None
     assert adjudication.verdict == "unadjudicated", adjudication.verdict
     assert adjudication.probe_distance_certified is False
+
+
+def test_the_monitor_gets_the_cyclone_settings_of_the_deploy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without them the monitor finds no place beside a deploy of more than 32 programs."""
+    monkeypatch.setenv("RMW_IMPLEMENTATION", "rmw_cyclonedds_cpp")
+    monkeypatch.delenv(CYCLONEDDS_URI_ENV, raising=False)
+    assert validation_matrix._launch_env(tmp_path, "run")[CYCLONEDDS_URI_ENV] == CYCLONE_CONFIG

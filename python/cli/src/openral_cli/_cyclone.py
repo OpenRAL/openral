@@ -12,6 +12,7 @@ No heavy imports here: every command applies this before it does anything else.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 from typing import Final
@@ -90,4 +91,5 @@ def missing_cyclone_settings(env: Mapping[str, str]) -> list[str]:
                 text += Path(source.strip().removeprefix("file://")).read_text()
             except (OSError, UnicodeDecodeError):
                 continue
-    return [name for name in _NEEDED if f"<{name.lower()}" not in text.lower()]
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL).lower()
+    return [name for name in _NEEDED if f"<{name.lower()}" not in text]

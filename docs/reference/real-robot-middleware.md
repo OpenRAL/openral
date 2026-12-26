@@ -14,7 +14,9 @@ simulation runs on either.
 | **Programs on one computer** | No limit found: 50 of 50 start. | 99. |
 | **Large depth clouds** | Arrive, with the profile that the deploy sets. | Arrive with a larger network buffer, see step 3. |
 
-While the connection is out, no stop arrives on either. After such a break, restart the deploy.
+While the connection is out, no stop arrives on either, and one pressed then can be lost. Use the
+robot's hardware stop, and press the software stop again until it is confirmed. After such a break,
+restart the deploy.
 
 **Cyclone needs OpenRAL's two settings.** With its own defaults a stop pressed after a break was
 heard about 7 s late in 40 of 130 tries, and only 32 programs per computer get a ROS node. The next
