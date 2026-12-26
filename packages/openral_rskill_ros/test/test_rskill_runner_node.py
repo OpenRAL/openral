@@ -3042,6 +3042,50 @@ def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(ends: str, plan:
         assert "grasp declaration is about to lapse" in str(ended[0])
 
 
+def test_a_plan_after_an_abandoned_one_starts_from_the_state_of_then(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It waits for MoveIt to end the abandoned plan, up to 15 s: the arm may have sagged."""
+    from types import SimpleNamespace
+
+    from openral_core import RSkillManifest
+    from openral_core.exceptions import ROSRskillGoalSatisfied
+    from openral_rskill import ros_action_rskill as mod
+
+    manifest = RSkillManifest.from_yaml(str(_REPO / "rskills" / "rskill-moveit" / "rskill.yaml"))
+    seen: list[str] = []
+
+    class _Plans(mod.ROSActionRskill):
+        def step(self, world_state: Any) -> Any:  # type: ignore[misc]  # reason: only the order counts
+            seen.append("plan")
+            raise ROSRskillGoalSatisfied("done")
+
+    def done() -> bool:
+        if len(seen) < 3:
+            seen.append("abandoned plan runs")
+        return len(seen) >= 3
+
+    with _compose_harness(resolver=_nav2_skill_resolver()) as (_executor, runtime, _s, _observed):
+        runner = runtime.skill_runner_node
+        snapshot = runner._aggregator.snapshot
+        monkeypatch.setattr(
+            runner._aggregator, "snapshot", lambda: (seen.append("state"), snapshot())[1]
+        )
+        ended = SimpleNamespace(done=done)
+        plan = mod._AbandonedPlan(runner, object(), ended, time.monotonic() + 30.0)
+        monkeypatch.setattr(mod, "_ABANDONED_PLANS", [plan])
+        skill = _Plans(
+            manifest=manifest,
+            ros_node=runner,
+            robot_description=None,
+            prompt="",
+            prompt_metadata_json="",
+        )
+        goal = SimpleNamespace(is_cancel_requested=False, goal_id=SimpleNamespace(uuid=[7] * 16))
+        assert runner._run_approach_skill(skill, goal) is True
+    assert seen == ["abandoned plan runs"] * 3 + ["state", "plan"]
+
+
 def test_a_nav2_goal_longer_than_the_first_chunk_window_is_not_braked() -> None:
     """The runner announces a result-only goal; the deadman bounds it by that, not 0.8 s.
 

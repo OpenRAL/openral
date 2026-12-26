@@ -545,8 +545,8 @@ def test_a_plan_is_abandoned_not_cancelled(monkeypatch: pytest.MonkeyPatch) -> N
     with pytest.raises(ROSEStopRequested):
         skill._send_action_goal_and_await_result()
     assert skill.unterminated_result_future is None
-    ((node, future, until_s),) = mod._ABANDONED_PLANS
-    assert (node, future) == (skill._node, skill._abandoned_result_future)
+    ((node, client, _future, until_s),) = mod._ABANDONED_PLANS
+    assert (node, client) == (skill._node, skill._client)
     # The next plan waits for this one: the deadman is told, or it would brake that goal.
     left = until_s - time.monotonic()
     assert skill.dispatch_wall_bound_s == pytest.approx(15.0 + skill._result_wait_s() + left, abs=1)
@@ -560,37 +560,63 @@ def test_a_plan_waits_for_the_abandoned_one(monkeypatch: pytest.MonkeyPatch, end
     from openral_core.exceptions import ROSEStopRequested
     from openral_rskill import ros_action_rskill as mod
 
-    done = SimpleNamespace(error_code=SimpleNamespace(val=1))
-    skill = _make_skill_with_fake_action(
-        _moveit_manifest(), _FakeResultWrapper(status=4, result=done)
-    )
-    skill._interface_type = type("_FakeIDL", (), {"Goal": dict})
+    skill = _make_skill(_moveit_manifest(), description=None)
     polls = [0]
 
     def ended() -> bool:
         polls[0] += 1
         return ends == "plan ends" and polls[0] > 3
 
-    until_s = time.monotonic() + (0.1 if ends == "time runs out" else 30.0)
-    plans = [(skill._node, SimpleNamespace(done=ended), until_s)]
-    monkeypatch.setattr(mod, "_ABANDONED_PLANS", plans)
-
     def stop() -> str | None:
-        if ends == "stop" and polls[0] > 1:
+        if ends == "stop":
             raise ROSEStopRequested("stop")
         return None
 
+    until_s = time.monotonic() + (0.1 if ends == "time runs out" else 30.0)
+    plan = mod._AbandonedPlan(skill._node, object(), SimpleNamespace(done=ended), until_s)
+    monkeypatch.setattr(mod, "_ABANDONED_PLANS", [plan])
     skill.stop_check = stop
     began = time.monotonic()
     if ends == "stop":
         with pytest.raises(ROSEStopRequested):
-            skill._send_action_goal_and_await_result()
-        assert plans, "still running"
+            skill.let_abandoned_plans_end()
     else:
-        assert skill._send_action_goal_and_await_result() is done
-        assert not plans
-        assert polls[0] > 1
+        assert skill.let_abandoned_plans_end() is True
+        assert skill.let_abandoned_plans_end() is False, "it had ended"
     assert time.monotonic() - began < 5.0
+
+
+def test_the_client_of_an_abandoned_plan_is_retired_once_it_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In the wait set while the plan may run, or its end is never seen; and not for ever."""
+    from types import SimpleNamespace
+
+    from openral_rskill import ros_action_rskill as mod
+
+    removed: list[object] = []
+    node = SimpleNamespace(remove_waitable=removed.append)
+
+    def shut_down(client: object) -> None:
+        fake = SimpleNamespace(
+            _client=client, _interface_kind="action", _node=node, unterminated_result_future=None
+        )
+        mod.ROSActionRskill._shutdown_impl(fake)  # type: ignore[arg-type]  # duck-typed self
+
+    never = SimpleNamespace(done=lambda: False)  # MoveIt crashed or hangs: no result ever comes
+    clients = [SimpleNamespace(destroy=lambda: None) for _ in range(3)]
+    monkeypatch.setattr(mod, "_RETIRED_ACTION_CLIENTS", [])
+    plan = mod._AbandonedPlan(node, clients[0], never, time.monotonic() + 30.0)
+    monkeypatch.setattr(mod, "_ABANDONED_PLANS", [plan])
+    shut_down(clients[0])
+    shut_down(clients[1])
+    assert removed == [clients[1]]
+    assert [plan] == mod._ABANDONED_PLANS
+    mod._ABANDONED_PLANS[:] = [plan._replace(until_s=time.monotonic())]
+    shut_down(clients[2])
+    assert removed == [clients[1], clients[2], clients[0]]
+    assert mod._ABANDONED_PLANS == []
+    assert [clients[2], clients[0]] == mod._RETIRED_ACTION_CLIENTS
 
 
 @pytest.mark.parametrize(("planned_s", "timed_out"), [(5.3, True), (0.4, False)])
@@ -622,7 +648,7 @@ def test_a_plan_that_ran_out_of_time_says_so(
     with pytest.raises(ROSRuntimeError, match="error_code") as err:
         skill._send_action_goal_and_await_result()
     # Also when a path was found and then refused: "no path found" would be a guess.
-    assert ("planning failed after its full 5 s" in str(err.value)) is timed_out
+    assert ("no plan within the 5 s allowed" in str(err.value)) is timed_out
     assert "no path found" not in str(err.value)
 
 
@@ -654,7 +680,7 @@ def test_the_planning_clock_starts_before_the_goal_is_sent(
 
     monkeypatch.setattr(skill, "_poll_future", poll)
     monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=lambda: now[0]))
-    with pytest.raises(ROSRuntimeError, match="planning failed after its full 5 s"):
+    with pytest.raises(ROSRuntimeError, match="no plan within the 5 s allowed"):
         skill._send_action_goal_and_await_result()
 
 
@@ -1203,7 +1229,12 @@ def test_stale_joint_state_snapshot_is_refused(status: str) -> None:
 
 @pytest.mark.parametrize("allowed", [600, float("inf"), float("nan"), "5", True, None])
 def test_goal_params_cannot_ask_for_an_endless_plan(allowed: Any) -> None:
-    """A plan that is given up on is not cancelled: it keeps MoveIt busy for all its time."""
+    """A plan that is given up on is not cancelled: it keeps MoveIt busy for all its time.
+
+    An invalid plan, not a configuration error: that would retire the skill for one bad goal.
+    """
+    from openral_core.exceptions import ROSReasonerInvalidPlan
+
     skill = ROSActionRskill(
         manifest=_moveit_manifest(),
         ros_node=None,
@@ -1212,7 +1243,7 @@ def test_goal_params_cannot_ask_for_an_endless_plan(allowed: Any) -> None:
         prompt_metadata_json="",
         goal_params_json=json.dumps({"request": {"allowed_planning_time": allowed}}),
     )
-    with pytest.raises(ROSConfigError, match=r"allowed_planning_time must be .* up to 30"):
+    with pytest.raises(ROSReasonerInvalidPlan, match=r"allowed_planning_time must be .* up to 30"):
         skill._configure_impl()
 
 
@@ -1548,7 +1579,6 @@ def test_a_retired_action_client_is_destroyed_despite_jazzys_second_removal() ->
         _interface_kind="action",
         _node=SimpleNamespace(remove_waitable=removed.append),
         unterminated_result_future=None,
-        _abandoned_result_future=None,
     )
     mod._RETIRED_ACTION_CLIENTS[:] = [_JazzyClient()]
     try:
@@ -1573,7 +1603,6 @@ def test_a_client_whose_goal_never_confirmed_ended_stays_in_the_wait_set() -> No
         _interface_kind="action",
         _node=SimpleNamespace(remove_waitable=removed.append),
         unterminated_result_future=SimpleNamespace(done=lambda: False),
-        _abandoned_result_future=None,
     )
     before = list(mod._RETIRED_ACTION_CLIENTS)
     client = fake._client
@@ -1589,7 +1618,6 @@ def test_a_client_whose_goal_never_confirmed_ended_stays_in_the_wait_set() -> No
         _interface_kind="action",
         _node=SimpleNamespace(remove_waitable=removed.append),
         unterminated_result_future=None,
-        _abandoned_result_future=None,
     )
     mod._RETIRED_ACTION_CLIENTS.clear()
     mod.ROSActionRskill._shutdown_impl(nxt)  # type: ignore[arg-type]  # duck-typed self

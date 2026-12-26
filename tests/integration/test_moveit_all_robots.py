@@ -734,7 +734,7 @@ def test_a_stop_while_planning_ends_at_once_and_moveit_lives(
         assert isinstance(stopped, ROSEStopRequested), stopped
         assert took < 3.0, took
         failed, _took = plan(lambda: None)
-        assert "planning failed after its full 5 s" in str(failed), failed
+        assert "no plan within the 5 s allowed" in str(failed), failed
         assert proc.poll() is None, _why(tmp_path)
 
 

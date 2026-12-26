@@ -2881,7 +2881,7 @@ if _ROS2_AVAILABLE:
                 ).model_dump_json(),
             )
 
-        def _run_until_done_or_deadline(  # noqa: PLR0915  # reason: one tick loop — safety/cancel/deadline gates, inference span, dispatch, feedback, pacing
+        def _run_until_done_or_deadline(  # noqa: PLR0912, PLR0915  # reason: one tick loop — safety/cancel/deadline gates, inference span, dispatch, feedback, pacing
             self,
             *,
             goal_handle: ServerGoalHandle,
@@ -3011,6 +3011,8 @@ if _ROS2_AVAILABLE:
                     if skill_role:
                         inf_span.set_attribute("rskill.role", skill_role)
                     try:
+                        if isinstance(skill, ROSActionRskill) and skill.let_abandoned_plans_end():
+                            snapshot = self._aggregator.snapshot()
                         step_result = skill.step(snapshot)
                     except ROSRskillGoalSatisfied as completion:
                         # Wrapped-ROS rSkills (kind: ros_action / ros_service)
@@ -3584,6 +3586,8 @@ if _ROS2_AVAILABLE:
                     next_tick_deadline = _pace_tick(next_tick_deadline, period_s)
                     if _approach_ended() is not None:
                         return False
+                    if isinstance(approach, ROSActionRskill):
+                        approach.let_abandoned_plans_end()
                     snapshot = self._aggregator.snapshot()
                     step_result = approach.step(snapshot)
                     # Again: the step may have planned for seconds since the check above.

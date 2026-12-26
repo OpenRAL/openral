@@ -38,7 +38,7 @@ import time
 from bisect import bisect_right
 from collections.abc import Callable, Mapping, Sequence
 from importlib import import_module
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import structlog
 from openral_core.code_refs import check_ros_interface_package
@@ -48,6 +48,7 @@ from openral_core.exceptions import (
     ROSError,
     ROSEStopRequested,
     ROSPerceptionStale,
+    ROSReasonerInvalidPlan,
     ROSRskillGoalSatisfied,
     ROSRuntimeError,
 )
@@ -76,9 +77,23 @@ _RETIRED_ACTION_CLIENTS: list[Any] = []
 #: (node, client, result future) of clients whose wrapped goal was never confirmed ended: kept
 #: in their node's wait set until the future completes, then retired like the rest.
 _UNTERMINATED_ACTION_CLIENTS: list[tuple[Any, Any, Any]] = []
-#: (node, result future, ``time.monotonic()`` by which it must have ended) of MoveIt plans that
-#: were given up on and still run (``_give_up_on``): the node's next plan waits for them.
-_ABANDONED_PLANS: list[tuple[Any, Any, float]] = []
+
+
+class _AbandonedPlan(NamedTuple):
+    """A MoveIt plan that was given up on (``_give_up_on``)."""
+
+    node: Any
+    client: Any
+    result_future: Any
+    until_s: float
+    """The ``time.monotonic()`` by which MoveIt has ended it, or never answers."""
+
+    def may_run(self) -> bool:
+        return time.monotonic() < self.until_s and not self.result_future.done()
+
+
+#: The node's next plan waits for these. Their clients stay in the node's wait set meanwhile.
+_ABANDONED_PLANS: list[_AbandonedPlan] = []
 
 __all__ = [
     "CUMOTION_PIPELINE_ID",
@@ -631,8 +646,6 @@ class ROSActionRskill(rSkillBase):
         # confirmed: it may still be driving the robot. The runner refuses new goals until
         # it is done.
         self.unterminated_result_future: Any = None
-        # Of a MoveIt plan that was given up on: it moves nothing, so no goal is refused for it.
-        self._abandoned_result_future: Any = None
         # Result-only deadline budget (s) — sourced from latency budget.
         budget_ms = (
             manifest.latency_budget.per_chunk_ms if manifest.latency_budget is not None else None
@@ -768,8 +781,9 @@ class ROSActionRskill(rSkillBase):
         """Refuse a MoveGroup goal that lets MoveIt search for longer than a stop can wait out.
 
         Raises:
-            ROSConfigError: ``request.allowed_planning_time`` is not a number of seconds up to
-                ``_MAX_PLANNING_TIME_S``.
+            ROSReasonerInvalidPlan: ``request.allowed_planning_time`` is not a number of seconds
+                up to ``_MAX_PLANNING_TIME_S``. Not a ``ROSConfigError``: that would take the
+                skill off the reasoner's palette for one bad goal.
         """
         if self._integration.interface_type != "MoveGroup":
             return
@@ -778,7 +792,7 @@ class ROSActionRskill(rSkillBase):
         if isinstance(request, dict):
             allowed = request.get("allowed_planning_time", 0.0)
         if type(allowed) not in (int, float) or not allowed <= _MAX_PLANNING_TIME_S:
-            raise ROSConfigError(
+            raise ROSReasonerInvalidPlan(
                 f"ROSActionRskill({self.name!r}): request.allowed_planning_time must be a number "
                 f"of seconds up to {_MAX_PLANNING_TIME_S:g}; got request={request!r}."
             )
@@ -801,13 +815,15 @@ class ROSActionRskill(rSkillBase):
         if self._client is None:
             return
         try:
-            pending = self.unterminated_result_future or self._abandoned_result_future
+            pending = self.unterminated_result_future
             if pending is not None and not pending.done():
                 # The runner refuses goals until this future completes (the wrapped goal was
-                # never confirmed ended), or the next plan waits for it: the client stays in
-                # the wait set so it can, and is retired at the first shutdown after that.
+                # never confirmed ended): the client stays in the wait set so it can, and is
+                # retired at the first shutdown after it completed.
                 _UNTERMINATED_ACTION_CLIENTS.append((self._node, self._client, pending))
                 return
+            if any(p.client is self._client and p.may_run() for p in _ABANDONED_PLANS):
+                return  # retired by the first shutdown after the plan has ended
             if self._interface_kind == "action":
                 self._node.remove_waitable(self._client)
                 while _RETIRED_ACTION_CLIENTS:
@@ -822,6 +838,12 @@ class ROSActionRskill(rSkillBase):
                     with contextlib.suppress(ValueError):
                         entry[0].remove_waitable(entry[1])
                     _RETIRED_ACTION_CLIENTS.append(entry[1])
+                for plan in [p for p in _ABANDONED_PLANS if not p.may_run()]:
+                    _ABANDONED_PLANS.remove(plan)
+                    if plan.client is not self._client:
+                        with contextlib.suppress(ValueError):
+                            plan.node.remove_waitable(plan.client)
+                        _RETIRED_ACTION_CLIENTS.append(plan.client)
             else:
                 self._node.destroy_client(self._client)
         finally:
@@ -1189,7 +1211,6 @@ class ROSActionRskill(rSkillBase):
                 f"manifest's goal_params_schema (each level must nest, not flatten)."
             ) from exc
 
-        self._let_abandoned_plans_end()
         # Before the send: a server starts as it accepts, which this side notices a poll later.
         sent_s = time.monotonic()
         goal_future = self._client.send_goal_async(goal_msg)
@@ -1282,25 +1303,29 @@ class ROSActionRskill(rSkillBase):
             )
         return wrapper.result
 
-    def _abandoned_plans(self) -> list[tuple[Any, Any, float]]:
-        """This node's abandoned MoveIt plans that may still run; every ended one is forgotten."""
-        now_s = time.monotonic()
-        _ABANDONED_PLANS[:] = [p for p in _ABANDONED_PLANS if now_s < p[2] and not p[1].done()]
+    def _abandoned_plans(self) -> list[_AbandonedPlan]:
+        """This node's abandoned MoveIt plans that may still run, if this skill plans too."""
         if self._integration.interface_type != "MoveGroup":
             return []
-        return [p for p in _ABANDONED_PLANS if p[0] is self._node]
+        return [p for p in _ABANDONED_PLANS if p.node is self._node and p.may_run()]
 
-    def _let_abandoned_plans_end(self) -> None:
+    def let_abandoned_plans_end(self) -> bool:
         """Wait until MoveIt has ended the plans that this node gave up on.
 
         Two searches at once share the CPU, so the second one can run out of its time, and
-        move_group's goal threads share one goal without a lock.
+        move_group's goal threads share one goal without a lock. The runner calls this before
+        ``step()``, which plans from the state it is given: after a wait, that state is old.
+
+        Returns:
+            Whether it waited.
 
         Raises:
             ROSDeadlineMissed: ``stop_check`` reported that the enclosing goal ended.
             ROSEStopRequested: Raised by ``stop_check`` itself.
         """
+        waited = False
         while self._abandoned_plans():
+            waited = True
             stopped = self.stop_check() if self.stop_check is not None else None
             if stopped is not None:
                 raise ROSDeadlineMissed(
@@ -1308,6 +1333,7 @@ class ROSActionRskill(rSkillBase):
                     f"abandoned plan: the enclosing goal ended ({stopped})."
                 )
             time.sleep(_FUTURE_POLL_INTERVAL_S)
+        return waited
 
     def _planning_time_s(self) -> float:
         """The planning time the MoveGroup goal allows; ``0.0`` when it names none."""
@@ -1324,17 +1350,18 @@ class ROSActionRskill(rSkillBase):
         return max(self._result_deadline_s, planning_s + _PLANNING_OVERHEAD_S)
 
     def _planning_timeout_hint(self, planned_s: float) -> str:
-        """`` (planning failed after its full … s …)`` when MoveIt failed after that long.
+        """`` (no plan within the … s allowed …)`` when MoveIt failed only after that long.
 
         MoveIt answers a search that ran out of time with the same bare ``FAILURE`` as any
         other failed plan, and leaves ``planning_time`` at 0. A path that was found and then
-        refused reads the same, so the text does not say that there was none.
+        refused, or an early refusal on a very slow host, reads the same: so the text says no
+        more than that.
         """
         allowed_s = self._planning_time_s()
         if not 0.0 < allowed_s <= planned_s:
             return ""
         return (
-            f" (planning failed after its full {allowed_s:g} s. The robot did not move. "
+            f" (no plan within the {allowed_s:g} s allowed. The robot did not move. "
             "The goal may be out of reach or blocked)"
         )
 
@@ -1398,9 +1425,9 @@ class ROSActionRskill(rSkillBase):
             # without trajectory execution as ours is, crashes on any cancel (its handler
             # stops a plan execution that does not exist).
             log.warning("ros_action_rskill.plan_abandoned", name=self.name)
-            self._abandoned_result_future = result_future
             until_s = time.monotonic() + self._result_wait_s()
-            _ABANDONED_PLANS.append((self._node, result_future, until_s))
+            plan = _AbandonedPlan(self._node, self._client, result_future, until_s)
+            _ABANDONED_PLANS.append(plan)
             return
         # Giving up on the wait must not leave the wrapped server driving the
         # robot toward a goal nobody is tracking any more.
@@ -1465,14 +1492,14 @@ class ROSActionRskill(rSkillBase):
 
     @property
     def dispatch_wall_bound_s(self) -> float:
-        """How long the first ``step()`` may block before its first waypoint.
+        """How long the first ``step()`` may take to its first waypoint, any wait before it too.
 
         The wrapped server's accept wait plus the result deadline, after any abandoned plan
         has ended: a MoveIt plan publishes nothing until it returns. Trajectory (replay) mode,
         whose result wait runs on the wall clock; a result-only skill's wait runs on the graph
         clock and is announced by its own execution budget instead.
         """
-        left_s = max((p[2] - time.monotonic() for p in self._abandoned_plans()), default=0.0)
+        left_s = max((p.until_s - time.monotonic() for p in self._abandoned_plans()), default=0.0)
         return max(left_s, 0.0) + _WAIT_FOR_SERVER_TIMEOUT_S + self._result_wait_s()
 
     @property
