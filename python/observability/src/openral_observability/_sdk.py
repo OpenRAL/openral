@@ -147,11 +147,11 @@ class _Retries(threading.Event):
 
     def __init__(self) -> None:
         super().__init__()
-        self._ending = threading.Event()
+        self.ending = threading.Event()
         self._refused = False
         self._accepted_at = 0.0
         self.lost = False
-        self._also: list[tuple[_Retries, Any]] = []  # reason: as `watch`
+        self._waited = False
 
     def watch(self, exporter: Any) -> Any:  # reason: six exporter types without a common base
         """Take the place of ``exporter``'s own event, and note what is accepted."""
@@ -164,50 +164,46 @@ class _Retries(threading.Event):
 
         def noting(*args: Any, **kwargs: Any) -> Any:  # reason: passed through
             accepted = False
-            for retries, other in self._also:
-                if not retries._ending.is_set():  # a thread: neither collector delays the other
-                    with contextlib.suppress(RuntimeError):  # Python 3.12.0 and 3.12.1 at exit
-                        threading.Thread(
-                            target=other.export, args=args, kwargs=kwargs, daemon=True
-                        ).start()
             try:
-                result = export(*args, **kwargs)
-                accepted = result.name == "SUCCESS"
-                return result
+                while True:
+                    self._waited = False
+                    result = export(*args, **kwargs)
+                    accepted = result.name == "SUCCESS"
+                    # The exporter stops where its next sleep would outlast its timeout. At
+                    # exit no sleep is that long: go on until the exit gives up. It did not
+                    # sleep at all where trying again is of no use.
+                    if accepted or not self._waited or not self.ending.is_set() or self.wait():
+                        return result
             finally:  # OTel 1.39 raises
                 self._refused = False
                 if accepted:
                     self._accepted_at = time.monotonic()
-                elif self._ending.is_set():
+                elif self.ending.is_set():
                     self.lost = True
 
         exporter.export = noting
         return exporter
 
-    def also(self, retries: _Retries, exporter: Any) -> None:  # reason: as `watch`
-        """Give ``exporter`` every batch too, until its own exit begins."""
-        self._also.append((retries, exporter))
-
     def wait(self, timeout: float | None = None) -> bool:
         """The exporter's sleep after a failed attempt."""
-        self._refused = True
-        if self._ending.is_set():
+        self._refused = self._waited = True
+        if self.ending.is_set():
             if self.given_up:
                 return True
             super().wait(_RETRY_S)
         else:
-            self._ending.wait(timeout)
+            self.ending.wait(timeout)
         self._refused = False
         return self.is_set()
 
     def set(self) -> None:
         super().set()
-        self._ending.set()
+        self.ending.set()
 
     def end(self) -> None:
         """The exit begins: retry now, and soon after every refusal."""
         self._refused, self._accepted_at = False, time.monotonic()
-        self._ending.set()
+        self.ending.set()
 
     @property
     def given_up(self) -> bool:
@@ -225,10 +221,61 @@ class _Pipeline:
     traces: tuple[TracerProvider, _Retries]
     metrics: tuple[MeterProvider, _Retries]
     logs: tuple[LoggerProvider, _Retries]
+    protocol: str
+    reader: PeriodicExportingMetricReader
+
+    def is_at(self, endpoint: str, protocol: str) -> bool:
+        """Whether this is the same collector; ``localhost`` and ``127.0.0.1`` are one."""
+        return self.protocol == protocol and _place(self.endpoint) == _place(endpoint)
+
+
+def _share_metrics(first: _Pipeline, later: _Pipeline) -> None:
+    """Have ``later``'s reader send what ``first``'s collects.
+
+    A meter provider takes no reader after its construction, and hands each value out once.
+    """
+    # reason: the SDK annotates this callback with arguments it does not pass
+    source: Any = first.reader
+    follower: Any = later.reader
+    collect = source._collect
+    latest: list[Any] = []  # reason: the SDK's own MetricsData
+    fresh = threading.Event()
+
+    def tee(reader: Any, **kwargs: Any) -> Any:  # reason: the SDK's own callback
+        batch = collect(reader, **kwargs)
+        latest[:] = [batch]
+        fresh.set()
+        return batch
+
+    def follow(_reader: Any, **_kwargs: Any) -> Any:  # reason: as above
+        first_retries = first.metrics[1]
+        if later.metrics[1].ending.is_set() and not first_retries.is_set():
+            fresh.clear()
+            if not first_retries.ending.is_set():  # else its own last collection is under way
+                threading.Thread(target=source.collect, daemon=True).start()
+            fresh.wait(1.0)
+        return latest.pop() if latest else None
+
+    source._set_collect_callback(tee)
+    follower._set_collect_callback(follow)
 
 
 _pipelines: list[_Pipeline] = []  # not shut down yet
 _first: _Pipeline | None = None  # its providers stay OTel's global ones, also when shut down
+
+
+def _add(
+    pipeline: _Pipeline, span_processor: BatchSpanProcessor, log_processor: BatchLogRecordProcessor
+) -> None:
+    global _first
+    if _first is None:
+        _first = pipeline
+    elif not any(p.is_at(pipeline.endpoint, pipeline.protocol) for p in _pipelines):
+        # The workload reports to the global providers: they send it here too.
+        _first.traces[0].add_span_processor(span_processor)
+        _share_metrics(_first, pipeline)
+        _first.logs[0].add_log_record_processor(log_processor)
+    _pipelines.append(pipeline)
 
 
 def configure_observability(
@@ -270,7 +317,6 @@ def configure_observability(
         _tracer_provider, \
         _meter_provider, \
         _logger_provider, \
-        _first, \
         _atexit_registered
 
     resolved = endpoint if endpoint is not None else os.environ.get(_ENV_ENDPOINT)
@@ -289,12 +335,13 @@ def configure_observability(
 
             apply_structlog_level_floor()
             return False
-        if any((p.service_name, p.endpoint) == (service_name, resolved) for p in _pipelines):
+        protocol = _protocol()
+        new = (service_name, resolved, protocol)
+        if any((p.service_name, p.endpoint, p.protocol) == new for p in _pipelines):
             return True
 
         resource = Resource.create({"service.name": service_name})
 
-        protocol = _protocol()
         span_exporter_cls, metric_exporter_cls, log_exporter_cls = _load_exporters(protocol)
         insecure = {"insecure": True} if protocol == "grpc" else {}
         retries = (_Retries(), _Retries(), _Retries())
@@ -318,15 +365,11 @@ def configure_observability(
         tracer_provider.add_span_processor(span_processor)
         trace.set_tracer_provider(tracer_provider)
 
+        reader = PeriodicExportingMetricReader(
+            metric_exporter, export_interval_millis=_resolve_metric_interval_ms()
+        )
         meter_provider = MeterProvider(
-            resource=resource,
-            shutdown_on_exit=False,
-            metric_readers=[
-                PeriodicExportingMetricReader(
-                    metric_exporter,
-                    export_interval_millis=_resolve_metric_interval_ms(),
-                )
-            ],
+            resource=resource, shutdown_on_exit=False, metric_readers=[reader]
         )
         metrics.set_meter_provider(meter_provider)
 
@@ -346,15 +389,10 @@ def configure_observability(
             traces=(tracer_provider, retries[0]),
             metrics=(meter_provider, retries[1]),
             logs=(logger_provider, retries[2]),
+            protocol=protocol,
+            reader=reader,
         )
-        if _first is None:
-            _first = pipeline
-        elif all(_place(p.endpoint) != _place(resolved) for p in _pipelines):
-            # The workload reports to the global providers: they send it here too.
-            _first.traces[0].add_span_processor(span_processor)
-            _first.metrics[1].also(retries[1], metric_exporter)
-            _first.logs[0].add_log_record_processor(log_processor)
-        _pipelines.append(pipeline)
+        _add(pipeline, span_processor, log_processor)
 
         # Install the structlog→OTel log bridge once both providers exist.
         # Imported lazily to avoid a circular dep at module import time.
@@ -621,11 +659,12 @@ def _flush(pipelines: list[_Pipeline], *, threaded: bool = True) -> None:
     running = []
     # Traces first: the metrics count what of them was refused at once.
     for signal in ("traces", "metrics", "logs"):
+        for pipeline in pipelines:
+            getattr(pipeline, signal)[1].end()
         # Latest first: the first one's providers also hold the processors of the later ones,
         # and would wait for them on the first one's time.
         for pipeline in reversed(pipelines):
             provider, retries = getattr(pipeline, signal)
-            retries.end()
             thread = threading.Thread(
                 target=_shut_down_provider, args=(provider, signal, pipeline.endpoint), daemon=True
             )

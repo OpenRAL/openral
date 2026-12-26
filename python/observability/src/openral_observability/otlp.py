@@ -110,6 +110,8 @@ def exporter_kwargs(
     """
     local = is_loopback_url(endpoint)
     if protocol == "grpc":
+        # gRPC would take a user and password for part of the host name, and print them.
+        endpoint = re.sub(r"^([^/]*//)?[^/@]*@", r"\1", endpoint)
         no_proxy = {"channel_options": (("grpc.enable_http_proxy", 0),)}
         return {"endpoint": endpoint, **(no_proxy if local else {})}
     kwargs: dict[str, Any] = {"endpoint": f"{endpoint.rstrip('/')}/v1/{signal}"}

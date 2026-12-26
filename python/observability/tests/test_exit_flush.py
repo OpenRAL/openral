@@ -53,12 +53,11 @@ def _run(
     spans: int = _SPANS,
     then: str = "",
     interrupt_after_s: float | None = None,
-    **env: str,
 ) -> tuple[float, str]:
     """Seconds from the end of a node's work to its exit, and what it said."""
     node = subprocess.Popen(
         [sys.executable, "-uc", _NODE + then, endpoint, str(spans)],
-        env={**os.environ, "OTEL_EXPORTER_OTLP_PROTOCOL": protocol, **env},
+        env={**os.environ, "OTEL_EXPORTER_OTLP_PROTOCOL": protocol},
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )  # fmt: skip
     try:
@@ -219,6 +218,19 @@ def test_a_collector_that_is_back_before_the_exit_gets_everything() -> None:
     assert "observability.flush_abandoned" not in said
 
 
+def test_a_collector_that_is_back_just_after_the_exit_began_gets_everything() -> None:
+    """The exporter had made its last attempt: its next sleep would outlast its 10 s."""
+    first: list[float] = []
+
+    def down(_path: str) -> bool:
+        first.append(time.monotonic())
+        return first[-1] - first[0] < 4.9
+
+    with _collector(refuses=down) as collector:
+        _, said = _run(collector.url, spans=5, then="time.sleep(4.0)\n")
+    assert collector.spans == {f"span {i}": 1 for i in range(5)}, said
+
+
 def test_an_explicit_shutdown_ends_only_the_latest_providers() -> None:
     """``--dashboard`` beside a collector of one's own: ``cli.command`` ends after it."""
     then = """
@@ -238,22 +250,19 @@ def test_a_dashboard_beside_another_collector_gets_the_workload_too() -> None:
 configure_observability(service_name="exit-flush", endpoint={!r})
 trace.get_tracer("t").start_span("work").end()
 structlog.get_logger("x").warning("work.log")
-time.sleep(1.0)  # two metric intervals
-shutdown_observability()
+metrics.get_meter("m").create_counter("last.count").add(1)
+shutdown_observability()  # long before the first metric interval ends
 trace.get_tracer("t").start_span("later").end()
 """
     with _collector() as collector, _collector() as dashboard:
-        _, said = _run(
-            collector.url,
-            spans=5,
-            then=then.format(dashboard.url),
-            OPENRAL_OTEL_METRIC_INTERVAL_MS="400",
-        )
+        _, said = _run(collector.url, spans=5, then=then.format(dashboard.url))
     before = {f"span {i}": 1 for i in range(5)}
     assert collector.spans == {**before, "work": 1, "later": 1}, said
     assert dashboard.spans == {"work": 1}
     assert dashboard.signals == _ALL
     assert any(b"work.log" in body for _, body in dashboard.batches)
+    for each in (collector, dashboard):
+        assert any(p == "/v1/metrics" and b"last.count" in body for p, body in each.batches)
     assert "already shutdown" not in said, said
 
 
@@ -267,6 +276,8 @@ for i in range(1500): trace.get_tracer("t").start_span(f"both {{i}}").end()
         _, said = _run(quick.url, spans=5, then=then.format(slow.url))
     both = {f"both {i}": 1 for i in range(1500)}
     assert slow.spans == both, said
+    assert quick.signals == _ALL
+    assert slow.signals == {"traces", "metrics"}  # no log since it was added
     assert quick.spans == {**{f"span {i}": 1 for i in range(5)}, **both}
     assert "observability.flush_abandoned" not in said
 
@@ -303,6 +314,19 @@ print("after:", sorted(_sdk.endpoints()), "sampler:", system_metrics._thread is 
     assert f"after: {[collector.url]} sampler: True" in said, said
 
 
+def test_the_same_port_with_another_protocol_is_another_collector() -> None:
+    """The dashboard speaks HTTP; the environment named its port, and gRPC by default."""
+    then = """
+import os
+os.environ["OTEL_EXPORTER_OTLP_PROTOCOL"] = "http/protobuf"
+configure_observability(service_name="exit-flush", endpoint=sys.argv[1])
+trace.get_tracer("t").start_span("work").end()
+"""
+    with _collector() as dashboard:
+        _run(dashboard.url, "grpc", spans=5, then=then)
+    assert dashboard.spans == {"work": 1}
+
+
 def test_telemetry_can_be_set_up_again_after_an_explicit_shutdown() -> None:
     """Two ``--dashboard`` commands in one ``openral`` session: the second one's stayed empty."""
     then = """
@@ -331,7 +355,8 @@ threading.Thread.start = start
     assert collector.spans == {f"span {i}": 1 for i in range(_SPANS)}
 
 
-def test_a_password_in_the_collector_url_is_not_logged(unused_tcp_port: int) -> None:
-    _, said = _run(f"http://robot:s3cret-token@127.0.0.1:{unused_tcp_port}")
+@pytest.mark.parametrize("protocol", ["http/protobuf", "grpc"])
+def test_a_password_in_the_collector_url_is_not_logged(protocol: str, unused_tcp_port: int) -> None:
+    _, said = _run(f"http://robot:s3cret-token@127.0.0.1:{unused_tcp_port}", protocol)
     assert "observability.flush_abandoned" in said
     assert "s3cret" not in said, said
