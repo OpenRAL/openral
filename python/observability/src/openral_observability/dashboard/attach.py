@@ -180,6 +180,7 @@ def attached_dashboard(
     # Deferred imports: keep this module importable without pulling
     # the full SDK eagerly. Same rationale as the sim-side comment.
     from openral_observability._sdk import (
+        _env_headers,
         configure_observability,
         shutdown_observability,
     )
@@ -188,8 +189,8 @@ def attached_dashboard(
         if attached is None:
             yield False
             return
-        # Named here, not left to the environment: its OTLP headers can be another collector's.
-        configure_observability(service_name="openral", endpoint=attached.rstrip("/"))
+        with _env_headers(wanted=False):  # they can hold a token, for another collector
+            configure_observability(service_name="openral")
         try:
             with ExitStack() as stack:
                 if subcommand is not None:

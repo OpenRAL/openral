@@ -91,8 +91,11 @@ def test_a_later_collector_sees_no_credentials_of_the_first(
 
 def test_a_token_for_https_is_not_for_http() -> None:
     https, http = "https://otlp.example.com:4317", "http://otlp.example.com:4317"
-    assert _sdk._account(https) != _sdk._account(http)
-    assert _sdk._account(https) == _sdk._account(https + "/")
+    assert _sdk._place(https) != _sdk._place(http)
+    assert _sdk._place(http) == _sdk._place("otlp.example.com:4317")  # gRPC's usual form
+    assert _sdk._place("https://h") == _sdk._place("https://h:443/")
+    assert _sdk._place("http://localhost") == _sdk._place("http://127.0.0.1")
+    assert _sdk._place("ipv4:8.8.8.8:4317") != _sdk._place("ipv4:8.8.4.4:4317")
 
 
 def test_shutdown_is_safe_when_unconfigured() -> None:

@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -65,11 +65,12 @@ def _run(
     then: str = "",
     interrupt_after_s: float | None = None,
     interrupts: int = 1,
+    args: Sequence[str] = (),
     **env: str,
 ) -> tuple[float, str]:
     """Seconds from the end of a node's work to its exit, and what it said."""
     node = subprocess.Popen(
-        [sys.executable, "-uc", _NODE + then, endpoint, str(spans)],
+        [sys.executable, "-uc", _NODE + then, endpoint, str(spans), *args],
         env={**os.environ, "OTEL_EXPORTER_OTLP_PROTOCOL": protocol, **env},
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )  # fmt: skip
@@ -175,7 +176,7 @@ def test_a_node_whose_collector_is_gone_ends_soon(protocol: str, unused_tcp_port
 
 def test_a_node_whose_collector_hangs_ends_before_the_launch_kills_it() -> None:
     with _collector(answers_after_s=60.0) as collector:
-        after_s, said = _run(collector.url)
+        after_s, said = _run(collector.url, args=["--ros-args"])
     assert "observability.flush_abandoned" in said
     assert after_s < 5.0, said  # 3.7 s, as above; after 5 s the launch sends SIGTERM
 
@@ -189,6 +190,49 @@ def test_a_slow_collector_gets_everything(answers_after_s: float) -> None:
     assert collector.spans == {f"span {i}": 1 for i in range(_SPANS)}
     assert collector.signals == _ALL
     assert any(p == "/v1/logs" and b"last.log" in b for p, b in collector.batches)
+
+
+def test_a_command_waits_as_long_as_the_exporter_for_one_request() -> None:
+    """Only ``ros2 launch`` kills."""
+    with _collector(answers_after_s=5.0) as collector:
+        _, said = _run(collector.url, spans=5)
+    assert collector.spans == {f"span {i}": 1 for i in range(5)}, said
+    assert "observability.flush_abandoned" not in said
+
+
+def test_the_flush_of_a_collector_in_use_ends_while_spans_keep_coming() -> None:
+    then = """
+import os, threading
+def work():
+    while True:
+        trace.get_tracer("t").start_span("more").end()
+        time.sleep(0.005)
+threading.Thread(target=work, daemon=True).start()
+configure_observability(service_name="x", endpoint=sys.argv[1].replace("localhost", "127.0.0.1"))
+began = time.monotonic()
+shutdown_observability()
+print("took", time.monotonic() - began < 13.0, flush=True)
+os._exit(0)
+"""
+    with _collector(answers_after_s=0.05) as collector:
+        _, said = _run(f"http://localhost:{collector.server_port}", spans=5, then=then)
+    assert "took True" in said, said
+
+
+def test_an_interrupt_while_the_flush_starts_does_not_cut_it() -> None:
+    then = """
+import threading
+start = threading.Thread.start
+def interrupted(self):
+    start(self)
+    if self.name == "otel-flush":
+        raise KeyboardInterrupt
+threading.Thread.start = interrupted
+"""
+    with _collector(answers_after_s=0.6) as collector:
+        _, said = _run(collector.url, spans=5, then=then)
+    assert collector.signals == _ALL, said
+    assert "KeyboardInterrupt" in said, said
 
 
 def test_a_provider_that_fails_at_exit_costs_the_others_nothing() -> None:
@@ -448,6 +492,10 @@ def test_the_environments_token_goes_with_the_environments_endpoint() -> None:
     then = """
 configure_observability(service_name="exit-flush")
 trace.get_tracer("t").start_span("work").end()
+shutdown_observability()
+import os
+configure_observability(service_name="x", endpoint=os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"])
+trace.get_tracer("t").start_span("named").end()
 """
     with _collector() as local, _collector() as hosted:
         _run(
@@ -456,7 +504,7 @@ trace.get_tracer("t").start_span("work").end()
             OTEL_EXPORTER_OTLP_ENDPOINT=hosted.url,
             OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer%20s3cret",
         )
-    assert hosted.spans == {"work": 1}
+    assert hosted.spans == {"work": 1, "named": 1}
     assert (local.tokens, hosted.tokens) == ({None}, {"Bearer s3cret"})
 
 

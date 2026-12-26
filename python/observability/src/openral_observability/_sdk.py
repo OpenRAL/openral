@@ -75,7 +75,9 @@ _DEFAULT_SPAN_SCHEDULE_DELAY_MS = 30
 
 #: The exit gives a signal up when its collector has accepted nothing for this long:
 _GONE_S: Final = 1.5  # it refuses, and so does every retry
-_SLOW_S: Final = 3.5  # a request is under way; ``ros2 launch`` sends SIGTERM after 5 s
+_SLOW_S: Final = 10.0  # a request is under way; this is the exporters' own limit
+_SLOW_NODE_S: Final = 3.5  # the same in a ROS node: ``ros2 launch`` sends SIGTERM after 5 s
+_SHARED_S: Final = 10.0  # for the queues of an exporter that goes on, and that may keep filling
 _RETRY_S: Final = 0.5  # between two attempts at exit
 _HEAD_START_S: Final = 0.1  # of one signal before the next
 _LAST_WORDS_S: Final = 0.3  # for the threads of a signal that was given up
@@ -237,19 +239,22 @@ class _Retries(threading.Event):
     @property
     def given_up(self) -> bool:
         """Whether the exit has waited long enough for this collector."""
-        limit_s = _GONE_S if self._refused else _SLOW_S
+        slow_s = _SLOW_NODE_S if "--ros-args" in sys.argv else _SLOW_S
+        limit_s = _GONE_S if self._refused else slow_s
         return time.monotonic() - self._accepted_at > limit_s
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Flushed:
     """An earlier call's part and its retries, which go on after this shutdown."""
 
     part: Any  # reason: as in `_Pipeline`
     retries: Any  # reason: `_Retries`; the earliest call's part is never a `_Flushed`
     lost: bool = False  # not at an end that the part survives
+    began_at: float = 0.0
 
     def end(self) -> None:
+        self.began_at = time.monotonic()
         if not self.retries.ending.is_set():
             self.retries.begin()
             self.retries.ending.set()  # wakes an exporter that sleeps until its next attempt
@@ -257,7 +262,8 @@ class _Flushed:
 
     @property
     def given_up(self) -> bool:
-        return bool(self.retries.given_up)
+        too_long = time.monotonic() - self.began_at > _SHARED_S
+        return too_long or bool(self.retries.given_up)
 
     def shutdown(self) -> None:
         if not self.retries.ending.is_set():  # else its own shutdown flushes it
@@ -300,7 +306,7 @@ class _Pipeline:
 _pipelines: list[_Pipeline] = []  # not shut down yet
 _closing: list[_Pipeline] = []  # a shutdown is under way: they still export
 _latest: _Pipeline | None = None  # what `shutdown_observability` ends; once
-_env_headers_for: tuple[str | None, ...] | None = None  # the first collector's `_account`
+_first_place: tuple[str | int | None, ...] | None = None
 
 
 def configure_observability(
@@ -373,7 +379,9 @@ def configure_observability(
         else:
             options: dict[str, Any] = {"insecure": True} if protocol == "grpc" else {}
             retries = {name: _Retries() for name in _SIGNALS}
-            with _env_headers(endpoint is None or _account(resolved) == _env_headers_for):
+            named = os.environ.get(_ENV_ENDPOINT)
+            headers_for = _place(named) if named else _first_place
+            with _env_headers(endpoint is None or _place(resolved) == headers_for):
                 span_exporter, metric_exporter, log_exporter = (
                     retries[name].watch(cls(**exporter_kwargs(resolved, name, protocol), **options))
                     for name, cls in zip(_SIGNALS, _load_exporters(protocol), strict=True)
@@ -424,7 +432,7 @@ def _providers(
     service_name: str, sample_ratio: float | None, endpoint: str
 ) -> tuple[TracerProvider, MeterProvider, LoggerProvider]:
     """OpenTelemetry's global providers, installed for the first collector."""
-    global _tracer_provider, _meter_provider, _logger_provider, _env_headers_for
+    global _tracer_provider, _meter_provider, _logger_provider, _first_place
 
     if _tracer_provider is None or _meter_provider is None or _logger_provider is None:
         resource = Resource.create({"service.name": service_name})
@@ -438,9 +446,7 @@ def _providers(
         metrics.set_meter_provider(_meter_provider)
         _logger_provider = LoggerProvider(resource=resource, shutdown_on_exit=False)
         set_logger_provider(_logger_provider)
-        named = os.environ.get(_ENV_ENDPOINT)  # the headers are for this one
-        if named is None or _account(named) == _account(endpoint):
-            _env_headers_for = _account(endpoint)
+        _first_place = _place(endpoint)
     return _tracer_provider, _meter_provider, _logger_provider
 
 
@@ -658,7 +664,8 @@ def shutdown_observability() -> None:
     The exporters' own retries held an exit for about 20 s, and ``ros2 launch`` kills after 10.
     (It sends SIGTERM, which ends most nodes, after 5.) So a signal (traces, metrics or logs)
     is given up, with a warning, once its collector has accepted nothing for ``_GONE_S`` while
-    it refuses, or for ``_SLOW_S`` while a request is under way. One that goes on accepting
+    it refuses, or for ``_SLOW_S`` (a node: ``_SLOW_NODE_S``) while a request is under way.
+    One that goes on accepting
     gets everything, however long it takes. Ctrl+C meanwhile is raised at the end, a second one
     at once. At exit on Python 3.12.0 and 3.12.1,
     which start no thread there, the signals go one after the other, and a collector that hangs
@@ -667,8 +674,10 @@ def shutdown_observability() -> None:
     global _latest
 
     with _lock:
-        ended, _latest = _latest, None
-    _shut_down([ended] if ended else [])
+        ended = [_latest] if _latest else []
+        _latest = None
+        _close(ended)
+    _shut_down(ended)
 
 
 def _shutdown_all() -> None:
@@ -676,17 +685,27 @@ def _shutdown_all() -> None:
     others = [("traces", _tracer_provider), ("logs", _logger_provider)]
     # The providers themselves come last: somebody else may have added a processor to them.
     parts = {name: (provider, _Retries()) for name, provider in others if provider is not None}
-    _shut_down([*_pipelines, _Pipeline("", "", "", parts)])
+    with _lock:
+        ended = [*_pipelines, _Pipeline("", "", "", parts)]
+        _close(ended)
+    _shut_down(ended)
+
+
+def _close(pipelines: list[_Pipeline]) -> None:
+    """With the lock held: from here on nothing new is set up on these."""
+    global _service_name, _endpoint
+
+    _pipelines[:] = [p for p in _pipelines if p not in pipelines]
+    _closing.extend(pipelines)
+    if _pipelines:
+        _service_name, _endpoint = _pipelines[-1].service_name, _pipelines[-1].endpoint
+        return
+    from openral_observability.system_metrics import stop_system_metrics_collector
+
+    stop_system_metrics_collector(timeout_s=0.0)  # no wait: the image consent needs the lock
 
 
 def _shut_down(pipelines: list[_Pipeline]) -> None:
-    global _service_name, _endpoint
-
-    with _lock:
-        _pipelines[:] = [p for p in _pipelines if p not in pipelines]
-        _closing.extend(pipelines)
-        if _pipelines:
-            _service_name, _endpoint = _pipelines[-1].service_name, _pipelines[-1].endpoint
     try:
         _flush_through_interrupts(pipelines)
     finally:
@@ -695,9 +714,12 @@ def _shut_down(pipelines: list[_Pipeline]) -> None:
 
 
 def _flush_through_interrupts(pipelines: list[_Pipeline]) -> None:
+    began = threading.Event()
     flushed = threading.Event()  # an interrupted `Thread.join` takes the thread for ended
+    interrupted = False
 
     def flush() -> None:
+        began.set()
         try:
             _flush(pipelines)
         finally:
@@ -709,7 +731,10 @@ def _flush_through_interrupts(pipelines: list[_Pipeline]) -> None:
     except RuntimeError:  # Python 3.12.0 and 3.12.1 start no thread at exit
         _flush(pipelines, threaded=False)
         return
-    interrupted = False
+    except KeyboardInterrupt:  # `start` waits for the thread, and that wait was interrupted
+        if not began.wait(1.0):
+            raise
+        interrupted = True
     while not flushed.is_set():
         try:
             flushed.wait()
@@ -722,13 +747,6 @@ def _flush_through_interrupts(pipelines: list[_Pipeline]) -> None:
 
 
 def _flush(pipelines: list[_Pipeline], *, threaded: bool = True) -> None:
-    # Stop the host sampler before draining the meter so the final tick
-    # lands in the export batch instead of being dropped on shutdown.
-    from openral_observability.system_metrics import stop_system_metrics_collector
-
-    if not _pipelines:  # else it goes on for the earlier ones
-        stop_system_metrics_collector()
-
     running = []
     # Traces first: the metrics count what of them was refused at once.
     for signal in _SIGNALS:
@@ -799,16 +817,19 @@ def endpoints() -> set[str]:
         )
 
 
-def _place(endpoint: str) -> tuple[str | None, str, str]:
-    """What tells two collectors apart: ``localhost`` and ``127.0.0.1`` are one."""
-    url = urlsplit(endpoint if "//" in endpoint else f"//{endpoint}")
+def _place(endpoint: str) -> tuple[str | int | None, ...]:
+    """What tells two collectors apart: ``localhost`` and ``127.0.0.1`` are one.
+
+    ``http`` and ``https`` are two: a token meant for https must not go over http.
+    """
+    url = urlsplit(endpoint if "//" in endpoint else f"http://{endpoint}")
     host = "loopback" if is_loopback_url(endpoint) else url.hostname
-    return host, url.netloc.rpartition(":")[2], url.path.rstrip("/")
-
-
-def _account(endpoint: str) -> tuple[str | None, ...]:
-    """What a token is for: the place and the scheme, so none meant for https goes over http."""
-    return urlsplit(endpoint).scheme, *_place(endpoint)
+    port: str | int | None
+    try:
+        port = url.port or {"http": 80, "https": 443}.get(url.scheme)
+    except ValueError:  # no number, as in gRPC's ``ipv4:1.2.3.4:4317``
+        port = url.netloc
+    return url.scheme, host, port, url.path.rstrip("/")
 
 
 def _host(endpoint: str) -> str | None:
