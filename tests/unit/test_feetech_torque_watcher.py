@@ -10,13 +10,11 @@ from __future__ import annotations
 
 import contextlib
 import os
-import pty
 import select
 import signal
 import subprocess
 import sys
 import time
-import tty
 from collections.abc import Iterator
 
 import pytest
@@ -329,22 +327,3 @@ def test_a_dead_watcher_estops_the_hal_before_the_next_write(bus: FakeFeetechSer
         hal.send_action(action)
     assert not hal._connected
     assert hal._torque_watcher is None
-
-
-def test_a_serial_port_that_takes_no_more_bytes_does_not_keep_the_watcher() -> None:
-    """Else it goes on when the port recovers, and drops an arm that a new HAL has powered."""
-    device, port = pty.openpty()
-    tty.setraw(port)
-    os.set_blocking(port, False)
-    with contextlib.suppress(BlockingIOError):
-        while True:
-            os.write(port, b"x")  # nobody reads the other end
-    os.set_blocking(port, True)
-    watcher = FeetechTorqueWatcher.spawn(os.ttyname(port), _IDS, _BAUD)
-    try:
-        asked = time.monotonic()
-        assert watcher.stop(clean=False, timeout_s=20.0) == -signal.SIGALRM
-        assert 9.0 < time.monotonic() - asked < 12.0
-    finally:
-        os.close(port)
-        os.close(device)

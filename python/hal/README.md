@@ -234,8 +234,14 @@ base itself when its twist input goes silent.**
 
 A real HAL never waits for somebody to read its output. If `ros2 launch` hangs (Ctrl+S in its
 terminal, a stalled ssh session) or is gone, console lines that do not fit are lost; without
-this, a full pipe would hold up the e-stop. `/rosout`, OTLP and the ROS log files still get
-them. A simulated HAL still waits, because its simulator processes share the output.
+this, a full pipe would hold up the e-stop. The node's own lines still reach `/rosout` and the
+ROS log files; the lines of the HAL classes only OTLP. A simulated HAL still waits, because its
+simulator processes share the output. So does a HAL on a terminal of another user (`sudo -u`).
+The safety kernel, the deadman and the other stop nodes can still wait on their output, so
+do not leave a deploy's terminal frozen.
+
+**An SO-100/SO-101 has no brakes: whenever torque goes off, a raised arm falls.** Support it
+before you stop or end a deploy.
 
 ### SO-100/SO-101: torque off when the HAL process dies
 
@@ -260,7 +266,6 @@ every servo reading back `Torque_Enable=0` is 1 s
 (`tests/hil/test_so101_torque_watcher_live.py`; the bench arm measures far
 inside it). It cuts first and logs after, so a log that nobody reads (the
 `ros2 launch` gone or hung, a full pipe, a closed stderr) only costs the log lines.
-It ends 10 s after the trigger at the latest, also when the port takes no more bytes.
 It ignores SIGTERM, which `systemd stop` sends to the HAL and to it. It does not
 survive a SIGKILL of the whole cgroup (a stop that timed out, a container stop); that case stays with the hardware
 E-stop. The STS3215 has no communication-loss timeout: a servo with torque on

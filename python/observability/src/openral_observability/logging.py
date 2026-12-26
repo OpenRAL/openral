@@ -142,7 +142,8 @@ def never_block_on_output() -> None:
     Pipes and terminals get a non-blocking descriptor of their own, so nobody who shares them
     is affected, except a child process started later. A regular file never blocks and stays as
     it is. ``print``, ``logging``, structlog and ROS's console log then drop a line that does
-    not fit; what goes to ``/rosout``, OTLP and the ROS log files is not affected.
+    not fit; what goes to ``/rosout``, OTLP and the ROS log files is not affected. A terminal
+    of another user (``sudo -u``) cannot be opened again and still blocks.
 
     Example:
         >>> never_block_on_output()  # doctest: +SKIP

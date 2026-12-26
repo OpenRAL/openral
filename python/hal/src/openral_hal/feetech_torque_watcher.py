@@ -89,9 +89,6 @@ _EOF_NAME_S = 0.2
 _KILL_WAIT_S = 2.0
 # How long the watcher tries to write its log lines, after the cut.
 _REPORT_LIMIT_S = 0.5
-# The watcher ends this long after the trigger, whatever happens. The slowest cut (a kill, a late
-# port, every servo silent) takes about 6 s.
-_CUT_LIMIT_S = 10.0
 _STOP_BYTE = b"q"
 _CUT_BYTE = b"c"
 _ARMED_LINE = b"armed\n"
@@ -255,11 +252,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             ]
         )
         return 0
-    # The serial library writes without a time limit. A watcher that hung on a stuck port would
-    # go on when the port recovers, and could drop an arm that a new HAL has powered by then.
-    # The kernel's timer ends it even there. SIGTERM stays ignored: it must not stop a cut.
-    signal.signal(signal.SIGALRM, signal.SIG_DFL)
-    signal.setitimer(signal.ITIMER_REAL, _CUT_LIMIT_S)
     # Nothing is logged before the cut: the write could fail or never return.
     said: list[dict[str, object]] = [
         {
