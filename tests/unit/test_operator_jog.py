@@ -276,6 +276,38 @@ assert len(stops) == 20
     assert done.returncode == 0, done.stderr
 
 
+def test_no_signal_kills_a_process_on_its_way_to_the_stop() -> None:
+    """rclpy's removal of its handlers sets the default, which kills, for a moment, also when
+    it has none. The HAL runs without them. Real signals, from another process."""
+    pytest.importorskip("rclpy")
+    code = """
+import os, signal, subprocess, sys, time, rclpy
+from openral_core.ros_signals import stop_through_signals
+from rclpy.signals import SignalHandlerOptions
+heard = []
+signal.signal(signal.SIGINT, lambda *_: heard.append(1))
+rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+send = "import os, sys; me = int(sys.argv[1])\\nwhile os.getppid() == me: os.kill(me, 2)"
+sender = subprocess.Popen([sys.executable, "-c", send, str(os.getpid())])
+while not heard:
+    signal.pause()  # the sender is running
+heard.clear()
+asked, stops = 0, []
+until = time.monotonic() + 45  # a busy computer gives the sender little time
+while asked < 20000 or (len(heard) <= 100 and time.monotonic() < until):
+    asked += 1
+    stop_through_signals(lambda: stops.append(1))
+sender.kill(); sender.wait()
+rclpy.try_shutdown()
+assert len(stops) == asked
+assert len(heard) > 100, f"only {len(heard)} signals between the stops"
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert done.returncode == 0, (done.returncode, done.stderr)
+
+
 def test_signals_of_one_burst_interrupt_once_and_the_next_burst_again() -> None:
     """A second Ctrl+C right behind the first must not land on the way to the stop, one a second
     later must still end the command, and rclpy must give the handlers back, not the default

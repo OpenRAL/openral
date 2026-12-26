@@ -61,6 +61,7 @@ import contextlib
 import copy
 import logging
 import math
+import signal
 import sys
 import threading
 from collections.abc import Callable, Iterator, Sequence
@@ -100,6 +101,11 @@ __all__ = [
 # clock domain (a sim HAL stamping sim-elapsed time, a HAL with a hardware epoch);
 # its age cannot be carried over, so the republish keeps the node's own now.
 _MAX_CARRIED_SAMPLE_AGE_NS = 5_000_000_000
+# How long a signal-ended HAL process may take to disconnect before it is killed. Real: longer
+# than the slowest bus that still works (SO-100: 12 torque writes, 6 tries of 50 ms each, 3.6 s).
+# Sim: a simulator may close slowly, but within the 12 s ``openral deploy`` waits before SIGKILL.
+_REAL_DISCONNECT_LIMIT_S = 5.0
+_SIM_DISCONNECT_LIMIT_S = 10.0
 _SELF_FILTER_PERIOD_HANDOFF_TIMEOUT_ATTEMPTS = 50  # 10 s at the 0.2 s retry interval
 
 
@@ -649,22 +655,99 @@ def make_lifecycle_main(
 
         configure_observability(service_name=_hal_service_name(node_name))
 
-        rclpy.init()
-        node = _FactoryHALLifecycleNode(node_name, hal_factory)
-        try:
-            spin_until_shutdown(node)
-        finally:
-            # SIGINT never runs a lifecycle transition, so this is the only
-            # place `HAL.disconnect` (and the terminal `sim.task_success_final`
-            # verdict it emits) is reached on a signal-driven teardown.
-            node.shutdown_hal()
-            node.destroy_node()
-            rclpy.try_shutdown()  # idempotent if the context is already down
+        _run_hal_node(lambda: _FactoryHALLifecycleNode(node_name, hal_factory))
 
     return main
 
 
-def spin_until_shutdown(node: Any) -> None:  # noqa: ANN401  # reason: rclpy Node is untyped
+def _run_hal_node(build_node: Callable[[], Any]) -> None:
+    """Run a HAL node until a signal ends it, then disconnect its HAL and exit.
+
+    A signal runs no lifecycle transition, so here is the only place ``HAL.disconnect`` (and
+    the terminal ``sim.task_success_final`` verdict it emits) is reached on Ctrl-C. A second
+    signal often follows: the CLI signals the launch's process group, and the launch signals
+    each node again when it has no terminal or got SIGTERM. So the
+    disconnect runs to its end whatever SIGINT, SIGTERM or SIGHUP comes next, for at most
+    ``_REAL_DISCONNECT_LIMIT_S`` / ``_SIM_DISCONNECT_LIMIT_S``. SIGINT and SIGTERM end the
+    HAL also when it was started with them ignored.
+
+    The limit runs from the first signal, or from the disconnect when no signal came. Past it
+    the kernel's own timer kills the process (exit by ``SIGALRM``), which also ends one stuck
+    inside a driver call. That is what hands a hung servo bus to the out-of-process torque
+    watcher (``feetech_torque_watcher``). Only a driver call that hangs *before* the signal
+    and never lets go of the interpreter keeps the timer from starting.
+
+    Single-threaded on purpose. MuJoCo's EGL/GL context is thread-affine, so a
+    ``MultiThreadedExecutor`` (whose worker pool hops threads between callbacks) crashes
+    ``env.step`` with ``EGLError``; the node publishes odom/joint_state from a thread of its
+    own that reads the proprio snapshot.
+    """
+    from openral_core.ros_signals import (
+        one_interrupt_per_burst,
+        stop_through_signals,
+        wake_on_signal,
+    )
+    from rclpy.signals import SignalHandlerOptions
+
+    real = disconnected = ended = False
+
+    def note_signal() -> None:
+        nonlocal ended
+        ended = True
+
+    def limit_exit() -> None:
+        if not disconnected and signal.getitimer(signal.ITIMER_REAL)[0] == 0:
+            limit_s = _REAL_DISCONNECT_LIMIT_S if real else _SIM_DISCONNECT_LIMIT_S
+            signal.setitimer(signal.ITIMER_REAL, limit_s)
+
+    def end_spin() -> None:
+        limit_exit()  # first: this thread is all that still runs if a driver call hangs
+        rclpy.get_global_executor().wake()
+
+    def disconnect() -> None:
+        nonlocal disconnected
+        limit_exit()
+        node.shutdown_hal()
+        disconnected = True
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+    # A script's `ros2 launch ... &` starts its processes with SIGINT ignored. rclpy's handlers
+    # replace that, and so must a HAL that does without them. Not SIGHUP: that is `nohup`.
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        if signal.getsignal(signum) is signal.SIG_IGN:
+            signal.signal(signum, signal.default_int_handler)
+
+    with one_interrupt_per_burst(note_signal):
+        # Not rclpy's own handlers: they close the ROS context at once, and a HAL that stops
+        # its robot over ROS (``PlatformBaseHAL``) could not send that stop any more.
+        rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        try:
+            with wake_on_signal(end_spin):
+                node = build_node()
+                # Its default is "sim"; a node without the parameter wraps one given HAL.
+                real = (
+                    not node.has_parameter("hal_mode")
+                    or node.get_parameter("hal_mode").value == "real"
+                )
+                try:
+                    spin_until_shutdown(node, lambda: ended)
+                finally:
+                    while not disconnected:
+                        try:
+                            stop_through_signals(disconnect)
+                        except KeyboardInterrupt:  # raised just before the signals were held
+                            continue
+                    node.destroy_node()
+        finally:
+            rclpy.get_global_executor().shutdown()
+            rclpy.try_shutdown()  # idempotent if the context is already down
+
+
+def spin_until_shutdown(
+    node: Any,  # noqa: ANN401  # reason: rclpy Node is untyped
+    ended: Callable[[], bool] = lambda: False,
+) -> None:
     """``rclpy.spin(node)`` until a signal-driven shutdown, which ends it quietly.
 
     Normal teardown: rclpy's SIGINT handler shuts the context down and raises
@@ -674,14 +757,26 @@ def spin_until_shutdown(node: Any) -> None:  # noqa: ANN401  # reason: rclpy Nod
     publishes on the invalidated context and raises ``RCLError`` out of the spin: also
     teardown, not a fault; treating it as one exits the HAL 1 on every Ctrl-C of a
     graph with a depth camera. A ``RuntimeError`` (``RCLError``, ``InvalidHandle``, a take
-    racing the shutdown) while the context is still up is a real error and propagates.
+    racing the shutdown) while the context is still up is a real error and propagates, unless
+    ``ended``: rclpy turns an interrupt that comes in the middle of a take into one.
     The caller's ``finally`` uses ``rclpy.try_shutdown()`` (idempotent), not the bare
     ``rclpy.shutdown()`` that raised ``RCLError: rcl_shutdown already called``.
+
+    Args:
+        node: The node to spin on the global executor.
+        ended: Also ends the spin once true. For a process without rclpy's signal handlers:
+            its context stays up, and a callback may swallow the ``KeyboardInterrupt``.
     """
     try:
-        rclpy.spin(node)
+        executor = rclpy.get_global_executor()
+        try:
+            executor.add_node(node)
+            while executor.context.ok() and not ended():
+                executor.spin_once()
+        finally:
+            executor.remove_node(node)
     except RuntimeError:  # RCLError / InvalidHandle subclass it; so does a racing take
-        if rclpy.ok():
+        if rclpy.ok() and not ended():
             raise
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
@@ -726,22 +821,7 @@ def make_lifecycle_main_from_manifest(node_name: str) -> Callable[[], None]:
             service_name=_hal_service_name(_launched_node_name(node_name, sys.argv))
         )
 
-        rclpy.init()
-        node = ManifestHALLifecycleNode(node_name)
-        # Deliberately single-threaded. MuJoCo's EGL/GL context is
-        # thread-affine, so a MultiThreadedExecutor (whose worker pool hops
-        # threads between callbacks) crashes env.step with EGLError. Instead the
-        # node offloads odom/joint_state to a dedicated publisher thread reading
-        # the proprio snapshot, keeping all env.step / render on this one thread.
-        try:
-            spin_until_shutdown(node)
-        finally:
-            # SIGINT never runs a lifecycle transition, so this is the only
-            # place `HAL.disconnect` (and the terminal `sim.task_success_final`
-            # verdict it emits) is reached on a signal-driven teardown.
-            node.shutdown_hal()
-            node.destroy_node()
-            rclpy.try_shutdown()  # idempotent if the context is already down
+        _run_hal_node(lambda: ManifestHALLifecycleNode(node_name))
 
     return main
 
@@ -1152,8 +1232,7 @@ if _ROS2_AVAILABLE:
 
             The signal-driven exit runs no lifecycle transition, so
             ``on_cleanup_pre_disconnect`` never runs on it. Release here what must
-            not outlive the interpreter (a viewer window's GL thread), without rclpy
-            calls: the context is already down. Default: no-op.
+            not outlive the interpreter (a viewer window's GL thread). Default: no-op.
             """
 
         # ── Lifecycle ────────────────────────────────────────────────────
@@ -1543,8 +1622,7 @@ if _ROS2_AVAILABLE:
         def shutdown_hal(self) -> None:
             """Disconnect the HAL on a signal-driven process teardown.
 
-            ``rclpy`` answers SIGINT by shutting the context down and raising
-            out of ``rclpy.spin`` without ever requesting the lifecycle
+            A signal raises out of the spin without ever requesting the lifecycle
             ``shutdown`` transition, so ``on_shutdown``/``on_cleanup``
             (and ``HAL.disconnect`` with them) never run — this is the only
             place that reaches ``disconnect`` on that path. Every real
@@ -1555,8 +1633,9 @@ if _ROS2_AVAILABLE:
             ``destroy_node``. Exactly-once and idempotent: the HAL handle is
             taken before the call, so a subsequent ``on_cleanup`` finds
             nothing to disconnect, and ``disconnect`` is itself idempotent.
-            HAL-only — no publisher/timer teardown, since the rclpy context is
-            already down and ``destroy_node`` owns that half.
+            The ROS context is still up, so a HAL can send its last command. No
+            publisher/timer teardown: ``destroy_node`` owns that half; only the
+            publisher thread ends.
 
             SIGKILL remains uncatchable: the launch teardown escalates to it
             after its grace window, and a killed process emits no verdict.
@@ -1572,6 +1651,7 @@ if _ROS2_AVAILABLE:
                     release_env()
             except Exception as exc:  # reason: a teardown fault must not mask process exit
                 self.get_logger().error(f"HAL disconnect failed during shutdown: {exc}")
+            self._stop_publisher_thread()  # it uses the publishers ``destroy_node`` frees next
 
         # ── Internal callbacks (do not override) ─────────────────────────
 
@@ -2387,6 +2467,11 @@ if _ROS2_AVAILABLE:
                     )
             except Exception as exc:  # reason: latch must survive a vendor stop-path failure
                 self.get_logger().fatal(f"hardware estop failed: {exc}")
+            except KeyboardInterrupt:  # the process is ending: the disconnect comes next
+                self.get_logger().fatal(
+                    "hardware estop NOT acknowledged downstream: a signal ended the HAL meanwhile"
+                )
+                raise
 
         def _downstream_stop_fields(self) -> dict[str, str]:
             """Flatten the HAL's last ``DownstreamStopReport`` for logs and ``/diagnostics``.
