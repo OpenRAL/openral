@@ -90,8 +90,11 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   the reasoner started too late to hear (`SafetyStatus.never_stopped`), so the goal is kept until
   the safety kernel is heard, and nothing moves without a kernel. The safety kernel remembers
   a stop too: its own record, `$XDG_STATE_HOME/openral/safety/<robot>@<serial>.stop`, makes it
-  start latched unless its last run ended clean and not stopped (a first start, a crash and a lost
-  file count as stopped). It then needs a reset, and a start prompt waits for the operator. The go counts
+  start latched unless the last kernel ended clean and not stopped (a first start, a lost file, and a kernel or
+  computer that crashed or lost power count as stopped). It then needs a reset, and a start prompt
+  waits for the operator. When another part of the deploy crashes, the kernel still ends clean: the
+  next one starts free unless a stop had reached the last one, and only the start prompt waits. A
+  hardware E-stop that no driver connects to the kernel is not remembered. The go counts
   once, so a reasoner or prompt router that restarts alone asks too. How the last run ended
   is one word in `$XDG_STATE_HOME/openral/deploy/<robot>@<serial>.start`
   (`openral_core.start_record`); a missing file means asking. A word that cannot be written (a

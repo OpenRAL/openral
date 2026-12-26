@@ -181,13 +181,15 @@ end_effectors:
     n_dof: 6
     parent_link: "right_wrist_pitch_link"
     actuated: true
-    grasp_force_n: 40.0
+    # not a setting, never did anything (the datasheet field is max_grip_force_n).
+    # grasp_force_n: 40.0
   - name: "left_hand"
     kind: "dexterous_hand"
     n_dof: 6
     parent_link: "left_wrist_pitch_link"
     actuated: true
-    grasp_force_n: 40.0
+    # not a setting, never did anything (the datasheet field is max_grip_force_n).
+    # grasp_force_n: 40.0
 
 capabilities:
   # GR1 has legs in the full body, but the ArmsAndWaist composition
@@ -202,7 +204,8 @@ capabilities:
   has_force_control: true
   has_vision: true
   has_lidar: false
-  has_humanoid_balance: true
+  # not a setting, never did anything.
+  # has_humanoid_balance: true
   # The RoboCasa GR1 BASIC composite controller drives a 29-D whole-body
   # joint-position action (3 waist + 7+7 arms + 6+6 Fourier-hand finger DoF).
   # The body is joint-position control; the 12 hand DoF are EE-owned (modelled
@@ -252,4 +255,4 @@ sensors:
 sdk_kind: "open"
 # Per the HAL entrypoint-resolution convention — no HAL: gr1 is scene-only (benchmark/sim run), so hal.sim and
 # hal.real both default to null. build_hal raises ROSCapabilityMismatch if called.
-schema_version: "0.2"
+schema_version: "0.3"

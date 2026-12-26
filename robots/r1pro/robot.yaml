@@ -491,7 +491,7 @@ hal:
   # BEHAVIOR deploy scene (scenes/deploy/behavior_r1pro.yaml) attaches its own env.
   sim: null
   real: null
-schema_version: "0.2"
+schema_version: "0.3"
 
 # The URDF's fixed joints between the root / manifest links and the links the
 # arm joints hang from (generated from the URDF; the twin MJCF has the same frames).

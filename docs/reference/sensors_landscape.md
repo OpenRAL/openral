@@ -62,7 +62,7 @@ choose the closest existing modality.
 | **W. Wheel encoder / odometry** | (no enum — keep as `nav_msgs/Odometry` topic) | Standard ROS 2 convention; bind via `WorldState.base_twist` | covered by `WorldState` |
 
 Recommendation: bundle E + T + U + B + M + C + S into one additive ADR that
-extends `SensorSpec` in place (manifests are at `schema_version: "0.2"`), with
+extends `SensorSpec` in place (manifests are at `schema_version: "0.3"`), with
 a test loading a fixture manifest.
 
 ---

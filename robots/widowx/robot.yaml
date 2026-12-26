@@ -218,4 +218,4 @@ sim:
 action_spec:
   control_freq_hz: 5.0
 
-schema_version: "0.2"
+schema_version: "0.3"

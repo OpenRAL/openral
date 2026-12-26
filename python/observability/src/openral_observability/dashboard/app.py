@@ -68,7 +68,7 @@ from openral_core import (
 )
 from openral_core.robot_ui import CORRELATION_ID_PATTERN
 from openral_core.ros_log_dir import writable_ros_log_dir
-from openral_core.stop_epoch import StopAcknowledgement
+from openral_core.stop_epoch import KernelStatus, StopAcknowledgement, UnansweredReset
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
     ExportLogsServiceResponse,
@@ -614,6 +614,32 @@ def _released_since(store: Any, generation: int | None) -> bool:
     return generation is None or store is None or store.estop_generation == generation
 
 
+#: How long the dashboard waits for the kernel's answer to a reset, and how often it then looks
+#: for the kernel's next status.
+_RESET_ANSWER_S = 15.0
+_RESET_STATUS_LOOK_S = 0.05
+_NO_ANSWER_STOPPED = (
+    "the kernel did not answer the reset and reports that it is still stopped: try again"
+)
+_NO_ANSWER_UNKNOWN = (
+    "no answer to the reset, and the kernel's status does not tell if it worked. Treat the robot "
+    "as free to move until the status keeps saying stopped; press E-STOP to be sure"
+)
+
+
+async def _released_without_an_answer(asked: KernelStatus, store: Any) -> bool | None:
+    """What the reset did, by the statuses the kernel sends from here on (``UnansweredReset``)."""
+    if store is None:
+        return None
+    reset = UnansweredReset(asked, store.kernel_status)
+    for _ in range(int(reset.WAIT_S / _RESET_STATUS_LOOK_S)):
+        await asyncio.sleep(_RESET_STATUS_LOOK_S)
+        released = reset.by(store.kernel_status, time.monotonic())
+        if released is not None:
+            return released
+    return None
+
+
 async def _estop_reset_response(
     estop: Any = None, store: Any = None, generation: int | None = None
 ) -> JSONResponse:
@@ -629,10 +655,15 @@ async def _estop_reset_response(
     covers (ADR-0140). Re-prompt once this succeeds. With ``generation`` (read from
     ``store.estop_generation`` before the call), a stop recorded while the call was awaited
     stops the kernel again and answers 409.
+
+    The answer can be lost although the kernel released the stop. Without one the kernel's next
+    statuses decide (``UnansweredReset``): released answers as an accepted reset, still stopped
+    or unknown is a 504 that says which.
     """
     ros2 = shutil.which("ros2")
     if ros2 is None:
         return _error(503, "`ros2` not on PATH; source the workspace install first")
+    asked = KernelStatus(0, False, 0) if store is None else store.kernel_status
     proc = await _spawn_tied(
         ros2,
         "service",
@@ -644,19 +675,25 @@ async def _estop_reset_response(
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), _RESET_ANSWER_S)
     except TimeoutError:
         proc.kill()
         await proc.wait()
-        return _error(504, "estop_reset timed out after 15 s — is the safety kernel running?")
+        released = await _released_without_an_answer(asked, store)
+        if not released:
+            return _error(504, _NO_ANSWER_UNKNOWN if released is None else _NO_ANSWER_STOPPED)
+        stdout_b, stderr_b = b"success=True: no answer, but the kernel reports the release", b""
+        returncode: int | None = 0
+    else:
+        returncode = proc.returncode
     stdout = stdout_b.decode("utf-8", errors="replace").strip()
     stderr = stderr_b.decode("utf-8", errors="replace").strip()
-    if proc.returncode != 0:
+    if returncode != 0:
         return JSONResponse(
             {
                 "ok": False,
                 "error": "ros2 service call /openral/estop_reset failed",
-                "returncode": proc.returncode,
+                "returncode": returncode,
                 "stderr": stderr,
             },
             status_code=502,

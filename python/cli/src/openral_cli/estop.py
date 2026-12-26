@@ -18,7 +18,7 @@ from __future__ import annotations
 import contextlib
 import os
 import time
-from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import typer
 
@@ -29,6 +29,9 @@ from openral_cli._dds_scope import (
     require_robot_on_graph,
     subscribers_of,
 )
+
+if TYPE_CHECKING:
+    from openral_core.stop_epoch import KernelStatus
 
 __all__ = [
     "CLEARED_TOPIC",
@@ -78,6 +81,9 @@ def estop_reset_command(
     ``--robot``'s HAL node is not on the graph. Prints the ROS domain and range it used first,
     then why the kernel is stopped, before it resets and again with the result.
 
+    The answer can be lost although the reset took effect. Without one the kernel's next statuses
+    decide (``UnansweredReset``): released is 0; still stopped, or unknown, is 3.
+
     Example::
 
         openral estop reset --robot openarm
@@ -106,7 +112,7 @@ def estop_reset_command(
         require_robot_on_graph(
             "openral estop reset", node, robot_id=robot, timeout_s=discovery_wait_s
         )
-        stop_reason = _watch_stop_reason(node)
+        kernel = _KernelWatch(node)
         _announce_reset(node, operator, discovery_wait_s)
         client = node.create_client(Trigger, RESET_SERVICE)
         if not client.wait_for_service(timeout_sec=service_timeout_s):
@@ -118,15 +124,35 @@ def estop_reset_command(
                 err=True,
             )
             raise typer.Exit(code=3)
-        why = stop_reason()
+        why = kernel.stop_reason()
         typer.echo(f"openral estop reset: {why}")
+        asked = kernel.status
         future = client.call_async(Trigger.Request())
         rclpy.spin_until_future_complete(node, future, timeout_sec=service_timeout_s)
         response = future.result() if future.done() else None
         if response is None:
-            typer.echo(
+            no_answer = (
                 f"openral estop reset: {RESET_SERVICE} did not answer within "
-                f"{service_timeout_s:.1f} s. Nothing cleared.",
+                f"{service_timeout_s:.1f} s"
+            )
+            released = kernel.released_without_an_answer(asked)
+            if released:
+                typer.echo(
+                    f"{no_answer}, but the kernel reports that it is not stopped any more: the "
+                    "reset took effect, the robot can move (a HAL or runner holding a newer stop "
+                    f"stays latched). Before the reset, {why}"
+                )
+                return
+            typer.echo(
+                f"{no_answer}. "
+                + (
+                    "It is unknown whether the stop was released: the kernel's status does not "
+                    "tell, it hangs, or it was restarted. Treat the robot as released and free to "
+                    f"move until {_STATUS_TOPIC} keeps saying that it is stopped; press the "
+                    "E-stop to be sure."
+                    if released is None
+                    else "The kernel reports that it is still stopped. Try again."
+                ),
                 err=True,
             )
             raise typer.Exit(code=3)
@@ -161,49 +187,86 @@ _RELATCH_MAX_WAIT_S = 5.0
 _STOP_REASON_WAIT_S = 2.0
 
 
-def _watch_stop_reason(node: object) -> Callable[[], str]:
-    """Listen for why the kernel is stopped; the result, once called, says it in one sentence.
+class _KernelWatch:
+    """What the kernel says on ``/openral/safety_status``: why it is stopped, and its stop count.
 
-    Subscribed early, so the latched ``/openral/safety_status`` has usually arrived by the time
-    the reset is due. The kernel's text is quoted, never shown raw.
+    Made early, so the latched status has usually arrived by the time the reset is due.
     """
-    import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
-    from openral_msgs.msg import SafetyStatus  # noqa: PLC0415  # reason: heavy ROS dep deferred
-    from openral_observability.failure_bus import (  # noqa: PLC0415  # reason: lazy CLI import
-        drop_reason_label,
-    )
-    from rclpy.qos import (  # noqa: PLC0415  # reason: heavy ROS dep deferred
-        QoSDurabilityPolicy,
-        QoSProfile,
-        QoSReliabilityPolicy,
-    )
 
-    heard: list[SafetyStatus] = []
-    node.create_subscription(  # type: ignore[attr-defined]  # reason: node is object
-        SafetyStatus,
-        _STATUS_TOPIC,
-        heard.append,
-        QoSProfile(
-            reliability=QoSReliabilityPolicy.RELIABLE,
-            durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
-            depth=1,
-        ),
-    )
+    def __init__(self, node: object) -> None:
+        from openral_core.stop_epoch import (  # noqa: PLC0415  # reason: lazy CLI import
+            KernelStatus,
+        )
+        from openral_msgs.msg import (  # noqa: PLC0415  # reason: heavy ROS dep deferred
+            SafetyStatus,
+        )
+        from rclpy.qos import (  # noqa: PLC0415  # reason: heavy ROS dep deferred
+            QoSDurabilityPolicy,
+            QoSProfile,
+            QoSReliabilityPolicy,
+        )
 
-    def stop_reason() -> str:
+        self._node = node
+        self._newest: SafetyStatus | None = None
+        #: How many came, and the newest one's latch, count and reason.
+        self.status = KernelStatus(0, False, 0)
+
+        def on_status(msg: SafetyStatus) -> None:
+            self._newest = msg
+            self.status = KernelStatus(
+                self.status.received + 1,
+                bool(msg.latched),
+                int(msg.stop_epoch),
+                int(msg.drop_reason),
+            )
+
+        node.create_subscription(  # type: ignore[attr-defined]  # reason: node is object
+            SafetyStatus,
+            _STATUS_TOPIC,
+            on_status,
+            QoSProfile(
+                reliability=QoSReliabilityPolicy.RELIABLE,
+                durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                depth=1,
+            ),
+        )
+
+    def released_without_an_answer(self, asked: KernelStatus) -> bool | None:
+        """What the reset did, by the statuses from here on (``UnansweredReset``)."""
+        import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
+        from openral_core.stop_epoch import (  # noqa: PLC0415  # reason: lazy CLI import
+            UnansweredReset,
+        )
+
+        reset = UnansweredReset(asked, self.status)
+        deadline = time.monotonic() + reset.WAIT_S
+        released = None
+        while released is None and time.monotonic() < deadline:
+            rclpy.spin_once(self._node, timeout_sec=0.05)
+            released = reset.by(self.status, time.monotonic())
+        return released
+
+    def stop_reason(self) -> str:
+        """Why the kernel is stopped, in one sentence. Its text is quoted, never shown raw."""
+        import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
+        from openral_msgs.msg import (  # noqa: PLC0415  # reason: heavy ROS dep deferred
+            SafetyStatus,
+        )
+        from openral_observability.failure_bus import (  # noqa: PLC0415  # reason: lazy CLI import
+            drop_reason_label,
+        )
+
         deadline = time.monotonic() + _STOP_REASON_WAIT_S
-        rclpy.spin_once(node, timeout_sec=0)
-        while not heard and time.monotonic() < deadline:
-            rclpy.spin_once(node, timeout_sec=0.05)
-        if not heard:
+        rclpy.spin_once(self._node, timeout_sec=0)
+        while self._newest is None and time.monotonic() < deadline:
+            rclpy.spin_once(self._node, timeout_sec=0.05)
+        status = self._newest
+        if status is None:
             return f"the kernel did not say why it is stopped (nothing on {_STATUS_TOPIC})."
-        status = heard[-1]
         if not status.latched:
             return "the kernel was not stopped."
         label = drop_reason_label(int(status.drop_reason), SafetyStatus)
         return f"the kernel was stopped by {label}: {status.detail!r}."
-
-    return stop_reason
 
 
 def _relatch(node: object, wait_s: float, cmd: str) -> object:
