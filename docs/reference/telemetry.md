@@ -202,9 +202,11 @@ gap is a lost record and a new `stream_id` a restarted process.
 
 Camera thumbnails (`openral.sensors.thumbnail_jpeg_b64`) are only encoded and attached
 when the OTLP endpoint is on the deployer's own network (loopback, private or link-local
-address, or a dotless host such as `otelcol`) or the deployer set
+address, a dotless host such as `otelcol`, or a Unix socket) or the deployer set
 `OPENRAL_TELEMETRY_IMAGE_CONSENT=1` (`compliance.images_may_leave_host`); withholding
-logs `telemetry.images_withheld` once per endpoint.
+logs `telemetry.images_withheld` once per endpoint. An address that OpenRAL cannot read as one
+of these counts as public, also gRPC's own target names (`dns:///otelcol:4317`,
+`ipv4:192.168.1.20:4317`): write `http://otelcol:4317`.
 The reasoner tick's free-text `reasoner.rationale` follows the same rule with its own
 consent, `OPENRAL_TELEMETRY_TEXT_CONSENT=1` (`compliance.free_text_may_leave_host`; a
 rationale paraphrases the operator's prompt and the scene); withholding logs

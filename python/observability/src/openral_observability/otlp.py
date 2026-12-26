@@ -7,6 +7,7 @@ must answer the same way:
 * ``exporter_kwargs``: the endpoint URL of one signal, and no proxy for a loopback collector
   (a robot behind a company proxy still reaches its own dashboard). ``open_url`` is the same
   rule for a plain HTTP GET.
+* ``on_own_network``: whether a collector is the deployer's own, or needs their consent.
 * ``watch_answers``: what the collector answered to each export. The OpenTelemetry exporters
   look at the status alone, so a rejected record, a login page or a redirect would pass as
   delivered.
@@ -42,10 +43,24 @@ __all__ = [
     "exporter_kwargs",
     "is_loopback_url",
     "log_exporter",
+    "on_own_network",
     "open_url",
     "otlp_protocol",
     "watch_answers",
+    "without_password",
 ]
+
+_USER = re.compile(r"(?:(?<=//)|^)[^/]*@")
+"""The user and password of a URL."""
+_OWN_NETWORKS = [
+    ipaddress.ip_network(block)
+    for block in (
+        *("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"),
+        *("::1/128", "fc00::/7", "fe80::/10"),
+        *("0.0.0.0/32", "::/128"),  # as an address to connect to: this machine
+    )
+]
+"""Not ``is_private``: that is also true for 6to4 and Teredo, which lead to a public address."""
 
 _PROTOCOL_ENV = "OTEL_EXPORTER_OTLP_PROTOCOL"
 
@@ -84,6 +99,49 @@ def is_loopback_url(url: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def without_password(endpoint: str) -> str:
+    """``endpoint`` for a log line, or for a collector that must not get the password.
+
+    Example:
+        >>> without_password("http://robot:s3cret@otlp.example:4318")
+        'http://otlp.example:4318'
+    """
+    return _USER.sub("", endpoint)
+
+
+def on_own_network(endpoint: str) -> bool:
+    """Whether ``endpoint`` is certainly on this machine or the deployer's own network.
+
+    That is a loopback, private or link-local address, a host name without a dot (a compose
+    service, a LAN machine) or a Unix socket. Everything else is not, also what cannot be read:
+    gRPC has target names of its own (``dns:///otlp.example.com:4317``, ``ipv4:8.8.8.8:4317``).
+
+    Example:
+        >>> on_own_network("http://otelcol:4317"), on_own_network("dns:///otelcol:4317")
+        (True, False)
+    """
+    try:
+        url = urlsplit(endpoint if "//" in endpoint else f"//{endpoint}")
+        if endpoint.startswith(("unix:", "unix-abstract:")):
+            # With a host after ``//``, the exporters connect to that host.
+            return not urlsplit(endpoint).netloc
+        _ = url.port  # a ValueError for `ipv4:8.8.8.8:4317` and `dns:otlp`
+    except ValueError:
+        return False
+    # Any other scheme (``grpc://``) is dropped by the exporters, which connect to the host.
+    if url.scheme in ("dns", "ipv4", "ipv6", "unix", "xds"):
+        return False
+    host = url.hostname or ""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        # A number is an address too: 134744072 and 0x8080808 are 8.8.8.8.
+        return re.fullmatch(r"(?!(\d+|0x[\da-f]*)$)[\w-]+", host) is not None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return any(address in network for network in _OWN_NETWORKS)
 
 
 def open_url(request: str | urllib.request.Request, *, timeout: float) -> HTTPResponse:
