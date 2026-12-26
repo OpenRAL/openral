@@ -1254,6 +1254,8 @@ def test_two_robots_of_one_enrolment_run_side_by_side(
         ("python3 /venv/bin/openral", True),
         ("python3 -m openral_cli.main deploy run", True),
         ("python3 /ws/openral_cli/main.py deploy sim", True),
+        ("python3 -m pdb /venv/bin/openral deploy run", True),
+        ("python3 -m debugpy --listen 5678 -m openral_cli.main deploy run", True),
         ("python3 /venv/bin/openral dashboard", False),
         ("code /home/u/openral", False),
         ("vim openral", False),

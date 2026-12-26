@@ -3061,9 +3061,10 @@ def _ask_plugin(ep: importlib.metadata.EntryPoint) -> dict[str, str]:
     thread = threading.Thread(target=ask, name=f"launch-env-{ep.name}", daemon=True)
     thread.start()
     thread.join(_PLUGIN_TIMEOUT_S)
+    late = thread.is_alive()  # looked at first: what it raises just now is not lost
     if raised:
         raise raised[0]
-    if thread.is_alive():
+    if late:
         raise TimeoutError(f"no answer in {_PLUGIN_TIMEOUT_S:g} s")
     return given
 
@@ -3696,9 +3697,9 @@ def _say(text: str, *, style: str = "red") -> None:
     """Print ``text``, if any, in a clean-up, which must go on when nobody can read it any more.
 
     A closed terminal is an ``OSError``; of a closed pipe (``| tee``) rich makes ``SystemExit``.
-    Then stderr gets it, which may still be the terminal.
+    Then stderr gets it, which may still be the terminal. No line is cut: some are to be typed.
     """
-    for console in (_console, Console(stderr=True)) if text else ():
+    for console in (_console, Console(stderr=True, soft_wrap=True)) if text else ():
         with contextlib.suppress(OSError, SystemExit):
             console.print(text, style=style, markup=False)
             return
@@ -3795,6 +3796,7 @@ def _stay(left: Mapping[int, str], identity: tuple[str, str], *, stopped: bool) 
     return (
         f"{who}, because these processes are still running and may drive the robot:\n"
         + "".join(f"  {text}\n" for _, text in sorted(left.items()))
+        + ("" if stopped else "A skill of the old deploy may still move the robot, too.\n")
         + f"The E-stop of OpenRAL {reach}. Use the robot's own stop. Support the "
         "robot before you end one of them, it can fall. End a driver that you started "
         "yourself, too: the deploy does not start beside it. Only if none of them is of this "
@@ -3852,6 +3854,27 @@ def _program_args(argv: Sequence[str]) -> tuple[list[str], bool]:
     return args[at:], False
 
 
+def _debugged_args(argv: Sequence[str]) -> tuple[list[str], bool]:
+    """``_program_args``, of the program that a debugger in ``argv`` runs.
+
+    Example:
+        >>> _debugged_args(["python3", "-m", "pdb", "-c", "c", "-m", "a.b", "x"])
+        (['a.b', 'x'], True)
+    """
+    args, module = _program_args(argv)
+    # Ubuntu's valgrind goes on as valgrind.bin.
+    values = _RUN_ANOTHER.get(Path(args[0]).name.removesuffix(".bin")) if args else None
+    if values is None:
+        return args, module
+    at = 1
+    while args[at:] and args[at].startswith("-") and args[at] != "-m":
+        with_value = args[at] in values or args[at].startswith("--configure-")
+        at += 2 if with_value else 1
+    if args[at : at + 1] == ["-m"]:
+        return args[at + 1 :], True
+    return _debugged_args(args[at:])
+
+
 def _program(argv: Sequence[str]) -> str:
     """The program that ``argv`` runs: a path, or a module's name after ``python -m``.
 
@@ -3876,12 +3899,16 @@ _VENDOR_DRIVERS: Final = ("ros2_control_node",)
 #: ALOHA's arms need this one before each deploy, and drop when it ends. So a clean-up says that
 #: it goes on, but does not wait for its end.
 _ARMS_DRIVER: Final = "xs_sdk"
-#: Programs that run another one in their own process: their arguments name it.
-_RUN_ANOTHER: Final = frozenset({"debugpy", "pdb", "cProfile", "valgrind"})
-#: Their options that take the next argument as the value (and debugpy's ``--configure-*``).
-_THEIR_VALUES: Final = frozenset(
-    {"--listen", "--connect", "--log-to", "--adapter-access-token", "-c", "-o", "-s"}
-)
+#: Programs that run another one in their own process, and their options that take the next
+#: argument as the value (debugpy also ``--configure-*``).
+_RUN_ANOTHER: Final[Mapping[str, tuple[str, ...]]] = {
+    "debugpy": (
+        "--listen", "--connect", "--log-to", "--adapter-access-token", "--parent-session-pid", "-c",
+    ),
+    "pdb": ("-c",),
+    "cProfile": ("-o", "-s"),
+    "valgrind": (),
+}  # fmt: skip
 
 
 def _is_driver(argv: Sequence[str]) -> bool:
@@ -3890,14 +3917,7 @@ def _is_driver(argv: Sequence[str]) -> bool:
     That is a program or module of a package ``openral_hal_*``, or one of ``_VENDOR_DRIVERS``,
     which finishes a trajectory on its own. A driver with another name is not known here.
     """
-    args, _module = _program_args(argv)
-    # Ubuntu's valgrind goes on as valgrind.bin.
-    if args and Path(args[0]).name.removesuffix(".bin") in _RUN_ANOTHER:
-        at = 1
-        while args[at:] and args[at].startswith("-") and args[at] != "-m":
-            with_value = args[at] in _THEIR_VALUES or args[at].startswith("--configure-")
-            at += 2 if with_value else 1
-        return _is_driver(args[at + (args[at : at + 1] == ["-m"]) :])
+    args, _module = _debugged_args(argv)
     return bool(args) and (_in_hal_package(Path(args[0])) or args[0].endswith(_VENDOR_DRIVERS))
 
 
@@ -3923,8 +3943,12 @@ def _in_hal_package(program: Path) -> bool:
     # missed loses its E-stop.
     at = packages[-1] + 1
     inside = "/".join([*folders[at:], program.name])
-    known = _cmdline_is_openral_graph_process(inside)
-    return not known and not Path(*folders[:at], "python", "core").is_dir()
+    if _cmdline_is_openral_graph_process(inside):
+        return False
+    try:
+        return not Path(*folders[:at], "python", "core").is_dir()
+    except OSError:  # another user's folder, closed to this one
+        return True
 
 
 def _sigkill(pids: Iterable[int]) -> int:
@@ -4021,7 +4045,7 @@ def _runs_deploy(argv: Sequence[str]) -> bool:
         >>> _runs_deploy(["vim", "openral"])  # an editor on a folder of that name
         False
     """
-    args, module = _program_args(argv)
+    args, module = _debugged_args(argv)
     if not args:
         return False
     path = Path(args[0])

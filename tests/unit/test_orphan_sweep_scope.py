@@ -256,6 +256,9 @@ def test_a_program_that_only_names_a_drivers_file_does_not_hold_up_the_start(
         ("/opt/openral_hal_vendor/venv/bin/vendor_driver", True),
         ("python3 /ws/src/openral_hal_vendor/python/openral_vendor/driver.py", True),
         ("python3 -m debugpy --connect 127.0.0.1:5 -m openral_hal_node.lifecycle_node", True),
+        ("valgrind -s /opt/ros/jazzy/lib/controller_manager/ros2_control_node --ros-args", True),
+        ("python3 -m debugpy --connect h:5 --parent-session-pid 42 /w/openral_hal_x/d.py", True),
+        ("python3 -m cProfile -s time /ws/lib/openral_hal_node/lifecycle_node.py", True),
         ("valgrind python3 /ws/lib/openral_hal_node/lifecycle_node.py", True),
         ("python3 -m debugpy --connect h:5 -m pytest packages/openral_hal_node/t.py", False),
         ("valgrind /lib/safety_kernel_node --params-file /ws/openral_hal_rizon/c.yaml", False),
@@ -414,6 +417,7 @@ def test_a_start_ends_nothing_beside_a_driver_that_stays(
             _stop_leftover_graph(env, grace_s=0.5)
         text = str(refused.value)
         assert f"pid {members[-1].pid}: " in text and f"pid {old[0].pid}: " not in text
+        assert "may still move the robot" in text  # the old policy runs on, too
         assert "othing was stopped" in text and f"  kill -INT {old[0].pid}\n" in text
         # The E-stop is not praised when nothing is left that serves it.
         assert ("may still reach them" in text) is ("does not work" not in text) is bool(sources)
@@ -758,3 +762,34 @@ def test_without_the_old_hal_no_e_stop_is_promised(tmp_path: Path) -> None:
         assert [p.poll() for p in members] == [None] * 2
     finally:
         _spare(members)
+
+
+def test_a_command_to_type_is_not_cut_into_lines_on_stderr() -> None:
+    """Pasted in parts, it ended only some of the processes."""
+    command = "kill -9 " + " ".join(str(n) for n in range(100000, 100030))
+    code = f"import os, sys; from openral_cli.deploy_sim import _say; os.close(1);_say({command!r})"
+    done = subprocess.run(
+        [sys.executable, "-c", code], env={**os.environ, "COLUMNS": "80"}, capture_output=True,
+        text=True, check=False, timeout=60,
+    )  # fmt: skip
+    assert command in done.stderr.splitlines(), done.stderr
+
+
+def test_another_users_closed_home_does_not_end_the_check(tmp_path: Path) -> None:
+    """Python 3.12's ``is_dir`` raises there: no real robot could start beside such a program."""
+    if os.getuid() != 0:
+        pytest.skip("only root can become another user")
+    code = """
+import os, sys
+from openral_cli.deploy_sim import _is_driver
+os.setuid(65534)
+print(_is_driver([sys.argv[1]]))
+"""
+    home = tmp_path / "alice"
+    (home / "openral_hal_vendor").mkdir(parents=True)
+    home.chmod(0o700)
+    program = str(home / "openral_hal_vendor/scripts/driver")
+    done = subprocess.run(
+        [sys.executable, "-c", code, program], capture_output=True, text=True, check=False
+    )
+    assert done.stdout.strip() == "True", done.stderr
