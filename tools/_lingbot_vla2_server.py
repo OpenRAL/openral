@@ -1064,6 +1064,18 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+def _identity(args: argparse.Namespace, opened: str) -> dict[str, Any]:
+    """Everything that changes the answers: a run adopts only a server started the same way."""
+    return {
+        "model": opened,
+        "robo_name": args.robo_name,
+        "variant": args.variant,
+        "quantization": args.quantization,
+        "device": args.device,
+        "attn": args.attn,
+    }
+
+
 def main(argv: list[str]) -> int:
     # torch renamed PYTORCH_CUDA_ALLOC_CONF -> PYTORCH_ALLOC_CONF in 2.9 (warns on
     # the old spelling). This server serves both variants (v2 torch 2.9.1, v1 held
@@ -1095,13 +1107,7 @@ def main(argv: list[str]) -> int:
     policy: _LingBotPolicy | _LingBotV1Policy = (
         _LingBotV1Policy(args, ckpt_dir) if args.variant == "v1" else _LingBotPolicy(args, ckpt_dir)
     )
-    identity = {
-        "model": opened,
-        "robo_name": args.robo_name,
-        "variant": args.variant,
-        "quantization": args.quantization,
-    }
-    return _serve(policy, host=args.host, port=args.port, identity=identity)
+    return _serve(policy, host=args.host, port=args.port, identity=_identity(args, opened))
 
 
 if __name__ == "__main__":

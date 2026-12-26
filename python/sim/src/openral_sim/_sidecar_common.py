@@ -36,7 +36,7 @@ import shutil
 import subprocess
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from openral_core import gpu
 from openral_core.exceptions import ROSConfigError
@@ -61,6 +61,18 @@ def opt_num(
         return cast(value)
     except (ValueError, TypeError):
         return default
+
+
+def sidecar_options_key(key: str, options: Mapping[str, Any] | None) -> str:
+    """``key`` for ``sidecar_port_for_key`` with every option a sidecar was started with.
+
+    Example:
+        >>> sidecar_options_key("scene|robot", {"max_steps": 9})
+        'scene|robot|{"max_steps": 9}'
+        >>> sidecar_options_key("scene|robot", {})
+        'scene|robot'
+    """
+    return f"{key}|{json.dumps(options, sort_keys=True)}" if options else key
 
 
 def sidecar_port_for_key(

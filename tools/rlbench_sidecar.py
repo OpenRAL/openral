@@ -347,9 +347,22 @@ def _task_class(task_file: str) -> Any:
     return getattr(mod, cls_name)
 
 
-def _serve(
-    scene: _RLBenchScene, *, host: str, port: int, task: str, rlbench_task: str, variation: int
-) -> int:
+def _identity(args: argparse.Namespace) -> dict[str, Any]:
+    """Everything that changes what the scene does: a run adopts only one started the same way."""
+    return {
+        "task": args.task,
+        "layout": "rlbench",
+        "rlbench_task": args.rlbench_task,
+        "variation": args.variation,
+        "instruction": args.instruction,
+        "obs_size": [args.obs_height, args.obs_width],
+        "max_steps": args.max_steps,
+        "success_key": args.success_key,
+        "max_tries": args.max_tries,
+    }
+
+
+def _serve(scene: _RLBenchScene, *, host: str, port: int, identity: dict[str, Any]) -> int:
     import msgpack
     import zmq
 
@@ -361,10 +374,7 @@ def _serve(
     # In every reply: whoever asks may have meant the sidecar that was on this port before.
     # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
     identity = {
-        "task": task,
-        "layout": "rlbench",
-        "rlbench_task": rlbench_task,
-        "variation": variation,
+        **identity,
         "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
     }
     running = True
@@ -411,14 +421,7 @@ def main(argv: list[str]) -> int:
     args = _parse_args(argv)
     scene = _RLBenchScene(args)
     scene.build()
-    return _serve(
-        scene,
-        host=args.host,
-        port=args.port,
-        task=args.task,
-        rlbench_task=args.rlbench_task,
-        variation=args.variation,
-    )
+    return _serve(scene, host=args.host, port=args.port, identity=_identity(args))
 
 
 if __name__ == "__main__":

@@ -248,6 +248,19 @@ def _serve(policy: _Diffuser3DActor, *, host: str, port: int, identity: dict[str
     return 0
 
 
+def _identity(args: argparse.Namespace) -> dict[str, Any]:
+    """Everything that changes the answers: a run adopts only a server started the same way."""
+    return {
+        "model": "3d_diffuser_actor",
+        "checkpoint": args.checkpoint,
+        "task": args.rlbench_task,
+        "variation": args.variation,
+        "image_size": args.image_size,
+        "instructions": args.instructions,
+        "bounds": args.bounds,
+    }
+
+
 def main(argv: list[str]) -> int:
     # torch renamed this var in 2.9 (PYTORCH_CUDA_ALLOC_CONF -> PYTORCH_ALLOC_CONF)
     # and warns on every boot when the old spelling is present; resolve from the
@@ -263,13 +276,7 @@ def main(argv: list[str]) -> int:
         os.environ.setdefault(_alloc_var, "expandable_segments:True")
     args = _parse_args(argv)
     policy = _Diffuser3DActor(args)
-    identity = {
-        "model": "3d_diffuser_actor",
-        "checkpoint": args.checkpoint,
-        "task": args.rlbench_task,
-        "variation": args.variation,
-    }
-    return _serve(policy, host=args.host, port=args.port, identity=identity)
+    return _serve(policy, host=args.host, port=args.port, identity=_identity(args))
 
 
 if __name__ == "__main__":

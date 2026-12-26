@@ -40,7 +40,8 @@ _BEHAVIOR = {
     "env_wrapper": "w",
 }
 _GROOT = {"checkpoint": "/c", "task": "t", "quantization": "none", "control_mode": "receding"}
-_RLBENCH = {"task": "t", "rlbench_task": "open_drawer", "variation": 2}
+_RLBENCH = {"task": "t", "layout": "rlbench", "rlbench_task": "open_drawer", "variation": 2}
+_ROBOTWIN = {"env": "robotwin", "task": "t", "cameras": ["head_camera"], "obs_size": [240, 320]}
 _ACTOR = {"model": "3d_diffuser_actor", "checkpoint": "/c.pth", "task": "t", "variation": 1}
 _LINGBOT = {"model": "org/a@1", "robo_name": "r", "variant": "v2", "quantization": "none"}
 _ISAAC = {
@@ -113,8 +114,8 @@ def _check(
         ("_xr1_server", None, _XR1, _XR1),
         ("behavior_groot_sidecar", None, _GROOT, {"model": "behavior_groot", **_GROOT}),
         ("rlbench_3dda_sidecar", None, {"identity": _ACTOR}, _ACTOR),
-        ("rlbench_sidecar", _SCENE, _RLBENCH, {**_RLBENCH, "layout": "rlbench"}),
-        ("robotwin_sidecar", _SCENE, {"task": "t"}, {"task": "t", "env": "robotwin"}),
+        ("rlbench_sidecar", _SCENE, {"identity": _RLBENCH}, _RLBENCH),
+        ("robotwin_sidecar", _SCENE, {"identity": _ROBOTWIN}, _ROBOTWIN),
         ("behavior_scene_sidecar", _SCENE, {"args": _BEHAVIOR}, _BEHAVIOR),
         ("isaac_sidecar", _WORLD, {"sim_app": None, **_ISAAC}, _ISAAC),
     ],

@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -43,7 +44,7 @@ import numpy as np
 from numpy.typing import NDArray
 from openral_core.exceptions import ROSConfigError
 
-from openral_sim._sidecar_common import sidecar_port_for_key
+from openral_sim._sidecar_common import sidecar_options_key, sidecar_port_for_key
 from openral_sim.registry import SCENES
 from openral_sim.rollout import DEFAULT_SUCCESS_KEY, StepResult
 from openral_sim.sidecar import SidecarClient
@@ -76,13 +77,18 @@ _VIDEO_FRAMES_INFO_KEY = "_openral_video_frames"
 _RENDER_CAMERA = "front"
 
 
-def _scene_default_port(rlbench_task: str, variation: int) -> int:
+def _scene_default_port(
+    rlbench_task: str, variation: int, options: Mapping[str, Any] | None = None
+) -> int:
     """Deterministic per-task ZMQ port, stable across processes.
 
-    See ``sidecar_port_for_key`` for the shared derivation.
+    See ``sidecar_port_for_key`` for the shared derivation. ``options`` is what else the
+    sidecar was started with: a run with other options starts one of its own.
     """
     return sidecar_port_for_key(
-        f"rlbench|{rlbench_task}|{variation}", port_min=_PORT_MIN, port_max=_PORT_MAX
+        sidecar_options_key(f"rlbench|{rlbench_task}|{variation}", options),
+        port_min=_PORT_MIN,
+        port_max=_PORT_MAX,
     )
 
 
@@ -312,8 +318,17 @@ def _build_rlbench_scene(env_cfg: SimEnvironment) -> _RLBenchSidecar:
         )
     variation = _opt_int(opts.get("variation"), 0)
     host = str(opts.get("host", "127.0.0.1"))
-    port = _opt_int(opts.get("port"), _scene_default_port(rlbench_task, variation))
     max_tries = _opt_int(opts.get("max_tries"), 10)
+    success_key = env_cfg.task.success_key or DEFAULT_SUCCESS_KEY
+    # ``_identity`` in the sidecar names the same.
+    options = {
+        "instruction": env_cfg.task.instruction,
+        "obs_size": [env_cfg.scene.observation_height, env_cfg.scene.observation_width],
+        "max_steps": env_cfg.task.max_steps if env_cfg.task.max_steps is not None else 25,
+        "success_key": success_key,
+        "max_tries": max_tries,
+    }
+    port = _opt_int(opts.get("port"), _scene_default_port(rlbench_task, variation, options))
     auto_spawn = os.environ.get(_AUTO_SPAWN_ENV, "1") != "0"
 
     root = _coppeliasim_root()
@@ -344,9 +359,9 @@ def _build_rlbench_scene(env_cfg: SimEnvironment) -> _RLBenchSidecar:
         "--obs-width",
         str(env_cfg.scene.observation_width),
         "--max-steps",
-        str(env_cfg.task.max_steps if env_cfg.task.max_steps is not None else 25),
+        str(options["max_steps"]),
         "--success-key",
-        env_cfg.task.success_key or DEFAULT_SUCCESS_KEY,
+        success_key,
         "--max-tries",
         str(max_tries),
         "--host",
@@ -369,6 +384,7 @@ def _build_rlbench_scene(env_cfg: SimEnvironment) -> _RLBenchSidecar:
             "layout": "rlbench",
             "rlbench_task": rlbench_task,
             "variation": variation,
+            **options,
         },
     )
     client.connect()

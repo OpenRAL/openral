@@ -67,6 +67,7 @@ from __future__ import annotations
 import os
 import sys
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -88,7 +89,7 @@ from openral_sim._quantization import (
     resolve_quant_plan,
     sidecar_quant_token,
 )
-from openral_sim._sidecar_common import sidecar_port_for_key
+from openral_sim._sidecar_common import sidecar_options_key, sidecar_port_for_key
 from openral_sim.registry import POLICIES
 from openral_sim.sidecar import SidecarClient
 
@@ -130,15 +131,22 @@ def _opt_int(value: object, default: int) -> int:
         return default
 
 
-def _policy_default_port(model_id: str, robo_name: str, variant: str, quantization: str) -> int:
+def _policy_default_port(
+    model_id: str,
+    robo_name: str,
+    variant: str,
+    quantization: str,
+    options: Mapping[str, Any] | None = None,
+) -> int:
     """Deterministically map (variant, model, embodiment, precision) to a default sidecar port.
 
     Two runs of the same checkpoint + embodiment + precision share one sidecar;
-    distinct ones land on distinct ports so they never meet each other's server.
+    distinct ones land on distinct ports so they never meet each other's server. ``options``
+    is what else the sidecar was started with (device, attention).
     See ``sidecar_port_for_key`` for the shared derivation.
     """
     return sidecar_port_for_key(
-        f"lingbot_{variant}|{model_id}|{robo_name}|{quantization}",
+        sidecar_options_key(f"lingbot_{variant}|{model_id}|{robo_name}|{quantization}", options),
         port_min=_PORT_MIN,
         port_max=_PORT_MAX,
     )
@@ -392,11 +400,13 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
 
     host = "127.0.0.1"
     port_env = os.environ.get(f"{env_prefix}_PORT")
+    options = {"device": device, "attn": attn}
     port = (
         int(port_env)
         if port_env
         else _opt_int(
-            extra.get("port"), _policy_default_port(model_id, robo_name, variant, quantization)
+            extra.get("port"),
+            _policy_default_port(model_id, robo_name, variant, quantization, options),
         )
     )
     auto_spawn = os.environ.get(f"{env_prefix}_AUTO_SPAWN", "1") != "0"
@@ -440,6 +450,7 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
             "robo_name": robo_name,
             "variant": variant,
             "quantization": quantization,
+            **options,
         },
     )
     _log.info("lingbot_connecting", variant=variant, model=model_id, robo_name=robo_name, port=port)
