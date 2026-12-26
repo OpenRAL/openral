@@ -336,9 +336,9 @@ stop refuses it and stays latched (`estop_clear_refused` in its log). Use the CL
 or the dashboard rather than the bare service call: they record who reset the
 robot, and the CLI's `--robot` finds the right ROS domain. Exit code 1 means the
 kernel refused the reset, usually because its cooldown has not passed. If the
-kernel's answer is lost, both go by the kernel's next status. When that is missing
-too, they say that the state is unknown (exit code 3): treat the robot as free to
-move until the status says stopped.
+kernel's answer is lost, both go by the kernel's next statuses. When those do not tell
+(none came, or the kernel was restarted), they say that the state is unknown (exit code
+3): treat the robot as free to move until the status keeps saying stopped.
 
 **Optional reward monitor.** `--enable-reward-monitor` brings up the same
 progress monitor as `deploy sim`. It is advisory: it serves
