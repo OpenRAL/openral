@@ -51,7 +51,7 @@ from opentelemetry.sdk.trace.sampling import (
 )
 
 from openral_observability import semconv
-from openral_observability.otlp import exporter_kwargs, otlp_protocol
+from openral_observability.otlp import exporter_kwargs, is_loopback_url, otlp_protocol
 
 __all__ = [
     "configure_observability",
@@ -68,7 +68,7 @@ _DEFAULT_SPAN_SCHEDULE_DELAY_MS = 30
 
 #: The exit gives a signal up when its collector has accepted nothing for this long:
 _GONE_S: Final = 1.5  # it refuses, and so does every retry
-_SLOW_S: Final = 5.0  # a request is under way; ``ros2 launch`` kills after 10 s
+_SLOW_S: Final = 3.5  # a request is under way; ``ros2 launch`` sends SIGTERM after 5 s
 _RETRY_S: Final = 0.5  # between two attempts at exit
 _HEAD_START_S: Final = 0.1  # of one signal before the next
 
@@ -164,6 +164,12 @@ class _Retries(threading.Event):
 
         def noting(*args: Any, **kwargs: Any) -> Any:  # reason: passed through
             accepted = False
+            for retries, other in self._also:
+                if not retries._ending.is_set():  # a thread: neither collector delays the other
+                    with contextlib.suppress(RuntimeError):  # Python 3.12.0 and 3.12.1 at exit
+                        threading.Thread(
+                            target=other.export, args=args, kwargs=kwargs, daemon=True
+                        ).start()
             try:
                 result = export(*args, **kwargs)
                 accepted = result.name == "SUCCESS"
@@ -174,10 +180,6 @@ class _Retries(threading.Event):
                     self._accepted_at = time.monotonic()
                 elif self._ending.is_set():
                     self.lost = True
-                for retries, other in self._also:
-                    if not retries._ending.is_set():
-                        with contextlib.suppress(Exception):  # OTel logs it; not this signal's
-                            other.export(*args, **kwargs)
 
         exporter.export = noting
         return exporter
@@ -347,7 +349,7 @@ def configure_observability(
         )
         if _first is None:
             _first = pipeline
-        elif all(p.endpoint != resolved for p in _pipelines):
+        elif all(_place(p.endpoint) != _place(resolved) for p in _pipelines):
             # The workload reports to the global providers: they send it here too.
             _first.traces[0].add_span_processor(span_processor)
             _first.metrics[1].also(retries[1], metric_exporter)
@@ -555,36 +557,35 @@ def shutdown_observability() -> None:
     keeps the first ones as the global ones. All that are left are shut down at exit.
 
     The exporters' own retries held an exit for about 20 s, and ``ros2 launch`` kills after 10.
-    So a signal (traces, metrics or logs) is given up, with a warning, once its collector has
-    accepted nothing for ``_GONE_S`` while it refuses, or for ``_SLOW_S`` while a request is
-    under way. One that goes on accepting gets everything. Ctrl+C meanwhile is raised at the
-    end.
+    (It sends SIGTERM, which ends most nodes, after 5.) So a signal (traces, metrics or logs)
+    is given up, with a warning, once its collector has accepted nothing for ``_GONE_S`` while
+    it refuses, or for ``_SLOW_S`` while a request is under way. One that goes on accepting
+    gets everything. Ctrl+C meanwhile is raised at the end.
     """
-    global _service_name, _endpoint
-
-    with _lock:
-        ended = [_pipelines.pop()] if _pipelines else []
-        if _pipelines:
-            _service_name, _endpoint = _pipelines[-1].service_name, _pipelines[-1].endpoint
-    _shut_down(ended)
+    _shut_down(_pipelines[-1:])
 
 
 def _shutdown_all() -> None:
     """The exit handler: everything not shut down yet."""
-    with _lock:
-        ended = list(_pipelines)
-        _pipelines.clear()
-    _shut_down(ended)
+    _shut_down(_pipelines[:])
 
 
 def _shut_down(pipelines: list[_Pipeline]) -> None:
-    global _tracer_provider, _meter_provider, _logger_provider
+    global _service_name, _endpoint, _tracer_provider, _meter_provider, _logger_provider
 
-    with _lock:
-        _tracer_provider = None
-        _meter_provider = None
-        _logger_provider = None
+    try:
+        _flush_through_interrupts(pipelines)
+    finally:  # not before: until then `endpoints` must name them
+        with _lock:
+            _pipelines[:] = [p for p in _pipelines if p not in pipelines]
+            if _pipelines:
+                _service_name, _endpoint = _pipelines[-1].service_name, _pipelines[-1].endpoint
+            _tracer_provider = None
+            _meter_provider = None
+            _logger_provider = None
 
+
+def _flush_through_interrupts(pipelines: list[_Pipeline]) -> None:
     flushed = threading.Event()  # an interrupted `Thread.join` takes the thread for ended
 
     def flush() -> None:
@@ -614,12 +615,15 @@ def _flush(pipelines: list[_Pipeline], *, threaded: bool = True) -> None:
     # lands in the export batch instead of being dropped on shutdown.
     from openral_observability.system_metrics import stop_system_metrics_collector
 
-    stop_system_metrics_collector()
+    if len(pipelines) == len(_pipelines):  # else it goes on for the earlier ones
+        stop_system_metrics_collector()
 
     running = []
-    # Traces first: the metrics count what of them was lost.
+    # Traces first: the metrics count what of them was refused at once.
     for signal in ("traces", "metrics", "logs"):
-        for pipeline in pipelines:
+        # Latest first: the first one's providers also hold the processors of the later ones,
+        # and would wait for them on the first one's time.
+        for pipeline in reversed(pipelines):
             provider, retries = getattr(pipeline, signal)
             retries.end()
             thread = threading.Thread(
@@ -661,6 +665,13 @@ def endpoints() -> set[str]:
     """Every collector this process exports to now."""
     with _lock:
         return {p.endpoint for p in _pipelines} | ({_endpoint} if _endpoint else set())
+
+
+def _place(endpoint: str) -> tuple[str | None, str, str]:
+    """What tells two collectors apart: ``localhost`` and ``127.0.0.1`` are one."""
+    url = urlsplit(endpoint if "//" in endpoint else f"//{endpoint}")
+    host = "loopback" if is_loopback_url(endpoint) else url.hostname
+    return host, url.netloc.rpartition(":")[2], url.path.rstrip("/")
 
 
 def _host(endpoint: str) -> str | None:

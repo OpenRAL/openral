@@ -162,10 +162,10 @@ def test_a_node_whose_collector_hangs_ends_before_the_launch_kills_it() -> None:
     with _collector(answers_after_s=60.0) as collector:
         after_s, said = _run(collector.url)
     assert "observability.flush_abandoned" in said
-    assert after_s < 8.0, said  # 5 s, as above; the launch waits 10 s
+    assert after_s < 5.0, said  # 3.7 s, as above; after 5 s the launch sends SIGTERM
 
 
-@pytest.mark.parametrize("answers_after_s", [0.6, 3.0])
+@pytest.mark.parametrize("answers_after_s", [0.6, 2.5])
 def test_a_slow_collector_gets_everything(answers_after_s: float) -> None:
     """However long it takes in all, as long as it goes on accepting."""
     with _collector(answers_after_s) as collector:
@@ -255,6 +255,52 @@ trace.get_tracer("t").start_span("later").end()
     assert dashboard.signals == _ALL
     assert any(b"work.log" in body for _, body in dashboard.batches)
     assert "already shutdown" not in said, said
+
+
+def test_two_collectors_at_exit_are_each_given_their_own_time() -> None:
+    """The first providers also hold the second one's processors, and waited for them."""
+    then = """
+configure_observability(service_name="exit-flush", endpoint={!r})
+for i in range(1500): trace.get_tracer("t").start_span(f"both {{i}}").end()
+"""
+    with _collector() as quick, _collector(answers_after_s=2.0) as slow:
+        _, said = _run(quick.url, spans=5, then=then.format(slow.url))
+    both = {f"both {i}": 1 for i in range(1500)}
+    assert slow.spans == both, said
+    assert quick.spans == {**{f"span {i}": 1 for i in range(5)}, **both}
+    assert "observability.flush_abandoned" not in said
+
+
+def test_one_collector_under_two_names_gets_nothing_twice() -> None:
+    """A dashboard that runs already, and is then attached as 127.0.0.1."""
+    then = """
+again = sys.argv[1].replace("localhost", "127.0.0.1")
+configure_observability(service_name="exit-flush", endpoint=again)
+trace.get_tracer("t").start_span("work").end()
+"""
+    with _collector() as collector:
+        _run(f"http://localhost:{collector.server_port}/", spans=5, then=then)
+    assert collector.spans == {**{f"span {i}": 1 for i in range(5)}, "work": 1}
+
+
+def test_an_ended_collector_is_named_until_nothing_goes_there(unused_tcp_port: int) -> None:
+    """``endpoints`` decides on camera images. The first one also keeps its host metrics."""
+    then = """
+from openral_observability import _sdk, system_metrics
+from opentelemetry.sdk.trace import SpanProcessor
+configure_observability(service_name="exit-flush", endpoint={!r})
+class Says(SpanProcessor):
+    def shutdown(self):
+        print("while ending:", sorted(_sdk.endpoints()), flush=True)
+_sdk._tracer_provider.add_span_processor(Says())
+shutdown_observability()
+print("after:", sorted(_sdk.endpoints()), "sampler:", system_metrics._thread is not None)
+"""
+    other = f"http://127.0.0.1:{unused_tcp_port}"
+    with _collector() as collector:
+        _, said = _run(collector.url, spans=5, then=then.format(other))
+    assert f"while ending: {sorted([collector.url, other])}" in said, said
+    assert f"after: {[collector.url]} sampler: True" in said, said
 
 
 def test_telemetry_can_be_set_up_again_after_an_explicit_shutdown() -> None:
