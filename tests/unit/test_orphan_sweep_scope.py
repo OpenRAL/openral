@@ -246,6 +246,11 @@ def test_a_program_that_only_names_a_drivers_file_does_not_hold_up_the_start(
         ("python3 -m debugpy --listen 5678 /ws/lib/openral_hal_node/lifecycle_node.py", True),
         ("/ws/src/openral_hal_vendor/scripts/driver.py", True),
         ("python3 /venv/bin/openral_hal_vendor", True),
+        ("/ws/install/openral_hal_vendor/bin/driver", True),
+        ("python3 /home/u/openral_hal_vendor/scripts/driver.py", True),
+        ("python3 openral_hal_vendor/scripts/driver.py", True),
+        ("/u/openral_hal_fix/install/lib/controller_manager/spawner", False),
+        ("python3 /u/openral_hal_fix/env/bin/openral deploy run", False),
         ("python3 /u/src/openral_hal_fix/.venv/bin/openral dashboard", False),
         # Ubuntu's /usr/bin/valgrind runs this one.
         ("/usr/bin/valgrind.bin /opt/ros/jazzy/lib/controller_manager/ros2_control_node", True),
@@ -588,5 +593,50 @@ def test_the_exit_code_of_a_deploy_tells_that_a_part_stayed(tmp_path: Path, stay
             assert members[0].poll() is None
         else:
             assert members[0].wait(timeout=5) == -9
+    finally:
+        _spare(members)
+
+
+def test_a_simulations_hal_is_ended_though_its_kernel_stays(tmp_path: Path) -> None:
+    """It kept the GPU and the shared memory. A stop of a simulation needs no HAL."""
+    from openral_cli.deploy_sim import _kill_orphan_openral_graph_processes
+
+    members = [
+        *_members(tmp_path, _HAL, _KERNEL, robot="sim:arm"),
+        *_members(tmp_path, _VENDOR, tagged=False),
+    ]
+    try:
+        env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+        assert _kill_orphan_openral_graph_processes(env) == 1
+        assert members[0].wait(timeout=5) == -9
+        assert [p.poll() for p in members[1:]] == [None] * 2
+    finally:
+        _spare(members)
+
+
+def test_the_robot_of_an_old_graph_is_known_after_its_hal_has_ended(tmp_path: Path) -> None:
+    """Only the HAL of an older version says it. Another user's other robot held up the start."""
+    from openral_cli.deploy_sim import _stop_leftover_graph
+
+    if os.getuid() != 0:
+        pytest.skip("only root can start another user's process")
+    members = _members(tmp_path, _KERNEL)
+    env = {**os.environ, "ROS_DOMAIN_ID": _DOMAIN}
+    env.pop("OPENRAL_DEPLOY_ROBOT", None)
+    env.pop(_ROOT, None)
+    wait = "import time; print(flush=True); time.sleep(60)"
+    for robot, tag, user in (("arm", {_ROOT: str(tmp_path)}, None), ("otherarm", {}, 65534)):
+        members.append(
+            subprocess.Popen(
+                [_HAL, "-c", wait, "--ros-args", "-r", f"__node:=openral_hal_{robot}"],
+                executable="/usr/bin/python3", env={**env, **tag}, user=user,
+                stdout=subprocess.PIPE,
+            )
+        )  # fmt: skip
+        assert members[-1].stdout is not None and members[-1].stdout.readline()
+    try:
+        env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+        assert _stop_leftover_graph(env, grace_s=5.0) == 2
+        assert members[2].poll() is None
     finally:
         _spare(members)

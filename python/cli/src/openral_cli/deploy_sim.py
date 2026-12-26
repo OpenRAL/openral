@@ -58,7 +58,6 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -3585,7 +3584,10 @@ def _is_stop_source(argv: Sequence[str]) -> bool:
 
 
 def _kill_orphan_openral_graph_processes(
-    env: Mapping[str, str] | None = None, *, before_start: bool = False
+    env: Mapping[str, str] | None = None,
+    *,
+    before_start: bool = False,
+    robots: frozenset[str] | None = None,
 ) -> int:
     """SIGKILL orphaned openral-graph processes from a prior ``openral deploy sim``.
 
@@ -3619,20 +3621,25 @@ def _kill_orphan_openral_graph_processes(
     (``_kept_for``) the graph's HAL stays too: on a ros2_control robot it is the HAL that makes a
     stop of an E-stop message.
 
+    ``robots``: ``_robots`` of the graph from before a part of it was ended; default: as it is now.
+
     Raises:
         ROSConfigError: They had to stay and ``before_start`` is set: a new deploy must not
             start beside them. The check for ``/joint_states`` misses a driver that hangs.
     """
-    killed, stays = _end_graph(env)
+    killed, stays = _end_graph(env, robots)
     if stays and before_start:
         raise ROSConfigError(stays)
     _say(stays)
     return killed
 
 
-def _end_graph(env: Mapping[str, str] | None) -> tuple[int, str]:
+def _end_graph(
+    env: Mapping[str, str] | None, robots: frozenset[str] | None = None
+) -> tuple[int, str]:
     """``_kill_orphan_openral_graph_processes``: how many it ended, and why the rest stays."""
     identity = _graph_identity(os.environ if env is None else env)
+    robots = _robots(identity) if robots is None else robots
 
     def is_other(argv: Sequence[str]) -> bool:
         return _cmdline_is_openral_graph_process(" ".join(argv)) and not _is_stop_source(argv)
@@ -3645,17 +3652,18 @@ def _end_graph(env: Mapping[str, str] | None) -> tuple[int, str]:
     old_sources = ours(_is_stop_source)
     others = ours(is_other)
     real = _may_be_real([*old_sources, *others])
-    # The policy first, at once. A HAL waits until it is known whether another driver stays.
-    hals = _graph_pids(_is_driver, identity)
+    # The policy first, at once. A real robot's HAL waits until it is known whether another
+    # driver stays.
+    hals = _graph_pids(_is_driver, identity) if real else {}
     killed = _sigkill(pid for pid in others if pid not in hals)
-    left = _kept_for(identity, [*old_sources, *others], real=real)
+    left = _kept_for(identity, [*old_sources, *others], robots, real=real)
     if left:
         return killed, _stay(left, identity, stopped=True)
     killed += _sigkill(pid for pid in others if pid in hals)
     if not old_sources:
         return killed, ""
     give_up = time.monotonic() + _KILLED_GONE_S
-    while left := {**_graph_pids(is_other, identity), **_drivers(identity, real=real)}:
+    while left := {**_graph_pids(is_other, identity), **_drivers(identity, robots, real=real)}:
         if time.monotonic() > give_up:
             break
         time.sleep(0.02)
@@ -3694,22 +3702,29 @@ def _may_be_real(pids: Iterable[int]) -> bool:
     )
 
 
-def _drivers(identity: tuple[str, str], *, real: bool) -> dict[int, str]:
+def _robots(identity: tuple[str, str]) -> frozenset[str]:
+    """The robots that the graph ``identity`` names, by HAL node name.
+
+    Its kernel may name none, so ask before the HAL is ended.
+    """
+    found = map(_graph_process, _graph_pids(_is_graph_node, identity))
+    return frozenset(p.whose[0] for p in found if p is not None) - {""}
+
+
+def _drivers(identity: tuple[str, str], robots: frozenset[str], *, real: bool) -> dict[int, str]:
     """The drivers that may drive the robot of the graph ``identity``, its own included.
 
-    ``real``: also those of other users, except one that names another robot, or a simulation.
+    ``real``: also those of other users, except a simulation or one that names another robot than
+    ``robots``, those of the graph.
     """
     drivers = _graph_pids(_is_driver, identity, or_unknown=True)
     if not real:
         return drivers
-    robots = {
-        p.whose[0] for pid in _graph_pids(_is_graph_node, identity) if (p := _graph_process(pid))
-    }
     for pid, text in _graph_pids(_is_driver, identity, or_unknown=True, any_user=True).items():
         if pid in drivers or (process := _graph_process(pid)) is None:
             continue
         robot = process.whose[0]
-        if not process.sim and not (robot and robots - {""} and robot not in robots):
+        if not process.sim and not (robot and robots and robot not in robots):
             drivers[pid] = text
     return drivers
 
@@ -3718,7 +3733,9 @@ def _is_graph_node(argv: Sequence[str]) -> bool:
     return _cmdline_is_openral_graph_process(" ".join(argv))
 
 
-def _kept_for(identity: tuple[str, str], ending: Iterable[int], *, real: bool) -> dict[int, str]:
+def _kept_for(
+    identity: tuple[str, str], ending: Iterable[int], robots: frozenset[str], *, real: bool
+) -> dict[int, str]:
     """The drivers for which an old graph stays: ending the processes ``ending`` leaves them.
 
     Empty once ``ending`` has no node any more that can stop the robot, and no real robot's HAL:
@@ -3732,7 +3749,7 @@ def _kept_for(identity: tuple[str, str], ending: Iterable[int], *, real: bool) -
             lambda argv: _is_stop_source(argv) or (real and _is_driver(argv)), identity
         ).keys()
     ):
-        left = {pid: text for pid, text in _drivers(identity, real=real).items()
+        left = {pid: text for pid, text in _drivers(identity, robots, real=real).items()
                 if pid not in ending}  # fmt: skip
         if not left or time.monotonic() > give_up:
             return left
@@ -3868,13 +3885,16 @@ def _in_hal_package(program: Path) -> bool:
         >>> _in_hal_package(Path("/ws/openral_hal_fix/lib/openral_human_estop/forwarder_node.py"))
         False
     """
-    hal, folder = "openral_hal_", program.parent.name
-    if program.name.startswith(hal) or folder.startswith(hal):
-        return True
-    if folder == "bin" or folder.startswith("openral_"):
-        return False
-    of_packages = ("src", "packages", "lib", "share", "install", "site-packages")
-    return any(a in of_packages and b.startswith(hal) for a, b in pairwise(program.parts[:-1]))
+    if program.name.startswith("openral"):  # also the CLI in a checkout's venv of any name
+        return program.name.startswith("openral_hal_")
+    # The innermost folder counts, unless packages or a venv lie in it: then it is a checkout.
+    folders = program.parts[:-1]
+    ours = [i for i, folder in enumerate(folders) if folder.startswith("openral_")]
+    return (
+        bool(ours)
+        and folders[ours[-1]].startswith("openral_hal_")
+        and not {"install", "site-packages", "venv", ".venv"} & set(folders[ours[-1] + 1 :])
+    )
 
 
 def _sigkill(pids: Iterable[int]) -> int:
@@ -4405,7 +4425,8 @@ def _stop_leftover_graph(env: Mapping[str, str], *, grace_s: float = 12.0) -> in
             f"{_way_out(int(owner[4:]) if owner.startswith('pid ') else 0)}"
         )
     # Before anything is ended: beside a driver that stays, the old graph may be what stops it.
-    if kept_for := _kept_for(identity, leftover, real=_may_be_real(leftover)):
+    robots = _robots(identity)
+    if kept_for := _kept_for(identity, leftover, robots, real=_may_be_real(leftover)):
         raise ROSConfigError(_stay(kept_for, identity, stopped=False))
     launches = _graph_pids(lambda a: "deploy_e2e.launch.py" in " ".join(a), identity)
     sources = _graph_pids(_is_stop_source, identity)
@@ -4422,7 +4443,7 @@ def _stop_leftover_graph(env: Mapping[str, str], *, grace_s: float = 12.0) -> in
     while time.monotonic() < give_up and any(_same(p, start) for p, start in asked.items()):
         time.sleep(0.1)
     ended = sum(not _same(pid, start) for pid, start in asked.items())
-    return ended + _kill_orphan_openral_graph_processes(env, before_start=True)
+    return ended + _kill_orphan_openral_graph_processes(env, before_start=True, robots=robots)
 
 
 def _terminate_launch_group(proc: subprocess.Popen[bytes], *, grace_s: float = 12.0) -> None:
