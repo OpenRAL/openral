@@ -6,8 +6,8 @@
 parameterised HAL with no bespoke ``_create_hal``. Pins: schema (default-empty,
 round-trip, ``extra="forbid"``); every real manifest still loads with the new
 field; ``openral_hal.build_hal`` threads ``hal.parameters.defaults`` into
-the HAL constructor, with an explicit ``transport`` override winning and
-unaccepted keys dropped.
+the HAL constructor, with an explicit ``transport`` override winning, a key of
+the other mode left out and an unknown key refused.
 
 Fixtures are real ``robots/<id>/robot.yaml`` manifests (CLAUDE.md §1.11).
 """
@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from openral_core import HalEntrypoints, HalParameters, RobotDescription
+from openral_core.exceptions import ROSConfigError
 from openral_hal import build_hal
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -108,20 +109,17 @@ class TestBuildHalThreadsManifestDefaults:
         assert isinstance(hal, SO100FollowerHAL)
         assert hal._port == "/dev/ttyOVERRIDE0"
 
-    def test_unaccepted_manifest_keys_dropped(self) -> None:
-        """A default key the constructor doesn't accept is filtered, not an error."""
+    def test_a_key_that_only_the_simulation_takes_is_left_out_on_a_real_robot(self) -> None:
+        """The block serves both modes; a key that neither takes is refused."""
         from openral_hal.so100_follower import SO100FollowerHAL
 
-        desc = _load("so100_follower").model_copy(
-            update={
-                "hal": HalEntrypoints(
-                    real="openral_hal.so100_follower:SO100FollowerHAL",
-                    parameters=HalParameters(
-                        defaults={"port": "/dev/ttyMANIFEST0", "not_a_ctor_arg": 42}
-                    ),
-                )
-            }
-        )
-        hal = build_hal(desc, mode="real")
+        def described(**defaults: str | int) -> RobotDescription:
+            desc = _load("so100_follower")
+            hal = desc.hal.model_copy(update={"parameters": HalParameters(defaults=defaults)})
+            return desc.model_copy(update={"hal": hal})
+
+        hal = build_hal(described(port="/dev/ttyMANIFEST0", settle_steps=42), mode="real")
         assert isinstance(hal, SO100FollowerHAL)
         assert hal._port == "/dev/ttyMANIFEST0"
+        with pytest.raises(ROSConfigError, match="not_a_ctor_arg"):
+            build_hal(described(port="/dev/ttyMANIFEST0", not_a_ctor_arg=42), mode="real")
