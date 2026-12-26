@@ -339,9 +339,14 @@ class PlatformBaseHAL:
             if any((vx, vy, wz)):
                 self._driven_at = time.monotonic()
                 self._pub.publish(msg)
-            else:
+                return
+            try:
                 self._pub.publish(msg)
-                self._driven_at = None  # only once it is sent: else ``_watch_hold`` tries again
+            except Exception:
+                if self._driven_at is not None:
+                    self._driven_at = -math.inf  # expired: ``_watch_hold`` sends it at once
+                raise
+            self._driven_at = None
 
     def check_action(self, action: Action) -> tuple[float, float, float, float, float, float]:
         """Refuse anything but an actuable ``BODY_TWIST``; return its twist.

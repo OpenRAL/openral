@@ -341,19 +341,27 @@ def test_a_stop_that_could_not_be_sent_is_sent_again(
 ) -> None:
     """The one zero of an E-stop fails: the base must not keep its last twist."""
     node, hal, _, got = rig
-    hal.send_action(_twist(0.1, 0.0, 0.0))
-    _spin_until(node, lambda: [m.linear.x for m in got] == [0.1])
     works = hal._pub
     gone = node.create_publisher(Twist, "/test_platform/cmd_vel", 1)
     node.destroy_publisher(gone)
-    hal._pub = gone  # publishing on it raises, as rclpy does for a publisher it cannot use
-    try:
-        with pytest.raises(InvalidHandle):
-            hal.estop()
-    finally:
-        hal._pub = works
-    _spin_until(node, lambda: len(got) > 1, 2.0)
-    assert not any(m.linear.x for m in got[1:])
+    _spin_until(node, lambda: node.count_publishers("/test_platform/cmd_vel") == 1)
+    took = []
+    for _ in range(3):  # the best of three: a busy computer delays one
+        got.clear()
+        hal.send_action(_twist(0.1, 0.0, 0.0))
+        _spin_until(node, lambda: [m.linear.x for m in got] == [0.1])
+        hal._pub = gone  # publishing on it raises, as rclpy does for a publisher it cannot use
+        try:
+            with pytest.raises(InvalidHandle):
+                hal.estop()
+        finally:
+            hal._pub = works
+        failed_at = time.monotonic()
+        _spin_until(node, lambda: len(got) > 1, 5.0)
+        took.append(time.monotonic() - failed_at)
+        _spin(node, 0.5)  # its repeats
+        assert not any(m.linear.x for m in got[1:])
+    assert min(took) < 0.3, "sent again only once the hold is over"
 
 
 def test_pauses_of_normal_driving_do_not_stop_the_base(

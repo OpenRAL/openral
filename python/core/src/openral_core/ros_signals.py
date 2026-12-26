@@ -181,13 +181,13 @@ def hangup_as_terminate() -> None:
     """
     if signal.getsignal(signal.SIGHUP) is not signal.SIG_DFL:
         return
-    signal.signal(signal.SIGHUP, lambda *_: None)
 
     def pass_on(signum: int) -> None:
         if signum == signal.SIGHUP:
             os.kill(os.getpid(), signal.SIGTERM)
 
     _hear_signals(pass_on)
+    signal.signal(signal.SIGHUP, lambda *_: None)  # last: until it is heard, it must still kill
 
 
 @contextmanager

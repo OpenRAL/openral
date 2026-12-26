@@ -148,3 +148,22 @@ def test_the_signal_thread_gives_the_earlier_wakeup_descriptor_back() -> None:
         signal.set_wakeup_fd(before)
         os.close(heard)
         os.close(earlier)
+
+
+def test_a_terminal_that_closes_while_the_signal_thread_starts_still_ends_the_process() -> None:
+    code = """
+import os, signal, threading
+from openral_core.ros_signals import hangup_as_terminate
+start = threading.Thread.start
+def closed_meanwhile(self):
+    os.kill(os.getpid(), signal.SIGHUP)
+    start(self)
+threading.Thread.start = closed_meanwhile
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+hangup_as_terminate()
+signal.pause()
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, timeout=20, check=False
+    )
+    assert done.returncode in (-signal.SIGHUP, -signal.SIGTERM), done.stderr
