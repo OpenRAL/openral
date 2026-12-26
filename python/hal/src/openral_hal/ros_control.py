@@ -801,13 +801,13 @@ class RosControlHAL(HALBase):
                 f"Emergency stop on robot '{self.description.name}': already stopped "
                 f"(downstream stop acknowledged: {done.detail})."
             )
-        log.critical("hal.estop", robot=self.description.name, controllers=self.controller_names())
         self._connected = False
         report = self._stop_downstream()
         self._last_stop_report = report
         if report.stopped:  # a confirmed stop supersedes a failed re-arm
             self._rearm_unconfirmed = False
             self._rearm_listing = MappingProxyType({})
+        log.critical("hal.estop", robot=self.description.name, controllers=self.controller_names())
         verdict = "acknowledged" if report.stopped else "NOT acknowledged"
         raise ROSEStopRequested(
             f"Emergency stop triggered on robot '{self.description.name}' "
