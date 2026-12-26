@@ -47,8 +47,8 @@ out of tree; it runs with the graph so such an adapter can attach without a rela
 **A press sent before the connection to the forwarder is up is lost, and nothing logs it. So repeat
 it.** The topic is VOLATILE, and DDS took up to about 3 s to connect a new forwarder (measured on Fast
 DDS). A subscriber count does not help: it still includes a forwarder that has crashed. Send the press
-again until the kernel's status shows a stop that is newer than the press, and tell the operator while
-it does not:
+again until the kernel shows a stop that is newer than the press, or has released one, and tell the
+operator while it does not. Without the second, a missed status could undo a person's reset:
 
 ```python
 """One operator stop. A real adapter creates its node at start-up, not at the press."""
@@ -57,7 +57,7 @@ import time
 
 import rclpy
 from openral_core.stop_epoch import KernelStatus, StopAcknowledgement
-from openral_msgs.msg import SafetyStatus
+from openral_msgs.msg import EstopCleared, SafetyStatus
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Empty
 
@@ -71,13 +71,19 @@ def on_status(msg: SafetyStatus) -> None:
     status = KernelStatus(status.received + 1, msg.latched, msg.stop_epoch)
 
 
+def on_cleared(msg: EstopCleared) -> None:
+    global released
+    released = released or stop.by_release(msg.stop_epoch, msg.reason)
+
+
 button = node.create_publisher(Empty, "/openral/human_estop", 10)
 durable = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 node.create_subscription(SafetyStatus, "/openral/safety_status", on_status, durable)
+node.create_subscription(EstopCleared, "/openral/estop_cleared", on_cleared, 10)
 
-stop = StopAcknowledgement(status)
+stop, released = StopAcknowledgement(status), False
 pressed_at = time.monotonic()
-while not stop.by(status):
+while not (stop.by(status) or released):
     button.publish(Empty())
     rclpy.spin_once(node, timeout_sec=0.2)
     if time.monotonic() - pressed_at > 2.0:

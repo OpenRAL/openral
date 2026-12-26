@@ -125,3 +125,48 @@ def test_the_adapter_in_the_readme_stops_the_robot_though_two_messages_are_lost(
         "reports": ["human"],
     }
     assert json.loads(said[0].partition("ADAPTER_RESULT ")[2]) == [press, press], done.stderr
+
+
+#: The adapter hears one status before its press, then no more: only the kernel's release.
+_RELEASED = """
+import json, subprocess, sys, time, rclpy
+from openral_msgs.msg import EstopCleared, SafetyStatus
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from std_msgs.msg import Empty
+rclpy.init(); node = rclpy.create_node("openral_adapter_release_driver")
+durable = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+status = node.create_publisher(SafetyStatus, "/openral/safety_status", durable)
+cleared = node.create_publisher(EstopCleared, "/openral/estop_cleared", 10)
+presses = []
+node.create_subscription(Empty, "/openral/human_estop", presses.append, 10)
+adapter = subprocess.Popen(json.loads(sys.argv[1]), stdout=subprocess.DEVNULL)
+def until(ready, seconds):
+    end = time.monotonic() + seconds
+    while not ready() and time.monotonic() < end:
+        rclpy.spin_once(node, timeout_sec=0.05)
+    return bool(ready())
+try:
+    status.publish(SafetyStatus(latched=False, stop_epoch=100))
+    assert until(lambda: len(presses) >= 3, 30.0)
+    until(cleared.get_subscription_count, 5.0)
+    until(lambda: False, 1.0)
+    cleared.publish(EstopCleared(stop_epoch=100, reason="estop_reset"))  # from before the press
+    old = until(lambda: adapter.poll() is not None, 1.5)
+    cleared.publish(EstopCleared(stop_epoch=101, reason="estop_reset"))
+    new = until(lambda: adapter.poll() is not None, 5.0)
+finally:
+    adapter.kill(); adapter.wait()
+sys.stdout.write("RELEASE_RESULT " + json.dumps([old, new]) + "\\n"); sys.stdout.flush()
+"""
+
+
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+def test_the_adapter_in_the_readme_ends_at_a_reset_whose_stop_it_missed(rmw: str) -> None:
+    """One more message would undo the reset."""
+    _skip_without(rmw)
+    (example,) = re.findall(r"^```python\n(.*?)^```$", _README.read_text(), re.M | re.S)
+    done = subprocess.run(
+        [sys.executable, "-c", _RELEASED, json.dumps([sys.executable, "-c", example])],
+        env=_env(rmw), capture_output=True, text=True, timeout=120, check=False,
+    )  # fmt: skip
+    assert "RELEASE_RESULT [false, true]" in done.stdout, done.stdout + done.stderr
