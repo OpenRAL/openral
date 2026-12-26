@@ -89,6 +89,21 @@ def test_a_later_collector_sees_no_credentials_of_the_first(
     assert [os.environ[name] for name in names] == ["x"] * len(names)
 
 
+def test_a_timeout_in_milliseconds_does_not_hold_the_exit_for_hours(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The OTLP specification has milliseconds, OpenTelemetry's Python exporters read seconds."""
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "10000")
+    assert configure_observability(service_name="test-ms", endpoint="http://127.0.0.1:9")
+    retries = _sdk._pipelines[-1].parts["traces"][1]
+    assert isinstance(retries, _sdk._Retries)
+    retries.begin()
+    retries._accepted_at -= 59.0
+    assert not retries.given_up
+    retries._accepted_at -= 2.0
+    assert retries.given_up
+
+
 def test_a_token_for_https_is_not_for_http() -> None:
     https, http = "https://otlp.example.com:4317", "http://otlp.example.com:4317"
     assert _sdk._place(https) != _sdk._place(http)

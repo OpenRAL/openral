@@ -302,6 +302,24 @@ def test_a_flush_of_more_than_30_s_loses_nothing() -> None:
     assert collector.spans == {f"span {i}": 1 for i in range(2500)}, said
 
 
+def test_metrics_that_take_more_than_30_s_arrive() -> None:
+    """An interval's own export was under way, and the last collection waited behind it."""
+    then = """
+time.sleep(1.0)
+metrics.get_meter("m").create_counter("last.count").add(1)
+"""
+    with _collector(answers_after_s=19.0) as collector:
+        after_s, said = _run(
+            collector.url,
+            spans=5,
+            then=then,
+            OTEL_EXPORTER_OTLP_TIMEOUT="25",
+            OPENRAL_OTEL_METRIC_INTERVAL_MS="500",
+        )
+    assert any(b"last.count" in body for _, body in collector.batches), said
+    assert after_s > 33.0, said  # the node read the answer: 18 s and 19 s
+
+
 def test_a_third_interrupt_ends_the_flush() -> None:
     with _collector(answers_after_s=2.5) as collector:
         after_s, said = _run(collector.url, interrupt_after_s=0.7, interrupts=2)

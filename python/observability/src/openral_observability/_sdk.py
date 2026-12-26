@@ -77,6 +77,7 @@ _DEFAULT_SPAN_SCHEDULE_DELAY_MS = 30
 _GONE_S: Final = 1.5  # it refuses, and so does every retry
 _SLOW_S: Final = 10.0  # a request is under way; this is the exporters' default
 _SLOW_NODE_S: Final = 3.5  # the same in a ROS node: ``ros2 launch`` sends SIGTERM after 5 s
+_SLOWEST_S: Final = 60.0  # OTEL_EXPORTER_OTLP_TIMEOUT counts up to here; some set milliseconds
 _SHARED_S: Final = 10.0  # for the queues of an exporter that goes on, and that may keep filling
 _RETRY_S: Final = 0.5  # between two attempts at exit
 _HEAD_START_S: Final = 0.1  # of one signal before the next
@@ -245,7 +246,11 @@ class _Retries(threading.Event):
     @property
     def given_up(self) -> bool:
         """Whether the exit has waited long enough for this collector."""
-        slow_s = _SLOW_NODE_S if "--ros-args" in sys.argv else max(_SLOW_S, self._timeout_s)
+        slow_s = (
+            _SLOW_NODE_S
+            if "--ros-args" in sys.argv
+            else max(_SLOW_S, min(self._timeout_s, _SLOWEST_S))
+        )
         now, refused_at = time.monotonic(), self._refused_at
         gone = self._refused and refused_at is not None and now - refused_at > _GONE_S
         return gone or now - self._accepted_at > slow_s
@@ -813,11 +818,14 @@ def _shut_down_part(
     threaded: bool,
 ) -> None:
     try:
-        # A batch processor drops what is left after 30 s; when to give up is decided in `_flush`.
+        # OpenTelemetry's own limit is 30 s, and then the rest is dropped. `_flush` decides when.
         batches = getattr(part, "_batch_processor", None)
         if batches is not None and threaded:
             batches.shutdown(timeout_millis=_FOREVER_MS)
-        part.shutdown()
+        if isinstance(part, PeriodicExportingMetricReader) and threaded:
+            part.shutdown(timeout_millis=_FOREVER_MS)
+        else:
+            part.shutdown()
     except Exception:  # reason: said here, and the others still hold telemetry
         _stderr().error(
             "observability.shutdown_failed",
