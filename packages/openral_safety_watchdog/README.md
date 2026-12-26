@@ -122,6 +122,7 @@ second goal always gets its own first-chunk budget.
 
 Only the runner's chunks count. The twist relay (`openral_nav2_bringup`) sends a platform's or Nav2's
 base twists through the kernel as well, and those go on without the runner.
+A deadman without `arm_status_topic` therefore stops a robot that only navigates.
 
 A runner killed mid-goal never publishes a terminal goal status, so the window
 stays open with the chunk stream dead: exactly the case that fires. An idle

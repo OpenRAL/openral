@@ -1645,8 +1645,9 @@ if _ROS2_AVAILABLE:
             An e-stop that the signal cut off runs again first, now with the signals held:
             ``disconnect`` alone leaves a ros2_control robot's controllers active. A repeat
             that waits for a controller that is gone too may use up the exit limit
-            (``_run_hal_node``). The process then ends without ``disconnect``, which stops
-            nothing on such a robot; that the stop is not acknowledged was logged before.
+            (``_run_hal_node``). The process then ends without ``disconnect``: a driven
+            base in a ``ComposedHAL`` has got one zero twist from the e-stop, not the confirmed
+            ones. That the stop is not acknowledged was logged before.
 
             SIGKILL remains uncatchable: the launch teardown escalates to it
             after its grace window, and a killed process emits no verdict.
