@@ -236,13 +236,18 @@ class PlatformBaseHAL:
 
         delivered = False
         if self._pub is not None and self._node.context.ok():
+            sent = False
             for _ in range(_HOLD_ZEROS):
-                self._drive(0.0, 0.0, 0.0)
+                try:
+                    self._drive(0.0, 0.0, 0.0)
+                    sent = True
+                except Exception as exc:  # reason: the next repeat may still get out
+                    log.error("platform_base.stop_not_sent", error=str(exc))
                 time.sleep(_HOLD_CHECK_S)
-            if self._pub.get_subscription_count() == 0:
+            if sent and self._pub.get_subscription_count() == 0:
                 log.warning("platform_base.stop_no_subscriber", topic=self._cmd_vel_topic)
                 return
-            delivered = self._pub.wait_for_all_acked(Duration(seconds=_STOP_ACK_LIMIT_S))
+            delivered = sent and self._pub.wait_for_all_acked(Duration(seconds=_STOP_ACK_LIMIT_S))
         if not (delivered and self._node.context.ok()):
             log.critical(
                 "platform_base.stop_not_delivered",

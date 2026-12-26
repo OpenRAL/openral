@@ -9,6 +9,7 @@ packages are not importable.
 from __future__ import annotations
 
 import math
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -362,6 +363,28 @@ def test_a_stop_that_could_not_be_sent_is_sent_again(
         _spin(node, 0.5)  # its repeats
         assert not any(m.linear.x for m in got[1:])
     assert min(took) < 0.3, "sent again only once the hold is over"
+
+
+def test_the_last_stop_goes_on_after_a_zero_that_fails(
+    rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
+) -> None:
+    """Ctrl+C: the first zero failed, no other was sent, and the publisher was destroyed."""
+    node, hal, _, got = rig
+    works = hal._pub
+    gone = node.create_publisher(Twist, "/test_platform/cmd_vel", 1)
+    node.destroy_publisher(gone)
+    hal.send_action(_twist(0.1, 0.0, 0.0))
+    _spin_until(node, lambda: [m.linear.x for m in got] == [0.1])
+    hal._pub = gone  # publishing on it raises
+    back = threading.Timer(0.07, setattr, (hal, "_pub", works))
+    back.start()
+    try:
+        hal.disconnect()
+    finally:
+        back.join()
+        hal._pub = works  # the fixture releases it
+    _spin(node, 0.3)
+    assert len(got) > 1 and not any(m.linear.x for m in got[1:])
 
 
 def test_pauses_of_normal_driving_do_not_stop_the_base(
