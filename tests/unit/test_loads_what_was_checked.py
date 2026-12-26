@@ -490,13 +490,24 @@ def test_the_depth_launcher_does_not_start_a_sidecar_on_weights_nobody_checked(
     assert _CHECKED in noted, error
 
 
-def _launch_depth(hub: FakeHub, tmp_path: Path, source: str, *, offline: bool) -> tuple[str, str]:
+def test_a_depth_engine_plan_goes_to_its_backend_without_a_network(
+    hub: FakeHub, tmp_path: Path
+) -> None:
+    """Its repo has no config and no header, so no cache could ever finish that check."""
+    source = f"hf://{_REPO}@{_CHECKED}"
+    error, noted = _launch_depth(hub, tmp_path, source, offline=True, runtime="tensorrt")
+    assert "runtime 'tensorrt' has no backend" in error and noted == ""
+
+
+def _launch_depth(
+    hub: FakeHub, tmp_path: Path, source: str, *, offline: bool, **changes: object
+) -> tuple[str, str]:
     """Its error, and the arguments the sidecar got ("": it was not started).
 
     In a process of its own, since the launcher replaces itself with the sidecar.
     """
     python, noted = _recorder(tmp_path)
-    skill = _skill(tmp_path / "skill", "rskill-da3_small-any-depth", weights_uri=source)
+    skill = _skill(tmp_path / "skill", "rskill-da3_small-any-depth", weights_uri=source, **changes)
     argv = ["depth", "--manifest", f"{skill}/rskill.yaml", "--port", "1"]
     code = (
         f"import runpy, sys; sys.argv, sys.executable = {argv!r}, {str(python)!r}; "
