@@ -81,8 +81,8 @@ def estop_reset_command(
     ``--robot``'s HAL node is not on the graph. Prints the ROS domain and range it used first,
     then why the kernel is stopped, before it resets and again with the result.
 
-    The answer can be lost although the reset took effect. Without one the kernel's own status
-    decides (``reset_took_effect``): released is 0; still stopped, or unknown, is 3.
+    The answer can be lost although the reset took effect. Without one the kernel's next statuses
+    decide (``UnansweredReset``): released is 0; still stopped, or unknown, is 3.
 
     Example::
 
@@ -103,7 +103,6 @@ def estop_reset_command(
     from openral_core.ros_security import (  # noqa: PLC0415  # reason: lazy CLI import
         default_operator_enclave,
     )
-    from openral_core.stop_epoch import reset_took_effect  # noqa: PLC0415  # reason: as above
 
     # Under SROS2 only the operator enclave may make this call (ADR-0130).
     default_operator_enclave(os.environ)
@@ -136,8 +135,7 @@ def estop_reset_command(
                 f"openral estop reset: {RESET_SERVICE} did not answer within "
                 f"{service_timeout_s:.1f} s"
             )
-            timed_out = kernel.status
-            released = reset_took_effect(asked, timed_out, kernel.next_status())
+            released = kernel.released_without_an_answer(asked)
             if released:
                 typer.echo(
                     f"{no_answer}, but the kernel reports that it is not stopped any more: the "
@@ -147,9 +145,10 @@ def estop_reset_command(
             typer.echo(
                 f"{no_answer}. "
                 + (
-                    "It is unknown whether the stop was released: no fresh status from the "
-                    "kernel. Treat the robot as released and free to move until "
-                    f"{_STATUS_TOPIC} says it is stopped; press the E-stop to be sure."
+                    "It is unknown whether the stop was released: the kernel's status does not "
+                    "tell, it hangs, or it was restarted. Treat the robot as released and free to "
+                    f"move until {_STATUS_TOPIC} keeps saying that it is stopped; press the "
+                    "E-stop to be sure."
                     if released is None
                     else "The kernel reports that it is still stopped. Try again."
                 ),
@@ -185,8 +184,6 @@ _RELATCH_MAX_WAIT_S = 5.0
 #: How long the reset waits for the kernel to say why it is stopped. It never waits for more:
 #: a reset must not depend on it.
 _STOP_REASON_WAIT_S = 2.0
-#: A live kernel sends its status every second.
-_NEXT_STATUS_WAIT_S = 3.0
 
 
 class _KernelWatch:
@@ -230,17 +227,20 @@ class _KernelWatch:
             ),
         )
 
-    def next_status(self) -> KernelStatus:
-        """The newest status, after waiting up to ``_NEXT_STATUS_WAIT_S`` for one more."""
-        return self._wait_past(self.status.received, _NEXT_STATUS_WAIT_S)
-
-    def _wait_past(self, received: int, wait_s: float) -> KernelStatus:
+    def released_without_an_answer(self, asked: KernelStatus) -> bool | None:
+        """What the reset did, by the statuses from here on (``UnansweredReset``)."""
         import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
+        from openral_core.stop_epoch import (  # noqa: PLC0415  # reason: lazy CLI import
+            UnansweredReset,
+        )
 
-        deadline = time.monotonic() + wait_s
-        while self.status.received <= received and time.monotonic() < deadline:
+        reset = UnansweredReset(asked, self.status)
+        deadline = time.monotonic() + reset.WAIT_S
+        released = None
+        while released is None and time.monotonic() < deadline:
             rclpy.spin_once(self._node, timeout_sec=0.05)
-        return self.status
+            released = reset.by(self.status, time.monotonic())
+        return released
 
     def stop_reason(self) -> str:
         """Why the kernel is stopped, in one sentence. Its text is quoted, never shown raw."""
@@ -252,8 +252,10 @@ class _KernelWatch:
             drop_reason_label,
         )
 
+        deadline = time.monotonic() + _STOP_REASON_WAIT_S
         rclpy.spin_once(self._node, timeout_sec=0)
-        self._wait_past(0, _STOP_REASON_WAIT_S)
+        while self._newest is None and time.monotonic() < deadline:
+            rclpy.spin_once(self._node, timeout_sec=0.05)
         status = self._newest
         if status is None:
             return f"the kernel did not say why it is stopped (nothing on {_STATUS_TOPIC})."
