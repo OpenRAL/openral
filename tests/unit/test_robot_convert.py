@@ -188,6 +188,16 @@ def test_an_empty_scene_block_of_the_right_type_is_current(block: str) -> None:
     assert not convert_text(f"scene: {{id: x}}\n{block}\n").remaining
 
 
+def test_a_driver_setting_that_no_driver_takes_is_reported(tmp_path: Path) -> None:
+    text = (_REPO / "robots" / "so101_follower" / "robot.yaml").read_text(encoding="utf-8")
+    assert text.count("calibrate_on_connect:") == 1
+    path = tmp_path / "robot.yaml"
+    path.write_text(text.replace("calibrate_on_connect:", "calibrate_on_conect:"), encoding="utf-8")
+    code, output = _run(str(path))
+    assert code == 1
+    assert "`calibrate_on_conect` (did you mean `calibrate_on_connect`?)" in output
+
+
 def test_many_nested_aliases_do_not_stall_it() -> None:
     lists = "\n".join(f"    k{i}: &a{i} [*a{i - 1}, *a{i - 1}]" for i in range(1, 60))
     text = f"scene: {{id: x}}\nhal:\n  defaults:\n    k0: &a0 [1]\n{lists}\n"

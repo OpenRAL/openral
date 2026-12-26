@@ -214,8 +214,9 @@ def test_estop_reset_cli_clears_kernel_then_runner_and_rejection_is_loud(
         ("after-a-status", 3.5, 0, "the reset took effect, the robot can move"),
         ("never", 3.5, 3, "it is still stopped"),
         ("at-once", 9.0, 3, "Treat the robot as released and free to move"),
+        ("jogged", 3.5, 3, "Treat the robot as released and free to move"),
     ],
-    ids=["released", "held-up", "still-stopped", "unknown"],
+    ids=["released", "held-up", "still-stopped", "unknown", "somebody-else-jogs"],
 )
 def test_a_reset_without_an_answer_goes_by_the_kernels_next_statuses(
     grants: str, answers_after_s: float, code: int, says: str
@@ -237,6 +238,14 @@ def test_a_reset_without_an_answer_goes_by_the_kernels_next_statuses(
                 self._publish_safety_status_now()  # the one that was due, before the reset
                 time.sleep(0.2)
                 super()._on_estop_reset(request, response)
+            if grants == "jogged":  # what the kernel says while a jog session is open
+                self._set_safety_status(
+                    latched=False,
+                    drop_reason=self._status_msg_cls.DROP_JOG_ACTIVE,
+                    detail="operator jog active: only /openral/jog_step moves the robot",
+                    rskill_id="",
+                    trace_id="",
+                )
             return response
 
     rclpy.init()
@@ -263,7 +272,7 @@ def test_a_reset_without_an_answer_goes_by_the_kernels_next_statuses(
         assert done.returncode == code, done.stdout + done.stderr
         assert says in done.stdout + done.stderr
         assert "Nothing cleared" not in done.stderr
-        assert safety._estopped is (grants == "never")
+        assert safety._estopped is (grants in ("never", "jogged"))
     finally:
         stop.set()
         spinner.join(timeout=12.0)

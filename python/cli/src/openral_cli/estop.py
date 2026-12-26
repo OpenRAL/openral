@@ -139,7 +139,8 @@ def estop_reset_command(
             if released:
                 typer.echo(
                     f"{no_answer}, but the kernel reports that it is not stopped any more: the "
-                    f"reset took effect, the robot can move. Before the reset, {why}"
+                    "reset took effect, the robot can move (a HAL or runner holding a newer stop "
+                    f"stays latched). Before the reset, {why}"
                 )
                 return
             typer.echo(
@@ -207,13 +208,16 @@ class _KernelWatch:
 
         self._node = node
         self._newest: SafetyStatus | None = None
-        #: How many came, and the newest one's latch and count.
+        #: How many came, and the newest one's latch, count and reason.
         self.status = KernelStatus(0, False, 0)
 
         def on_status(msg: SafetyStatus) -> None:
             self._newest = msg
             self.status = KernelStatus(
-                self.status.received + 1, bool(msg.latched), int(msg.stop_epoch)
+                self.status.received + 1,
+                bool(msg.latched),
+                int(msg.stop_epoch),
+                int(msg.drop_reason),
             )
 
         node.create_subscription(  # type: ignore[attr-defined]  # reason: node is object

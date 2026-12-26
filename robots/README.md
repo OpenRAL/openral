@@ -107,7 +107,8 @@ It turns the dead fields and those five keys into comments, writes the replaced 
 (`hal.parameters.defaults.staleness_limit_s`) to `safety.joint_state_staleness_limit_s`,
 and sets the version. It keeps comments and never changes a limit or invents one: for a
 real robot it lists the values you still have to measure and declare. Any other unknown key
-stops it before it writes, because only you know which setting you meant.
+stops it before it writes, because only you know which setting you meant. A driver setting
+that the driver does not take is listed too: `openral deploy` would refuse the robot.
 
 An rSkill's `envelope` and a deploy scene's `safety` refuse unknown keys too, but those
 formats kept their version. OpenRAL 0.4.0 refuses an rSkill version it does not know, so a

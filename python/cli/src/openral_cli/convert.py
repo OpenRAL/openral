@@ -11,7 +11,6 @@ import copy
 import difflib
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +25,7 @@ from openral_core.schemas import (
     UNKNOWN_KEY_ERROR,
     RSkillManifest,
 )
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from pydantic_core import ErrorDetails
 
 __all__ = ["ConvertError", "Converted", "convert_file", "convert_text"]
@@ -37,21 +36,29 @@ _NEW_STALENESS = "joint_state_staleness_limit_s"
 
 
 class ConvertError(ROSConfigError):
-    """The file needs a decision only its author can make; nothing was changed."""
+    """The file needs a decision only its author can make; nothing was changed.
+
+    Example:
+        >>> str(ConvertError("which limit did you mean?"))
+        'which limit did you mean?'
+    """
 
 
-@dataclass
-class Converted:
+class Converted(BaseModel):
     """Result of one conversion.
 
     Attributes:
         text: The updated file.
         changes: What changed, one sentence each; empty when the file is current.
-        remaining: Why the updated file still does not load; empty when it does.
+        remaining: Why the updated file still does not load or start; empty when it does.
+
+    Example:
+        >>> Converted(text="scene: {id: x}").changes
+        []
     """
 
     text: str
-    changes: list[str] = field(default_factory=list)
+    changes: list[str] = Field(default_factory=list)
     remaining: str = ""
 
 
@@ -187,7 +194,7 @@ def convert_text(text: str, *, path: Path | None = None) -> Converted:
     if not isinstance(settings, Mapping):
         raise ConvertError(f"`{block}` must be a mapping.")
     editor, expected = _Editor(text), copy.deepcopy(data)
-    done = Converted(text)
+    done = Converted(text=text)
     dead = [key for key in RETIRED_SAFETY_FIELDS if key in settings]
     header = _child(root, block)
     if kind == "rskill" and _drop_empty_envelope(root, editor, expected, done):
@@ -354,11 +361,16 @@ def _convert_robot(
 def _load_errors(
     kind: str, data: Mapping[str, Any], path: Path | None
 ) -> tuple[str, list[ErrorDetails]]:
-    """Why ``data`` does not load: the message (empty when it does) and pydantic's details."""
+    """Why ``data`` does not load or start, empty when it does, and pydantic's details."""
     context = {"manifest_path": path} if path else None
     try:
         if kind == "robot":
-            RobotDescription.model_validate(data, context=context)
+            from openral_hal.resolver import (  # noqa: PLC0415  # reason: only for a robot file
+                refuse_unknown_hal_defaults,
+            )
+
+            # A deploy refuses the driver settings this refuses.
+            refuse_unknown_hal_defaults(RobotDescription.model_validate(data, context=context))
         elif kind == "rskill":
             RSkillManifest.model_validate(data, context=context)
         else:  # the parts of a scene this command knows: any tier may be passed
@@ -379,6 +391,11 @@ def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
     Raises:
         ConvertError: See ``convert_text``; also when ``<path>.bak`` already exists.
         OSError: The file cannot be read, or it or its copy cannot be written.
+
+    Example:
+        >>> done, diff = convert_file(Path("robots/ur5e/robot.yaml"), write=False)
+        >>> done.changes, done.remaining, diff
+        ([], '', '')
     """
     original = path.read_bytes()
     try:
