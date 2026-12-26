@@ -12,7 +12,8 @@ publishes and emits typed `openral_core.ComplianceRecord`s as OTLP log records t
 
 Only an ACTIVE node records. The first `safety_status` sample after configure only syncs
 the latch state: the topic is TRANSIENT_LOCAL, so a restart replays a latch that may
-already be recorded.
+already be recorded. From then on it reads every sample, not only the newest: a stop and its
+reset that both came while the recorder was held up are still recorded (up to 50 samples).
 
 ```
 /openral/failure/* ─┐
@@ -33,18 +34,45 @@ the on-robot, hash-chained log as writer `recorder`, and every activation record
 dashboard) or recorded as unattributed. A stop and reset the recorder never heard (it was cut off)
 show only in the kernel's stop count: the recorder then records one `SafetyStopRecord` that says
 so, when it notices. A restarted kernel counts higher too, so the reset is recorded only when
-somebody announced it. When a record cannot be written to the log, or the
-disk runs low, the recorder sends `/openral/estop` until the safety kernel confirms it, and for up to 7.5 s after a
-signal (Ctrl+C, a closed terminal) has ended the recorder, also when the signal arrives in the
-callback that stops. Its `FailureTrigger` goes out with it, and the node's own log has the reason
-too (`compliance.estop_published`)
+somebody announced it. When a record cannot be written to the log, the recorder sends
+`/openral/estop` until the safety kernel confirms it
 ([`StopRepeater`](../openral_safety_watchdog/README.md#a-stop-is-repeated-until-the-kernel-has-it),
-hazard-log Entry 070); a low disk only logs a warning; on `deploy run`
-it is a required node.
+hazard-log Entry 070), and for up to 7.5 s after a signal (Ctrl+C, a closed terminal) has ended the
+recorder, also when the signal arrives in the callback that stops. Its `FailureTrigger` goes out
+with it, and the node's own log has the reason too (`compliance.estop_published`). A low disk only logs a warning. On `deploy run` it is a required
+node.
 
 A disk that fails only at the session's end, after a signal, stops nothing: ROS is closed by then
 and the recorder ends with the robot. The log says `compliance.log_write_failed`, and the next start
 stops the robot if the disk still takes no record.
+
+## Which failure explains a stop
+
+A stop is linked to the safety `FailureTrigger` of the matching kind that was *sent* (its
+`header.stamp`) after the last reset and near the latch. It may arrive up to 5 s after an external
+stop (a source that is ending waits for its readers), 2 s after one of the kernel's own. A trigger
+that arrives after a reset, or during the next stop, therefore still names its own stop. A stop
+nobody explains is recorded without a cause, and the trigger as a failure of its own.
+
+A stop that nobody explains is written when that time is over: a power cut before then loses it. One
+whose cause is known is written at once.
+
+**Another computer's clock.** A stop program on a laptop without time synchronisation stamps with its
+own clock. DDS also says when that computer sent the message, so the difference is known and taken
+out. A clock behind looks the same as a message that came late. When the recorder itself was held
+up, by a slow disk say, it notices that and trusts the stamp. What is left:
+- During such a hold-up and for 1 s after it, a clock behind by up to the hold-up plus 1 s is not
+  corrected.
+- A clock *behind by up to 1 s* is not corrected: a stop that soon after a reset can be recorded
+  without a cause, or a late trigger can name it wrongly.
+- A message that came more than 1 s late for another reason, a slow network or many short delays in
+  the recorder that add up, counts from its arrival and can name the wrong stop.
+
+Above 1 s the recorder warns once per sender (`compliance.clock_differs`): who it was, how many
+seconds, the nodes that publish there, and what to do if one is on another computer.
+
+The skill runner takes a stop report for a goal's result only if it was sent after the goal began,
+and corrects the clock in the same way. The recorder is the one that warns.
 
 ## Parameters
 

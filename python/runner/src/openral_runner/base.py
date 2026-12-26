@@ -8,10 +8,8 @@ trace id), and the deadline-overrun policy. Subclasses implement
 ``TickResult``; the base records the per-stage timings on the parent
 span and decides whether the cadence was honoured.
 
-The base is plain Python: it does not import HAL, sensors, or ROS. The
-two concrete runners — ``SimRunner`` (in ``openral_sim``, future
-PR) and ``DeployRunner`` (in ``openral_runner.deploy_runner``,
-PR F) — wire their respective input / output stacks into the
+The base is plain Python: it does not import HAL, sensors, or ROS.
+``SimRunner`` (in ``openral_sim``) wires its environment into the
 ``_tick_impl`` hook.
 """
 
@@ -154,8 +152,8 @@ class InferenceRunnerBase(ABC):
     def _should_terminate(self) -> bool:
         """Subclass hook: early-exit signal evaluated after each tick.
 
-        Default returns ``False`` so ``DeployRunner`` runs until
-        ``max_ticks`` (or ``deactivate``) as before. ``SimRunner``
+        Default returns ``False``: run until ``max_ticks`` (or
+        ``deactivate``). ``SimRunner``
         overrides this to stop once ``n_episodes`` have completed without
         depending on the caller picking the exact tick budget. The hook is
         consulted after the tick is recorded and deadline-overrun
@@ -292,8 +290,7 @@ class InferenceRunnerBase(ABC):
         if result.safety_violations:
             # ``safety_violations`` is a list of human-readable strings on
             # ``TickResult``; the counter just records that the tick had
-            # at least one. Per-exception-type counters are emitted at the
-            # supervisor boundary in ``DeployRunner._tick_impl``.
+            # at least one.
             ral_metrics.get_safety_violations().add(
                 len(result.safety_violations),
                 {

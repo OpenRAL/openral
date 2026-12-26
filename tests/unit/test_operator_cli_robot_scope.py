@@ -12,12 +12,20 @@ on plain environment dicts, and the real CLI app through Typer's runner.
 from __future__ import annotations
 
 import os
+import subprocess
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 from openral_cli import _dds_scope
 from openral_cli.main import app
 from openral_core.exceptions import ROSConfigError
+from openral_core.ros_security import (
+    ENCLAVE_OVERRIDE_ENV,
+    HAL_ENCLAVE,
+    KERNEL_ENCLAVE,
+    missing_keys_hint,
+)
 from typer.testing import CliRunner
 
 
@@ -144,3 +152,96 @@ class TestDeployHint:
         sim = {"ROS_AUTOMATIC_DISCOVERY_RANGE": "SUBNET"}
         _dds_scope.confine_sim_scope(sim)
         assert "--robot" not in self._printed(sim, "sim", capsys)
+
+
+@pytest.fixture
+def secured_kernel(
+    sros2_env: Callable[[str], dict[str, str]], tmp_path: Path
+) -> Iterator[Callable[..., dict[str, str]]]:
+    """Start a process with the environment a secured deploy gives its safety kernel."""
+    started: list[subprocess.Popen[bytes]] = []
+
+    def _start(domain: str, enclave: str = KERNEL_ENCLAVE, **extra: str) -> dict[str, str]:
+        secured = sros2_env(domain)
+        env = {**os.environ, **secured, ENCLAVE_OVERRIDE_ENV: enclave, **extra}
+        started.append(subprocess.Popen(["sleep", "60"], env=env, cwd=tmp_path))
+        return secured
+
+    yield _start
+    for process in started:
+        process.kill()
+        process.wait()
+
+
+def test_a_robot_running_under_sros2_is_joined_with_its_own_keystore(
+    secured_kernel: Callable[..., dict[str, str]],
+) -> None:
+    domain = _dds_scope.real_domain_id("openarm")
+    secured = secured_kernel(domain)
+    env: dict[str, str] = {}
+    line = _dds_scope.join_robot_scope(env, robot_id="openarm")
+    assert {name: env.get(name) for name in secured} == secured
+    assert line.endswith(
+        f", SROS2 keystore {secured['ROS_SECURITY_KEYSTORE']} of the running robot"
+    )
+
+
+@pytest.mark.parametrize("host_has_the_path", [False, True])
+def test_a_robot_whose_keystore_is_in_a_container_is_refused_with_the_way_out(
+    host_has_the_path: bool,
+    sros2_env: Callable[[str], dict[str, str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Root on the host reads a container's processes, but its keystore path is not the host's."""
+    if subprocess.run(["unshare", "-rm", "true"], capture_output=True, check=False).returncode:
+        pytest.skip("this host allows no user and mount namespace")
+    domain = _dds_scope.real_domain_id("openarm")
+    keys = tmp_path / "keys"  # inside the namespace: a mount of its own, as in a container
+    keys.mkdir()
+    env = {**os.environ, **sros2_env(domain), ENCLAVE_OVERRIDE_ENV: KERNEL_ENCLAVE}
+    env["ROS_SECURITY_KEYSTORE"] = str(keys / "keystore")
+    inside = f"mount -t tmpfs none {keys} && mkdir {keys}/keystore && echo up && exec sleep 60"
+    robot = subprocess.Popen(
+        ["unshare", "-rm", "sh", "-c", inside], env=env, stdout=subprocess.PIPE
+    )
+    try:
+        assert robot.stdout is not None
+        assert robot.stdout.readline() == b"up\n"
+        if host_has_the_path:
+            (keys / "keystore").mkdir()  # another robot's keys, by chance at the same path
+        operator_env: dict[str, str] = {}
+        with pytest.raises(ROSConfigError, match=f"{keys}/keystore.*inside the container"):
+            _dds_scope.join_robot_scope(operator_env, robot_id="openarm")
+        assert operator_env == {}
+        monkeypatch.setenv("ROS_DOMAIN_ID", domain)
+        reset = CliRunner().invoke(app, ["estop", "reset"])
+        assert reset.exit_code == 2
+        assert "openral estop reset: refusing to join the ROS graph: the robot on" in reset.output
+        assert "inside the container" in missing_keys_hint({"ROS_DOMAIN_ID": domain})
+    finally:
+        robot.kill()
+        robot.wait()
+
+
+def test_only_a_secured_kernel_on_the_robots_domain_gives_keys(
+    secured_kernel: Callable[..., dict[str, str]],
+) -> None:
+    """Another domain, another process of a robot, an unsecured robot: no keys, as before."""
+    domain = _dds_scope.real_domain_id("openarm")
+    secured_kernel(str(int(domain) + 1))
+    secured_kernel(domain, enclave=HAL_ENCLAVE)
+    secured_kernel(domain, ROS_SECURITY_ENABLE="false")
+    env: dict[str, str] = {}
+    _dds_scope.join_robot_scope(env, robot_id="openarm")
+    assert not [name for name in env if name.startswith("ROS_SECURITY_")]
+
+
+def test_a_keystore_that_does_not_fit_is_refused_and_leaves_the_env_alone(
+    secured_kernel: Callable[..., dict[str, str]], tmp_path: Path
+) -> None:
+    secured_kernel(_dds_scope.real_domain_id("openarm"), ROS_SECURITY_KEYSTORE="gone")
+    env = {"ROS_SECURITY_STRATEGY": "Permissive"}
+    with pytest.raises(ROSConfigError, match=str(tmp_path / "gone")):  # its cwd, not ours
+        _dds_scope.join_robot_scope(env, robot_id="openarm")
+    assert env == {"ROS_SECURITY_STRATEGY": "Permissive"}

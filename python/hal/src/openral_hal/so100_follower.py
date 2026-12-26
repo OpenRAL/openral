@@ -77,6 +77,7 @@ from openral_hal.ros_control import DownstreamStopReport
 if TYPE_CHECKING:
     # Import only for type checking — lerobot is optional at runtime.
     from lerobot.robots import Robot as _LeRobotRobot
+    from lerobot.robots.so_follower import SO100Follower
     from lerobot.robots.so_follower import SOFollowerRobotConfig as _SOFollowerRobotConfig
 
 __all__ = ["SO100_DESCRIPTION", "SO100FollowerHAL", "so100_with_sensors"]
@@ -504,46 +505,7 @@ class SO100FollowerHAL(HALBase):
                 raise ROSRuntimeError(f"Injected robot connect() failed: {exc}") from exc
             self._robot = self._injected_robot
         else:
-            try:
-                from lerobot.robots.so_follower import (  # noqa: PLC0415
-                    SO100Follower,
-                    SOFollowerRobotConfig,
-                )
-            except ModuleNotFoundError as exc:
-                raise ROSConfigError(
-                    "lerobot is not installed. Install it with: "
-                    "uv add lerobot --package openral-hal"
-                ) from exc
-
-            from pathlib import Path  # noqa: PLC0415
-
-            cfg: _SOFollowerRobotConfig = SOFollowerRobotConfig(
-                port=self._port,
-                id=self._id,  # calibration identity → <calibration_dir>/<id>.json
-                # None → lerobot's default HF cache dir; a path → the deploy's
-                # committed calibration (see __init__).
-                calibration_dir=Path(self._calibration_dir) if self._calibration_dir else None,
-                max_relative_target=self._max_relative_target,
-                # Explicit, not lerobot's default: torque off on disconnect is
-                # the category-0 stop this HAL's e-stop relies on (#526).
-                disable_torque_on_disconnect=True,
-                use_degrees=True,  # adapter converts degrees ↔ radians
-            )
-            try:
-                robot = SO100Follower(cfg)
-            except ImportError as exc:
-                # lerobot>=0.7's SerialMotorsBus checks for `rustypot` with
-                # `require_package`, which raises a plain ImportError (no `.name`);
-                # surface a typed config error instead of the raw traceback.
-                raise ROSConfigError(
-                    f"SO-100 driver dependency missing: {exc}. "
-                    "Install with: uv add 'lerobot[feetech]' --package openral-hal"
-                ) from exc
-            if not os.path.exists(self._port):
-                raise ROSConfigError(
-                    f"SO-100 serial port {self._port!r} does not exist. "
-                    "Connect the arm via USB, or pass --port /dev/ttyUSBn."
-                )
+            robot = self._build_robot()
             _hold_pose_on_torque_enable(robot.bus)
             # Arm the out-of-process torque-off watcher BEFORE lerobot's
             # connect() enables torque, so no window exists in which a SIGKILL
@@ -559,16 +521,18 @@ class SO100FollowerHAL(HALBase):
                     f"SO-100 torque watcher failed to arm for {self._port!r}; refusing to "
                     f"energize the servos: {exc}"
                 ) from exc
+            # Before torque goes on: after an interrupt, ``disconnect()`` cuts it.
+            self._robot = robot
             try:
                 robot.connect(calibrate=self._calibrate_on_connect)
             except Exception as exc:
                 with contextlib.suppress(Exception):
                     robot.disconnect()
+                self._robot = None
                 self._stop_torque_watcher(clean=False)
                 raise ROSRuntimeError(
                     f"Failed to connect to SO-100 on {self._port!r}: {exc}"
                 ) from exc
-            self._robot = robot
 
         try:
             self._preflight_servo_ping(self._robot)
@@ -582,6 +546,88 @@ class SO100FollowerHAL(HALBase):
         self._last_obs_time = time.monotonic()
         self._last_stop_report = None
         log.info("hal.connect", robot="so100_follower", port=self._port)
+
+    def _build_robot(self) -> SO100Follower:
+        """Build lerobot's ``SO100Follower`` for the port, without opening it.
+
+        Raises:
+            ROSConfigError: ``lerobot`` or its motor driver is missing, or the port
+                does not exist.
+        """
+        try:
+            from lerobot.robots.so_follower import (  # noqa: PLC0415
+                SO100Follower,
+                SOFollowerRobotConfig,
+            )
+        except ModuleNotFoundError as exc:
+            raise ROSConfigError(
+                "lerobot is not installed. Install it with: uv add lerobot --package openral-hal"
+            ) from exc
+
+        from pathlib import Path  # noqa: PLC0415
+
+        cfg: _SOFollowerRobotConfig = SOFollowerRobotConfig(
+            port=self._port,
+            id=self._id,  # calibration identity → <calibration_dir>/<id>.json
+            # None → lerobot's default HF cache dir; a path → the deploy's
+            # committed calibration (see __init__).
+            calibration_dir=Path(self._calibration_dir) if self._calibration_dir else None,
+            max_relative_target=self._max_relative_target,
+            # Explicit, not lerobot's default: torque off on disconnect is
+            # the category-0 stop this HAL's e-stop relies on (#526).
+            disable_torque_on_disconnect=True,
+            use_degrees=True,  # adapter converts degrees ↔ radians
+        )
+        try:
+            robot = SO100Follower(cfg)
+        except ImportError as exc:
+            # lerobot>=0.7's SerialMotorsBus checks for `rustypot` with
+            # `require_package`, which raises a plain ImportError (no `.name`);
+            # surface a typed config error instead of the raw traceback.
+            raise ROSConfigError(
+                f"SO-100 driver dependency missing: {exc}. "
+                "Install with: uv add 'lerobot[feetech]' --package openral-hal"
+            ) from exc
+        if not os.path.exists(self._port):
+            raise ROSConfigError(
+                f"SO-100 serial port {self._port!r} does not exist. "
+                "Connect the arm via USB, or pass --port /dev/ttyUSBn."
+            )
+        return robot
+
+    def read_state_torque_free(self) -> JointState:
+        """Open the port, read the joints once and close it, writing nothing to the servos.
+
+        For looking at an arm (``openral connect``): ``connect()`` enables torque, and
+        ``disconnect()`` cuts it, which drops a raised arm. Here torque stays as it is.
+        Angles use the calibration stored in the servos.
+
+        Raises:
+            ROSConfigError: As ``connect()``, or a ``robot`` was injected (no serial port).
+            ROSRuntimeError: Already connected, the port is held by another process, a
+                servo does not answer, or its stored calibration is empty.
+        """
+        if self._injected_robot is not None:
+            raise ROSConfigError("read_state_torque_free() reads a serial port, not a robot.")
+        if self._connected or self._estop_robot is not None:
+            raise ROSRuntimeError(f"SO100FollowerHAL(port={self._port!r}) is already connected.")
+        bus = self._build_robot().bus
+        try:
+            bus.connect()
+            bus.calibration = bus.read_calibration()
+            read = bus.sync_read("Present_Position", num_retry=2)
+        except Exception as exc:
+            raise ROSRuntimeError(
+                f"Cannot read the SO-100/SO-101 on {self._port!r}: {exc}. Check the 12 V "
+                "supply and that no deploy holds the port."
+            ) from exc
+        finally:
+            bus.disconnect(disable_torque=False)
+        return JointState(
+            name=_SO100_JOINT_NAMES,
+            position=self._obs_to_positions({f"{name}.pos": v for name, v in read.items()}),
+            stamp_ns=time.time_ns(),
+        )
 
     def _preflight_servo_ping(self, robot: _LeRobotRobot) -> None:
         """Ping every servo so a dark/half-powered bus fails LOUD at connect.
@@ -621,16 +667,20 @@ class SO100FollowerHAL(HALBase):
             )
 
     def disconnect(self) -> None:
-        """Close the USB connection, disabling motor torque.  Idempotent."""
+        """Close the USB connection, disabling motor torque.  Idempotent.
+
+        Also after an interrupted ``connect``, ``estop`` or ``reset_estop``: as long as a
+        session or an armed torque watcher is left, torque is not proven off.
+        """
         self._close_estop_session()
-        if not self._connected:
+        if not self._connected and self._robot is None and self._torque_watcher is None:
             return
-        torque_cut = True
+        torque_cut = False
         if self._robot is not None:
             try:
                 self._robot.disconnect()
+                torque_cut = True
             except Exception as exc:  # reason: the watcher re-cuts torque below, logged
-                torque_cut = False
                 log.error("hal.disconnect.failed", port=self._port, error=str(exc))
         self._robot = None
         self._connected = False
@@ -653,13 +703,15 @@ class SO100FollowerHAL(HALBase):
         watcher = self._torque_watcher
         if watcher is None or watcher.alive:
             return
-        log.critical(
-            "hal.torque_watcher.lost",
-            robot=self.description.name,
-            port=self._port,
-            exit_code=watcher.proc.returncode,
-        )
-        self.estop()
+        try:
+            self.estop()
+        finally:
+            log.critical(
+                "hal.torque_watcher.lost",
+                robot=self.description.name,
+                port=self._port,
+                exit_code=watcher.proc.returncode,
+            )
 
     def _stop_torque_watcher(self, *, clean: bool) -> None:
         """Retire the torque watcher; ``clean=False`` makes it cut torque first."""
@@ -777,7 +829,6 @@ class SO100FollowerHAL(HALBase):
         Raises:
             ROSEStopRequested: Always.
         """
-        log.critical("hal.estop", robot=self.description.name, port=self._port)
         # Before the lock: a command waiting for the bus sees it and is refused.
         self._connected = False
         self._estop_gen += 1
@@ -785,14 +836,17 @@ class SO100FollowerHAL(HALBase):
             # The live session, or the read-only one a previous proven stop kept: a
             # second stop cuts torque through it again rather than dropping it unclosed.
             robot = self._robot if self._robot is not None else self._estop_robot
-            self._robot = None
+            # Kept until torque is cut: a ``disconnect()`` after an interrupt cuts it then.
+            self._robot = robot
             self._estop_robot = None
             report = self._cut_torque(robot)
+            self._robot = None
             self._last_stop_report = report
             # Kept only after a proven stop; ``_cut_torque`` closed it otherwise.
             self._estop_robot = robot if report.stopped else None
         # Unproven stop: the watcher retries the torque-off on the closed port.
         self._stop_torque_watcher(clean=report.stopped)
+        log.critical("hal.estop", robot=self.description.name, port=self._port)
         verdict = "acknowledged" if report.stopped else "NOT acknowledged"
         raise ROSEStopRequested(
             f"Emergency stop triggered on SO-100/SO-101 ('{self.description.name}') at port "

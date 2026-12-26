@@ -58,13 +58,13 @@ quiet until deliberately promoted. Every span is still indexed in full for
 | `world.scene_objects` | World state | `world_state/scene_objects_span.py` | on scene change (+60 s keepalive; checked at 0.2 Hz) | **info** | World-state card, SLAM overlay |
 | `sim.run` | Sim | `sim/sim_runner.py` | 1 / run (held open) | **info** | Event Log |
 | `detect.probe.*` | Detect | `detect/detect.py` | 1 / `openral detect` | **info** | Event Log |
-| `hal.read_state` | HAL | `hal/lifecycle.py`, `deploy_runner.py` | **30 Hz** | debug | Robot-state card |
-| `hal.send_action` | HAL | `hal/lifecycle.py`, `deploy_runner.py` | **30 Hz** | debug | Robot-state card |
-| `sensors.read_latest` | Sensors | `deploy_runner.py`, `world_state_ros/lifecycle_node.py`, `sim_sensor_bridge.py` | **30 Hz × cameras** | debug | Perception card (thumbnails) |
+| `hal.read_state` | HAL | `hal/lifecycle.py` | **30 Hz** | debug | Robot-state card |
+| `hal.send_action` | HAL | `hal/lifecycle.py` | **30 Hz** | debug | Robot-state card |
+| `sensors.read_latest` | Sensors | `world_state_ros/lifecycle_node.py`, `sim_sensor_bridge.py` | **30 Hz × cameras** | debug | Perception card (thumbnails) |
 | `world_state.snapshot` | World state | `world_state/aggregator.py` | **30 Hz** | debug | World-state card |
 | `rskill.tick` | Runner | `runner/base.py` | **30 Hz** | debug | rSkill card |
 | `rskill.chunk_inference` | rSkill | `rskill/_vla_core.py`, `rskill_runner_node.py`, 8 sim adapters | per chunk | debug | rSkill card (latency) |
-| `safety.check` | Safety | `runner/safety.py`, `supervisor_node.py`, `lifecycle_kernel.cpp` | per candidate chunk | debug | Safety ledger |
+| `safety.check` | Safety | `supervisor_node.py`, `lifecycle_kernel.cpp` | per candidate chunk | debug | Safety ledger |
 | `reward.score` | Perception | `reward_monitor_node.py` | `score_period_s` (2 s) | debug | rSkill card reward bar |
 | `slam.occupancy_grid` | SLAM | `runner/slam_bridge.py` | 1 Hz (throttled) | debug | SLAM map card |
 | `world.pointcloud` | World state | `runner/world_cloud_bridge.py` | throttled | debug | Pointcloud card |
@@ -117,10 +117,10 @@ where noted.
 
 | Event | Emitted at | Meaning | Band |
 |---|---|---|---|
-| `openral.event.safety_violation` | `runner/base.py`, `deploy_runner.py`, `lifecycle_kernel.cpp` | Safety check rejected an action | error, counted |
+| `openral.event.safety_violation` | `runner/base.py`, `lifecycle_kernel.cpp` | Safety check rejected an action | error, counted |
 | `openral.event.deadline_missed` | `runner/base.py` | Tick overran its cadence budget | error, counted |
 | `openral.event.skill_failure` | `reasoner_node.py` | Reasoner-published skill failure | error (→ warn while e-stop-latched), counted |
-| `openral.event.sensor_stale` | `deploy_runner.py` | Sensor older than its age budget | counted |
+| `openral.event.sensor_stale` | — | **[not emitted](#declared-but-not-emitted)** | — |
 | `openral.event.staleness_latched` | `world_state/aggregator.py` | World-state component **went** stale — only for a component that has had data. A never-received one is stale in `diag` and counted in `components_stale`, but has not latched: it never had a fresh state to fall from. Suppressing it removes a WARN that fired on every bringup (`world_state` subscribes before the HAL's first `joint_state`). | — |
 | `openral.event.error_latched` | `world_state/aggregator.py` | World-state component latched an error | — |
 | `openral.event.estop_requested` | `hal/lifecycle.py::_emit_estop_telemetry` | E-stop latched at the HAL | error, counted, protected lane |
@@ -141,14 +141,14 @@ attributes and are stripped by the store so they cannot fragment a series.
 |---|---|---|---|---|
 | `openral.tick.duration` | Histogram | ms | `runner/base.py` | 30 Hz — **library-runner path only**, see below |
 | `openral.inference.duration` | Histogram | ms | `observability/tracing.py::inference_span` | per inference, **every adapter**; label `kind` ∈ `foreground` \| `prefetch` \| `single` (`InferenceKind`, mypy-enforced) — a timing axis; chunk *shape* rides the span's `inference.chunk_size`, not the label |
-| `openral.hal.read_state.duration` | Histogram | ms | `hal/lifecycle.py::_hal_duration_metric` + `deploy_runner.py` | 30 Hz, **both paths** |
-| `openral.hal.send_action.duration` | Histogram | ms | `hal/lifecycle.py::_hal_duration_metric` + `deploy_runner.py` | per chunk, **both paths** |
-| `openral.sensors.age_ms` | Histogram | ms | `deploy_runner.py` | 30 Hz × camera |
+| `openral.hal.read_state.duration` | Histogram | ms | `hal/lifecycle.py::_hal_duration_metric` | 30 Hz |
+| `openral.hal.send_action.duration` | Histogram | ms | `hal/lifecycle.py::_hal_duration_metric` | per chunk |
+| `openral.sensors.age_ms` | Histogram | ms | — | **[not emitted](#declared-but-not-emitted)**; the span attribute of the same name is |
 | `openral.world_state.staleness_ms` | Histogram | ms | `world_state/aggregator.py` | 30 Hz × component |
 | `openral.tick.budget_violations` | Counter | — | `runner/base.py` | on breach |
 | `openral.tick.deadline_misses` | Counter | — | `runner/base.py` | on breach — **every** miss, unlike the rate-limited log |
-| `openral.safety.violations` | Counter | — | `runner/base.py`, `deploy_runner.py` | on violation |
-| `openral.sensors.stale_reads` | Counter | — | `deploy_runner.py` | on stale read |
+| `openral.safety.violations` | Counter | — | `runner/base.py` | on violation |
+| `openral.sensors.stale_reads` | Counter | — | — | **[not emitted](#declared-but-not-emitted)** |
 | `openral.failure.count` | Counter | — | `observability/compliance.py` (compliance recorder) | per `FailureTrigger`; labels `component` (bus source), `kind`, `severity` |
 | `openral.sim.episode.count` | Counter | — | `sim/sim_runner.py` | per episode |
 | `openral.sim.episode.success` | Counter | — | `sim/sim_runner.py` | per successful episode |
@@ -186,7 +186,6 @@ body is the record's JSON, the timestamp its `ts_ns`, the trace context its
 | Producer | Records |
 |---|---|
 | `openral_compliance` recorder node (`/openral_compliance_recorder`) | `failure` per `FailureTrigger` on `/openral/failure/*`; `safety_stop` per `/openral/safety_status` transition into `latched`, with `parent_record_id` → the safety failure whose kind matches the drop reason, arriving up to 2 s before or after the latch (an e-stop forwarder publishes `/openral/estop` before its trigger); a latch replayed at configure is not a new stop; nothing is recorded while the node is not ACTIVE; `session` on activate / deactivate; `software_inventory` on activate; `intervention` (`estop_reset`) per latch clearing, attributed by `/openral/operator_action` or recorded `unknown`; `intervention` (`param_set`) per announced dashboard parameter change. Publishes `/openral/estop` when a record cannot be written to the on-robot log |
-| `DeployRunner` safety gate (`ROSSafetyViolation` at the supervisor boundary) | `safety_stop` with `trigger_source="supervisor"`, once per unbroken run of the same violation class (not per withheld tick) |
 
 The machine is named by the **resource**, which the deploy launch stamps into
 `OTEL_RESOURCE_ATTRIBUTES` for every node (the C++ kernel's `Resource::Create`
@@ -223,7 +222,6 @@ All OpenRAL logging is `structlog`, bridged to OTLP. **Records below
 | `runner/base.py` `inference_runner.deadline_missed[.drop]` | warning | up to 30 Hz | **Rate-limited** to one line per 5 s carrying `suppressed_since_last` + `worst_tick_ms`. WARNING is the one band an operator cannot filter away, and a too-slow host misses on every tick. |
 | `world_state/aggregator.py` `world_state.*.updated` (8 sites) | debug | 30 Hz | Below the default floor. |
 | `rskill/base.py` `skill.step` | debug | 30 Hz | Below the default floor. |
-| `runner/safety.py` `safety.null_check` | debug | 30 Hz | Below the default floor. |
 | `reward_monitor_node.py` reward score | info | 0.5 Hz | Also on the rSkill card's reward bar. |
 | `reasoner/core.py` `reasoner.tick.selected` | info | per LLM tick | Rare and high-value — the tool the model chose. |
 | `reasoner_node.py` tick-suppressed reasons | debug | sub-second | Correctly demoted. |
@@ -383,6 +381,7 @@ updated.
 | `openral.event.action_dropped` | `DeadlineOverrunPolicy.DROP` does drop the action, but reports via `deadline_missed` instead. |
 | `openral.event.chunk_prefetch_hit` / `_miss` | Action-chunk prefetch runs but never reports its hit rate, so "is the prefetch helping?" cannot be answered from a trace. |
 | `openral.event.episode_closed` | Intended to let a Jaeger query pivot from a skill execution to the produced dataset row; `RolloutRecorder` closes episodes without it, so that pivot does not work. |
+| `openral.event.sensor_stale`, `openral.sensors.age_ms` (metric), `openral.sensors.stale_reads` | Only the removed `DeployRunner` produced them; the deploy graph never did. There, per-frame age is on the `sensors.read_latest` span and staleness on `openral.world_state.staleness_ms` and `openral.event.staleness_latched`. |
 
 **Removed: `safety.clamps` / `safety.clamped`.** No code path ever set it; the
 envelope layer rejects, never clamps. Distance-graded velocity scaling (see

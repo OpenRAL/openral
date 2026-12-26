@@ -37,6 +37,8 @@ TARGETS=(
     # A real robot's runner refuses every goal until a live, unstopped kernel is heard.
     tests/integration/test_runner_needs_kernel_live.py
     tests/integration/test_parameters_fixed_after_configure_live.py
+    # The multi-threaded nodes do not busy-loop under Fast DDS either.
+    tests/integration/test_multi_threaded_executor_live.py
     tests/integration/test_reasoner_vram_pair_refusal.py
     tests/integration/test_reasoner_vram_eviction.py
     tests/integration/test_reasoner_palette_primes_vram_gate.py
@@ -100,6 +102,12 @@ TARGETS=(
     # mode against a fake DA3 sidecar at its ZMQ boundary (no GPU).
     tests/integration/test_estimated_depth_provider_live.py
     tests/integration/test_hal_sigint_teardown_live.py
+    # The kernel hangs or dies, or the twist relay does: the base stops by itself.
+    tests/integration/test_silent_kernel_live.py
+    # A signal ends the HAL process of a base: the platform still gets the zero twist.
+    tests/integration/test_platform_base_exit_live.py
+    # The same on an SO-100: the disconnect finishes, or the torque watcher cuts the torque.
+    tests/integration/test_hal_exit_live.py
     # Defense-in-depth E-stop, on a real three-process graph: the in-band
     # safety node is SIGKILLed mid chunk-stream and /openral/estop still fires,
     # from a different process, with the structured KIND_TIMEOUT trigger. Needs
@@ -184,8 +192,13 @@ TARGETS=(
     tests/integration/test_operator_cli_robot_domain_live.py
     # Issue #664: under the deploy Fast DDS profile, sims on adjacent ROS domains do not merge.
     tests/integration/test_adjacent_domain_isolation_live.py
+    # Cyclone with OpenRAL's settings: 40 nodes and an `openral estop reset` fit on one computer,
+    # and nodes that lost each other meet again within a second.
+    tests/integration/test_cyclone_rediscovery_live.py
     # ADR-0130: each SROS2 enclave gets exactly its surfaces under Enforce; keyless participants are shut out.
     tests/integration/test_sros2_enclaves_live.py
+    # ADR-0130: every E-STOP source still latches the real kernel under Enforce.
+    tests/integration/test_sros2_estop_sources_live.py
     # Opt-in /cmd_vel relay for body_twist robots without base_joints: real
     # relay + real kernel booted from r1pro -- chunk content, one stale zero,
     # over-speed veto, and refusal of a base_joints manifest.
@@ -312,7 +325,6 @@ ISOLATED_TARGETS=(
     packages/openral_rskill_ros/test/test_world_state_executor.py
     packages/openral_safety/test/test_lowering_regression.py
     packages/openral_safety/test/test_supervisor_node.py
-    packages/openral_safety/test/test_supervisor_node_sigint_shape.py
     packages/openral_safety/test/test_urdf_lowering_always_colliding.py
     packages/openral_safety/test/test_urdf_lowering_fk.py
     packages/openral_safety/test/test_urdf_lowering_geometry.py
@@ -405,6 +417,7 @@ ISOLATED_TARGETS=(
     tests/sim/safety/test_kernel_with_openarm_twin.py
     tests/sim/safety/test_kernel_with_rizon4_twin.py
     tests/sim/safety/test_kernel_with_so100_digital_twin.py
+    tests/unit/test_composed_hal_parts.py
     tests/unit/test_deploy_e2e_camera_wiring.py
     tests/unit/test_deploy_e2e_coverage_ball.py
     tests/unit/test_deploy_e2e_voxel_resolution.py
@@ -431,6 +444,7 @@ ISOLATED_TARGETS=(
     tests/unit/test_resolution_ab_pairing.py
     tests/unit/test_ros2_image_sensor_reader.py
     tests/unit/test_safety_supervisor_per_mode.py
+    tests/unit/test_ros_security.py
     # Its _peer_params tests load the launch file too: they ran on no CI surface.
     tests/unit/test_scene_peers.py
     tests/unit/test_skill_runner_deadline.py

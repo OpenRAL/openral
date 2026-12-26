@@ -145,7 +145,7 @@ _Read-only spatial-memory query bridge: maps a `RecallObjectTool` / `ResolvePlac
 - `nav_goal_places(goals, stamp_ns=0) -> list[SpatialNode]` (L279) — One declared spatial-memory `PLACE` node per `NavGoal` (`node_id` `nav_goal:<name>`, label = name, typed `aliases` and `description`), so `resolve_place` matches a name or alias exactly; `format_resolve_place_result` then gives the heading (yaw and quaternion). `ContextRenderer._render_nav_goals` lists the declared places one per line with their quaternion and a how-to header; `ToolPalette.places_only` hides `recall_object` when declared places are the memory's only content.
 - `run_spatial_query_detailed(call, querier, *, now_ns, from_node_id=None, refine_approach=None) -> SpatialQueryOutcome` (L175) — Execute a read-only tool call; render text and report whether the query matched, so a miss can be escalated without re-parsing the rendered text.
 - `class SpatialQueryOutcome(NamedTuple)` (L158) — `(text, found, ambiguous=False)`. `found` is `True` when `recall_object` had ≥1 match (even if grid-BLOCKED) or `resolve_place` resolved; drives the reasoner's recall→`locate_in_view` escalation. `ambiguous`: `resolve_place` matched several nodes (`ROSObjectNotInMemory.candidates`, named in `text`) — never escalated as a miss.
-- `run_spatial_query(call, querier, *, now_ns, from_node_id=None, refine_approach=None) -> str` (L256) — Execute a read-only tool call and render the result; `ROSObjectNotInMemory` → "not in memory". `refine_approach` (duck-typed, so this L4 module never imports L0) adjusts each `recall_object` match's approach viewpoint; `None` marks it BLOCKED. Thin wrapper returning only `.text`.
+- `run_spatial_query(call, querier, *, now_ns, from_node_id=None, refine_approach=None) -> str` (L256) — Execute a read-only tool call and render the result; `ROSObjectNotInMemory` → "not in memory". `refine_approach` (duck-typed, so this L1 module never imports L1) adjusts each `recall_object` match's approach viewpoint; `None` marks it BLOCKED. Thin wrapper returning only `.text`.
 - `ApproachRefiner` (TypeAlias = `Callable[[ApproachViewpoint, tuple[float, float, float]], ApproachViewpoint | None]`) — occupancy-grid refinement callback contract; the reasoner node wires `refine_approach_pose` over its latched `/map` subscription.
 
 ### `python/reasoner/src/openral_reasoner/active_search.py`
@@ -393,30 +393,29 @@ _Tier-C critic progress-stall / success watchdog — default decision core for t
   - `reset(self, critic_id=None) -> None` (L332) — drop one critic's watchdog (rebinds its threshold) or all.
 
 ### `packages/openral_safety/openral_safety/supervisor_node.py`
-_Day-1 Python safety envelope: `candidate_action` → `safe_action` pass-through with real per-control-mode envelope checks, the estop latch/reset pair, and the latched SafetyStatus topic. Reserves the node name and topic surface for the future C++ kernel; any addition of enforcement beyond this file requires safety-WG sign-off._
+_Test stand-in for the C++ kernel; no installed executable, started by no launch file. `candidate_action` → `safe_action` pass-through with real per-control-mode envelope checks, the estop latch/reset pair, and the latched SafetyStatus topic. Reserves the node name and topic surface for the future C++ kernel; any addition of enforcement beyond this file requires safety-WG sign-off._
 
-- `class SafetyPassthroughNode(LifecycleNode)` (L154) — Owns `/openral/candidate_action → /openral/safe_action` plus the estop latch/reset pair and the `SafetyStatus` topic. Refuses (`nonfinite`) a candidate whose `flat` holds any non-finite value before the per-mode bounds run (NaN passes every ordered comparison).
-  - `__init__(node_name="openral_safety") -> None` (L175)
-  - `on_configure(state) -> TransitionCallbackReturn` (L249) — Opens the publishers, subscriptions, service, and diagnostics heartbeat.
-  - `on_activate(state) -> TransitionCallbackReturn` (L349)
-  - `on_deactivate(state) -> TransitionCallbackReturn` (L381)
-  - `on_cleanup(state) -> TransitionCallbackReturn` (L391)
-  - `on_shutdown(state) -> TransitionCallbackReturn` (L429)
-  - `_on_candidate_action(msg) -> None` (L435) — Subscribes `/openral/candidate_action`. Drops the candidate and re-fires `/openral/estop` on an envelope violation; drops silently while already latched; otherwise forwards unchanged on `/openral/safe_action`. Emits a `safety.check` OTel span per candidate.
-  - `_envelope_violation(msg) -> tuple[str | None, str]` (L492) — Dispatches on `control_mode`: joint modes get the position-limit check; Cartesian/twist/gripper modes each get their own bound check. Every bound parameter defaults to `-1.0` (no enforcement declared, skip).
-  - `_handle_violation(msg, *, kind, reason) -> None` (L760) — Drops the chunk, latches the estop, publishes `std_msgs/Empty` on `/openral/estop`, and updates the latched `SafetyStatus`.
-  - `_on_external_estop(_msg) -> None` (L791) — Subscribes `/openral/estop` (defense in depth): any external estop publication latches this node too, independent of its own checks. Each foreign copy advances `_stop_epoch` (its own copies are not counted twice, ADR-0140).
-  - `_on_stop_held(msg) -> None` (L806) — `/openral/stop_held` (ADR-0140): a count above its own is a stop it missed; takes it and latches. Never releases.
+- `class SafetyPassthroughNode(LifecycleNode)` (L151) — Owns `/openral/candidate_action → /openral/safe_action` plus the estop latch/reset pair and the `SafetyStatus` topic. Refuses (`nonfinite`) a candidate whose `flat` holds any non-finite value before the per-mode bounds run (NaN passes every ordered comparison).
+  - `__init__(node_name="openral_safety") -> None` (L172)
+  - `on_configure(state) -> TransitionCallbackReturn` (L246) — Opens the publishers, subscriptions, service, and diagnostics heartbeat.
+  - `on_activate(state) -> TransitionCallbackReturn` (L346)
+  - `on_deactivate(state) -> TransitionCallbackReturn` (L378)
+  - `on_cleanup(state) -> TransitionCallbackReturn` (L388)
+  - `on_shutdown(state) -> TransitionCallbackReturn` (L426)
+  - `_on_candidate_action(msg) -> None` (L432) — Subscribes `/openral/candidate_action`. Drops the candidate and re-fires `/openral/estop` on an envelope violation; drops silently while already latched; otherwise forwards unchanged on `/openral/safe_action`. Emits a `safety.check` OTel span per candidate.
+  - `_envelope_violation(msg) -> tuple[str | None, str]` (L489) — Dispatches on `control_mode`: joint modes get the position-limit check; Cartesian/twist/gripper modes each get their own bound check. Every bound parameter defaults to `-1.0` (no enforcement declared, skip).
+  - `_handle_violation(msg, *, kind, reason) -> None` (L757) — Drops the chunk, latches the estop, publishes `std_msgs/Empty` on `/openral/estop`, and updates the latched `SafetyStatus`.
+  - `_on_external_estop(_msg) -> None` (L788) — Subscribes `/openral/estop` (defense in depth): any external estop publication latches this node too, independent of its own checks. Each foreign copy advances `_stop_epoch` (its own copies are not counted twice, ADR-0140).
+  - `_on_stop_held(msg) -> None` (L803) — `/openral/stop_held` (ADR-0140): a count above its own is a stop it missed; takes it and latches. Never releases.
   - `_publish_estop_cleared(reason) -> None` — ADR-0140: publishes `openral_msgs/EstopCleared(stop_epoch, reason)` on `/openral/estop_cleared` on every accepted `/openral/estop_reset` (`estop_reset`, or `not_latched` when nothing was latched); the only release on the graph besides the C++ kernel's.
-  - `_on_estop_reset(request, response) -> object` (L836) — Exposes `/openral/estop_reset` (`std_srvs/Trigger`); clears the latch only once `estop_reset_cooldown_s` (default 0.5 s) has elapsed since the last estop.
-- `SafetySupervisorNode` (L934) — Back-compat alias of `SafetyPassthroughNode`, not a separate skeleton.
-- `SAFETY_STATUS_TOPIC: str` (L75) — `/openral/safety_status`, the latched current-safety-state topic (RELIABLE + TRANSIENT_LOCAL + KEEP_LAST=1), published alongside — never instead of — `/openral/estop`. Same contract the C++ kernel publishes.
-- `SAFETY_STATUS_HEARTBEAT_S: float` (L82) — 1.0 s liveness refresh; `header.stamp` is re-stamped at this cadence even when nothing changed, so a durable value can be told apart from a dead publisher's leftover state.
-- `main(args=None) -> int` (L937) — Entry point for `ros2 run openral_safety supervisor_node`.
-- module constant `_KERNEL_LABEL_PASSTHROUGH: str = "passthrough"` (L60) — `safety.kernel` span/log label this Python passthrough stamps (vs. the future C++ kernel's own label).
-- module constant `_WORKSPACE_VIOLATION_KINDS: frozenset[str]` (L99) — `{"workspace", "gripper_range"}`, envelope-violation kinds `_envelope_violation` can return.
-- module constant `_RATE_VIOLATION_KINDS: frozenset[str]` (L100) — `{"cartesian_step", "cartesian_step_rot", "ee_linear_speed", "ee_angular_speed", "base_linear_speed", "base_angular_speed"}`, the rate/speed-bound violation kinds.
-- module constant `DEFAULT_ESTOP_RESET_COOLDOWN_S: float = 0.5` (L88) — default cooldown `_on_estop_reset` enforces since the last estop before clearing the latch.
+  - `_on_estop_reset(request, response) -> object` (L833) — Exposes `/openral/estop_reset` (`std_srvs/Trigger`); clears the latch only once `estop_reset_cooldown_s` (default 0.5 s) has elapsed since the last estop.
+- `SafetySupervisorNode` (L931) — Back-compat alias of `SafetyPassthroughNode`, not a separate skeleton.
+- `SAFETY_STATUS_TOPIC: str` (L72) — `/openral/safety_status`, the latched current-safety-state topic (RELIABLE + TRANSIENT_LOCAL + KEEP_LAST=1), published alongside — never instead of — `/openral/estop`. Same contract the C++ kernel publishes.
+- `SAFETY_STATUS_HEARTBEAT_S: float` (L79) — 1.0 s liveness refresh; `header.stamp` is re-stamped at this cadence even when nothing changed, so a durable value can be told apart from a dead publisher's leftover state.
+- module constant `_KERNEL_LABEL_PASSTHROUGH: str = "passthrough"` (L58) — `safety.kernel` span/log label this Python passthrough stamps (vs. the future C++ kernel's own label).
+- module constant `_WORKSPACE_VIOLATION_KINDS: frozenset[str]` (L96) — `{"workspace", "gripper_range"}`, envelope-violation kinds `_envelope_violation` can return.
+- module constant `_RATE_VIOLATION_KINDS: frozenset[str]` (L97) — `{"cartesian_step", "cartesian_step_rot", "ee_linear_speed", "ee_angular_speed", "base_linear_speed", "base_angular_speed"}`, the rate/speed-bound violation kinds.
+- module constant `DEFAULT_ESTOP_RESET_COOLDOWN_S: float = 0.5` (L85) — default cooldown `_on_estop_reset` enforces since the last estop before clearing the latch.
 
 ### `cpp/openral_safety_kernel/include/openral_safety_kernel/lifecycle_kernel.hpp`
 _C++ (Layer 5). Node-side caps on the world-voxel freshness parameters (hazard log Entries 033/034)._
@@ -845,12 +844,12 @@ _Span-context-manager helpers; safe to call before `configure_observability`._
 - `rskill_span(name, *, rskill_id=None, role=None, **attrs)` — Span for a Skill lifecycle phase; emits `rskill.id` / `rskill.role` from `semconv`. (L62)
 - `inference_span(name="skill.chunk_inference", *, chunk_index=None, kind: InferenceKind="foreground", **attrs)` — Span for one VLA inference plus the `openral.inference.duration` histogram (emitted together so they cannot diverge). `InferenceKind = Literal["foreground", "prefetch", "single"]` is the closed timing-axis label set. (L92)
 - `safety_span(name="safety.check", *, check_name=None, severity="info", **attrs)` — Span for a safety check; the C++ kernel parents its own `safety.check` to the Python tick via the propagator. (L146)
-- `world_state_span(name, *, traceparent="", **attrs)` (L180) — Span for one World State event, attributes prefixed `world_state.`; a non-empty W3C `traceparent` (e.g. a declaration's `trace_id`, the runner's `rskill.execute`) parents it, so the event replays from the skill's trace. Used for `world_state.object_query`.
-- `reasoner_span(name="reasoner.tick", *, tick_idx=None, model=None, force=None, **attrs)` — Span for one `ReasonerCore.tick`. Sets `reasoner.{tick.idx, model, force}` and accepts any extra `reasoner.*` attribute via `**attrs`. (L214)
-- `start_reasoner_span(name="reasoner.tick", *, tick_idx=None, model=None, force=None, **attrs) -> Span` — Non-attaching variant for the phased tick: returns a started span without attaching it, so `prepare_tick` → off-thread `run_prepared_llm` → `finish_tick` can carry it between phases (each re-attaching via `use_span`) without an intermediate executor callback seeing it as current. Caller owns `span.end()`. (L285)
+- `world_state_span(name, *, traceparent="", **attrs)` (L179) — Span for one World State event, attributes prefixed `world_state.`; a non-empty W3C `traceparent` (e.g. a declaration's `trace_id`, the runner's `rskill.execute`) parents it, so the event replays from the skill's trace. Used for `world_state.object_query`.
+- `reasoner_span(name="reasoner.tick", *, tick_idx=None, model=None, force=None, **attrs)` — Span for one `ReasonerCore.tick`. Sets `reasoner.{tick.idx, model, force}` and accepts any extra `reasoner.*` attribute via `**attrs`. (L213)
+- `start_reasoner_span(name="reasoner.tick", *, tick_idx=None, model=None, force=None, **attrs) -> Span` — Non-attaching variant for the phased tick: returns a started span without attaching it, so `prepare_tick` → off-thread `run_prepared_llm` → `finish_tick` can carry it between phases (each re-attaching via `use_span`) without an intermediate executor callback seeing it as current. Caller owns `span.end()`. (L284)
 - module constant `P` (L53) — `ParamSpec("P")`, generic parameter type var for `traced`'s decorator signature.
 - module constant `R` (L54) — `TypeVar("R")`, generic return type var for `traced`'s decorator signature.
-- `traced(name=None)` — Decorator that wraps a sync function in a span named after it. (L313)
+- `traced(name=None)` — Decorator that wraps a sync function in a span named after it. (L312)
 
 ### `python/observability/src/openral_observability/cli.py`
 _Root-span helper for the ``openral`` CLI._
@@ -930,7 +929,7 @@ _Single source of truth for OpenRAL OTel attribute / span / metric names. `Final
 - `const RECORD_ID: str = "openral.record.id"` (L88)
 - `const RECORD_SCHEMA_VERSION: str = "openral.schema.version"` (L89)
 - `const RECORD_RETENTION_CLASS: str = "openral.retention.class"` (L90)
-- `const METRIC_FAILURE_COUNT: str = "openral.failure.count"` (L368)
+- `const METRIC_FAILURE_COUNT: str = "openral.failure.count"` (L369)
 
 **openral.tick.* — runner cadence**
 - `const TICK_IDX: str = "openral.tick.idx"` (L94)
@@ -973,146 +972,146 @@ _Single source of truth for OpenRAL OTel attribute / span / metric names. `Final
 - `const SENSORS_HEIGHT: str = "openral.sensors.height"` (L147)
 - `const SENSORS_CHANNELS: str = "openral.sensors.channels"` (L148)
 - `const SENSORS_ENCODING: str = "openral.sensors.encoding"` (L149)
-- `const SENSORS_THUMBNAIL_JPEG_B64: str = "openral.sensors.thumbnail_jpeg_b64"` (L154)
+- `const SENSORS_THUMBNAIL_JPEG_B64: str = "openral.sensors.thumbnail_jpeg_b64"` (L153)
 
 **openral.system.* — host / GPU / CPU health**
-- `const SYSTEM_GPU_INDEX: str = "openral.system.gpu.index"` (L158)
-- `const SYSTEM_GPU_NAME: str = "openral.system.gpu.name"` (L159)
+- `const SYSTEM_GPU_INDEX: str = "openral.system.gpu.index"` (L157)
+- `const SYSTEM_GPU_NAME: str = "openral.system.gpu.name"` (L158)
 
 **openral.world_state.***
-- `const WORLD_STATE_STALENESS_MS: str = "openral.world_state.staleness_ms"` (L163)
-- `const WORLD_STATE_COMPONENTS_STALE: str = "openral.world_state.components_stale"` (L164)
-- `const WORLD_STATE_HAS_LATCHED_ERROR: str = "openral.world_state.has_latched_error"` (L165)
-- `const WORLD_STATE_COMPONENT: str = "openral.world_state.component"` (L166)
+- `const WORLD_STATE_STALENESS_MS: str = "openral.world_state.staleness_ms"` (L162)
+- `const WORLD_STATE_COMPONENTS_STALE: str = "openral.world_state.components_stale"` (L163)
+- `const WORLD_STATE_HAS_LATCHED_ERROR: str = "openral.world_state.has_latched_error"` (L164)
+- `const WORLD_STATE_COMPONENT: str = "openral.world_state.component"` (L165)
 
 **openral.world_state.scene_objects.* (durable spatial-memory scene-object graph)**
-- `const WORLD_SCENE_OBJECTS_LIST: str = "openral.world_state.scene_objects.list"` (L172)
-- `const WORLD_SCENE_OBJECTS_COUNT: str = "openral.world_state.scene_objects.count"` (L173)
-- `const WORLD_SCENE_OBJECTS_FRAME: str = "openral.world_state.scene_objects.frame_id"` (L174)
-- `const WORLD_SCENE_OBJECTS_SOURCE_NODE: str = "openral.world_state.scene_objects.source_node"` (L175)
+- `const WORLD_SCENE_OBJECTS_LIST: str = "openral.world_state.scene_objects.list"` (L171)
+- `const WORLD_SCENE_OBJECTS_COUNT: str = "openral.world_state.scene_objects.count"` (L172)
+- `const WORLD_SCENE_OBJECTS_FRAME: str = "openral.world_state.scene_objects.frame_id"` (L173)
+- `const WORLD_SCENE_OBJECTS_SOURCE_NODE: str = "openral.world_state.scene_objects.source_node"` (L174)
 
 **openral.dataset.***
-- `const DATASET_REPO_ID: str = "openral.dataset.repo_id"` (L179)
-- `const DATASET_EPISODE_IDX: str = "openral.dataset.episode_idx"` (L180)
-- `const DATASET_FRAME_IDX: str = "openral.dataset.frame_idx"` (L181)
-- `const DATASET_EPISODE_SUCCESS: str = "openral.dataset.episode.success"` (L185)
+- `const DATASET_REPO_ID: str = "openral.dataset.repo_id"` (L178)
+- `const DATASET_EPISODE_IDX: str = "openral.dataset.episode_idx"` (L179)
+- `const DATASET_FRAME_IDX: str = "openral.dataset.frame_idx"` (L180)
+- `const DATASET_EPISODE_SUCCESS: str = "openral.dataset.episode.success"` (L184)
 
 **Span names**
-- `const SPAN_CLI_COMMAND: str = "cli.command"` (L189)
-- `const SPAN_RSKILL_TICK: str = "rskill.tick"` (L190)
-- `const SPAN_RSKILL_CONFIGURE: str = "rskill.configure"` (L191)
-- `const SPAN_RSKILL_ACTIVATE: str = "rskill.activate"` (L192)
-- `const SPAN_RSKILL_EXECUTE: str = "rskill.execute"` (L193)
-- `const SPAN_RSKILL_CHUNK_INFERENCE: str = "rskill.chunk_inference"` (L194)
-- `const SPAN_HAL_READ_STATE: str = "hal.read_state"` (L195)
-- `const SPAN_HAL_SEND_ACTION: str = "hal.send_action"` (L196)
-- `const SPAN_SENSORS_READ_LATEST: str = "sensors.read_latest"` (L197)
-- `const SPAN_WORLD_STATE_SNAPSHOT: str = "world_state.snapshot"` (L198)
-- `const SPAN_WORLD_STATE_OBJECT_QUERY: str = "world_state.object_query"` (L200) — Issue #418: one object-query escalation, parented on the goal's skill-execution trace.
-- `const SPAN_WORLD_SCENE_OBJECTS: str = "world.scene_objects"` (L201)
-- `const SPAN_SAFETY_CHECK: str = "safety.check"` (L202)
-- `const SPAN_REWARD_SCORE: str = "reward.score"` (L203)
-- `const SPAN_REASONER_TICK: str = "reasoner.tick"` (L205)
-- `const SPAN_DEPLOY_BRINGUP: str = "deploy.bringup"` (L207)
-- `const BRINGUP_NODE: str = "openral.bringup.node"` (L219)
-- `const BRINGUP_TRANSITION: str = "openral.bringup.transition"` (L220)
-- `const BRINGUP_RESULT: str = "openral.bringup.result"` (L221)
-- `const REASONER_MODEL: str = "reasoner.model"` (L224)
-- `const REASONER_TICK_IDX: str = "reasoner.tick.idx"` (L225)
-- `const REASONER_TOOL: str = "reasoner.tool"` (L226)
-- `const REASONER_RSKILL_ID: str = "reasoner.rskill_id"` (L227)
-- `const REASONER_SUPPRESSED_REASON: str = "reasoner.suppressed_reason"` (L228)
-- `const REASONER_ERROR_KIND: str = "reasoner.error_kind"` (L229)
-- `const REASONER_FORCE: str = "reasoner.force"` (L230)
-- `const REASONER_LLM_S: str = "reasoner.llm_s"` (L235)
-- `const REASONER_PROMPT_TOKENS: str = "reasoner.prompt_tokens"` (L237)
-- `const REASONER_SERVED_MODEL: str = "reasoner.served_model"` (L240) — the model the endpoint reported serving the tick's call (an OpenRouter `~…-latest` alias resolves server-side); set from `OpenAICompatibleToolUseClient.served_model`.
-- `const REASONER_MISSION_JSON: str = "reasoner.mission_json"` (L247)
-- `const REASONER_OFFERED_SKILLS: str = "reasoner.offered_skills"` (L248) — skill ids offered on the tick when a skill-tool cap narrows the palette (#494); absent without a cap.
-- `const SKILL_FAILURE_STATE: str = "openral.event.skill_failure.state"` (L255)
-- `const REASONER_TIER: str = "reasoner.tier"` (L260)
-- `const REASONER_RATIONALE: str = "reasoner.rationale"` (L261) — the selected call's rationale, capped at `REASONER_RATIONALE_MAX`; the dashboard folds it into `topics.reasoner.detail`.
-- `const REASONER_RATIONALE_MAX: int = 500` (L264)
-- `const REASONER_MESSAGE: str = "reasoner.message"` (L265) — an `emit_prompt` call's prompt text, capped at `REASONER_MESSAGE_MAX`; the dashboard passes it as `topics.reasoner.message` so the console folds only identical prompts.
-- `const REASONER_MESSAGE_MAX: int = 300` (L268)
-- `const REASONER_AWAITING_OPERATOR: str = "reasoner.awaiting_operator"` (L269) — True while the reasoner has said something to its operator (an `emit_prompt` on `/openral/prompt`, or a hand-off) that no operator prompt has answered yet (#660).
-- `const REASONER_OPERATOR_QUESTION: str = "reasoner.operator_question"` (L272) — what it said, capped at `REASONER_MESSAGE_MAX` chars; same host gate as the rationale.
-- `const REASONER_INFLIGHT_SKILL: str = "reasoner.inflight_skill"` (L274) — rskill_id in flight when the tick ran.
-- `const REASONER_INFLIGHT_STATE: str = "reasoner.inflight_state"` (L276) — phase of that goal: `"dispatching"` (accepted / loading weights) or `"running"`; stamped by `ReasonerCore` on every tick, read by the dashboard's `_reasoner_detail`.
-- `const REASONER_TRIGGER: str = "reasoner.tick.trigger"` — what started the tick (issue #620). (L283)
-- `const REASONER_COALESCED_TRIGGERS: str = "reasoner.tick.coalesced_triggers"` — triggers merged into the tick while the previous one was in flight. (L285)
-- `const REASONER_SKIPPED_SINCE_LAST: str = "reasoner.tick.skipped_since_last"` — timer beats suppressed since the previous LLM call. (L287)
-- `const REASONER_WAIT_UNTIL: str = "reasoner.wait.until"` — the chosen `wait`'s condition. (L289)
-- `const REASONER_WAIT_TIMEOUT_S: str = "reasoner.wait.timeout_s"` — the chosen `wait`'s bound. (L290)
-- `const SPAN_SIM_RUN: str = "sim.run"` (L292)
-- `const SPAN_SIM_STEP: str = "sim.step"` (L293)
-- `const SPAN_PHYSICS_STEP: str = "physics.step"` (L294)
+- `const SPAN_CLI_COMMAND: str = "cli.command"` (L188)
+- `const SPAN_RSKILL_TICK: str = "rskill.tick"` (L189)
+- `const SPAN_RSKILL_CONFIGURE: str = "rskill.configure"` (L190)
+- `const SPAN_RSKILL_ACTIVATE: str = "rskill.activate"` (L191)
+- `const SPAN_RSKILL_EXECUTE: str = "rskill.execute"` (L192)
+- `const SPAN_RSKILL_CHUNK_INFERENCE: str = "rskill.chunk_inference"` (L193)
+- `const SPAN_HAL_READ_STATE: str = "hal.read_state"` (L194)
+- `const SPAN_HAL_SEND_ACTION: str = "hal.send_action"` (L195)
+- `const SPAN_SENSORS_READ_LATEST: str = "sensors.read_latest"` (L196)
+- `const SPAN_WORLD_STATE_SNAPSHOT: str = "world_state.snapshot"` (L197)
+- `const SPAN_WORLD_STATE_OBJECT_QUERY: str = "world_state.object_query"` (L199) — Issue #418: one object-query escalation, parented on the goal's skill-execution trace.
+- `const SPAN_WORLD_SCENE_OBJECTS: str = "world.scene_objects"` (L200)
+- `const SPAN_SAFETY_CHECK: str = "safety.check"` (L201)
+- `const SPAN_REWARD_SCORE: str = "reward.score"` (L202)
+- `const SPAN_REASONER_TICK: str = "reasoner.tick"` (L204)
+- `const SPAN_DEPLOY_BRINGUP: str = "deploy.bringup"` (L206)
+- `const BRINGUP_NODE: str = "openral.bringup.node"` (L218)
+- `const BRINGUP_TRANSITION: str = "openral.bringup.transition"` (L219)
+- `const BRINGUP_RESULT: str = "openral.bringup.result"` (L220)
+- `const REASONER_MODEL: str = "reasoner.model"` (L223)
+- `const REASONER_TICK_IDX: str = "reasoner.tick.idx"` (L224)
+- `const REASONER_TOOL: str = "reasoner.tool"` (L225)
+- `const REASONER_RSKILL_ID: str = "reasoner.rskill_id"` (L226)
+- `const REASONER_SUPPRESSED_REASON: str = "reasoner.suppressed_reason"` (L227)
+- `const REASONER_ERROR_KIND: str = "reasoner.error_kind"` (L228)
+- `const REASONER_FORCE: str = "reasoner.force"` (L229)
+- `const REASONER_LLM_S: str = "reasoner.llm_s"` (L234)
+- `const REASONER_PROMPT_TOKENS: str = "reasoner.prompt_tokens"` (L236)
+- `const REASONER_SERVED_MODEL: str = "reasoner.served_model"` (L239) — the model the endpoint reported serving the tick's call (an OpenRouter `~…-latest` alias resolves server-side); set from `OpenAICompatibleToolUseClient.served_model`.
+- `const REASONER_MISSION_JSON: str = "reasoner.mission_json"` (L246)
+- `const REASONER_OFFERED_SKILLS: str = "reasoner.offered_skills"` (L247) — skill ids offered on the tick when a skill-tool cap narrows the palette (#494); absent without a cap.
+- `const SKILL_FAILURE_STATE: str = "openral.event.skill_failure.state"` (L254)
+- `const REASONER_TIER: str = "reasoner.tier"` (L259)
+- `const REASONER_RATIONALE: str = "reasoner.rationale"` (L260) — the selected call's rationale, capped at `REASONER_RATIONALE_MAX`; the dashboard folds it into `topics.reasoner.detail`.
+- `const REASONER_RATIONALE_MAX: int = 500` (L263)
+- `const REASONER_MESSAGE: str = "reasoner.message"` (L264) — an `emit_prompt` call's prompt text, capped at `REASONER_MESSAGE_MAX`; the dashboard passes it as `topics.reasoner.message` so the console folds only identical prompts.
+- `const REASONER_MESSAGE_MAX: int = 300` (L267)
+- `const REASONER_AWAITING_OPERATOR: str = "reasoner.awaiting_operator"` (L268) — True while the reasoner has said something to its operator (an `emit_prompt` on `/openral/prompt`, or a hand-off) that no operator prompt has answered yet (#660).
+- `const REASONER_OPERATOR_QUESTION: str = "reasoner.operator_question"` (L271) — what it said, capped at `REASONER_MESSAGE_MAX` chars; same host gate as the rationale.
+- `const REASONER_INFLIGHT_SKILL: str = "reasoner.inflight_skill"` (L273) — rskill_id in flight when the tick ran.
+- `const REASONER_INFLIGHT_STATE: str = "reasoner.inflight_state"` (L275) — phase of that goal: `"dispatching"` (accepted / loading weights) or `"running"`; stamped by `ReasonerCore` on every tick, read by the dashboard's `_reasoner_detail`.
+- `const REASONER_TRIGGER: str = "reasoner.tick.trigger"` — what started the tick (issue #620). (L282)
+- `const REASONER_COALESCED_TRIGGERS: str = "reasoner.tick.coalesced_triggers"` — triggers merged into the tick while the previous one was in flight. (L284)
+- `const REASONER_SKIPPED_SINCE_LAST: str = "reasoner.tick.skipped_since_last"` — timer beats suppressed since the previous LLM call. (L286)
+- `const REASONER_WAIT_UNTIL: str = "reasoner.wait.until"` — the chosen `wait`'s condition. (L288)
+- `const REASONER_WAIT_TIMEOUT_S: str = "reasoner.wait.timeout_s"` — the chosen `wait`'s bound. (L289)
+- `const SPAN_SIM_RUN: str = "sim.run"` (L291)
+- `const SPAN_SIM_STEP: str = "sim.step"` (L292)
+- `const SPAN_PHYSICS_STEP: str = "physics.step"` (L293)
 
 **Span-event names**
-- `const EVENT_ESTOP_REQUESTED: str = "openral.event.estop_requested"` (L312)
-- `const EVENT_ROBOT_MANIFEST: str = "openral.robot.manifest"` (L315) — `event_name` of the OTLP log record carrying the robot manifest (ADR-0129), emitted by `producer.emit_robot_manifest`.
-- `const EVENT_SENSOR_STALE: str = "openral.event.sensor_stale"` (L316)
-- `const EVENT_STALENESS_LATCHED: str = "openral.event.staleness_latched"` (L317)
-- `const EVENT_ERROR_LATCHED: str = "openral.event.error_latched"` (L318)
-- `const EVENT_SAFETY_VIOLATION: str = "openral.event.safety_violation"` (L319)
-- `const EVENT_ACTION_DROPPED: str = "openral.event.action_dropped"` (L322)
-- `const EVENT_DEADLINE_MISSED: str = "openral.event.deadline_missed"` (L323)
-- `const EVENT_SKILL_FAILURE: str = "openral.event.skill_failure"` (L330)
-- `const EVENT_CHUNK_PREFETCH_HIT: str = "openral.event.chunk_prefetch_hit"` (L334)
-- `const EVENT_CHUNK_PREFETCH_MISS: str = "openral.event.chunk_prefetch_miss"` (L335)
-- `const EVENT_EPISODE_CLOSED: str = "openral.event.episode_closed"` (L340)
+- `const EVENT_ESTOP_REQUESTED: str = "openral.event.estop_requested"` (L311)
+- `const EVENT_ROBOT_MANIFEST: str = "openral.robot.manifest"` (L314) — `event_name` of the OTLP log record carrying the robot manifest (ADR-0129), emitted by `producer.emit_robot_manifest`.
+- `const EVENT_SENSOR_STALE: str = "openral.event.sensor_stale"` (L317)
+- `const EVENT_STALENESS_LATCHED: str = "openral.event.staleness_latched"` (L318)
+- `const EVENT_ERROR_LATCHED: str = "openral.event.error_latched"` (L319)
+- `const EVENT_SAFETY_VIOLATION: str = "openral.event.safety_violation"` (L320)
+- `const EVENT_ACTION_DROPPED: str = "openral.event.action_dropped"` (L323)
+- `const EVENT_DEADLINE_MISSED: str = "openral.event.deadline_missed"` (L324)
+- `const EVENT_SKILL_FAILURE: str = "openral.event.skill_failure"` (L331)
+- `const EVENT_CHUNK_PREFETCH_HIT: str = "openral.event.chunk_prefetch_hit"` (L335)
+- `const EVENT_CHUNK_PREFETCH_MISS: str = "openral.event.chunk_prefetch_miss"` (L336)
+- `const EVENT_EPISODE_CLOSED: str = "openral.event.episode_closed"` (L341)
 
 **Metric instrument names**
-- `const METRIC_TICK_DURATION: str = "openral.tick.duration"` (L344)
-- `const METRIC_INFERENCE_DURATION: str = "openral.inference.duration"` (L345)
-- `const METRIC_TICK_BUDGET_VIOLATIONS: str = "openral.tick.budget_violations"` (L346)
-- `const METRIC_TICK_DEADLINE_MISSES: str = "openral.tick.deadline_misses"` (L347)
-- `const METRIC_SAFETY_VIOLATIONS: str = "openral.safety.violations"` (L348)
-- `const METRIC_HAL_READ_STATE_DURATION: str = "openral.hal.read_state.duration"` (L349)
-- `const METRIC_HAL_SEND_ACTION_DURATION: str = "openral.hal.send_action.duration"` (L350)
-- `const METRIC_HAL_ESTOP_COUNT: str = "openral.hal.estop.count"` (L351)
-- `const METRIC_SENSORS_AGE_MS: str = "openral.sensors.age_ms"` (L352)
-- `const METRIC_SENSORS_STALE_READS: str = "openral.sensors.stale_reads"` (L353)
-- `const METRIC_WORLD_STATE_STALENESS_MS: str = "openral.world_state.staleness_ms"` (L354)
-- `const METRIC_WORLD_STATE_COMPONENTS_STALE: str = "openral.world_state.components_stale"` (L355)
-- `const METRIC_OBSERVABILITY_EXPORT_FAILURES: str = "openral.observability.export_failures"` (L356)
-- `const METRIC_SIM_EPISODE_COUNT: str = "openral.sim.episode.count"` (L357)
-- `const METRIC_SYSTEM_GPU_MEMORY_USED_MB: str = "openral.system.gpu.memory_used_mb"` (L361)
-- `const METRIC_SYSTEM_GPU_MEMORY_TOTAL_MB: str = "openral.system.gpu.memory_total_mb"` (L362)
-- `const METRIC_SYSTEM_GPU_UTIL_PCT: str = "openral.system.gpu.utilization_pct"` (L363)
-- `const METRIC_SYSTEM_CPU_UTIL_PCT: str = "openral.system.cpu.utilization_pct"` (L364)
-- `const METRIC_SYSTEM_RAM_USED_MB: str = "openral.system.ram.used_mb"` (L365)
-- `const METRIC_SYSTEM_RAM_TOTAL_MB: str = "openral.system.ram.total_mb"` (L366)
-- `const METRIC_SIM_EPISODE_SUCCESS: str = "openral.sim.episode.success"` (L367)
+- `const METRIC_TICK_DURATION: str = "openral.tick.duration"` (L345)
+- `const METRIC_INFERENCE_DURATION: str = "openral.inference.duration"` (L346)
+- `const METRIC_TICK_BUDGET_VIOLATIONS: str = "openral.tick.budget_violations"` (L347)
+- `const METRIC_TICK_DEADLINE_MISSES: str = "openral.tick.deadline_misses"` (L348)
+- `const METRIC_SAFETY_VIOLATIONS: str = "openral.safety.violations"` (L349)
+- `const METRIC_HAL_READ_STATE_DURATION: str = "openral.hal.read_state.duration"` (L350)
+- `const METRIC_HAL_SEND_ACTION_DURATION: str = "openral.hal.send_action.duration"` (L351)
+- `const METRIC_HAL_ESTOP_COUNT: str = "openral.hal.estop.count"` (L352)
+- `const METRIC_SENSORS_AGE_MS: str = "openral.sensors.age_ms"` (L353)
+- `const METRIC_SENSORS_STALE_READS: str = "openral.sensors.stale_reads"` (L354)
+- `const METRIC_WORLD_STATE_STALENESS_MS: str = "openral.world_state.staleness_ms"` (L355)
+- `const METRIC_WORLD_STATE_COMPONENTS_STALE: str = "openral.world_state.components_stale"` (L356)
+- `const METRIC_OBSERVABILITY_EXPORT_FAILURES: str = "openral.observability.export_failures"` (L357)
+- `const METRIC_SIM_EPISODE_COUNT: str = "openral.sim.episode.count"` (L358)
+- `const METRIC_SYSTEM_GPU_MEMORY_USED_MB: str = "openral.system.gpu.memory_used_mb"` (L362)
+- `const METRIC_SYSTEM_GPU_MEMORY_TOTAL_MB: str = "openral.system.gpu.memory_total_mb"` (L363)
+- `const METRIC_SYSTEM_GPU_UTIL_PCT: str = "openral.system.gpu.utilization_pct"` (L364)
+- `const METRIC_SYSTEM_CPU_UTIL_PCT: str = "openral.system.cpu.utilization_pct"` (L365)
+- `const METRIC_SYSTEM_RAM_USED_MB: str = "openral.system.ram.used_mb"` (L366)
+- `const METRIC_SYSTEM_RAM_TOTAL_MB: str = "openral.system.ram.total_mb"` (L367)
+- `const METRIC_SIM_EPISODE_SUCCESS: str = "openral.sim.episode.success"` (L368)
 
 **Closed-set label vocabularies (for metric labels)**
-- `const LABEL_RSKILL_ID: str = "rskill.id"` (L375)
-- `const LABEL_RSKILL_REVISION: str = "rskill.revision"` (L376)
-- `const LABEL_HAL_ADAPTER: str = "hal.adapter"` (L377)
-- `const LABEL_ROBOT_MODEL: str = "robot.model"` (L378)
-- `const LABEL_CONTROL_MODE: str = "control_mode"` (L379)
-- `const LABEL_ENGINE: str = "engine"` (L380)
-- `const LABEL_DEVICE: str = "device"` (L381)
-- `const LABEL_KIND: str = "kind"` (L382)
-- `const LABEL_MODALITY: str = "modality"` (L383)
-- `const LABEL_CHECK_NAME: str = "check_name"` (L384)
-- `const LABEL_SEVERITY: str = "severity"` (L385)
-- `const LABEL_SIGNAL_KIND: str = "signal_kind"` (L386)
-- `const LABEL_COMPONENT: str = "component"` (L387)
-- `const LABEL_REASON: str = "reason"` (L388)
-- `const METRIC_THRESHOLD_MS: str = "openral.metric.threshold_ms"` (L394)
-- `const METRIC_THRESHOLD_DIR: str = "openral.metric.threshold_dir"` (L400)
-- `const THRESHOLD_DIR_UPPER: str = "upper"` (L401)
-- `const THRESHOLD_DIR_LOWER: str = "lower"` (L402)
+- `const LABEL_RSKILL_ID: str = "rskill.id"` (L376)
+- `const LABEL_RSKILL_REVISION: str = "rskill.revision"` (L377)
+- `const LABEL_HAL_ADAPTER: str = "hal.adapter"` (L378)
+- `const LABEL_ROBOT_MODEL: str = "robot.model"` (L379)
+- `const LABEL_CONTROL_MODE: str = "control_mode"` (L380)
+- `const LABEL_ENGINE: str = "engine"` (L381)
+- `const LABEL_DEVICE: str = "device"` (L382)
+- `const LABEL_KIND: str = "kind"` (L383)
+- `const LABEL_MODALITY: str = "modality"` (L384)
+- `const LABEL_CHECK_NAME: str = "check_name"` (L385)
+- `const LABEL_SEVERITY: str = "severity"` (L386)
+- `const LABEL_SIGNAL_KIND: str = "signal_kind"` (L387)
+- `const LABEL_COMPONENT: str = "component"` (L388)
+- `const LABEL_REASON: str = "reason"` (L389)
+- `const METRIC_THRESHOLD_MS: str = "openral.metric.threshold_ms"` (L395)
+- `const METRIC_THRESHOLD_DIR: str = "openral.metric.threshold_dir"` (L401)
+- `const THRESHOLD_DIR_UPPER: str = "upper"` (L402)
+- `const THRESHOLD_DIR_LOWER: str = "lower"` (L403)
 
 **Run-mode enum (closed set for openral.run.mode)**
-- `const RUN_MODE_SIM: str = "sim"` (L406)
-- `const RUN_MODE_HARDWARE: str = "hardware"` (L407)
-- `const RUN_MODE_BENCHMARK: str = "benchmark"` (L408)
+- `const RUN_MODE_SIM: str = "sim"` (L407)
+- `const RUN_MODE_HARDWARE: str = "hardware"` (L408)
+- `const RUN_MODE_BENCHMARK: str = "benchmark"` (L409)
 
 **Safety kernel enum (closed set for safety.kernel — see SAFETY_KERNEL)**
-- `const SAFETY_KERNEL_NULL: str = "null"` (L412)
-- `const SAFETY_KERNEL_CPP: str = "cpp"` (L413)
+- `const SAFETY_KERNEL_NULL: str = "null"` (L414)
+- `const SAFETY_KERNEL_CPP: str = "cpp"` (L415)
 
 
 ### `python/observability/src/openral_observability/metrics.py`
@@ -1146,22 +1145,23 @@ _Cached OTel meter instruments — safe to call before `configure_observability`
 ### `python/observability/src/openral_observability/producer.py`
 _Producer-side helpers for recording rich span attributes on OpenRAL hot-path spans. Safe to call on no-op spans; lists are truncated to `_MAX_JOINTS` / `_MAX_EE_FRAMES` and floats rounded to 3 decimals._
 
-- `emit_robot_manifest(manifest: RobotManifest, *, logger_provider: LoggerProvider | None = None) -> None` (L424) — Send the robot manifest as one OTLP log record (`event_name = EVENT_ROBOT_MANIFEST`, body its JSON with the `schema` alias), which the dashboard caches for `GET /api/manifest`. A no-op without an OTLP endpoint.
+- `emit_robot_manifest(manifest: RobotManifest, *, logger_provider: LoggerProvider | None = None) -> None` (L423) — Send the robot manifest as one OTLP log record (`event_name = EVENT_ROBOT_MANIFEST`, body its JSON with the `schema` alias), which the dashboard caches for `GET /api/manifest`. A no-op without an OTLP endpoint.
 - `record_joint_state(span, *, names, positions, velocities=None, efforts=None, position_limits=None, velocity_limits=None, effort_limits=None, stamp_ns=None) -> None` — Attach per-joint attributes to a `hal.read_state` span. (L100)
 - `record_action(span, *, next_row, dim=None, horizon=None, applied=None, gripper_position=None, gripper_force_n=None) -> None` — Attach commanded-action attributes to a `hal.send_action` span. (L148)
 - `record_ee_poses(span, ee_poses) -> None` — Flatten a `name → Pose6D` mapping onto a `world_state.snapshot` span. (L179)
 - `record_sensor_frame_attrs(span, *, modality=None, encoding=None, width=None, height=None, channels=None, age_ms=None, thumbnail_bytes=None, thumbnail_already_encoded_b64=False) -> None` — Attach sensor-frame attributes to a `sensors.read_latest` span. (L205)
-- `emit_sensor_frame_span(frame, *, sensor_name, age_ms, flip_180=False, tracer_name=…) -> None` — The shared producer of a dashboard `sensors.read_latest` span for one camera frame: optional flip of a display-only copy (the policy's actual frame is never mutated), then span + attrs + thumbnail. Both frame emitters route through this one function so they can't drift apart. (L251) `encode_frame_thumbnail` — but the span is opened first and the function returns as soon as `span.is_recording()` is false (no OTLP endpoint / dashboard off): the flip copy and the JPEG only feed the span, and at 30 Hz per camera they held ~25 % of the deploy runtime's GIL on an AGX Orin for nothing. The flip is passed to `encode_frame_thumbnail`; the span never copies a full-resolution flipped frame.
-- `encode_rgb_thumbnail(rgb) -> bytes | None` — Encode an HWC uint8 RGB ndarray to a small JPEG for OTLP; returns `None` if Pillow is unavailable. (L311)
-- `encode_frame_thumbnail(frame, *, flip_180=False) -> bytes | None` — Encode an `openral_core.SensorFrame` (RGB8/BGR8/MONO8/JPEG/PNG) as a small JPEG thumbnail; returns `None` for non-renderable encodings. (L344) Raw frames are subsampled to the 320x240 box before any copy, and the optional 180° flip and BGR swap run on that small view: 0.6 ms per 1920x1200 frame on a Jetson AGX Thor instead of 8.2 ms, which at three cameras x 30 Hz had left a competing Python thread 34 % of its speed. JPEG input decodes in reduced-scale draft mode. Display-only (the dashboard tile); Foxglove reads the full-resolution ROS image topics.
-- `modality_for_encoding(encoding) -> str` — Map a `FrameEncoding` to the dashboard's modality label (`rgb`/`mono`/`depth`/`raw`/`unknown`); shared by `DeployRunner` and the world-state node so both produce identical labels. (L61)
+- `emit_sensor_frame_span(frame, *, sensor_name, age_ms, flip_180=False, tracer_name=…) -> None` — The shared producer of a dashboard `sensors.read_latest` span for one camera frame: optional flip of a display-only copy (the policy's actual frame is never mutated), then span + attrs + thumbnail. Both frame emitters route through this one function so they can't drift apart. (L250) `encode_frame_thumbnail` — but the span is opened first and the function returns as soon as `span.is_recording()` is false (no OTLP endpoint / dashboard off): the flip copy and the JPEG only feed the span, and at 30 Hz per camera they held ~25 % of the deploy runtime's GIL on an AGX Orin for nothing. The flip is passed to `encode_frame_thumbnail`; the span never copies a full-resolution flipped frame.
+- `encode_rgb_thumbnail(rgb) -> bytes | None` — Encode an HWC uint8 RGB ndarray to a small JPEG for OTLP; returns `None` if Pillow is unavailable. (L310)
+- `encode_frame_thumbnail(frame, *, flip_180=False) -> bytes | None` — Encode an `openral_core.SensorFrame` (RGB8/BGR8/MONO8/JPEG/PNG) as a small JPEG thumbnail; returns `None` for non-renderable encodings. (L343) Raw frames are subsampled to the 320x240 box before any copy, and the optional 180° flip and BGR swap run on that small view: 0.6 ms per 1920x1200 frame on a Jetson AGX Thor instead of 8.2 ms, which at three cameras x 30 Hz had left a competing Python thread 34 % of its speed. JPEG input decodes in reduced-scale draft mode. Display-only (the dashboard tile); Foxglove reads the full-resolution ROS image topics.
+- `modality_for_encoding(encoding) -> str` — Map a `FrameEncoding` to the dashboard's modality label (`rgb`/`mono`/`depth`/`raw`/`unknown`); shared by every producer so all produce identical labels. (L61)
 - `_MODALITY_BY_ENCODING: dict[str, str]` (L49) — Canonical encoding → modality lookup table.
 
 ### `python/observability/src/openral_observability/rclpy_spin.py`
 _Quiet teardown for rclpy executor spin threads._
 
-- `spin_executor_until_shutdown(executor) -> None` (L20) — `executor.spin()` until a signal-driven shutdown, which ends it quietly: `ExternalShutdownException`, `KeyboardInterrupt` and a `RuntimeError` (covers `RCLError` / `InvalidHandle`, and a subscription take racing the shutdown) raised after the context went down (the SIGINT handler invalidates it mid-spin) return normally instead of printing a thread traceback; a `RuntimeError` with the context still up propagates. The `threading.Thread` target of the dashboard's e-stop / safety-status / perception-overlay executors and of `Ros2ImageSensorReader`'s private node (the Isaac `deploy sim` teardown traceback in `runtime_node`). Third twin of `openral_hal.lifecycle.spin_until_shutdown` and `openral_rskill_ros.compose.spin_until_shutdown`; kept in the lowest layer so the runner and dashboard share one copy.
-- `spin_node_until_shutdown(node) -> None` (L45) — `rclpy.spin(node)` with the same quiet-teardown contract: spins the node on a private `SingleThreadedExecutor` through `spin_executor_until_shutdown`; the caller still destroys the node and calls `rclpy.try_shutdown()`. The `main()` spin of `segmenter_node` (the Isaac `deploy sim` teardown crash, a take racing the shutdown), `reward_monitor_node`, `scene_vlm_node`, `depth_provider_node` and `critic_producer_node`.
+- `multi_threaded_executor(num_threads) -> MultiThreadedExecutor` (L25) — rclpy's executor without its Fast DDS busy loop: a subscription's QoS event handlers stay out of the wait set while its callback is queued. The skill runner, object tracker, segmenter, SAM 3 and completion check nodes spin on it.
+- `spin_executor_until_shutdown(executor) -> None` (L73) — `executor.spin()` until a signal-driven shutdown, which ends it quietly: `ExternalShutdownException`, `KeyboardInterrupt` and a `RuntimeError` (covers `RCLError` / `InvalidHandle`, and a subscription take racing the shutdown) raised after the context went down (the SIGINT handler invalidates it mid-spin) return normally instead of printing a thread traceback; a `RuntimeError` with the context still up propagates. The `threading.Thread` target of the dashboard's e-stop / safety-status / perception-overlay executors and of `Ros2ImageSensorReader`'s private node (the Isaac `deploy sim` teardown traceback in `runtime_node`). Third twin of `openral_hal.lifecycle.spin_until_shutdown` and `openral_rskill_ros.compose.spin_until_shutdown`; kept in the lowest layer so the runner and dashboard share one copy.
+- `spin_node_until_shutdown(node) -> None` (L98) — `rclpy.spin(node)` with the same quiet-teardown contract: spins the node on a private `SingleThreadedExecutor` through `spin_executor_until_shutdown`; the caller still destroys the node and calls `rclpy.try_shutdown()`. The `main()` spin of `segmenter_node` (the Isaac `deploy sim` teardown crash, a take racing the shutdown), `reward_monitor_node`, `scene_vlm_node`, `depth_provider_node` and `critic_producer_node`.
 
 ### `python/observability/src/openral_observability/system_metrics.py`
 _Background sampler for the `openral.system.*` gauges; feeds the dashboard's System Health card via `psutil` (CPU + RAM) and optional `pynvml` (GPU memory + util)._
@@ -1189,7 +1189,7 @@ _Compliance records out as OTLP log records (issue #467)._
   - `emit(kind, **fields) -> record` (L120) — Build, log, send and return one record; a wire `trace_id` is parsed (`trace_ids_from_wire`) and a malformed one dropped with a warning; a `FailureRecord` also counts `openral.failure.count`. A failed on-robot log write raises `ROSRuntimeError` after the record was still sent (its `seq` is spent, so `verify` shows the gap).
 - `send_record(logger, record) -> None` (L190) — One record as one OTLP log record (JSON body, `openral.record.*` attributes, trace context); `emit` and `compliance_log.ship` use it.
 - `software_inventory() -> list[SoftwareComponent]` (L242) — MR Annex III §1.1.9 identification: every `openral*` distribution, plus, with a ROS overlay sourced, `openral_safety_kernel` (binary SHA-256) and `openral_safety` (sources digest) marked `safety_relevant`; missing software is left out. The recorder records it on every activate.
-- `images_may_leave_host(endpoint=None) -> bool` (L309) — Camera thumbnails go only to the deployer's own network (loopback / private / link-local address, or a dotless host such as `otelcol`) unless `OPENRAL_TELEMETRY_IMAGE_CONSENT=1`; default endpoint is the one `configure_observability` installed; withholding logs `telemetry.images_withheld` once per endpoint. Checked before the JPEG encode in `emit_sensor_frame_span` and `DeployRunner`, and again in `record_sensor_frame_attrs`.
+- `images_may_leave_host(endpoint=None) -> bool` (L309) — Camera thumbnails go only to the deployer's own network (loopback / private / link-local address, or a dotless host such as `otelcol`) unless `OPENRAL_TELEMETRY_IMAGE_CONSENT=1`; default endpoint is the one `configure_observability` installed; withholding logs `telemetry.images_withheld` once per endpoint. Checked before the JPEG encode in `emit_sensor_frame_span`, and again in `record_sensor_frame_attrs`.
 - `free_text_may_leave_host(endpoint=None) -> bool` (L337) — The same rule for model free text (a reasoner tick's rationale, which can paraphrase the operator's prompt and name a person), with its own consent `OPENRAL_TELEMETRY_TEXT_CONSENT=1`; withholding is logged once per endpoint. `ReasonerCore` stamps `reasoner.rationale` only when it returns True.
 
 ### `python/observability/src/openral_observability/compliance_log.py`
@@ -1218,46 +1218,53 @@ _The on-robot compliance log: append-only, hash-chained JSONL per writer and ret
 ### `python/observability/src/openral_observability/failure_bus.py`
 _Publisher helper + IDL-mirror constants for the namespaced `/openral/failure/{...}` bus._
 
-- `class FailureSource(str, Enum)` (L119) — `HAL | SENSOR | SKILL | SAFETY | WAM | CRITIC | WORLD_STATE`; the string value is the topic suffix (`WORLD_STATE`: issue #418, the object tracker's query escalations on `/openral/failure/world_state`).
-- `topic_for(source: FailureSource) -> str` (L185) — Pure helper: `FailureSource → /openral/failure/<suffix>`.
-- `drop_reason_label(code: int, status_cls: Any, prefixes: tuple[str, ...] = ("KIND_", "DROP_")) -> str` — Name a `SafetyStatus.drop_reason` by reverse-mapping it against the generated message class's own `KIND_*` / `DROP_*` constants (lower-cased; when unknown, `drop_reason_<code>` for the default prefixes, else the first prefix plus the code, e.g. `severity_<code>`); `prefixes` also names a `FailureTrigger` `kind` / `severity`. The one implementation the dashboard, the skill runner and the reasoner share. (L138)
-- `KIND_*` / `SEVERITY_*` `int` module constants (L96–L114) — Mirror `openral_msgs/msg/FailureTrigger` (incl. `KIND_COLLISION = 10`, stamped by the safety kernel on every collision stop); bump both when the IDL changes. A test pins the two sides name-for-name and value-for-value against the generated constants.
-- `KIND_TIMEOUT: int = 0` (L96)
-- `KIND_FORCE: int = 1` (L97)
-- `KIND_WORKSPACE: int = 2` (L98)
-- `KIND_PERCEPTION: int = 3` (L99)
-- `KIND_CRITIC: int = 4` (L100)
-- `KIND_CONTROLLER: int = 5` (L101)
-- `KIND_SELFVERIFY: int = 6` (L102)
-- `KIND_HUMAN: int = 7` (L103)
-- `KIND_WAM: int = 8` (L104)
-- `KIND_REASONER_TIMEOUT: int = 9` (L105)
-- `KIND_COLLISION: int = 10` (L106)
-- `KIND_OBJECT_QUERY: int = 11` (L107) — Issue #418: `ObjectQueryEvidence`; bus-only (not in `SafetyStatus`).
-- `KIND_GRASP_OUTCOME: int = 12` (L108) — Issue #353: `GraspOutcomeEvidence` from the HAL vision attachment bridge on `/openral/failure/hal`; bus-only (not in `SafetyStatus`).
-- `KIND_SUPPRESSED_SUMMARY: int = 254` (L109)
-- `SEVERITY_INFO: int = 0` (L111)
-- `SEVERITY_WARN: int = 1` (L112)
-- `SEVERITY_FAIL: int = 2` (L113)
-- `SEVERITY_ABORT: int = 3` (L114)
-- `TOPIC_PREFIX: str = "/openral/failure"` (L116)
-- `DEFAULT_RATE_LIMIT_HZ: dict[int, float | None]` (L203) — Per-severity defaults (INFO/WARN → 10/s, FAIL/ABORT → unlimited).
-- `DEFAULT_SUMMARY_PERIOD_S: float = 1.0` (L210)
-- `class _TokenBucket` (L213) — Private, lock-protected. `__init__(rate_hz, *, capacity=1.0, clock=time.monotonic)`; `try_consume() -> bool`.
-- `class FailureBusPublisher` (L262) — `__init__(node, source, *, rate_limit_hz=None, summary_period_s=1.0, clock=None)`. Configure the publisher; does not open the ROS publisher.
-  - `topic(self) -> str` (L325) — The full topic this publisher writes to.
-  - `source(self) -> FailureSource` (L330) — The source layer this publisher represents.
-  - `create_publisher(self) -> None` (L334) — Open the ROS 2 publisher with the bus QoS profile.
-  - `start(self) -> None` (L356) — Start the 1 Hz `KIND_SUPPRESSED_SUMMARY` roll-up timer.
-  - `stop(self) -> None` (L369) — Cancel the suppressed-summary timer (`on_deactivate`).
-  - `destroy(self) -> None` (L375) — Tear down the publisher + timer (`on_cleanup`).
-  - `publish(self, *, kind, severity, evidence, rskill_id='', trace_id=None) -> bool` (L386) — Emit one `FailureTrigger`, subject to rate-limiting (`False` when rate-limited).
+- `class FailureSource(str, Enum)` (L123) — `HAL | SENSOR | SKILL | SAFETY | WAM | CRITIC | WORLD_STATE`; the string value is the topic suffix (`WORLD_STATE`: issue #418, the object tracker's query escalations on `/openral/failure/world_state`).
+- `topic_for(source: FailureSource) -> str` (L189) — Pure helper: `FailureSource → /openral/failure/<suffix>`.
+- `drop_reason_label(code: int, status_cls: Any, prefixes: tuple[str, ...] = ("KIND_", "DROP_")) -> str` — Name a `SafetyStatus.drop_reason` by reverse-mapping it against the generated message class's own `KIND_*` / `DROP_*` constants (lower-cased; when unknown, `drop_reason_<code>` for the default prefixes, else the first prefix plus the code, e.g. `severity_<code>`); `prefixes` also names a `FailureTrigger` `kind` / `severity`. The one implementation the dashboard, the skill runner and the reasoner share. (L142)
+- `CLOCK_SLACK_NS: int = 1_000_000_000` (L201) — 1 s: a clock behind by less is not noticed, because a message can be that long on its way.
+- `clock_ahead_ns(info, held_up_ns=0) -> int` (L205) — How far the clock of a message's sender is ahead of the receiver's (negative: behind), from the `rclpy` message info; `0` when 1 s more than the receiver was held up explains a clock behind.
+- `sent_at_ns(stamp, now_ns, ahead_ns=0) -> int | None` (L236) — When a message was sent, by its `header.stamp`, on the receiver's clock; `None` if that is unset, more than 10 s old or more than 1 s in the future.
+- `class SendTimes(node, callback_group=None)` (L268) — When the messages a node gets were sent, on its own clock. A steady timer notices when the node was held up: Cyclone's received time is when the node took the message, so that delay is not a clock. The compliance recorder and the skill runner match a stop report with it.
+  - `SendTimes.of(msg, info) -> tuple[int, int]` (L316) — Its send time, or now when the stamp cannot say, and its sender's `clock_ahead_ns`; on simulated time no clock is ahead.
+  - `SendTimes.close() -> None` (L299) — Releases the timer.
+- `KIND_*` / `SEVERITY_*` `int` module constants (L1–L1) — Mirror `openral_msgs/msg/FailureTrigger` (incl. `KIND_COLLISION = 10`, stamped by the safety kernel on every collision stop); bump both when the IDL changes. A test pins the two sides name-for-name and value-for-value against the generated constants.
+- `KIND_TIMEOUT: int = 0` (L100)
+- `KIND_FORCE: int = 1` (L101)
+- `KIND_WORKSPACE: int = 2` (L102)
+- `KIND_PERCEPTION: int = 3` (L103)
+- `KIND_CRITIC: int = 4` (L104)
+- `KIND_CONTROLLER: int = 5` (L105)
+- `KIND_SELFVERIFY: int = 6` (L106)
+- `KIND_HUMAN: int = 7` (L107)
+- `KIND_WAM: int = 8` (L108)
+- `KIND_REASONER_TIMEOUT: int = 9` (L109)
+- `KIND_COLLISION: int = 10` (L110)
+- `KIND_OBJECT_QUERY: int = 11` (L111) — Issue #418: `ObjectQueryEvidence`; bus-only (not in `SafetyStatus`).
+- `KIND_GRASP_OUTCOME: int = 12` (L112) — Issue #353: `GraspOutcomeEvidence` from the HAL vision attachment bridge on `/openral/failure/hal`; bus-only (not in `SafetyStatus`).
+- `KIND_SUPPRESSED_SUMMARY: int = 254` (L113)
+- `SEVERITY_INFO: int = 0` (L115)
+- `SEVERITY_WARN: int = 1` (L116)
+- `SEVERITY_FAIL: int = 2` (L117)
+- `SEVERITY_ABORT: int = 3` (L118)
+- `TOPIC_PREFIX: str = "/openral/failure"` (L120)
+- `DEFAULT_RATE_LIMIT_HZ: dict[int, float | None]` (L342) — Per-severity defaults (INFO/WARN → 10/s, FAIL/ABORT → unlimited).
+- `DEFAULT_SUMMARY_PERIOD_S: float = 1.0` (L349)
+- `class _TokenBucket` (L352) — Private, lock-protected. `__init__(rate_hz, *, capacity=1.0, clock=time.monotonic)`; `try_consume() -> bool`.
+- `class FailureBusPublisher` (L401) — `__init__(node, source, *, rate_limit_hz=None, summary_period_s=1.0, clock=None)`. Configure the publisher; does not open the ROS publisher.
+  - `topic(self) -> str` (L464) — The full topic this publisher writes to.
+  - `source(self) -> FailureSource` (L469) — The source layer this publisher represents.
+  - `create_publisher(self) -> None` (L473) — Open the ROS 2 publisher with the bus QoS profile.
+  - `start(self) -> None` (L495) — Start the 1 Hz `KIND_SUPPRESSED_SUMMARY` roll-up timer.
+  - `stop(self) -> None` (L508) — Cancel the suppressed-summary timer (`on_deactivate`).
+  - `destroy(self) -> None` (L514) — Tear down the publisher + timer (`on_cleanup`).
+  - `publish(self, *, kind, severity, evidence, rskill_id='', trace_id=None) -> bool` (L525) — Emit one `FailureTrigger`, subject to rate-limiting (`False` when rate-limited).
 
 ### `python/observability/src/openral_observability/logging.py`
-- `trace_context_processor(_logger, _method_name, event_dict)` — structlog processor that stamps `trace_id` / `span_id` on every log event. (L61)
-- `resolve_log_level() -> int` (L77) — Resolve the OpenRAL log floor from `OPENRAL_LOG_LEVEL` (name or int); defaults to `INFO`, not `DEBUG`; an unparseable value falls back to the default rather than raising. Below the floor the stdlib check short-circuits before rendering/shipping, which matters since several DEBUG call sites fire per control tick. Governs log records only — dashboard span rows are banded separately by `dashboard.store._is_headline_span`.
-- `apply_structlog_level_floor()` — Configure structlog's stock renderer to drop events below `resolve_log_level()`; called by `configure_observability` on its no-endpoint path, where the stock config otherwise printed every DEBUG event (a deploy runtime emits one per 750 Hz joint state and per camera frame — ~10 % of the process's GIL on an AGX Orin). (L121)
-- `install_structlog_bridge(logger_provider)` — Wire the structlog processor chain to forward records to the OTel `LoggerProvider`, with both the bridge logger and the `openral` root logger set to `resolve_log_level()`. (L158) Every structlog logger is a child of the bridge logger (`_bridge_child`), so a package module logger outside the `openral` namespace (e.g. `openral_world_state.object_tracker.tracker`) honours `OPENRAL_LOG_LEVEL` and is exported and printed (a stdout `ConsoleRenderer` handler on the bridge logger); before #418 r4 such loggers fell to the root logger and lost every INFO/DEBUG event whenever an OTLP endpoint was set.
+- `trace_context_processor(_logger, _method_name, event_dict)` — structlog processor that stamps `trace_id` / `span_id` on every log event. (L64)
+- `resolve_log_level() -> int` (L80) — Resolve the OpenRAL log floor from `OPENRAL_LOG_LEVEL` (name or int); defaults to `INFO`, not `DEBUG`; an unparseable value falls back to the default rather than raising. Below the floor the stdlib check short-circuits before rendering/shipping, which matters since several DEBUG call sites fire per control tick. Governs log records only — dashboard span rows are banded separately by `dashboard.store._is_headline_span`.
+- `never_block_on_output() -> None` (L135) — stdout and stderr lose what does not fit instead of blocking or raising: pipes and terminals get a non-blocking descriptor of their own (other users of the pipe are unaffected, later child processes inherit it); regular files stay as they are. For a process that can stop motors; the real HAL node calls it.
+- `apply_structlog_level_floor()` — Configure structlog's stock renderer to drop events below `resolve_log_level()`; called by `configure_observability` on its no-endpoint path, where the stock config otherwise printed every DEBUG event (a deploy runtime emits one per 750 Hz joint state and per camera frame — ~10 % of the process's GIL on an AGX Orin). (L176)
+- `install_structlog_bridge(logger_provider)` — Wire the structlog processor chain to forward records to the OTel `LoggerProvider`, with both the bridge logger and the `openral` root logger set to `resolve_log_level()`. (L213) Every structlog logger is a child of the bridge logger (`_bridge_child`), so a package module logger outside the `openral` namespace (e.g. `openral_world_state.object_tracker.tracker`) honours `OPENRAL_LOG_LEVEL` and is exported and printed (a stdout `ConsoleRenderer` handler on the bridge logger); before #418 r4 such loggers fell to the root logger and lost every INFO/DEBUG event whenever an OTLP endpoint was set.
 
 ### `python/observability/src/openral_observability/dashboard/store.py`
 _In-memory aggregator for `openral dashboard` — feeds the SSE stream and the `/api/state` JSON endpoint. Thread-safe, bounded (200 events, 600 metric samples per series). Registered headline span families each populate one card slot in `self._topics`._
@@ -1271,28 +1278,28 @@ _**Event-log severity band** (distinct from the headline-card routing above). `_
   - `ingest_metrics(payload: list[ResourceMetrics]) -> int` — Decode + record metric data points; appends per-series samples and tracks cumulative sums. Keeps at most `_METRIC_SERIES_MAX` (512) `(name, labels)` series, evicting the least recently updated (labels are sender-chosen). (L593)
   - `ingest_logs(self, payload) -> int` (L614) — Decode + record OTLP `ResourceLogs` (the structlog→OTel bridge) as event-log rows: body → title, logger name → kind, severity number → level. Shares the bounded event ring with spans; the UI defaults the Debug chip off. Returns the number of log records recorded.
   - `snapshot() -> dict[str, Any]` — One-shot view: service identity, headline cards, event ring, counters, metric series with p50/p95. (L667)
-  - `subscribe() -> asyncio.Queue` — Register an SSE subscriber. The queue is bounded; on overflow the oldest payload is dropped so the producer never blocks. (L1190)
-  - `unsubscribe(queue) -> None` — Drop a subscriber's queue. (L1206)
+  - `subscribe() -> asyncio.Queue` — Register an SSE subscriber. The queue is bounded; on overflow the oldest payload is dropped so the producer never blocks. (L1199)
+  - `unsubscribe(queue) -> None` — Drop a subscriber's queue. (L1215)
   - `set_estopped(self, value) -> None` (L698) — Force the e-stop latch flag from an authoritative operator action.
-  - **(property)** `kernel_status -> KernelStatus` (L729) — The newest `/openral/safety_status` (`openral_core.stop_epoch.KernelStatus`), read without the lock; `safety_status_feed` says whether a live `SafetyStatusSubscriber` fills it.
-  - `note_stop(self) -> None` (L736) — #877 review: record a stop seen on `/openral/estop` (any node's E-STOP, or the kernel's own latch); advances `estop_generation`, so a release awaited across it is refused even when the kernel's depth-1 status lost the released sample.
-  - `jog_verdict(self, step_id) -> tuple[bool, str] | None` (L718) — #847: the safety kernel's verdict on the jog step sent as `step_id` (`JogStep.step_id`, echoed in `SafetyStatus.detail` as `jog step <n> id=<step_id> admitted|refused: ...`) as `(admitted, text)`; `None` until it arrives. The last 64 are kept.
-  - `estop_generation -> int` (property) — How many stops were recorded (E-STOP presses and kernel latch edges); a release reads it before awaiting the kernel, and neither clears the flag nor releases the HAL if it moved. (L754)
-  - `clear_estopped_if(self, generation) -> bool` (L762) — Clears the latch flag unless an E-STOP was set after `generation` was read (#847: a reset or jog start awaited across a newer stop leaves it shown).
+  - **(property)** `kernel_status -> KernelStatus` (L730) — The newest `/openral/safety_status` (`openral_core.stop_epoch.KernelStatus`), read without the lock; `safety_status_feed` says whether a live `SafetyStatusSubscriber` fills it.
+  - `note_stop(self) -> None` (L737) — #877 review: record a stop seen on `/openral/estop` (any node's E-STOP, or the kernel's own latch); advances `estop_generation`, so a release awaited across it is refused even when the kernel's depth-1 status lost the released sample.
+  - `jog_verdict(self, step_id) -> tuple[bool, str] | None` (L719) — #847: the safety kernel's verdict on the jog step sent as `step_id` (`JogStep.step_id`, echoed in `SafetyStatus.detail` as `jog step <n> id=<step_id> admitted|refused: ...`) as `(admitted, text)`; `None` until it arrives. The last 64 are kept.
+  - `estop_generation -> int` (property) — How many stops were recorded (E-STOP presses and kernel latch edges); a release reads it before awaiting the kernel, and neither clears the flag nor releases the HAL if it moved. (L762)
+  - `clear_estopped_if(self, generation) -> bool` (L770) — Clears the latch flag unless an E-STOP was set after `generation` was read (#847: a reset or jog start awaited across a newer stop leaves it shown).
   - `set_skill_result(self, result) -> None` (L685) — Record the latest dashboard skill action (`{goal_id, skill_id, state, success, failure_reason, trace_id, ts_unix}`, `state` `running` then `finished`) under `topics.skill_result`, also served in `/api/mission`, and push it to subscribers at once (#662).
   - `set_manifest(self, manifest: RobotManifest) -> None` (L677) — Serve a manifest from a file (`run_dashboard(manifest_path=...)`, the deploy launch's `--manifest`) until a fresher `openral.robot.manifest` record arrives; bumps `manifest_rev` and pushes to SSE subscribers.
   - `manifest(self) -> RobotManifest | None` (L672) — The latest robot manifest (ADR-0129), cached from its `openral.robot.manifest` log record by `ingest_logs` (a malformed one keeps the last good one; the record is not an event-log row). `snapshot()` carries `manifest_rev`, bumped on every new manifest so the UI knows to refetch `GET /api/manifest`.
-  - `set_hal_estop(name, estopped) -> None` — Record one HAL's own e-stop latch (its `/diagnostics` heartbeat) under `topics.hal_estop[name]` with its receive time; the UI treats the robot as stopped while the kernel or any fresh HAL latch is set. (L783)
-  - `record_node_left(node: str) -> None` — Write `topics.lifecycle[node] = {transition: "left_graph", result: "GONE"}` when a lifecycle node leaves the ROS graph without a stopping transition (crash, kill, SIGINT exit), so the console stops prompting it; a restarted node's newer `deploy.bringup` span replaces it. (L798)
-  - `set_safety_status(*, latched, drop_reason, drop_reason_label, detail, rskill_id, trace_id, stamp_unix, stop_epoch=0) -> None` — Record one `SafetyStatus` from the latched `/openral/safety_status` topic and push it to SSE subscribers. A latch sets `topics.safety.estopped`; only a latched → released transition clears it, so a publisher that never latches cannot undo an operator E-STOP. The only authoritative safety state the dashboard has, distinct from the span-inferred latch which stops updating the moment a kernel actually latches. `stamp_unix` is load-bearing: it lets the card tell a live latch from a dead publisher's leftover durable value. (L816)
-  - `set_world_pose(self, x, y, yaw) -> None` (L956) — Record where this robot's map sits in its scene's shared `world` (`topics.world_pose`, `{x, y, yaw, frame: "world"}`), served as `/api/mission`'s `world_pose`; set by `run_dashboard(world_pose=...)` for a robot of a scene with several robots (openral-pro#99).
-  - `record_safety_failure(*, kind_label, severity_label, evidence_json, rskill_id, trace_id, stamp_unix) -> bool` — Record one safety-kernel `FailureTrigger` from `/openral/failure/safety` as `topics.safety_failure` (kind, severity, rskill_id, trace_id, stamps, `repeats`, and a one-line `text` built from the decoded `FailureEvidence`: link vs object, penetration in mm — "distance not evaluated" for the kernel's NaN sentinel, "≤ … (box bound)" for a box-bound depth — the voxel cell relative to the robot base, the active allowances (workspace from `workspace_declaration_live`), the stopped skill) plus a protected `safety.failure` event-log row. It does not claim a latch (the `safety_status` slot does). Stops with the last one's kind, severity and skill, within 5 s of the run's last stop, form a run: a stop whose `collision_kind` the run already has a row for only bumps the latest row's `repeats` and returns `False` (no row; no fan-out unless it becomes a latch's cause); one the run has no row for yet opens a new row and returns `True`, so a peer stop after a world stop is its own row (#793), and a contact flipping between `world` and `peer` every chunk adds at most one row per kind. The console trace renders it as an error row. Each row also keeps `detail` (`_stop_detail`: `{kind, collision_kind, link, other, depth_m}` — `collision_kind` is the evidence's `self` / `world` / `peer`, `None` for another kind). A latch takes the own detail of a stop (first arrival or a repeat) whose kind label is the latch's `drop_reason_label` and that lands within 2 s of its start, either side; a stop of that kind landing closer to the start replaces it (`_backfill_latch_detail`), so a stream of other stops never becomes a collision latch's cause and an operator E-STOP takes none (`safety_status.latch_detail`, frozen for the latch otherwise, cleared on release). (L979)
-  - `list_traces(self) -> list[dict[str, Any]]` (L1398) — Return one record per indexed trace_id, most-recent first.
-  - `lookup_trace(self, trace_id) -> list[dict[str, Any]] | None` (L1416) — Return every indexed span for `trace_id` in chronological order, or `None`.
-- `_reasoner_detail(attrs) -> str | None` (L2104) — The console trace row's one-line why for a `reasoner.tick` span (also `topics.reasoner.detail`): `<skill> <running|dispatching> · <tier> · <llm latency> · suppressed: <reason> · error: <kind> — <rationale>`, each part only when present, `None` when empty. A suppressed (`palette_empty`, `retry_cap`) or errored tick says so, so a retry-capped call's rationale never reads as the call that ran. The rationale is present only when the reasoner was allowed to export it (`free_text_may_leave_host`).
+  - `set_hal_estop(name, estopped) -> None` — Record one HAL's own e-stop latch (its `/diagnostics` heartbeat) under `topics.hal_estop[name]` with its receive time; the UI treats the robot as stopped while the kernel or any fresh HAL latch is set. (L791)
+  - `record_node_left(node: str) -> None` — Write `topics.lifecycle[node] = {transition: "left_graph", result: "GONE"}` when a lifecycle node leaves the ROS graph without a stopping transition (crash, kill, SIGINT exit), so the console stops prompting it; a restarted node's newer `deploy.bringup` span replaces it. (L806)
+  - `set_safety_status(*, latched, drop_reason, drop_reason_label, detail, rskill_id, trace_id, stamp_unix, stop_epoch=0) -> None` — Record one `SafetyStatus` from the latched `/openral/safety_status` topic and push it to SSE subscribers. A latch sets `topics.safety.estopped`; only a latched → released transition clears it, so a publisher that never latches cannot undo an operator E-STOP. The only authoritative safety state the dashboard has, distinct from the span-inferred latch which stops updating the moment a kernel actually latches. `stamp_unix` is load-bearing: it lets the card tell a live latch from a dead publisher's leftover durable value. (L824)
+  - `set_world_pose(self, x, y, yaw) -> None` (L965) — Record where this robot's map sits in its scene's shared `world` (`topics.world_pose`, `{x, y, yaw, frame: "world"}`), served as `/api/mission`'s `world_pose`; set by `run_dashboard(world_pose=...)` for a robot of a scene with several robots (openral-pro#99).
+  - `record_safety_failure(*, kind_label, severity_label, evidence_json, rskill_id, trace_id, stamp_unix) -> bool` — Record one safety-kernel `FailureTrigger` from `/openral/failure/safety` as `topics.safety_failure` (kind, severity, rskill_id, trace_id, stamps, `repeats`, and a one-line `text` built from the decoded `FailureEvidence`: link vs object, penetration in mm — "distance not evaluated" for the kernel's NaN sentinel, "≤ … (box bound)" for a box-bound depth — the voxel cell relative to the robot base, the active allowances (workspace from `workspace_declaration_live`), the stopped skill) plus a protected `safety.failure` event-log row. It does not claim a latch (the `safety_status` slot does). Stops with the last one's kind, severity and skill, within 5 s of the run's last stop, form a run: a stop whose `collision_kind` the run already has a row for only bumps the latest row's `repeats` and returns `False` (no row; no fan-out unless it becomes a latch's cause); one the run has no row for yet opens a new row and returns `True`, so a peer stop after a world stop is its own row (#793), and a contact flipping between `world` and `peer` every chunk adds at most one row per kind. The console trace renders it as an error row. Each row also keeps `detail` (`_stop_detail`: `{kind, collision_kind, link, other, depth_m}` — `collision_kind` is the evidence's `self` / `world` / `peer`, `None` for another kind). A latch takes the own detail of a stop (first arrival or a repeat) whose kind label is the latch's `drop_reason_label` and that lands within 2 s of its start, either side; a stop of that kind landing closer to the start replaces it (`_backfill_latch_detail`), so a stream of other stops never becomes a collision latch's cause and an operator E-STOP takes none (`safety_status.latch_detail`, frozen for the latch otherwise, cleared on release). (L988)
+  - `list_traces(self) -> list[dict[str, Any]]` (L1407) — Return one record per indexed trace_id, most-recent first.
+  - `lookup_trace(self, trace_id) -> list[dict[str, Any]] | None` (L1425) — Return every indexed span for `trace_id` in chronological order, or `None`.
+- `_reasoner_detail(attrs) -> str | None` (L2113) — The console trace row's one-line why for a `reasoner.tick` span (also `topics.reasoner.detail`): `<skill> <running|dispatching> · <tier> · <llm latency> · suppressed: <reason> · error: <kind> — <rationale>`, each part only when present, `None` when empty. A suppressed (`palette_empty`, `retry_cap`) or errored tick says so, so a retry-capped call's rationale never reads as the call that ran. The rationale is present only when the reasoner was allowed to export it (`free_text_may_leave_host`).
 
-- `TelemetryStore.set_perception_detections(self, *, camera, detections, model_id, frame_width, frame_height, stamp_unix, flip_180=False) -> None` (L1086) — Record one detector result as a camera overlay and push it to SSE subscribers; each box dict carries `label`, `confidence`, `bbox_xyxy`, `det_id` and `contour` (`[[x, y], …]` in the bbox's pixel frame, or `None`). `camera` is the wire `sensor_id`, the join key between a frame and its boxes; `frame_width`/`frame_height` let the tile scale boxes onto its aspect-preserving thumbnail. An empty `detections` list is recorded, not dropped, so "found nothing" is expressible rather than leaving a stale overlay painted.
-- `TelemetryStore.set_perception_masks(self, *, camera, masks, rskill_id, stamp_unix, flip_180=False) -> None` (L1145) — Record one segmenter result as a camera overlay: plural full-frame masks in the producer's area-ascending order, with advisory scores carried for display only (never used to rank or filter). Fed from the segmenter node's diagnostic re-publication of its one-shot service reply, off by default. Display only — nothing in the safety or attachment path reads this topic.
+- `TelemetryStore.set_perception_detections(self, *, camera, detections, model_id, frame_width, frame_height, stamp_unix, flip_180=False) -> None` (L1095) — Record one detector result as a camera overlay and push it to SSE subscribers; each box dict carries `label`, `confidence`, `bbox_xyxy`, `det_id` and `contour` (`[[x, y], …]` in the bbox's pixel frame, or `None`). `camera` is the wire `sensor_id`, the join key between a frame and its boxes; `frame_width`/`frame_height` let the tile scale boxes onto its aspect-preserving thumbnail. An empty `detections` list is recorded, not dropped, so "found nothing" is expressible rather than leaving a stale overlay painted.
+- `TelemetryStore.set_perception_masks(self, *, camera, masks, rskill_id, stamp_unix, flip_180=False) -> None` (L1154) — Record one segmenter result as a camera overlay: plural full-frame masks in the producer's area-ascending order, with advisory scores carried for display only (never used to rank or filter). Fed from the segmenter node's diagnostic re-publication of its one-shot service reply, off by default. Display only — nothing in the safety or attachment path reads this topic.
 
 ### `python/observability/src/openral_observability/dashboard/perception_overlay_subscriber.py`
 _Detector boxes + segmenter masks drawn over the camera tiles. Same shape as `safety_status_subscriber.py` — one node created at launch, spun on a daemon thread, inert-but-harmless without rclpy / the `openral_msgs` overlay. Read-only and **advisory**: it decides what an operator sees, never what the robot does._
@@ -1356,9 +1363,9 @@ _mDNS advertise + browse for the live dashboard. Optional, requires the `mdns` e
 ### `python/observability/src/openral_observability/dashboard/app.py`
 _The robot dashboard's routes (ADR-0129). One app behind two listeners; `_gate` (an HTTP middleware) sets `request.state.principal` and enforces the listener rules before any route runs._
 
-- `LAN_INGEST_ENV: str` (L137) — `"OPENRAL_DASHBOARD_LAN_INGEST"`: set to `1` to accept OTLP ingest on `/v1/*` from LAN hosts (default off; loopback always may).
-- `create_app(store: TelemetryStore | None = None, *, verifier: TokenVerifier | None = None, bridge_url: str = "ws://127.0.0.1:8765") -> FastAPI` (L2201) — Build the app: OTLP/HTTP receivers (`/v1/*`, local listener only — loopback, or LAN with `LAN_INGEST_ENV`=1), reads (`/api/config` → `mode`/`role`/`robot_id`/`org` (the enrolment's org slug, `""` without one)/`write_controls`/`remote_control`/`jaeger_ui_url`, `/api/manifest` (404 until one arrives; skills dropped with write controls off, `remote` per the remote-control flag, only `estop` for a LAN client), `/api/state`, `/api/stream[?images=0]` (SSE; ends at the token's `exp` remotely), `/api/camera/{source}/snapshot.jpg`, `/api/traces`, `/api/spans/{id}`, `/api/robots`), `POST /api/actions/{id:path}` (E-STOP resolvable without a manifest and fired before the body is read, then announced in the background; others validated against `args_schema` with `jsonschema`, announced, then run: `estop_reset` → kernel service (409 on cooldown), `jog_start` / `jog_stop` → the kernel's `/openral/jog_start` / `/openral/jog_stop` (`_jog_service_response`; 409 when refused; a started session un-latches the HAL and runner like a reset), `jog` → one `sensor_msgs/JointState` on `/openral/jog_step` (`_jog_step_response`; announced as `jog` with `"<joint> <delta>"`) (#847), `prompt` → `openral prompt`, `skill:<id>` → `ExecuteRskill` goal (202 + `goal_id`); refusals 403 per role (every kind but `estop` needs at least operator whatever the manifest's `min_role`) / LAN / `OPENRAL_DASHBOARD_REMOTE_CONTROL` / `OPENRAL_DASHBOARD_WRITE_CONTROLS`; `prompt` passes the text after `--`), `GET`/`PUT`/`PATCH /api/robot-settings` (also at `/api/settings`, the path the pinned console calls; relays the JSON body unchanged to `<site>/api/robot/console` with `openral_core.robot_secret_path()` as Bearer and `User-Agent: openral-robot` through one client per app that never follows a redirect, and returns openral.com's status and JSON as they are, but `canWrite` false for anyone but the local operator, an empty answer as an empty response, and openral.com's 401 (credential refused) as 409; 409 when the robot isn't linked or was linked again since the dashboard started (the enrolment on disk no longer matches its verifier's), 502 when openral.com can't be reached; relayed writes audited without the value; the local operator may use all three, a LAN viewer `GET` only, the tunnel `GET` only and only with remote control on), `POST /api/transcribe`, the 3D view (`POST /api/viz/ticket`, `WS /ws` proxy to `bridge_url` — ticket required remotely and off loopback, `Origin` checked on upgrade, closed at ticket expiry, bridge→browser frames through a `BridgeRelay` (latest-wins for heavy snapshot topics; reading the bridge pauses while its ordered backlog is full)), `/viz/{path}` (Lichtblick, fetched on first use, under `_VIZ_CSP`; its index.html carries this robot's layout from `openral_foxglove_bringup.layout` in Lichtblick's default-layout slot) and `/{path}` (the robot UI from `app.state.ui_dir`, else `static/fallback.html`, under `_UI_CSP`; an HTML file's inline scripts are allowed by sha256). The local listener refuses a cross-origin write (CSRF), any request or `/ws` upgrade carrying Cloudflare forwarding headers (`cf-ray`, `cf-connecting-ip`, `cf-warp-tag-id`, `cdn-loop: cloudflare`), and any LAN write but `estop`, a viz ticket and (opted in) OTLP ingest on `/v1/*`; the remote listener spends each token's `jti` on its first write (`TokenVerifier.spend`; E-STOP exempt) and answers a replay 401; both CSPs allow `connect-src 'self'` only; `proxy_headers` is off in `run_dashboard`. Request bodies are capped at `_MAX_BODY_BYTES` (64 MiB) raw and gzip-decoded (413); `/api/transcribe` reads at most `_STT_MAX_BYTES` (25 MiB; `_STT_REMOTE_MAX_BYTES`, 4 MiB, through the tunnel; a larger `Content-Length` is refused before reading, 413), transcribes one clip at a time (`app.state.stt_lock`; another meanwhile gets 503) and decodes at most `_STT_MAX_SECONDS` (120 s) of audio, `_STT_REMOTE_MAX_SECONDS` (30 s) through the tunnel (413).
-- `mission_view(snapshot) -> dict` (L1809) — What a program following the robot needs, in a few hundred bytes: the mission (goal, the prompt's `correlation_id`, each task's id / text / status / attempts / failures / verdict, `finished`), the reasoner's last tick (`tick_idx`, `tool`, `rskill_id`, `error_kind`, `message`), and `stopped` / `estopped` / `latched` / `latch_reason` / `latch_detail` (`{kind, collision_kind, link, other, depth_m}` of the kernel stop that caused the latch, `None` while not latched or with no stop near it). A robot of a scene with several robots also gets `world_pose` (`{x, y, yaw, frame: "world"}`, its map's origin in the shared `world`; absent otherwise; openral-pro#99). `skill_result` is the last dashboard skill run (`TelemetryStore.set_skill_result`: `running` when the action server accepts the goal, then `finished` with `success`, `failure_reason` and `trace_id` from `_drain_skill_goal_stdout`; #662). Served by `GET /api/mission` (plus `ts_unix`) and, one event per change, by `GET /api/mission/stream` (`_sse_stream(view=mission_view)`) (#659).
+- `LAN_INGEST_ENV: str` (L138) — `"OPENRAL_DASHBOARD_LAN_INGEST"`: set to `1` to accept OTLP ingest on `/v1/*` from LAN hosts (default off; loopback always may).
+- `create_app(store: TelemetryStore | None = None, *, verifier: TokenVerifier | None = None, bridge_url: str = "ws://127.0.0.1:8765") -> FastAPI` (L2260) — Build the app: OTLP/HTTP receivers (`/v1/*`, local listener only — loopback, or LAN with `LAN_INGEST_ENV`=1), reads (`/api/config` → `mode`/`role`/`robot_id`/`org` (the enrolment's org slug, `""` without one)/`write_controls`/`remote_control`/`jaeger_ui_url`, `/api/manifest` (404 until one arrives; skills dropped with write controls off, `remote` per the remote-control flag, only `estop` for a LAN client), `/api/state`, `/api/stream[?images=0]` (SSE; ends at the token's `exp` remotely), `/api/camera/{source}/snapshot.jpg`, `/api/traces`, `/api/spans/{id}`, `/api/robots`), `POST /api/actions/{id:path}` (E-STOP resolvable without a manifest and fired before the body is read, then announced in the background; others validated against `args_schema` with `jsonschema`, announced, then run: `estop_reset` → kernel service (409 on cooldown), `jog_start` / `jog_stop` → the kernel's `/openral/jog_start` / `/openral/jog_stop` (`_jog_service_response`; 409 when refused; a started session un-latches the HAL and runner like a reset), `jog` → one `sensor_msgs/JointState` on `/openral/jog_step` (`_jog_step_response`; announced as `jog` with `"<joint> <delta>"`) (#847), `prompt` → `openral prompt`, `skill:<id>` → `ExecuteRskill` goal (202 + `goal_id`); refusals 403 per role (every kind but `estop` needs at least operator whatever the manifest's `min_role`) / LAN / `OPENRAL_DASHBOARD_REMOTE_CONTROL` / `OPENRAL_DASHBOARD_WRITE_CONTROLS`; `prompt` passes the text after `--`), `GET`/`PUT`/`PATCH /api/robot-settings` (also at `/api/settings`, the path the pinned console calls; relays the JSON body unchanged to `<site>/api/robot/console` with `openral_core.robot_secret_path()` as Bearer and `User-Agent: openral-robot` through one client per app that never follows a redirect, and returns openral.com's status and JSON as they are, but `canWrite` false for anyone but the local operator, an empty answer as an empty response, and openral.com's 401 (credential refused) as 409; 409 when the robot isn't linked or was linked again since the dashboard started (the enrolment on disk no longer matches its verifier's), 502 when openral.com can't be reached; relayed writes audited without the value; the local operator may use all three, a LAN viewer `GET` only, the tunnel `GET` only and only with remote control on), `POST /api/transcribe`, the 3D view (`POST /api/viz/ticket`, `WS /ws` proxy to `bridge_url` — ticket required remotely and off loopback, `Origin` checked on upgrade, closed at ticket expiry, bridge→browser frames through a `BridgeRelay` (latest-wins for heavy snapshot topics; reading the bridge pauses while its ordered backlog is full)), `/viz/{path}` (Lichtblick, fetched on first use, under `_VIZ_CSP`; its index.html carries this robot's layout from `openral_foxglove_bringup.layout` in Lichtblick's default-layout slot) and `/{path}` (the robot UI from `app.state.ui_dir`, else `static/fallback.html`, under `_UI_CSP`; an HTML file's inline scripts are allowed by sha256). The local listener refuses a cross-origin write (CSRF), any request or `/ws` upgrade carrying Cloudflare forwarding headers (`cf-ray`, `cf-connecting-ip`, `cf-warp-tag-id`, `cdn-loop: cloudflare`), and any LAN write but `estop`, a viz ticket and (opted in) OTLP ingest on `/v1/*`; the remote listener spends each token's `jti` on its first write (`TokenVerifier.spend`; E-STOP exempt) and answers a replay 401; both CSPs allow `connect-src 'self'` only; `proxy_headers` is off in `run_dashboard`. Request bodies are capped at `_MAX_BODY_BYTES` (64 MiB) raw and gzip-decoded (413); `/api/transcribe` reads at most `_STT_MAX_BYTES` (25 MiB; `_STT_REMOTE_MAX_BYTES`, 4 MiB, through the tunnel; a larger `Content-Length` is refused before reading, 413), transcribes one clip at a time (`app.state.stt_lock`; another meanwhile gets 503) and decodes at most `_STT_MAX_SECONDS` (120 s) of audio, `_STT_REMOTE_MAX_SECONDS` (30 s) through the tunnel (413).
+- `mission_view(snapshot) -> dict` (L1861) — What a program following the robot needs, in a few hundred bytes: the mission (goal, the prompt's `correlation_id`, each task's id / text / status / attempts / failures / verdict, `finished`), the reasoner's last tick (`tick_idx`, `tool`, `rskill_id`, `error_kind`, `message`), and `stopped` / `estopped` / `latched` / `latch_reason` / `latch_detail` (`{kind, collision_kind, link, other, depth_m}` of the kernel stop that caused the latch, `None` while not latched or with no stop near it). A robot of a scene with several robots also gets `world_pose` (`{x, y, yaw, frame: "world"}`, its map's origin in the shared `world`; absent otherwise; openral-pro#99). `stop_epoch` is the kernel's stop count (it also changes when the kernel restarts), from the same status as `latched`; `None` without a kernel status in the last 3 s or since the latest stop, or from a publisher that sends 0. `skill_result` is the last dashboard skill run (`TelemetryStore.set_skill_result`: `running` when the action server accepts the goal, then `finished` with `success`, `failure_reason` and `trace_id` from `_drain_skill_goal_stdout`; #662). Served by `GET /api/mission` (plus `ts_unix`) and, one event per change, by `GET /api/mission/stream` (`_sse_stream(view=mission_view)`) (#659).
 
 ### `python/observability/src/openral_observability/dashboard/bridge_relay.py`
 _Latest-wins relay for the `/ws` proxy: reads the `foxglove.websocket.v1` frames it carries and, for snapshot-type topics only, keeps just the newest unsent message per subscription, so a slow tunnel never builds a backlog. Every other frame is relayed unchanged, in order._
@@ -1505,7 +1512,7 @@ _In-memory per-rollout accumulator with multi-sink fan-out._
   - `record_frame(*, observation_state, images, action, reward, terminated, truncated, stamp_ns, trace_id=None, span_id=None) -> int` — Append one frame. Captures the active `rskill.tick` span's `(trace_id, span_id)` onto the frame (ISSUE-109); explicit `trace_id`/`span_id` override the live capture (the offline converter replays the bag's original ids). (L338)
   - `episode_end(*, success: bool) -> EpisodeSummary` — Close the current episode. (L451)
   - `finalize() -> None` — Flush all sinks idempotently. (L484)
-  - `prop fps, robot_name, repo_id, n_sinks, expected_state_shape` (L219–239) — Read-only views consumed by callers building the per-frame payload (`robot_name` L224, `repo_id` L229, `n_sinks` L234, `expected_state_shape` L0).
+  - `prop fps, robot_name, repo_id, n_sinks, expected_state_shape` (L219–239) — Read-only views consumed by callers building the per-frame payload (`robot_name` L1, `repo_id` L1, `n_sinks` L1, `expected_state_shape` L1).
   - `expected_image_keys() -> tuple[str, ...]` — Camera keys (without `observation.images.` prefix) the sinks expect; derived from `RobotDescription.sensors[*].vla_feature_key`. (L253)
 
 ### `python/dataset/src/openral_dataset/schema_map.py`

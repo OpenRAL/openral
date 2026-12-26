@@ -205,7 +205,7 @@ A wrapped server must not move the robot where the safety kernel cannot see it, 
 | Accepted | On condition |
 |---|---|
 | `moveit_msgs/MoveGroup` | `result_trajectory_field` is set and the goal keeps `planning_options.plan_only: true`: OpenRAL replays the plan through the kernel |
-| `nav2_msgs` `NavigateToPose`, `NavigateThroughPoses`, `FollowWaypoints`, `FollowGPSWaypoints`, `FollowPath`; `DockRobot` and `UndockRobot` (also from `opennav_docking_msgs`) | they drive only the base |
+| `nav2_msgs` `NavigateToPose`, `NavigateThroughPoses`, `FollowWaypoints`, `FollowGPSWaypoints`, `FollowPath`; `DockRobot` and `UndockRobot` (also from `opennav_docking_msgs`) | they drive only the base; on a real robot also only when their twist goes through the kernel ([Real bases](https://github.com/OpenRAL/openral/blob/master/packages/openral_nav2_bringup/README.md)) |
 | `moveit_msgs` `GetMotionPlan`, `GetCartesianPath`; `nav2_msgs` `ComputePathToPose`, `ComputePathThroughPoses`, `SmoothPath`, `IsPathValid`, `Wait` | none: they move nothing |
 
 To add a type, change the lists next to `RosIntegration` in `python/core/src/openral_core/schemas.py` in a reviewed pull request that shows the type starts no motion, or that its motion passes the kernel. A manifest cannot grant it. For an arm or a gripper, wrap a planner that returns a trajectory instead.

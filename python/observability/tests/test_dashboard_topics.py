@@ -403,7 +403,7 @@ def test_action_horizon_latches_into_identity_from_send_action() -> None:
 def test_safety_kernel_latches_into_identity_from_safety_check() -> None:
     """The Identity card's "safety kernel" field latches ``safety.kernel``
     (semconv.SAFETY_KERNEL) off ``safety.check`` spans — emitted by the
-    NullSafetyClient as "null" and by the C++ kernel as "cpp". The dashboard
+    Python passthrough node as "passthrough" and by the C++ kernel as "cpp". The dashboard
     previously read the never-emitted ``openral.safety.kernel`` key.
     """
     store = TelemetryStore()

@@ -173,3 +173,66 @@ async def test_a_busy_unchanged_stream_still_sends_keepalives(
         await task
     assert resp.text.count(": keepalive") >= 3
     assert resp.text.count("data: ") == 1
+
+
+def _kernel_says(store: TelemetryStore, stop_epoch: int) -> None:
+    store.set_safety_status(
+        latched=False, drop_reason=255, drop_reason_label="drop_none", detail="", rskill_id="",
+        trace_id="", stamp_unix=0.0, stop_epoch=stop_epoch,
+    )  # fmt: skip
+
+
+def test_the_stop_count_is_the_kernels_or_unknown() -> None:
+    """A program that lost sight of the robot must not read "not stopped" out of silence."""
+    store = TelemetryStore()
+    assert mission_view(store.snapshot())["stop_epoch"] is None  # no kernel heard
+    _kernel_says(store, 1_765_000_000_000_007)
+    snapshot = store.snapshot()
+    assert mission_view(snapshot)["stop_epoch"] == 1_765_000_000_000_007
+    snapshot["now_unix"] += 4.0  # the kernel fell silent
+    assert mission_view(snapshot)["stop_epoch"] is None
+    _kernel_says(store, 0)  # a publisher that does not count
+    assert mission_view(store.snapshot())["stop_epoch"] is None
+
+
+@pytest.mark.parametrize("seen", ["pressed here", "heard on /openral/estop"])
+def test_an_old_stop_count_is_never_shown_after_a_newer_stop(seen: str) -> None:
+    """Released before the kernel's next status: "not stopped, count 100" would hide the stop."""
+    store = TelemetryStore()
+    _kernel_says(store, 100)
+    if seen == "pressed here":
+        store.set_estopped(True)
+        assert store.clear_estopped_if(store.estop_generation)
+    else:
+        store.note_stop()
+    view = mission_view(store.snapshot())
+    assert (view["stopped"], view["stop_epoch"]) == (False, None)
+    _kernel_says(store, 101)
+    assert mission_view(store.snapshot())["stop_epoch"] == 101
+
+
+@pytest.mark.asyncio
+async def test_the_mission_stream_follows_the_stop_count_and_a_silent_kernel(
+    issuer: FakeIssuer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openral_observability.dashboard import app as app_mod
+
+    monkeypatch.setattr(app_mod, "_SSE_KEEPALIVE_S", 0.3)
+    monkeypatch.setattr(app_mod, "_KERNEL_STATUS_STALE_S", 1.0)
+    store = TelemetryStore()
+    app = create_app(store, verifier=_verifier(issuer, tmp_path))
+    now = int(time.time())
+    token = issuer.mint(iat=now, exp=now + 4)
+
+    async def kernel() -> None:
+        await _subscribed(store)
+        for count in (100, 100, 101):  # stopped and reset between two statuses
+            _kernel_says(store, count)
+            await asyncio.sleep(0.2)
+
+    async with _remote(app) as client:
+        task = asyncio.create_task(kernel())
+        resp = await client.get("/api/mission/stream", headers=_auth(token))
+        await task
+    frames = [json.loads(f[6:]) for f in resp.text.split("\n\n") if f.startswith("data: ")]
+    assert [f["stop_epoch"] for f in frames] == [None, 100, 101, None]

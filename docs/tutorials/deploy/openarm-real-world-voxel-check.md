@@ -12,9 +12,10 @@ feeds the real ZED into the map but drives a MuJoCo twin with the kernel check
 off.
 
 !!! danger "This drives real motors"
-    Bringing the OpenArm graph up **moves the arms**: the vendor hardware's
+    Bringing the OpenArm graph up **energises the arms**: the vendor hardware's
     `on_activate` steps all 16 motors to zero, **unramped**, before any OpenRAL
-    code runs. The kernel and the deadman are backstops, not a substitute for a
+    code runs. OpenRAL's vendor patch 0002 holds the present pose instead, but it is
+    untried on a real arm, so treat every bringup as motion. The kernel and the deadman are backstops, not a substitute for a
     hand on the hardware E-stop. Operator presence authorizes **one** bringup or
     dispatch. Re-confirm it before every one, and never leave a script queued to
     dispatch after an unattended wait.
@@ -39,8 +40,8 @@ checkout) or **[human, rig]** (a person at the cell).
       `ros2_control_node` mid-run.
 - Two people. One holds the **hardware E-stop** for the whole session; for
   bringup, a second person stands on the stop.
-- The arms are parked **near zero** before any bringup, because bringup snaps
-  them to zero. Nothing is inside the arms' reach except what a step places there.
+- The arms are parked **near zero** before any bringup, because bringup can
+  snap them to zero. Nothing is inside the arms' reach except what a step places there.
 - The motion gates are exported by the person at the cell, only for step 4 and
   only in that terminal: `OPENRAL_OPENARM_ALLOW_MOTION=1` and
   `OPENRAL_OPENARM_ATTENDED=1`. They are the gates
@@ -274,7 +275,7 @@ The script refuses without both gates, without a measured `head_zed` mount in
 `robots/openarm/robot.yaml` (step 2), and without an interactive terminal. It
 asks you to type `ESTOP IN HAND`, then runs
 `openral deploy run --config scenes/deploy/openarm_real_world_voxels.yaml`, which
-brings up the vendor controllers (**arms snap to zero**), the ZED driver, octomap,
+brings up the vendor controllers (**arms energise, and may snap to zero**), the ZED driver, octomap,
 the bridge and the kernel with `world_voxel_enabled: true`,
 `world_voxel_margin_m: 0.02` and `world_voxel_deadline_ms: 1000`. The cloud
 reaches octomap by topic (`runtime.octomap_cloud_topic`), not through the sensor

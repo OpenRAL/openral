@@ -68,6 +68,7 @@ from rich.table import Table
 from rich.text import Text
 from typer.models import CommandInfo, TyperInfo
 
+from openral_cli._cyclone import apply_cyclone_config
 from openral_cli.check import check_command
 from openral_cli.collision import collision_app
 from openral_cli.compliance import compliance_app
@@ -426,7 +427,12 @@ def _root(
     chosen by ``openral.run.mode`` (hardware → 10% ratio, others → always-on)
     per the 2026-05-17 sampling-policy amendment. ``OPENRAL_OTEL_SAMPLE_RATIO``
     overrides for ad-hoc debugging.
+
+    Also sets the Cyclone DDS settings for this process and what it starts, so that a command
+    that creates a ROS node (``estop reset``, ``jog``, ``prompt``, ``dashboard``, a deploy's
+    graph probe) still gets one beside a large graph (``openral_cli._cyclone``).
     """
+    apply_cyclone_config(os.environ)
     if ctx.invoked_subcommand is None:
         # Configure tracing with always-on (REPL == bounded session), then
         # drop into the prompt. Each dispatched line re-enters this callback
@@ -1154,7 +1160,8 @@ def detect(
 
     output.write_text(yaml_text, encoding="utf-8")
     console.print(f"\n[green]Wrote[/green] {output} (RobotDescription, {description.name})")
-    console.print(f"[dim]Next step:[/dim] openral rskill check --robot {output}")
+    # soft_wrap: a command that Rich breaks at the console width cannot be copied.
+    console.print(f"[dim]Next step:[/dim] openral rskill check --robot {output}", soft_wrap=True)
     _print_safety_fitting_reminders(description, output)
 
     if deployment is not None:
@@ -1492,7 +1499,8 @@ def _print_safety_fitting_reminders(description: RobotDescription, output: Path)
             "[dim]Before real hardware:[/dim] openral collision lower "
             f"--robot {output} --write"
             "  [dim](fits self-collision geometry to the meshes; see"
-            " docs/tutorials/deploy/deploy-run-and-dashboard.md)[/dim]"
+            " docs/tutorials/deploy/deploy-run-and-dashboard.md)[/dim]",
+            soft_wrap=True,
         )
     depth_cameras = [
         s for s in description.sensors if s.is_depth_camera and s.parent_frame is not None
@@ -1503,7 +1511,8 @@ def _print_safety_fitting_reminders(description: RobotDescription, output: Path)
             f"({spec.parent_frame} -> {spec.frame_id}) and declare it in "
             "robots/<id>/units/<unit>.yaml"
             "  [dim](OpenRAL does not measure it; see"
-            " docs/tutorials/deploy/openarm-real-world-voxel-check.md, step 2)[/dim]"
+            " docs/tutorials/deploy/openarm-real-world-voxel-check.md, step 2)[/dim]",
+            soft_wrap=True,
         )
 
 
@@ -1674,7 +1683,10 @@ def connect(
     robot: str = typer.Option(..., help="Robot type (so100, so101, g1, ur5e, …)"),
     port: str = typer.Option("", "--port", help="USB/serial port override, e.g. /dev/ttyUSB0"),
 ) -> None:
-    """Open a HAL connection to a robot, read one joint state, and disconnect.
+    """Read a robot's joints once over its serial port. Never moves or powers a motor.
+
+    Motor torque stays as it is: a limp arm stays limp, a holding arm keeps holding.
+    Stop any deploy that uses the port first.
 
     Exits 0 on success; exits 1 with an error message on failure.
 
@@ -1696,33 +1708,27 @@ def connect(
 
 
 def _connect_so_follower(label: str, port: str) -> None:
-    """Connect to an SO-100/SO-101 follower arm, read state, and disconnect."""
+    """Read an SO-100/SO-101 follower arm once, leaving motor torque as it is."""
     try:
         from openral_hal.so100_follower import SO100FollowerHAL
     except ImportError:
         console.print("[red]openral-hal is not installed. Run: uv sync --all-packages[/red]")
         raise typer.Exit(code=1)  # noqa: B904
 
-    hal = SO100FollowerHAL(port=port)
-    console.print(f"Connecting to {label} on [bold]{port}[/bold] …")
+    console.print(f"Reading {label} on [bold]{port}[/bold] …")
     try:
-        hal.connect()
+        state = SO100FollowerHAL(port=port).read_state_torque_free()
     except ROSConfigError as exc:
         console.print(f"[red]Configuration error:[/red] {exc}")
         raise typer.Exit(code=1)  # noqa: B904
     except ROSRuntimeError as exc:
         console.print(f"[red]Runtime error:[/red] {exc}")
         raise typer.Exit(code=1)  # noqa: B904
-
-    try:
-        state = hal.read_state()
-        joint_summary = ", ".join(
-            f"{n}={v:.3f} rad" for n, v in zip(state.name, state.position, strict=True)
-        )
-        console.print(f"[green]Connected.[/green] Joint state: {joint_summary}")
-    finally:
-        hal.disconnect()
-        console.print("Disconnected.")
+    joint_summary = ", ".join(
+        f"{n}={v:.3f} rad" for n, v in zip(state.name, state.position, strict=True)
+    )
+    console.print(f"[green]Connected.[/green] Joint state: {joint_summary}")
+    console.print("Disconnected.")
 
 
 # ── calibrate sub-app ─────────────────────────────────────────────────────────
@@ -3907,6 +3913,49 @@ def robot_vendor_urdf(
         robot_id, upstream=upstream, out_dir=out, rename=rename_pairs, raw_text=raw_text
     )
     typer.echo(f"Wrote {written}")
+
+
+@robot_app.command("convert")
+def robot_convert(
+    files: list[Path] = typer.Argument(
+        ..., exists=True, dir_okay=False, help="robot.yaml, deploy scene or rskill.yaml files."
+    ),
+    write: bool = typer.Option(
+        False, "--write", help="Update each file; the original is kept as <file>.bak."
+    ),
+) -> None:
+    """Update old robot, scene and rSkill files to the current format.
+
+    Shows every change; writes only with --write. Never changes a limit and keeps comments.
+    Exits 1 when a file still needs values only you can supply, 2 when one cannot be converted.
+    """
+    from openral_cli.convert import ConvertError, convert_file
+
+    exit_code = 0
+    for path in files:
+        try:
+            done, diff = convert_file(path, write=write)
+        except ConvertError as exc:
+            typer.echo(f"{path}: {exc}", err=True)
+            exit_code = 2
+            continue
+        if not done.changes:
+            if not done.remaining:
+                typer.echo(f"{path}: already current.")
+        else:
+            typer.echo(diff)
+            for change in done.changes:
+                typer.echo(f"{path}: {change}")
+            typer.echo(
+                f"{path}: updated; the original is {path}.bak."
+                if write
+                else f"{path}: not written; run again with --write to update it."
+            )
+        if done.remaining:
+            typer.echo(f"{path}: still needs your input:\n{done.remaining}", err=True)
+            exit_code = max(exit_code, 1)
+    if exit_code:
+        raise typer.Exit(code=exit_code)
 
 
 @robot_app.command("link")

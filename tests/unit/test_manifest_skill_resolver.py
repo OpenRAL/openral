@@ -1,7 +1,7 @@
 """``ManifestSkillResolver.resolve`` reads the manifest it is asked for, fresh, by name.
 
 Real in-tree manifests copied into per-test search paths; no Hub access (an in-tree
-hit never falls through, and ``HF_HUB_OFFLINE=1`` makes any accidental Hub call fail).
+hit never falls through, and offline mode makes any accidental Hub call fail).
 """
 
 from __future__ import annotations

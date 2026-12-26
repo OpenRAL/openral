@@ -1,7 +1,7 @@
 """Guard the "declared but never emitted" telemetry inventory.
 
-``semconv`` is read as the inventory of what OpenRAL reports, but four
-span-event names and one metric instrument have no producer anywhere in
+``semconv`` is read as the inventory of what OpenRAL reports, but a few
+span-event names and metric instruments have no producer anywhere in
 the tree. A name that exists and never fires is worse than a missing one:
 the dashboard's ``e-stops`` counter was wired to
 ``openral.event.estop_requested`` and read 0 no matter how many e-stops
@@ -45,9 +45,10 @@ _EXPECTED_UNEMITTED_EVENTS = {
     "EVENT_CHUNK_PREFETCH_HIT",
     "EVENT_CHUNK_PREFETCH_MISS",
     "EVENT_EPISODE_CLOSED",
+    "EVENT_SENSOR_STALE",
 }
 
-_EXPECTED_UNRECORDED_METRICS: set[str] = set()
+_EXPECTED_UNRECORDED_METRICS = {"get_sensors_age_ms", "get_sensors_stale_reads"}
 
 
 def _source_files() -> list[Path]:
@@ -57,7 +58,7 @@ def _source_files() -> list[Path]:
         root = _REPO_ROOT / top
         if not root.is_dir():
             continue
-        for pattern in ("*.py", "*.cpp"):
+        for pattern in ("*.py", "*.cpp", "*.hpp"):  # .hpp: the kernel names its event there
             found.extend(
                 path
                 for path in root.rglob(pattern)
@@ -103,7 +104,7 @@ def _names_with_producers(
 def test_unemitted_span_events_are_exactly_the_documented_set(
     sources: list[tuple[Path, str]],
 ) -> None:
-    """No producer for these four; a producer for anything else."""
+    """No producer for these; a producer for anything else."""
     all_events = {n for n in dir(semconv) if n.startswith("EVENT_")}
     literals = {n: getattr(semconv, n) for n in all_events}
 
@@ -122,7 +123,7 @@ def test_unemitted_span_events_are_exactly_the_documented_set(
 def test_unrecorded_metrics_are_exactly_the_documented_set(
     sources: list[tuple[Path, str]],
 ) -> None:
-    """This instrument exists but nothing ever calls ``.add()`` on it."""
+    """These instruments exist but nothing ever records on them."""
     all_getters = {n for n in metrics.__all__ if n.startswith("get_") and n != "get_meter"}
 
     produced = _names_with_producers(sources, all_getters, literal_by_name={})

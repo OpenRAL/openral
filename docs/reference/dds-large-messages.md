@@ -5,13 +5,20 @@ The deploy graph moves megabyte samples on best-effort topics: depth clouds
 self-filter's output cloud, depth and colour images. Under a bare host's
 default RMW, Fast DDS 2.14 (ROS 2 Jazzy), most of them never arrived.
 `openral deploy sim` and `openral deploy run` therefore export a Fast DDS
-profile that fixes it.
+profile that fixes it. Which middleware a real robot should use:
+[Middleware on a real robot](real-robot-middleware.md).
 
 **Scope.** The dev and inference images set
 `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`. There the launch skips the profile
 (`dds_transport_ready:` prints `fastdds_profile=n/a`) and this page does not
 apply; Cyclone best-effort lost 9/40 clouds at 2.8 MB in the measurements below
 (row d). The rest of this page covers hosts running Fast DDS.
+
+**Nodes with more than one executor thread.** Under Fast DDS, rclpy's own
+`MultiThreadedExecutor` busy-loops while a subscription callback is queued, and that
+starves the callback of the GIL. OpenRAL's nodes use
+`openral_observability.rclpy_spin.multi_threaded_executor`; use it in your own nodes, or
+set `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`, which has no such loop.
 
 ## Symptom
 
@@ -64,7 +71,7 @@ exceed the cliff, so the options below still apply.
 | (a) Fast DDS `FASTDDS_BUILTIN_TRANSPORTS=LARGE_DATA` (± `max_msg_size=4MB`) | 3/40, 2/40 | – | 4 ms | keeps the 512 KiB segment |
 | (b) RELIABLE publisher **and** subscriber, default Fast DDS | 40/40 | 19 ms | 4 ms | needs every reader changed |
 | (b) RELIABLE publisher, BEST_EFFORT subscriber | 2/40 | – | 4 ms | the reader's QoS decides |
-| (d) Cyclone DDS, best effort | 31/40 | 9 ms | 5 ms | lossy too |
+| (d) Cyclone DDS, best effort | 31/40 (socket buffer not noted) | 9 ms | 5 ms | lossy without a [larger buffer](real-robot-middleware.md) |
 | (d) Cyclone DDS, reliable both ends | 40/40 | 9 ms | 5 ms | needs every reader changed |
 
 Why not the others:

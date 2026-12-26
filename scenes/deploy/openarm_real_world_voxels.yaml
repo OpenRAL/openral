@@ -15,8 +15,9 @@
 #      (runbook step 2).
 #   2. A person at the cell for the whole run, hardware E-stop in hand, and a
 #      second person on the stop for bringup: `deploy run` activates the
-#      OpenArm controllers, whose on_activate steps all 16 motors to zero
-#      UNRAMPED. Park the arms near zero first. Presence is per run.
+#      OpenArm controllers, whose on_activate enables all 16 motors. Vendor
+#      patch 0002 holds the present pose instead of stepping to zero UNRAMPED,
+#      but is untried on a real arm: park the arms near zero first. Presence is per run.
 #   3. Both motion gates exported by that person, for that run only:
 #      OPENRAL_OPENARM_ALLOW_MOTION=1 and OPENRAL_OPENARM_ATTENDED=1.
 #   Launch ONLY through `tools/openarm_world_voxel_run.sh`, which refuses

@@ -137,9 +137,9 @@ or cleared. A scene may only **add** occupancy (the fail-closed direction), so d
 geometry needs no measurement before it counts, unlike an exemption. The workspace rule then
 applies to it like any other cell: hand links may graze the declared tote/shelf inside a live,
 confirmed workspace, slowly; arm links stop on it everywhere. For sim scenes the fixtures come
-from the backend's static colliders (§3.2); for a real cell, from its measured cell description. The
-safety envelope's `no_go_zones` are declared today but enforced nowhere — this layer is where
-declared geometry becomes enforced.
+from the backend's static colliders (§3.2); for a real cell, from its measured cell description. This
+layer is where declared geometry becomes enforced; the safety envelope's old `no_go_zones`
+field was read by nothing and is now refused.
 
 ### 3.2 Scene inputs are derived, not hand-written
 

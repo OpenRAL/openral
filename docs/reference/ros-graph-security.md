@@ -78,8 +78,33 @@ find one another.
 **A stop device on another machine is an addition, never the only one.** While the network is
 out, a press there does nothing: the robot moves on until the connection is back, and only the
 device's own log says that the stop is not confirmed. After the connection returned it took up to
-5 s more with Cyclone DDS and up to 1.7 s with Fast DDS (simulated robot, cable out for 12 and 25 s,
-default DDS settings, no SROS2). Keep a hardware e-stop wired to the robot within reach.
+5 s more with Cyclone DDS without the setting below and up to 1.7 s with Fast DDS (simulated robot,
+cable out for 12 and 25 s, no SROS2). Keep a hardware e-stop wired to the robot within reach.
+
+**After a cut, Cyclone nodes find each other again within a second.** Two processes that hear nothing
+of each other for 10 s (a cable out, a machine that hangs) drop each other and meet again with the
+next announcement, which Cyclone DDS sends every 8 s. An E-STOP pressed in that gap was unheard for
+up to 7 s. Every `openral` command therefore sets `CYCLONEDDS_URI` to announce every second
+(`apply_cyclone_config`). With it all 47 stops pressed 1 s after a cut of 12 or 25 s were heard
+within 0.15 s, 22 of them with the setting on the robot's side only, so a stop device started by
+hand on another machine needs nothing.
+
+This is about a stop pressed **after** the link is back. During the cut use the robot's
+hardware stop. A software stop pressed then can be lost, because a program repeats it for a few
+seconds only: press it again until it is confirmed.
+
+- Your own `CYCLONEDDS_URI` is left as it is; add both settings from
+  [Middleware on a real robot](real-robot-middleware.md) to it. The `dds_transport_ready:` line
+  says whose config is used (`cyclonedds_uri=openral` or `operator`).
+- The same variable raises Cyclone's limit from 32 to 99 programs per computer.
+- A hand-run `ros2 launch ... deploy_e2e.launch.py` does not set it: export the line from that page.
+- Under SROS2 Enforce it works the same: 20 of 20 stops pressed 1 s after a cut were heard within
+  0.6 s. Without the setting 11 of 12 came up to 4 s late.
+- Cost, measured on a 2.1 GHz Xeon: 32 idle nodes on one host used 6.7 % of one CPU core instead of
+  1.6 %, and under SROS2 11 % instead of 6 %. 8 nodes on a network sent 3.8 kB/s instead of 0.6.
+  *Estimate, not measured:* on a Jetson whose cores are half as fast, a graph of that size would use
+  about 14 % of one core, or 22 % under SROS2.
+- Measured with a simulated robot.
 
 **Kernel limits are fixed after configure.** The safety kernel refuses every
 `set_parameters` call once it has left `UNCONFIGURED`, and after a failed configure or any cleanup,
@@ -211,7 +236,21 @@ openral deploy run --config <scene>.yaml
 keystore), runs `ros2 security generate_artifacts` for the deploy's domain (the
 exported `ROS_DOMAIN_ID`, else the robot's hashed one; `--domain-id` overrides,
 77 for a sim), and makes the private keys owner-only. `--force` regenerates.
-Needs a sourced ROS 2 with `sros2` and `openssl`.
+Needs a sourced ROS 2 with `sros2` and `openssl` (`just bootstrap` and the OpenRAL images
+install both); it names the package when one is missing. It also works where ROS finds a newer
+`cryptography` than Ubuntu's (a conda ROS, or a venv on `PYTHONPATH`), which plain
+`ros2 security` does not.
+
+**Operator commands find the keys of a robot running here.** `openral estop reset`,
+`openral jog`, `openral prompt` and `openral dashboard` take the keystore from the running
+safety kernel (`openral_core.ros_security.running_robot_security`), so a fresh terminal of
+the user who runs the deploy, on the same host or in the same container, needs no
+`ROS_SECURITY_*` export; the `ros scope:` line names the keystore. They cannot find it when
+another user, a container or another host runs the robot: export the variables there, or the
+command does not see the robot. Root on the host does see a robot that root runs in a container:
+the command then stops and names the keystore; run it inside the container. A dashboard started before the robot must be started again. An
+exported `ROS_SECURITY_ENABLE` is left as it is. Plain `ros2` commands and vendor tools always
+need the exports.
 
 A second host joins with the same keystore and exports. Give it only what it
 needs: a laptop running `rviz2` needs the default enclave (`enclaves/` files plus
@@ -237,7 +276,8 @@ needs: a laptop running `rviz2` needs the default enclave (`enclaves/` files plu
   `onboard_compute.joint_state_topic`.
 - **Protected nodes:** `openral_safety_kernel`, `openral_hal_*`,
   `openral_deadman_watchdog`, `openral_hardware_estop`,
-  `openral_human_estop_forwarder`, `openral_compliance_recorder` and `safety_controller`
+  `openral_human_estop_forwarder`, `openral_compliance_recorder`, `openral_skill_runner`
+  (its parameters hold the real-robot gates) and `safety_controller`
   (`change_state`, `set_parameters`, `set_parameters_atomically`).
 
 Every enclave may subscribe to every topic and publish `/openral/estop` and
@@ -273,6 +313,19 @@ both directions, so it grants no serving) and re-signs the permissions
 Cyclone and Fast DDS. The `openral:x86` image ships Cyclone only, so docker-build's live
 step installs Fast DDS for that run; a host without it skips the Fast DDS lane, never the
 Cyclone one.
+
+**Stops under SROS2.** `tests/integration/test_sros2_estop_sources_live.py` runs the real
+kernel under Enforce and stops it from every source: the deadman watchdog, the hardware
+pendant bridge, the human e-stop forwarder, the compliance recorder, the HAL, the dashboard
+(its own node and the `ros2` fallback), `openral jog start` and `ros2 topic pub` in a secured
+terminal. A process without the robot's keys cannot reach it, so its E-STOP does not arrive. On
+the robot's host the dashboard finds the keys itself ([above](#set-it-up)); on another host, in
+another container, as another user, or for a plain `ros2` command, export the four variables in
+every terminal you may have to stop it from.
+
+Under a secured Fast DDS, a publisher and a subscriber inside one process never match (they do
+under Cyclone). A node must therefore not rely on hearing its own topics; the HAL latches its
+tracking fault directly for that reason.
 
 **Measured cost** (dev host, Cyclone): 1280×720 RGB at 30 Hz was received at 24.0 Hz
 under encryption vs 26.6 Hz without, with 18 % more subscriber CPU.

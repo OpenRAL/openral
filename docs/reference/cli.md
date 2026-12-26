@@ -26,10 +26,11 @@ uv run openral deploy sim --help
 | Command | What it does |
 |---|---|
 | `openral detect` | Probe the host and write a complete `robot.yaml` ([guide](https://github.com/OpenRAL/openral/blob/master/python/detect/README.md)). |
-| `openral connect` | Open a HAL connection, read one joint state, disconnect. |
+| `openral connect` | Read the joints of an SO-100/SO-101 once; never moves or powers a motor. Stop any deploy using the port first. |
 | `openral check` | Cross-validate every robot, rSkill and scene manifest. |
 | `openral collision lower` | Lower a URDF/SRDF to the kernel's collision model; prints a diff, writes only with `--write`. |
 | `openral collision check` | Exit 1 if any manifest drifts from its lowered collision model. |
+| `openral robot convert` | Update an old robot.yaml, deploy scene or rskill.yaml; shows the changes, writes only with `--write` ([robots/README.md](https://github.com/openral/openral/blob/master/robots/README.md)). |
 | `openral robot vendor-urdf` | Expand an upstream description into a flat, committed URDF. |
 | `openral sensor list` / `show` | Browse the sensor catalog ([Sensor catalog](sensors_landscape.md)). |
 | `openral calibrate camera` | Calibrate a camera with ROS 2 `camera_calibration`. |

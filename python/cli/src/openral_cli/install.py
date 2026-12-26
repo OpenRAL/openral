@@ -218,6 +218,7 @@ def _detect_installed_groups(python: str) -> frozenset[str]:
         "rldx": "pyzmq",
     }
     probe = (
+        "import sys; sys.path[:] = [p for p in sys.path if p]; "  # not the current folder's
         "import importlib.metadata as m, json, re; "
         # PEP 503: the wheels call themselves hf_libero and robosuite_models.
         "names = {re.sub(r'[-_.]+', '-', d.metadata['Name']).lower() for d in m.distributions() "

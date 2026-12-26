@@ -41,7 +41,7 @@ Or let one side spawn the other: `openral dashboard --inprocess "openral sim run
 What the UI shows comes from the **robot manifest**, which the deploy writes at start (`openral dashboard --manifest <file>`) and the reasoner re-sends whenever the installed rSkills change; the fresher one wins.
 
 - **Panels**: robot identity, one camera per image sensor (`left`, `center` or `right`), joints, map, point cloud, reasoner, reward monitor (when it runs), the running rSkill, safety status, system health, metrics, events, world state, and the 3D view when the bridge runs. Operators can show, hide and reorder the tabs.
-- **Actions**: `estop`, `estop_reset` (with a "work cell clear?" confirmation), `prompt` (when the reasoner runs), one `skill:<rskill id>` per installed rSkill the robot can run, whose form is the rSkill's `goal_params_schema`, and, with `DeployRuntime.operator_jog_enabled`, `jog_start` / `jog` / `jog_stop` (#847): from a latched stop the console offers **Jog** beside **Release e-stop**; while jogging, a joint and a signed step (at most 0.02 rad) per press, and **Done** hands the robot back to the policy. The session is the starting operator's (their sign-in, or their address on the LAN): anyone else's **Jog** or **Done** is refused (409) until it ends, and **E-STOP** still works for everyone. These controls need a console bundle with Jog (OpenRAL/platform#212); until `ui_assets.ROBOT_UI` pins one, jog with `openral jog`. Skills appear only with `OPENRAL_DASHBOARD_WRITE_CONTROLS=1`.
+- **Actions**: `estop`, `estop_reset` (with a "work cell clear?" confirmation; the answer's `stopped_by` says what had stopped the robot), `prompt` (when the reasoner runs), one `skill:<rskill id>` per installed rSkill the robot can run, whose form is the rSkill's `goal_params_schema`, and, with `DeployRuntime.operator_jog_enabled`, `jog_start` / `jog` / `jog_stop` (#847): from a latched stop the console offers **Jog** beside **Release e-stop**; while jogging, a joint and a signed step (at most 0.02 rad) per press, and **Done** hands the robot back to the policy. The session is the starting operator's (their sign-in, or their address on the LAN): anyone else's **Jog** or **Done** is refused (409) until it ends, and **E-STOP** still works for everyone. These controls need a console bundle with Jog (OpenRAL/platform#212); until `ui_assets.ROBOT_UI` pins one, jog with `openral jog`. Skills appear only with `OPENRAL_DASHBOARD_WRITE_CONTROLS=1`.
 - **Voice prompts** (robot console builds after OpenRAL/platform#207; the pinned `ROBOT_UI` gets it with its next bump): the mic button by the prompt records until you pause (or press it again, at most 15 s). The robot's own Whisper (`POST /api/transcribe`) turns the clip into text, which is added to the prompt field. It is not sent on its own: read it and press **Send**, and it goes out as the `prompt` action. A clip with no speech is not sent to Whisper. Browsers give a page the microphone only in a secure context: on the robot's screen (`http://localhost:4318`) and on openral.com it works; on the robot's plain-HTTP LAN page the button is disabled and says why. Through the tunnel a clip may be at most 4 MiB and 30 s decoded.
 
 Cameras are polled JPEG snapshots, never video.
@@ -119,7 +119,7 @@ A pinned [Lichtblick](https://github.com/Lichtblick-Suite/lichtblick) web build 
 | `GET /api/manifest` | The robot manifest (404 until the runtime sends one) |
 | `GET /api/state` | One-shot JSON snapshot (`manifest_rev` bumps when the manifest changes) |
 | `GET /api/stream[?images=0]` | Server-Sent Events; `images=0` drops camera thumbnails |
-| `GET /api/mission` | Programmatic status: the mission (goal, `correlation_id`, task statuses), the reasoner's last tick, `awaiting_operator` and its `question`, the last dashboard skill run (`skill_result`), `stopped` / `estopped` / `latched` with `latch_reason` and `latch_detail`, and `world_pose` in multi-robot scenes |
+| `GET /api/mission` | Programmatic status: the mission (goal, `correlation_id`, task statuses), the reasoner's last tick, `awaiting_operator` and its `question`, the last dashboard skill run (`skill_result`), `stopped` / `estopped` / `latched` with `latch_reason` and `latch_detail`, `stop_epoch` (below), and `world_pose` in multi-robot scenes |
 | `GET /api/mission/stream` | The same as Server-Sent Events, one event per change |
 | `GET /api/camera/{sensor}/snapshot.jpg` | Latest frame of one camera |
 | `POST /api/actions/{id}` | Run an action: body `{"args": {...}}` |
@@ -128,6 +128,13 @@ A pinned [Lichtblick](https://github.com/Lichtblick-Suite/lichtblick) web build 
 | `POST /api/transcribe` | Speech to text on the host (local Whisper): body is the audio (WAV, WebM/Opus, …), at most 25 MiB and 120 s decoded (4 MiB and 30 s through the tunnel), one clip at a time (503 while busy); prompt rules apply |
 | `POST /v1/{traces,metrics,logs}` | OTLP/HTTP receiver (this machine, or the LAN with `OPENRAL_DASHBOARD_LAN_INGEST=1`; never through the tunnel) |
 | `GET /healthz` | `{"status": "ok"}` |
+
+`stop_epoch` is the safety kernel's count of stops, a number that only grows. A program that lost
+sight of the robot compares it with the last one it saw: the same number means no stop in between,
+reset or not, and the same kernel process. Any other number means it was stopped or the kernel
+restarted (a new kernel starts its count from the clock); the difference is not a number of stops.
+It comes from the same kernel status as `latched`. `null` means not known, never "not stopped": no
+kernel status in the last 3 s, none yet since the latest stop, or a publisher that does not count.
 
 `POST /api/actions/{id}` answers `200 {"ok": true}` (`202` with a `goal_id` for a skill), `400` for args that fail the action's schema, `403` for a role, listener or flag that does not allow it, `404` for an unknown action, `409` for a refused reset or goal, `503` when ROS is not available.
 

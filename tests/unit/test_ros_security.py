@@ -22,6 +22,7 @@ from openral_core.ros_security import (
     DEFAULT_ENCLAVE,
     HAL_ENCLAVE,
     KERNEL_ENCLAVE,
+    LAUNCH_ENCLAVE,
     OPENRAL_ENCLAVES,
     OPERATOR_ENCLAVE,
     default_operator_enclave,
@@ -72,6 +73,16 @@ def test_only_the_kernel_may_serve_the_estop_reset() -> None:
     for enclave in OPENRAL_ENCLAVES:
         served = "/openral/estop_reset" not in _denied(policy, enclave, "services", "reply")
         assert served == (enclave == KERNEL_ENCLAVE), enclave
+
+
+def test_only_the_launch_reconfigures_the_skill_runner() -> None:
+    """Its parameters hold the real-robot gates; the launch configures it."""
+    policy = render_sros2_policy({})
+    for enclave in OPENRAL_ENCLAVES:
+        requests = _denied(policy, enclave, "services", "request")
+        for service in ("change_state", "set_parameters", "set_parameters_atomically"):
+            allowed = f"/openral_skill_runner/{service}" not in requests
+            assert allowed == (enclave in (KERNEL_ENCLAVE, LAUNCH_ENCLAVE)), (enclave, service)
 
 
 def test_only_the_operator_jogs_and_only_the_kernel_serves_the_jog() -> None:
@@ -155,6 +166,48 @@ def test_force_regenerates_and_a_refused_init_keeps_the_keystore(tmp_path: Path)
     )
 
 
+def test_init_works_with_the_cryptography_openral_installs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ros2 finds the venv's newer cryptography when a venv is on PYTHONPATH; sros2 then
+    failed with "curve must be an EllipticCurve instance"."""
+    import cryptography
+    from openral_cli.security import generate_keystore
+
+    skip_without_sros2()
+    ours = Path(cryptography.__file__).parents[1]
+    monkeypatch.setenv("PYTHONPATH", f"{ours}{os.pathsep}{os.environ.get('PYTHONPATH', '')}")
+    keystore = tmp_path / "keystore"
+    generate_keystore(render_sros2_policy({}), keystore, domain="43")
+    assert require_secure_ros_graph(_secured(keystore, "43")) == keystore
+
+
+def test_init_names_the_missing_openssl_before_it_makes_a_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    from openral_cli.security import generate_keystore
+
+    skip_without_sros2()
+    only_ros2 = tmp_path / "bin"
+    only_ros2.mkdir()
+    (only_ros2 / "ros2").symlink_to(str(shutil.which("ros2")))
+    monkeypatch.setenv("PATH", str(only_ros2))
+    with pytest.raises(ROSConfigError, match="apt install openssl"):
+        generate_keystore(render_sros2_policy({}), tmp_path / "keystore", domain="43")
+    assert not (tmp_path / "keystore").exists()
+
+
+def test_init_of_an_unknown_robot_is_one_line() -> None:
+    from openral_cli.main import app
+    from typer.testing import CliRunner
+
+    result = CliRunner().invoke(app, ["security", "init", "no_such_robot"])
+    assert result.exit_code == 1
+    assert "openral security init: robot manifest for 'no_such_robot' not found" in result.output
+
+
 def _secured(keystore: Path, domain: str) -> dict[str, str]:
     return {
         "ROS_SECURITY_ENABLE": "true",
@@ -183,18 +236,21 @@ def test_the_domain_is_read_from_the_signed_governance(
 
 def test_an_allow_everything_keystore_is_refused(tmp_path: Path) -> None:
     """`ros2 security create_enclave` signs allow-all permissions: valid, but not a policy."""
+    from openral_cli.security import _require_tools, _ros2_command
+
     skip_without_sros2()
+    ros2 = _ros2_command(_require_tools())
     keystore = tmp_path / "plain"
     env = {**os.environ, "ROS_DOMAIN_ID": "33"}
     subprocess.run(
-        ["ros2", "security", "create_keystore", str(keystore)],
+        [*ros2, "security", "create_keystore", str(keystore)],
         env=env,
         capture_output=True,
         check=True,
     )
     for enclave in OPENRAL_ENCLAVES:
         subprocess.run(
-            ["ros2", "security", "create_enclave", str(keystore), enclave],
+            [*ros2, "security", "create_enclave", str(keystore), enclave],
             env=env,
             capture_output=True,
             check=True,

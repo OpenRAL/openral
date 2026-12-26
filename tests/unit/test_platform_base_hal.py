@@ -29,6 +29,7 @@ pytest.importorskip("geometry_msgs.msg")
 from geometry_msgs.msg import Twist  # noqa: E402
 from nav_msgs.msg import Odometry  # noqa: E402
 from openral_hal.platform_base import PlatformBaseHAL  # noqa: E402
+from rclpy.exceptions import InvalidHandle, InvalidTopicNameException  # noqa: E402
 
 _MANIFEST = Path(__file__).resolve().parents[2] / "robots" / "openamrobot_v2" / "robot.yaml"
 
@@ -53,6 +54,7 @@ def rig(ros_init: None) -> Iterator[tuple[Any, PlatformBaseHAL, Any, list[Any]]]
     odom_pub = node.create_publisher(Odometry, "/test_platform/odom", 10)
     got: list[Any] = []
     node.create_subscription(Twist, "/test_platform/cmd_vel", got.append, 10)
+    _spin_until(node, lambda: hal._pub.get_subscription_count() == 1)  # else a twist gets lost
     yield node, hal, odom_pub, got
     hal.disconnect()
     node.destroy_node()
@@ -317,16 +319,85 @@ def test_effort_is_unmeasured_never_zero(ros_init: None) -> None:
         node.destroy_node()
 
 
+def test_a_twist_that_nothing_follows_ends(
+    rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
+) -> None:
+    """The kernel hangs, or the relay is gone: the platform would drive on its last twist."""
+    node, hal, _, got = rig
+    for _ in range(2):  # it ends every time, not only once
+        got.clear()
+        hal.send_action(_twist(0.1, 0.0, 0.0))
+        time.sleep(0.8)  # nothing spins the node: a stuck arm driver blocks it like this
+        _spin(node, 0.3)
+        assert [m.linear.x for m in got][:2] == [0.1, 0.0]
+        assert not any(m.linear.x for m in got[1:])
+    got.clear()
+    _spin(node, 0.8)
+    assert not got, "it stands: nothing more to say, the platform may take another input"
+
+
+def test_a_stop_that_could_not_be_sent_is_sent_again(
+    rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
+) -> None:
+    """The one zero of an E-stop fails: the base must not keep its last twist."""
+    node, hal, _, got = rig
+    works = hal._pub
+    gone = node.create_publisher(Twist, "/test_platform/cmd_vel", 1)
+    node.destroy_publisher(gone)
+    _spin_until(node, lambda: node.count_publishers("/test_platform/cmd_vel") == 1)
+    took = []
+    for _ in range(3):  # the best of three: a busy computer delays one
+        got.clear()
+        hal.send_action(_twist(0.1, 0.0, 0.0))
+        _spin_until(node, lambda: [m.linear.x for m in got] == [0.1])
+        hal._pub = gone  # publishing on it raises, as rclpy does for a publisher it cannot use
+        try:
+            with pytest.raises(InvalidHandle):
+                hal.estop()
+        finally:
+            hal._pub = works
+        failed_at = time.monotonic()
+        _spin_until(node, lambda: len(got) > 1, 5.0)
+        took.append(time.monotonic() - failed_at)
+        _spin(node, 0.5)  # its repeats
+        assert not any(m.linear.x for m in got[1:])
+    assert min(took) < 0.3, "sent again only once the hold is over"
+
+
+def test_pauses_of_normal_driving_do_not_stop_the_base(
+    rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
+) -> None:
+    node, hal, _, got = rig
+    for pause in (0.05, 0.1, 0.3, 0.05, 0.4, 0.05):
+        hal.send_action(_twist(0.1, 0.0, 0.0))
+        _spin(node, pause)
+    assert [m.linear.x for m in got] == [0.1] * 6
+
+
+def test_a_failed_attach_leaves_no_endpoint_behind(ros_init: None) -> None:
+    """The node may be configured again: what the failed HAL left would count beside the new one."""
+    node = rclpy.create_node("platform_base_hal_retried")
+    hal = PlatformBaseHAL(description=_base_description(), cmd_vel_topic="/not a topic")
+    before = len(list(node.publishers)), len(list(node.subscriptions))
+    try:
+        with pytest.raises(InvalidTopicNameException):
+            hal.attach_ros_node(node)
+        assert (len(list(node.publishers)), len(list(node.subscriptions))) == before
+    finally:
+        node.destroy_node()
+
+
 def test_disconnect_releases_the_ros_endpoints(
     rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
 ) -> None:
     """The lifecycle node outlives the HAL; a kept subscription would feed a dead one."""
     node, hal, _, _ = rig
-    assert node.count_publishers("/test_platform/cmd_vel") == 1
-    subs = node.count_subscribers("/test_platform/odom")
+    # The graph shows an endpoint of this process some milliseconds after it was created.
+    _spin_until(node, lambda: node.count_subscribers("/test_platform/odom") == 1)
+    assert node.count_publishers("/test_platform/cmd_vel") == 1  # attach waited for this one
     hal.disconnect()
-    assert node.count_publishers("/test_platform/cmd_vel") == 0
-    assert node.count_subscribers("/test_platform/odom") == subs - 1
+    _spin_until(node, lambda: node.count_publishers("/test_platform/cmd_vel") == 0)
+    _spin_until(node, lambda: node.count_subscribers("/test_platform/odom") == 0)
     hal.disconnect()  # idempotent
 
 
@@ -352,4 +423,20 @@ def test_without_a_command_topic_the_base_is_odometry_only(ros_init: None) -> No
             hal.estop()
     finally:
         hal.disconnect()
+        node.destroy_node()
+
+
+def test_attach_returns_once_its_own_publisher_counts(ros_init: None) -> None:
+    """``check_action`` takes this part's publisher off the count: uncounted, it hides another."""
+    node = rclpy.create_node("platform_base_own_publisher_test")
+    parts = []
+    try:
+        for i in range(100):  # Cyclone DDS shows some of them late
+            hal = PlatformBaseHAL(description=_base_description(), cmd_vel_topic=f"/own_{i}/twist")
+            hal.attach_ros_node(node)
+            parts.append(hal)
+            assert node.count_publishers(f"/own_{i}/twist") == 1, i
+    finally:
+        for hal in parts:
+            hal.disconnect()
         node.destroy_node()

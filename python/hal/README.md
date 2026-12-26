@@ -58,7 +58,7 @@ One line per module; per-robot detail lives in `robots/<id>/README.md` and
 | `galaxea_a1.py` | `GalaxeaA1HAL` over a loopback JSON-lines transport to an isolated sidecar (no vendor code bundled). |
 | `aloha.py` | `AlohaHAL` (Interbotix XS, not `ros2_control`; driven through `InterbotixXSTransport`; `connect()` checks both arms' operating modes) and `AlohaMujocoHAL`. |
 | `so100_follower.py`, `feetech_torque_watcher.py` | `SO100FollowerHAL` over the `lerobot` SDK, and the separate process that cuts servo torque if the HAL dies. |
-| `composed.py`, `platform_base.py` | `ComposedHAL` (one robot from part HALs that own disjoint joints) and `PlatformBaseHAL` (a base driven by its own stack via odometry and a twist topic); used by `openamrobot_v2`. |
+| `composed.py`, `platform_base.py` | `ComposedHAL` (one robot from part HALs that own disjoint joints) and `PlatformBaseHAL` (a base driven by its own stack via odometry and a twist topic; it sends zero itself when no accepted twist followed for 0.5 s, and when a signal ends this process; if it is killed only the platform's own timeout stops the base); used by `openamrobot_v2`. |
 
 **Simulation twins**
 
@@ -219,6 +219,30 @@ that arrives while `connect()` runs is applied right after it. A release that ar
 the node is not active is held (`openral_hal.estop_clear_held`) and applied on the next
 `activate`, unless another stop came in between.
 
+### When a signal ends the HAL
+
+Ctrl+C, SIGTERM and a closed terminal end the HAL node without a lifecycle transition, so `main()`
+calls `HAL.disconnect()` itself. The ROS context stays up until that returns, so a HAL can still send
+its last command: `PlatformBaseHAL` with a `cmd_vel_topic` sends zero five times and waits up to 1 s
+for the platform to confirm it (`platform_base.stop_not_delivered` when none came). A composed robot
+disconnects its base first. Further signals are held meanwhile. After 5 s on a real robot, 10 s in
+simulation, a kernel timer ends the process, also inside a driver call that never returns
+(`ros2 launch` reports exit code -14).
+
+A HAL that is killed (`kill -9`, out of memory) or crashes sends nothing. **A platform must stop its
+base itself when its twist input goes silent.**
+
+A real HAL never waits for somebody to read its output. If `ros2 launch` hangs (Ctrl+S in its
+terminal, a stalled ssh session) or is gone, console lines that do not fit are lost; without
+this, a full pipe would hold up the e-stop. The node's own lines still reach `/rosout` and the
+ROS log files; the lines of the HAL classes only OTLP. A simulated HAL still waits, because its
+simulator processes share the output. So does a HAL on a terminal of another user (`sudo -u`).
+The safety kernel, the deadman and the other stop nodes can still wait on their output, so
+do not leave a deploy's terminal frozen.
+
+**An SO-100/SO-101 has no brakes: whenever torque goes off, a raised arm falls.** Support it
+before you stop or end a deploy.
+
 ### SO-100/SO-101: torque off when the HAL process dies
 
 `estop()` and `disconnect()` cut torque from inside the HAL process, so a
@@ -325,8 +349,8 @@ parameters and topic names.
   hardware; `tests/unit/test_real_hal_estop_fleet_conformance.py` does the same
   for the real-adapter e-stop contract.
 - Sim, per HAL: `tests/sim/test_<robot>_hal_mujoco.py`.
-- Sim, cross-HAL: `tests/sim/test_all_hals_via_runner.py` drives every HAL twin
-  through the production runner with a real `WorldStateAggregator` and an
+- Sim, cross-HAL: `tests/sim/test_all_hals_closed_loop.py` closes the read → snapshot →
+  skill → send loop on every HAL twin with a real `WorldStateAggregator` and an
   echo-current-pose skill, catching joint-indexing, units, lifecycle and
   aggregator breaks that per-robot tests miss. `just hal-twin-sweep` runs both
   sim suites with the ROS pytest-plugin workaround set.

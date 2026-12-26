@@ -927,7 +927,7 @@ def test_a_status_that_arrives_after_the_estop_still_names_the_cause() -> None:
     with _compose_harness(resolver=lambda **_k: _make_constant_skill()) as (_e, runtime, _s, _o):
         node = runtime.skill_runner_node
         node._on_safety_status(SafetyStatus(drop_reason=SafetyStatus.DROP_NONE))
-        node._goal_started_monotonic = time.monotonic()
+        node._note_goal_start()
         node._on_safety_failure(_report(FailureTrigger.KIND_WORKSPACE, workspace))
         node._on_safety_failure(_report(FailureTrigger.KIND_HUMAN, human))
         late = SafetyStatus(
@@ -1043,6 +1043,49 @@ def test_a_republished_standing_drop_is_not_a_new_drop() -> None:
     assert reason is not None and "drop_place_advisory" in reason[0], reason
 
 
+def test_a_stop_report_from_before_the_goal_is_not_given_to_it() -> None:
+    """A source that is ending sends its report seconds after its stop (HZ-0122-11).
+
+    By then the stop can be reset and the next goal running: the report's own stamp tells.
+    """
+    from openral_core import HumanEvidence
+    from openral_msgs.action import ExecuteRskill
+    from openral_msgs.msg import FailureTrigger
+    from rclpy.duration import Duration
+
+    def _report(actor: str, sent: Any) -> FailureTrigger:
+        msg = FailureTrigger(kind=FailureTrigger.KIND_HUMAN)
+        msg.header.stamp = sent.to_msg()
+        msg.evidence_json = HumanEvidence(actor=actor, reason="x").model_dump_json()
+        return msg
+
+    def _stopped(node: Any) -> str:
+        result = ExecuteRskill.Result()
+        result.failure_kind = ExecuteRskill.Result.FAILURE_SAFETY_ESTOP
+        return str(node._attach_failure_evidence(result).evidence_json)
+
+    with _compose_harness(resolver=lambda **_k: _make_constant_skill()) as (_e, runtime, _s, _o):
+        node = runtime.skill_runner_node
+        before = node.get_clock().now()
+        time.sleep(0.05)
+        node._note_goal_start()
+        node._on_safety_failure(_report("before", before))
+        assert _stopped(node) == ""
+        node._on_safety_failure(_report("now", node.get_clock().now()))
+        node._on_safety_failure(_report("before", before))  # again: it replaces nothing
+        assert '"actor":"now"' in _stopped(node)
+
+        # The same from computers whose clocks are 4 s off; DDS adds when each of them sent it.
+        for actor, sent, off_ns in (("ahead", before, 4 * 10**9), ("behind", None, -4 * 10**9)):
+            now = node.get_clock().now()
+            info = {"source_timestamp": now.nanoseconds + off_ns}
+            info["received_timestamp"] = now.nanoseconds
+            node._on_safety_failure(
+                _report(actor, (sent or now) + Duration(nanoseconds=off_ns)), info
+            )
+        assert '"actor":"behind"' in _stopped(node)
+
+
 def test_a_failed_goal_carries_the_kernel_evidence_that_explains_it() -> None:
     """``Result.evidence_json`` carries the kernel report matching the failure, and only it.
 
@@ -1081,7 +1124,7 @@ def test_a_failed_goal_carries_the_kernel_evidence_that_explains_it() -> None:
     with _compose_harness(resolver=lambda **_k: _make_constant_skill()) as (_e, runtime, _s, _o):
         runner = runtime.skill_runner_node
         runner._on_safety_failure(_trigger(stale))  # before the goal: never attached
-        runner._goal_started_monotonic = time.monotonic()
+        runner._note_goal_start()
         runner._goal_evidence = None
         assert (
             runner._attach_failure_evidence(_failed(r.FAILURE_PERCEPTION_STALE)).evidence_json == ""

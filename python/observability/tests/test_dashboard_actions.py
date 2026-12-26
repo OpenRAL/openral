@@ -336,6 +336,7 @@ async def test_an_estop_nothing_on_the_robot_hears_is_never_reported_as_a_stop(
     assert "ROS_DOMAIN_ID=5" in body["error"]
     assert "hardware E-stop" in body["error"]
     assert len(body["error"]) <= 200, "the console cuts an error at 200 characters"
+    assert "SROS2" in body["hint"], "the robot may be out of sight without its keys"
     assert safety["estopped"] is False
     assert store.estop_generation > before, "a release awaited across the press is still refused"
 
@@ -626,12 +627,102 @@ async def test_estop_reset(
     log = ros2(mode)
     store = TelemetryStore()
     store.set_estopped(True)
+    store.set_safety_status(
+        latched=True,
+        drop_reason=106,
+        drop_reason_label="drop_external_estop",
+        detail="latched at start: no stop record",
+        rskill_id="",
+        trace_id="",
+        stamp_unix=0.0,
+    )
     async with _client(store) as client:
         await _with_manifest(client)
         resp = await client.post("/api/actions/estop_reset", json={"args": {}})
     assert resp.status_code == status, resp.text
+    assert resp.json()["stopped_by"] == "drop_external_estop: latched at start: no stop record"
     assert store.snapshot()["topics"]["safety"]["estopped"] is latched
     assert [a["action"] for a in _announced(log)] == ["estop_reset"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reports", "status", "says"),
+    [
+        ([(0.0, True, 101), (0.1, False, 101)], 200, "the kernel reports the release"),
+        ([(0.0, True, 101), (0.1, True, 101), (0.9, True, 101)], 504, "still stopped"),
+        # Held up: the status that was due is from before the reset, which it handles next.
+        ([(0.0, True, 101), (0.1, True, 101), (0.2, False, 101)], 200, "reports the release"),
+        ([(0.0, True, 101), (0.1, True, 101)], 504, "free to move"),  # and it hangs again
+        # Restarted: the reset never reached this kernel, which starts unstopped.
+        ([(0.0, True, 101), (0.1, False, 101 + 2_000_000)], 504, "free to move"),
+        ([(0.0, False, 101)], 504, "free to move"),  # the last word of a dead kernel
+        ([], 504, "free to move"),
+    ],
+    ids=[
+        "released",
+        "still-stopped",
+        "held-up",
+        "held-up-again",
+        "restarted",
+        "silent-since",
+        "never-heard",
+    ],
+)
+async def test_an_unanswered_reset_goes_by_the_kernels_next_statuses(
+    ros2: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    reports: list[tuple[float, bool, int]],
+    status: int,
+    says: str,
+) -> None:
+    """The kernel can release the stop and its answer be lost: silence is no "still stopped".
+
+    ``reports``: seconds after the time for the answer ran out, latched, stop count. The first one
+    comes before the reset.
+    """
+    from openral_observability.dashboard import app
+
+    monkeypatch.setattr(app, "_RESET_ANSWER_S", 0.5)
+    log = ros2("slow_ok")  # the answer comes after 1 s
+    store = TelemetryStore()
+
+    def report(latched: bool, stop_epoch: int) -> None:
+        store.set_safety_status(
+            latched=latched,
+            drop_reason=106 if latched else 255,
+            drop_reason_label="external_estop" if latched else "none",
+            detail="",
+            rskill_id="",
+            trace_id="",
+            stamp_unix=time.time(),
+            stop_epoch=stop_epoch,
+        )
+
+    if reports:
+        report(*reports[0][1:])
+    waits = asyncio.Event()
+    real_wait = app._released_without_an_answer
+
+    async def noted(*args: Any) -> bool | None:
+        waits.set()
+        return await real_wait(*args)
+
+    monkeypatch.setattr(app, "_released_without_an_answer", noted)
+    async with _client(store) as client:
+        await _with_manifest(client)
+        call = asyncio.create_task(client.post("/api/actions/estop_reset", json={"args": {}}))
+        await asyncio.wait_for(waits.wait(), 10.0)
+        since = time.monotonic()
+        for at_s, latched, stop_epoch in reports[1:]:
+            await asyncio.sleep(since + at_s - time.monotonic())
+            report(latched, stop_epoch)
+        resp = await call
+    assert any("/openral/estop_reset" in c for c in _calls(log))
+    assert resp.status_code == status, resp.text
+    assert says in resp.text
+    if status != 200:
+        assert len(resp.json()["error"]) <= 200, "the console cuts an error at 200 characters"
 
 
 @pytest.mark.asyncio

@@ -37,6 +37,7 @@ _UI_KEYS = {
     "rskill_id",
     "trace_id",
     "stamp_unix",
+    "stop_epoch",
     "ts_unix",
     # When this latch began and the kernel stop that caused it (openral-pro#99).
     "latched_since_unix",
