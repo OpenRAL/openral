@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import copy
 import difflib
+import os
 import re
+import reprlib
+import shutil
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -256,6 +259,8 @@ def _drop_empty_envelope(
 ) -> bool:
     """Comment out a skill's ``envelope`` that holds no limit: an empty one refuses the skill."""
     header, limits = _child(root, "envelope"), expected.get("envelope")
+    if limits is not None and not isinstance(limits, Mapping):
+        raise ConvertError("`envelope` must be a mapping.")
     if header is None or limits is None or set(limits) - set(RETIRED_SAFETY_FIELDS):
         return False
     editor.comment_out(*header, "openral robot convert: it held no limit, removed.")
@@ -287,7 +292,8 @@ def _drop_ignored_keys(
                 editor.comment_out(
                     *found, f"openral robot convert: never did anything; {ignored[name]}"
                 )
-                value = entry.pop(name)
+                # Shortened as it is written: nested aliases would make the text endless.
+                value = reprlib.repr(entry.pop(name))
                 done.changes.append(
                     f"{where}: commented out (was {value}); it never did anything. "
                     f"For you to check: {ignored[name]}"
@@ -386,10 +392,12 @@ def _load_errors(
 def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
     """Convert one file; returns the result and its unified diff.
 
-    With ``write``, copies the original to ``<path>.bak`` first and then replaces it.
+    With ``write``, copies the original to ``<path>.bak`` first and then replaces it in one step.
+    Both keep its permissions, and a link stays a link.
 
     Raises:
-        ConvertError: See ``convert_text``; also when ``<path>.bak`` already exists.
+        ConvertError: See ``convert_text``; also when ``<path>.bak`` already exists, or when the
+            file was changed meanwhile.
         OSError: The file cannot be read, or it or its copy cannot be written.
 
     Example:
@@ -414,9 +422,34 @@ def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
     if write and done.changes:
         backup = path.with_name(path.name + ".bak")
         try:
-            with backup.open("xb") as copied:
-                copied.write(original)
+            _write_new(backup, original, like=path)
         except FileExistsError as exc:
             raise ConvertError(f"{backup} already exists; move it away first.") from exc
-        path.write_bytes(done.text.encode("utf-8"))
+        _replace(path.resolve(), original, done.text.encode("utf-8"))
     return done, diff
+
+
+def _write_new(path: Path, content: bytes, *, like: Path) -> None:
+    """Create ``path``, readable by nobody else until it has the permissions of ``like``."""
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as new:
+        try:
+            shutil.copymode(like, path)
+            new.write(content)
+            new.flush()
+            os.fsync(new.fileno())
+        except BaseException:
+            path.unlink()
+            raise
+
+
+def _replace(path: Path, original: bytes, content: bytes) -> None:
+    """Replace ``path`` in one step, unless it no longer holds ``original``."""
+    written = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    _write_new(written, content, like=path)
+    try:
+        if path.read_bytes() != original:
+            raise ConvertError("the file was changed meanwhile; nothing was written, run it again.")
+        written.replace(path)
+    except BaseException:
+        written.unlink(missing_ok=True)
+        raise

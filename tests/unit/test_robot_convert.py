@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import resource
+import signal
 from pathlib import Path
 
 import pytest
 import yaml
-from openral_cli.convert import ConvertError, convert_text
+from openral_cli.convert import ConvertError, _replace, convert_file, convert_text
 from openral_cli.main import app
 from openral_core import RobotDescription
 from openral_core.exceptions import ROSConfigError
@@ -202,3 +205,73 @@ def test_many_nested_aliases_do_not_stall_it() -> None:
     lists = "\n".join(f"    k{i}: &a{i} [*a{i - 1}, *a{i - 1}]" for i in range(1, 60))
     text = f"scene: {{id: x}}\nhal:\n  defaults:\n    k0: &a0 [1]\n{lists}\n"
     assert convert_text(text).text == text
+
+
+def test_a_removed_value_of_nested_aliases_is_shown_short() -> None:
+    """20 levels: written out they are megabytes, and the old code still ends."""
+    lists = "\n".join(f"    k{i}: &a{i} [*a{i - 1}, *a{i - 1}]" for i in range(1, 20))
+    text = (_REPO / "robots" / "openarm" / "robot.yaml").read_text(encoding="utf-8")
+    text = text.replace('schema_version: "0.3"', 'schema_version: "0.2"').replace(
+        "\ncapabilities:\n",
+        f"\ncapabilities:\n  has_humanoid_balance:\n    k0: &a0 [1]\n{lists}\n",
+    )
+    said = [c for c in convert_text(text).changes if "has_humanoid_balance" in c]
+    assert len(said) == 1 and len(said[0]) < 2000
+
+
+@pytest.mark.parametrize("value", ["false", "0"])
+def test_an_envelope_that_is_no_mapping_does_not_end_the_run(tmp_path: Path, value: str) -> None:
+    wrong, good = tmp_path / "rskill.yaml", tmp_path / "robot.yaml"
+    skill = (_REPO / "rskills" / "act-aloha" / "rskill.yaml").read_text(encoding="utf-8")
+    wrong.write_text(f"{skill}\nenvelope: {value}\n", encoding="utf-8")
+    good.write_bytes(_OPENARM_01.read_bytes())
+    code, output = _run(str(wrong), str(good), "--write")
+    assert code == 2, output
+    assert "`envelope` must be a mapping" in output
+    assert good.read_bytes() != _OPENARM_01.read_bytes()
+
+
+def test_a_private_file_stays_private_and_a_link_a_link(tmp_path: Path) -> None:
+    real, link = tmp_path / "real.yaml", tmp_path / "robot.yaml"
+    real.write_bytes(_OPENARM_01.read_bytes())
+    real.chmod(0o600)
+    link.symlink_to(real)
+    code, output = _run(str(link), "--write")
+    assert code == 0, output
+    assert link.is_symlink()
+    assert real.read_bytes() != _OPENARM_01.read_bytes()
+    for path in (real, tmp_path / "robot.yaml.bak"):
+        assert path.stat().st_mode & 0o777 == 0o600
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "real.yaml",
+        "robot.yaml",
+        "robot.yaml.bak",
+    ]
+
+
+def test_a_write_that_fails_leaves_the_original(tmp_path: Path) -> None:
+    """A full disk, by the file size limit: the longer new file does not fit, the backup does."""
+    path = tmp_path / "robot.yaml"
+    original = _with_dead_fields(_OPENARM_01).encode("utf-8")
+    path.write_bytes(original)
+    child = os.fork()
+    if child == 0:
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (len(original), len(original)))
+        try:
+            convert_file(path, write=True)
+        except OSError:
+            os._exit(7)
+        os._exit(0)
+    assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 7
+    assert path.read_bytes() == original
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["robot.yaml", "robot.yaml.bak"]
+
+
+def test_a_change_saved_meanwhile_is_not_overwritten(tmp_path: Path) -> None:
+    path = tmp_path / "robot.yaml"
+    path.write_bytes(b"newer")
+    with pytest.raises(ConvertError, match="changed meanwhile"):
+        _replace(path, b"as it was read", b"converted")
+    assert path.read_bytes() == b"newer"
+    assert [p.name for p in tmp_path.iterdir()] == ["robot.yaml"]
