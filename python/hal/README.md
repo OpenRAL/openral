@@ -255,6 +255,7 @@ every servo reading back `Torque_Enable=0` is 1 s
 (`tests/hil/test_so101_torque_watcher_live.py`; the bench arm measures far
 inside it). It cuts first and logs after, so a log that nobody reads (the
 `ros2 launch` gone or hung, a full pipe, a closed stderr) only costs the log lines.
+It ends 10 s after the trigger at the latest, also when the port takes no more bytes.
 It ignores SIGTERM, which `systemd stop` sends to the HAL and to it. It does not
 survive a SIGKILL of the whole cgroup (a stop that timed out, a container stop); that case stays with the hardware
 E-stop. The STS3215 has no communication-loss timeout: a servo with torque on

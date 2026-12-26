@@ -4,8 +4,8 @@ CLAUDE.md §1.11 boundary double for the out-of-process torque watcher
 (``openral_hal.feetech_torque_watcher``): that watcher opens a serial *device
 path* in another process, so the double has to sit at the device boundary,
 not at lerobot's Python bus object (``fake_feetech_bus.py``). A thread answers
-Feetech protocol-0 ``WRITE`` (0x03) and ``READ`` (0x02) packets on the master
-side of a pty, keeps real per-servo register bytes, and records every write.
+Feetech protocol-0 ``PING``, ``READ``, ``WRITE``, ``SYNC READ`` and ``SYNC WRITE`` packets
+on the master side of a pty, keeps real per-servo register bytes, and records every write.
 """
 
 from __future__ import annotations
@@ -14,11 +14,15 @@ import os
 import pty
 import select
 import threading
+import time
 import tty
 from dataclasses import dataclass, field
 
+_INST_PING = 0x01
 _INST_READ = 0x02
 _INST_WRITE = 0x03
+_INST_SYNC_READ = 0x82
+_INST_SYNC_WRITE = 0x83
 TORQUE_ENABLE_ADDR = 40
 _NO_SERVO = 0xFD  # the id of the packet that `text_on_the_bus` sends
 
@@ -34,10 +38,12 @@ class FakeFeetechSerial:
     Args:
         servo_ids: Ids that answer. Any other id stays silent (dark servo).
         initial_torque: ``Torque_Enable`` value every servo starts with.
+        torque_off_delay_s: How long a servo takes to answer a torque-off write.
     """
 
     servo_ids: tuple[int, ...] = (1, 2, 3, 4, 5, 6)
     initial_torque: int = 1
+    torque_off_delay_s: float = 0.0
     writes: list[tuple[int, int, int]] = field(default_factory=list)
     registers: dict[int, bytearray] = field(default_factory=dict)
 
@@ -130,9 +136,21 @@ class FakeFeetechSerial:
         sid, inst, params = packet[2], packet[4], packet[5:-1]
         if sid == _NO_SERVO:
             self._read_all.set()
+        if inst == _INST_SYNC_READ:  # broadcast: each named servo answers in turn
+            return b"".join(self._reply(target, _INST_READ, params[:2]) for target in params[2:])
+        if inst == _INST_SYNC_WRITE:  # broadcast: nobody answers
+            addr, size = params[0], params[1] + 1
+            for at in range(2, len(params), size):
+                self._reply(params[at], _INST_WRITE, bytes([addr]) + params[at + 1 : at + size])
+            return b""
+        return self._reply(sid, inst, params)
+
+    def _reply(self, sid: int, inst: int, params: bytes) -> bytes:
         if sid not in self.servo_ids:
             return b""
         data = b""
+        if inst == _INST_WRITE and params[:2] == bytes([TORQUE_ENABLE_ADDR, 0]):
+            time.sleep(self.torque_off_delay_s)
         with self._lock:
             regs = self.registers[sid]
             if inst == _INST_WRITE:
@@ -142,7 +160,7 @@ class FakeFeetechSerial:
             elif inst == _INST_READ:
                 addr, n = params[0], params[1]
                 data = bytes(regs[addr : addr + n])
-            else:
+            elif inst != _INST_PING:
                 return b""
         body = bytes([sid, len(data) + 2, 0]) + data
         return b"\xff\xff" + body + bytes([_checksum(body)])
