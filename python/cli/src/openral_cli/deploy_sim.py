@@ -3705,10 +3705,16 @@ def _say(text: str, *, style: str = "red") -> None:
 
 
 def _may_be_real(pids: Iterable[int]) -> bool:
-    """Whether one of the graph processes ``pids`` does not say that it is a simulation's."""
-    return any(
-        not (_environ(pid) or {}).get(DEPLOY_ROBOT_ENV, "").startswith("sim:") for pid in pids
-    )
+    """Whether one of the graph processes ``pids`` runs and does not say that it is simulated.
+
+    One that has just ended says nothing, and made a simulation count as a robot.
+    """
+    for pid in pids:
+        mode = (_environ(pid) or {}).get(DEPLOY_ROBOT_ENV, "")
+        with contextlib.suppress(OSError):  # gone
+            if not mode.startswith("sim:") and _cmdline(Path(f"/proc/{pid}"))[1]:
+                return True
+    return False
 
 
 def _robots(identity: tuple[str, str]) -> frozenset[str]:
@@ -3779,7 +3785,8 @@ def _stay(left: Mapping[int, str], identity: tuple[str, str], *, stopped: bool) 
     hals = _graph_pids(lambda a: _is_driver(a) and _is_graph_node(a), identity)
     sources = _graph_pids(_is_stop_source, identity)
     if sources:
-        reach = "may not reach them" if stopped else "may still reach them: nothing was stopped"
+        reach = "may not reach them" if stopped or not hals else "may still reach them"
+        reach += "" if stopped else ": nothing was stopped"
         who = "the safety kernel and E-stop nodes of an old deploy stay"
     else:
         reach = "does not work: its nodes are gone" + ("" if stopped else ". Nothing was stopped")
@@ -3871,6 +3878,10 @@ _VENDOR_DRIVERS: Final = ("ros2_control_node",)
 _ARMS_DRIVER: Final = "xs_sdk"
 #: Programs that run another one in their own process: their arguments name it.
 _RUN_ANOTHER: Final = frozenset({"debugpy", "pdb", "cProfile", "valgrind"})
+#: Their options that take the next argument as the value (and debugpy's ``--configure-*``).
+_THEIR_VALUES: Final = frozenset(
+    {"--listen", "--connect", "--log-to", "--adapter-access-token", "-c", "-o", "-s"}
+)
 
 
 def _is_driver(argv: Sequence[str]) -> bool:
@@ -3881,11 +3892,13 @@ def _is_driver(argv: Sequence[str]) -> bool:
     """
     args, _module = _program_args(argv)
     # Ubuntu's valgrind goes on as valgrind.bin.
-    another = args and Path(args[0]).name.removesuffix(".bin") in _RUN_ANOTHER
-    return any(
-        _in_hal_package(Path(a)) or a.endswith(_VENDOR_DRIVERS)
-        for a in (args[1:] if another else args[:1])
-    )
+    if args and Path(args[0]).name.removesuffix(".bin") in _RUN_ANOTHER:
+        at = 1
+        while args[at:] and args[at].startswith("-") and args[at] != "-m":
+            with_value = args[at] in _THEIR_VALUES or args[at].startswith("--configure-")
+            at += 2 if with_value else 1
+        return _is_driver(args[at + (args[at : at + 1] == ["-m"]) :])
+    return bool(args) and (_in_hal_package(Path(args[0])) or args[0].endswith(_VENDOR_DRIVERS))
 
 
 def _in_hal_package(program: Path) -> bool:
@@ -3906,14 +3919,12 @@ def _in_hal_package(program: Path) -> bool:
     packages = [i for i, folder in enumerate(folders) if folder.startswith(hal)]
     if not packages or program.name == "openral":  # the CLI, in a checkout's venv of any name
         return False
-    # A checkout, if a venv, an install folder or another part of OpenRAL lies in it. Any other
-    # program counts: a driver that is missed loses its E-stop.
-    inside = folders[packages[-1] + 1 :]
-    if {"install", "site-packages", "venv", ".venv"} & set(inside):
-        return False
-    other = any(folder.startswith("openral_") for folder in inside)
-    known = _cmdline_is_openral_graph_process("/".join([*inside, program.name]))
-    return not (other and (known or {"packages", "python"} & set(inside)))
+    # A checkout of OpenRAL, or another part of it. Any other program counts: a driver that is
+    # missed loses its E-stop.
+    at = packages[-1] + 1
+    inside = "/".join([*folders[at:], program.name])
+    known = _cmdline_is_openral_graph_process(inside)
+    return not known and not Path(*folders[:at], "python", "core").is_dir()
 
 
 def _sigkill(pids: Iterable[int]) -> int:

@@ -246,14 +246,19 @@ def test_a_program_that_only_names_a_drivers_file_does_not_hold_up_the_start(
         ("/opt/interbotix/lib/interbotix_xs_sdk/xs_sdk --ros-args", False),
         ("/ws/lib/openral_hal_vendor/openral_vendor_driver", True),
         ("python3 /ws/src/openral_hal_vendor/openral_vendor/driver.py", True),
-        ("python3 /u/openral_hal_fix/python/x/src/openral_x/tool.py", False),
         ("python3 -m debugpy --listen 5678 /ws/lib/openral_hal_node/lifecycle_node.py", True),
         ("/ws/src/openral_hal_vendor/scripts/driver.py", True),
         ("python3 /venv/bin/openral_hal_vendor", True),
         ("/ws/install/openral_hal_vendor/bin/driver", True),
         ("python3 /home/u/openral_hal_vendor/scripts/driver.py", True),
         ("python3 openral_hal_vendor/scripts/driver.py", True),
-        ("/u/openral_hal_fix/install/lib/controller_manager/spawner", False),
+        ("/ws/openral_hal_vendor/install/vendor_driver/lib/vendor_driver/driver_node", True),
+        ("/opt/openral_hal_vendor/venv/bin/vendor_driver", True),
+        ("python3 /ws/src/openral_hal_vendor/python/openral_vendor/driver.py", True),
+        ("python3 -m debugpy --connect 127.0.0.1:5 -m openral_hal_node.lifecycle_node", True),
+        ("valgrind python3 /ws/lib/openral_hal_node/lifecycle_node.py", True),
+        ("python3 -m debugpy --connect h:5 -m pytest packages/openral_hal_node/t.py", False),
+        ("valgrind /lib/safety_kernel_node --params-file /ws/openral_hal_rizon/c.yaml", False),
         ("python3 /u/openral_hal_fix/env/bin/openral deploy run", False),
         ("python3 /u/src/openral_hal_fix/.venv/bin/openral dashboard", False),
         # Ubuntu's /usr/bin/valgrind runs this one.
@@ -713,5 +718,43 @@ def test_the_kernel_is_not_ended_silently_beside_the_driver_of_alohas_arms(
         said = " ".join(capsys.readouterr().out.split())
         assert f"pid {members[1].pid}" in said and "keep the arms powered" in said
         assert members[1].poll() is None
+    finally:
+        _spare(members)
+
+
+def test_a_checkout_named_like_a_hal_package_is_none(tmp_path: Path) -> None:
+    from openral_cli.deploy_sim import _is_driver
+
+    program = tmp_path / "openral_hal_fix/install/lib/controller_manager/spawner"
+    assert _is_driver([str(program)])  # as far as known, a vendor's
+    (tmp_path / "openral_hal_fix/python/core").mkdir(parents=True)
+    assert not _is_driver([str(program)])
+
+
+def test_a_process_that_has_just_ended_does_not_make_a_simulation_real(tmp_path: Path) -> None:
+    from openral_cli.deploy_sim import _may_be_real
+
+    sim, ended = _members(tmp_path, _KERNEL, _RUNTIME, robot="sim:arm")
+    (real,) = _members(tmp_path, _KERNEL, robot="real:arm")
+    try:
+        ended.kill()
+        time.sleep(0.2)  # not waited for yet
+        assert not _may_be_real([sim.pid, ended.pid])
+        ended.wait()
+        assert not _may_be_real([sim.pid, ended.pid])
+        assert _may_be_real([sim.pid, real.pid])
+    finally:
+        _spare([sim, ended, real])
+
+
+def test_without_the_old_hal_no_e_stop_is_promised(tmp_path: Path) -> None:
+    """The kernel is there, but on a ros2_control robot only the HAL makes a stop of its stop."""
+    from openral_cli.deploy_sim import _stop_leftover_graph
+
+    members = [*_members(tmp_path, _KERNEL), *_members(tmp_path, _VENDOR, tagged=False)]
+    try:
+        with pytest.raises(ROSConfigError, match="may not reach them: nothing was stopped"):
+            _stop_leftover_graph({"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}, grace_s=0.5)
+        assert [p.poll() for p in members] == [None] * 2
     finally:
         _spare(members)

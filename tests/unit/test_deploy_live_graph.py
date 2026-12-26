@@ -1152,10 +1152,10 @@ import os, pathlib, shutil, subprocess, sys, time
 sys.path[:0] = {path!r}
 from openral_cli.deploy_sim import _refuse_second_graph_of_robot
 from tests.unit.test_deploy_live_graph import _typed
-while True:  # the next process is number 10
+while True:  # until the number of the next process begins with 1; threads use some up
     if (child := os.fork()) == 0: os._exit(0)
     os.waitpid(child, 0)
-    if child >= 9: break
+    if child >= 9 and str(child + 1).startswith("1"): break
 kernel = subprocess.Popen([sys.executable, {node!r}], start_new_session=True,
     env={{**os.environ, "OPENRAL_DEPLOY_GRAPH_ROOT": "/x", "OPENRAL_DEPLOY_ROBOT": "real:testarm",
           "OPENRAL_UNIT_SERIAL": "SN-1"}})
