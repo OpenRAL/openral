@@ -25,6 +25,7 @@ in ``tests/conftest.py`` because it only matters when running tests under
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import logging
 import os
@@ -164,6 +165,10 @@ def _release_ros_nodes() -> list[str]:
     ``rclpy.shutdown()`` ends no DDS participant: that takes ``destroy_node()``, or the garbage
     collector at some later time. Until then the middleware goes on answering for the node, on
     both RMWs, and a later test in the same ROS domain finds a reader that nobody spins.
+
+    A destroyed node keeps its participant while an action client or server of it exists, and
+    ``destroy_node()`` ends neither: ``ros_action_rskill`` holds its last client on purpose until
+    the next one, so those are destroyed here too.
     """
     rclpy_node = sys.modules.get("rclpy.node")  # never import it here: without it, no node
     if rclpy_node is None:
@@ -177,6 +182,16 @@ def _release_ros_nodes() -> list[str]:
         node.destroy_node()
         if runs:
             running.append(name)
+    action = [sys.modules.get(f"rclpy.action.{side}") for side in ("client", "server")]
+    kinds = tuple(
+        getattr(module, kind)
+        for module, kind in zip(action, ("ActionClient", "ActionServer"), strict=True)
+        if module is not None
+    )
+    for waitable in [o for o in gc.get_objects() if issubclass(type(o), kinds)]:
+        # Half made, or its node has already let go of it: the handle is freed before that.
+        with contextlib.suppress(AttributeError, RuntimeError, ValueError):
+            waitable.destroy()
     return running
 
 
