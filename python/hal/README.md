@@ -349,8 +349,8 @@ parameters and topic names.
   hardware; `tests/unit/test_real_hal_estop_fleet_conformance.py` does the same
   for the real-adapter e-stop contract.
 - Sim, per HAL: `tests/sim/test_<robot>_hal_mujoco.py`.
-- Sim, cross-HAL: `tests/sim/test_all_hals_via_runner.py` drives every HAL twin
-  through the production runner with a real `WorldStateAggregator` and an
+- Sim, cross-HAL: `tests/sim/test_all_hals_closed_loop.py` closes the read → snapshot →
+  skill → send loop on every HAL twin with a real `WorldStateAggregator` and an
   echo-current-pose skill, catching joint-indexing, units, lifecycle and
   aggregator breaks that per-robot tests miss. `just hal-twin-sweep` runs both
   sim suites with the ROS pytest-plugin workaround set.

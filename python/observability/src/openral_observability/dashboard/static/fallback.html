@@ -50,7 +50,8 @@
       set("estopped", (topics.safety || {}).estopped ? "yes" : "no");
       const status = topics.safety_status || {};
       set("safety", status.latched === undefined ? "waiting"
-        : status.latched ? `latched (${status.drop_reason_label || "stop"})` : "clear");
+        : status.latched ? `latched (${status.drop_reason_label || "stop"}): ${status.detail}`
+        : "clear");
     } catch (err) {
       set("service", "dashboard unreachable");
     }

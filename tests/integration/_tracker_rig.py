@@ -57,9 +57,9 @@ class TrackerRig:
         )
         from openral_msgs.msg import GraspDeclaration as GraspDeclarationMsg
         from openral_msgs.srv import SegmentInView
+        from openral_observability.rclpy_spin import multi_threaded_executor
         from openral_world_state import WorldStateAggregator
         from openral_world_state_ros.lifecycle_node import _WorldStateLifecycleNode
-        from rclpy.executors import MultiThreadedExecutor
         from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
         from sensor_msgs.msg import CameraInfo, Image, JointState
         from tf2_ros import StaticTransformBroadcaster
@@ -97,7 +97,7 @@ class TrackerRig:
             depth=5,
         )
         rclpy.init()
-        self.executor = MultiThreadedExecutor(num_threads=3)
+        self.executor = multi_threaded_executor(3)
         helper = self.helper = rclpy.create_node("tracker_live_helper")
         self.tracked: list[Any] = []
         self.attach: list[Any] = []

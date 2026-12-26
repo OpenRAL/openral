@@ -464,6 +464,8 @@ async def test_root_serves_the_fallback_page_without_a_ui(monkeypatch: pytest.Mo
         missing = await client.get("/assets/app.js")
     assert resp.status_code == 200
     assert b"api/actions/estop" in resp.content  # the E-STOP button
+    assert b"status.detail" in resp.content
+    assert b"latch_detail" not in resp.content  # an object: the page would show [object Object]
     assert missing.status_code == 404
     # A strict CSP: the page's one inline script is allowed by hash, nothing else inline.
     csp = resp.headers["content-security-policy"]

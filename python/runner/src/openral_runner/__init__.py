@@ -1,4 +1,4 @@
-"""openral inference runner — hardware-side counterpart to ``openral_sim``.
+"""openral inference runner: the runner contract, sensor readers and the ROS action sink.
 
 Hosts the ``InferenceRunner`` Protocol + ``InferenceRunnerBase``
 shared between sim and hardware paths, the ``SensorReader`` Protocol,
@@ -13,12 +13,8 @@ Public surface:
   subclasses implement ``_tick_impl``.
 - ``SensorReader``: structural Protocol (``open / close / read_latest``);
   ``OpenCVThreadSensorReader`` is the default backend.
-- ``SafetyClient`` / ``NullSafetyClient``: pre-action safety seam called
-  before HAL dispatch; ``NullSafetyClient`` is a no-op stub pending the
-  real C++ safety kernel (CLAUDE.md §6 Layer 6).
-- ``DeployRunner``: concrete ``InferenceRunnerBase`` composing a real
-  ``HAL``, ``Skill``, ``WorldStateAggregator``, a list of
-  ``SensorReader``s, and a ``SafetyClient``.
+- ``ROSPublishingHAL``: the only action sink here. It publishes to the C++ safety
+  kernel; nothing in this package drives a motor.
 - ``precise_sleep`` / ``sleep_until``: cadence helpers (mirrors lerobot's
   ``precise_sleep`` shape).
 
@@ -43,25 +39,20 @@ from openral_runner.sensor_reader import SensorReader
 if TYPE_CHECKING:
     # Type checkers see the symbols at their true module locations.
     from openral_runner.base import InferenceRunnerBase
-    from openral_runner.deploy_runner import DeployRunner
     from openral_runner.factory import (
         SENSOR_BACKEND_REGISTRY,
         SKILL_REGISTRY,
     )
     from openral_runner.held_joints import HeldJoints
     from openral_runner.ros_publishing_hal import ROSPublishingHAL
-    from openral_runner.safety import NullSafetyClient, SafetyClient
 
 __all__ = [
     "SENSOR_BACKEND_REGISTRY",
     "SKILL_REGISTRY",
-    "DeployRunner",
     "HeldJoints",
     "InferenceRunner",
     "InferenceRunnerBase",
-    "NullSafetyClient",
     "ROSPublishingHAL",
-    "SafetyClient",
     "SensorReader",
     "precise_sleep",
     "sleep_until",
@@ -73,14 +64,11 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "InferenceRunnerBase": ("openral_runner.base", "InferenceRunnerBase"),
     "SENSOR_BACKEND_REGISTRY": ("openral_runner.factory", "SENSOR_BACKEND_REGISTRY"),
     "SKILL_REGISTRY": ("openral_runner.factory", "SKILL_REGISTRY"),
-    "DeployRunner": ("openral_runner.deploy_runner", "DeployRunner"),
     "HeldJoints": ("openral_runner.held_joints", "HeldJoints"),
-    "NullSafetyClient": ("openral_runner.safety", "NullSafetyClient"),
     "ROSPublishingHAL": (
         "openral_runner.ros_publishing_hal",
         "ROSPublishingHAL",
     ),
-    "SafetyClient": ("openral_runner.safety", "SafetyClient"),
 }
 
 

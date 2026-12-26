@@ -191,6 +191,14 @@ def test_what_a_reset_without_an_answer_did(
     assert not any(answer is not None for answer in told[:-1])
 
 
+def test_a_kernel_that_was_not_stopped_does_not_say_that_a_reset_worked() -> None:
+    """A second reset, for a HAL that missed the first release: its release may never go out."""
+    asked = KernelStatus(4, False, 101)
+    reset = UnansweredReset(asked, asked)
+    assert reset.by(KernelStatus(5, False, 101), 0.9) is None
+    assert reset.by(KernelStatus(6, False, 101), 1.9) is None
+
+
 @pytest.mark.parametrize("name", ["DROP_JOG_ACTIVE", "DROP_JOG_REFUSED"])
 def test_an_open_jog_session_does_not_say_that_a_reset_worked(name: str) -> None:
     """The kernel is unstopped then because somebody else started to jog, for that jog only."""

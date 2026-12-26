@@ -273,7 +273,7 @@ class StopAfterNRunner(FixedLatencyRunner):
 
 
 def test_should_terminate_default_false_is_hardware_compatible() -> None:
-    """``DeployRunner`` semantics: default hook never terminates early — a subclass
+    """The default hook never terminates early — a subclass
     that doesn't override ``_should_terminate`` runs to ``max_ticks`` exactly as
     before the hook was added.
     """

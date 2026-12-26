@@ -131,7 +131,6 @@ ALLOWED: dict[str, frozenset[str]] = {
         {
             "openral_core",
             "openral_dataset",
-            "openral_hal",
             "openral_msgs",
             "openral_observability",
             "openral_rskill",
