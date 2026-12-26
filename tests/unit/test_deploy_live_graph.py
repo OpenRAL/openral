@@ -578,12 +578,13 @@ def test_a_real_robot_does_not_start_beside_a_graph_of_it_on_another_domain(
     by_hand = env.get("OPENRAL_DEPLOY_GRAPH_ROOT") == ""
     hal, commands = "openral_hal_node" in args, _typed(said)
     if by_hand:
-        assert commands == [f"kill -INT {left.pid}"]
+        assert commands == [f"kill -INT {left.pid}", f"kill -9 {left.pid}"]
     else:
         # As the clean-up: a SIGINT to the kernel, or to its launch, would clear its stop record.
         assert commands == [f"kill -INT {left.pid}"] * hal + [f"kill -9 -- -{left.pid}"]
     assert said.index("support the arm and its load first") < said.index(commands[0])
-    assert (said.find("hardware stop first") < said.index("kill -9")) if not by_hand else True
+    if len(commands) == 2:
+        assert said.index("hardware stop first") < said.index("kill -9")
     assert left.poll() is None
     # What it advises works.
     subprocess.run(["bash", "-c", commands[0]], check=True)
@@ -724,7 +725,7 @@ def test_the_command_never_reaches_a_whole_container(tmp_path: Path, with_hal: b
         env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100, check=False,
     )  # fmt: skip
     assert "Nothing was stopped" in done.stderr, done.stderr[-2000:]
-    commands = [c.removeprefix("kill -INT ") for c in _typed(done.stderr)]
+    commands = [c.removeprefix("kill -INT ") for c in _typed(done.stderr) if "-INT" in c]
     assert len(commands) == with_hal and not {"-1", "-0", "1", "0"} & set(
         " ".join(commands).split()
     )
@@ -1237,15 +1238,13 @@ def test_a_vendors_driver_in_another_graphs_group_is_said_too(
         script.wait()
 
 
-def test_one_serial_is_one_machine_whatever_the_robot_is_called(
-    graph: Callable[..., subprocess.Popen[bytes]],
+def test_two_robots_of_one_enrolment_run_side_by_side(
+    graph: Callable[..., subprocess.Popen[bytes]], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from openral_core.exceptions import ROSConfigError
-
-    left = graph(_HAL.format(robot="testarm_v2"), OTEL_RESOURCE_ATTRIBUTES=_nodes("SN-1"))
-    with pytest.raises(ROSConfigError, match=f"process group {left.pid} "):
-        _start()
-    _start(serial="SN-2")
+    """``openral robot link`` gives every robot of a computer one serial."""
+    graph(_HAL.format(robot="otherarm"), OTEL_RESOURCE_ATTRIBUTES=_nodes("SN-1"))
+    _start()
+    assert "If both are one machine, stop now" in " ".join(capsys.readouterr().out.split())
 
 
 @pytest.mark.parametrize(

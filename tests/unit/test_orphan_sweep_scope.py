@@ -242,7 +242,11 @@ def test_a_program_that_only_names_a_drivers_file_does_not_hold_up_the_start(
         ("/opt/ros/jazzy/lib/ur_robot_driver/ur_ros2_control_node", True),
         ("./ros2_control_node", True),
         ("/ws/lib/openral_hal_vendor/driver", True),
-        ("/opt/interbotix/lib/interbotix_xs_sdk/xs_sdk --ros-args", True),
+        # ALOHA's arms need it before a deploy, so it is no stray driver.
+        ("/opt/interbotix/lib/interbotix_xs_sdk/xs_sdk --ros-args", False),
+        ("/ws/lib/openral_hal_vendor/openral_vendor_driver", True),
+        ("python3 /ws/src/openral_hal_vendor/openral_vendor/driver.py", True),
+        ("python3 /u/openral_hal_fix/python/x/src/openral_x/tool.py", False),
         ("python3 -m debugpy --listen 5678 /ws/lib/openral_hal_node/lifecycle_node.py", True),
         ("/ws/src/openral_hal_vendor/scripts/driver.py", True),
         ("python3 /venv/bin/openral_hal_vendor", True),
@@ -638,5 +642,76 @@ def test_the_robot_of_an_old_graph_is_known_after_its_hal_has_ended(tmp_path: Pa
         env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
         assert _stop_leftover_graph(env, grace_s=5.0) == 2
         assert members[2].poll() is None
+    finally:
+        _spare(members)
+
+
+@pytest.mark.parametrize(
+    ("launch", "stays"),
+    [
+        ("hal_node_name:=openral_hal_otherarm hal_mode:=real", False),
+        ("hal_node_name:=openral_hal_arm hal_mode:=sim", False),
+        ("hal_node_name:=openral_hal_arm hal_mode:=real", True),
+    ],
+)
+def test_another_users_launch_says_whose_its_driver_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launch: str, stays: bool
+) -> None:
+    """For who is not root, the driver itself says nothing: its environment is hidden."""
+    from openral_cli import deploy_sim
+
+    if os.getuid() != 0:
+        pytest.skip("only root can start another user's process")
+    members = _members(tmp_path, _KERNEL, robot="real:arm")
+    env = {**os.environ, "ROS_DOMAIN_ID": _DOMAIN}
+    env.pop(_ROOT, None)
+    env.pop("OPENRAL_DEPLOY_ROBOT", None)
+    wait = "import time; print(flush=True); time.sleep(60)"
+    group = None
+    for argv in (
+        ["/opt/ros/jazzy/bin/ros2", "-c", wait, "launch", "deploy_e2e.launch.py", *launch.split()],
+        [_VENDOR, "-c", wait],
+    ):
+        members.append(
+            subprocess.Popen(
+                argv, executable="/usr/bin/python3", env=env, user=65534,
+                stdout=subprocess.PIPE, process_group=group or 0,
+            )
+        )  # fmt: skip
+        group = group or members[-1].pid
+        assert members[-1].stdout is not None and members[-1].stdout.readline()
+    # Root may read it, so the kernel's answer to another user is given here.
+    theirs, read = {p.pid for p in members[1:]}, deploy_sim._read_environ
+    monkeypatch.setattr(
+        deploy_sim,
+        "_read_environ",
+        lambda entry: None if int(entry.name) in theirs else read(entry),
+    )
+    old = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+    try:
+        if stays:
+            with pytest.raises(ROSConfigError, match=f"pid {members[2].pid} of user "):
+                deploy_sim._kill_orphan_openral_graph_processes(old, before_start=True)
+        else:
+            assert deploy_sim._kill_orphan_openral_graph_processes(old, before_start=True) == 1
+    finally:
+        _spare(members)
+
+
+def test_the_kernel_is_not_ended_silently_beside_the_driver_of_alohas_arms(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from openral_cli.deploy_sim import _kill_orphan_openral_graph_processes
+
+    members = [
+        *_members(tmp_path, _KERNEL, robot="real:aloha_bimanual"),
+        *_members(tmp_path, "/opt/interbotix/lib/interbotix_xs_sdk/xs_sdk", tagged=False),
+    ]
+    env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+    try:
+        assert _kill_orphan_openral_graph_processes(env, before_start=True) == 1
+        said = " ".join(capsys.readouterr().out.split())
+        assert f"pid {members[1].pid}" in said and "keep the arms powered" in said
+        assert members[1].poll() is None
     finally:
         _spare(members)

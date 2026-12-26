@@ -3673,11 +3673,20 @@ def _end_graph(
     if sources and real:
         # Before it is done: whoever drives the robot unseen loses this E-stop now.
         outside = "" if _in_initial_pid_namespace() else "outside this container or "
+        arms = _graph_pids(
+            lambda a: _program(a).endswith(_ARMS_DRIVER), identity, or_unknown=True, any_user=True
+        )
+        found = (
+            "these keep the arms powered, and OpenRAL's E-stop does not reach them until the next "
+            "deploy runs:\n" + "".join(f"  {text}\n" for text in arms.values()) + "Use"
+            if arms
+            else "no driver of the robot was found running. If one runs "
+            f"{outside}under a name that OpenRAL does not know, OpenRAL's E-stop does not reach "
+            "it until the next deploy runs: use"
+        )
         _say(
             "ending the safety kernel and E-stop nodes of an old deploy "
-            f"(pid {', '.join(map(str, sources))}): no driver of the robot was found running. If "
-            f"one runs {outside}under a name that OpenRAL does not know, OpenRAL's E-stop does "
-            "not reach it until the next deploy runs: use the robot's own stop.",
+            f"(pid {', '.join(map(str, sources))}): {found} the robot's own stop.",
             style="yellow",
         )
     return killed + _sigkill(sources), ""
@@ -3723,8 +3732,12 @@ def _drivers(identity: tuple[str, str], robots: frozenset[str], *, real: bool) -
     for pid, text in _graph_pids(_is_driver, identity, or_unknown=True, any_user=True).items():
         if pid in drivers or (process := _graph_process(pid)) is None:
             continue
-        robot = process.whose[0]
-        if not process.sim and not (robot and robots and robot not in robots):
+        # Another user's environment cannot be read: what else is in its group says it, too.
+        group = [p for p in map(_graph_process, _in_group(process.pgid)) if p is not None]
+        named = {process.whose[0]} - {""} or {p.whose[0] for p in group} - {""}
+        modes = {p.sim for p in group if p.launch}
+        sim = process.sim or (process.env is None and modes == {True})
+        if not sim and not (named and robots and named.isdisjoint(robots)):
             drivers[pid] = text
     return drivers
 
@@ -3771,8 +3784,7 @@ def _stay(left: Mapping[int, str], identity: tuple[str, str], *, stopped: bool) 
     else:
         reach = "does not work: its nodes are gone" + ("" if stopped else ". Nothing was stopped")
         who = "the driver of an old deploy stays"
-    rest = {*sources, *launches}
-    last = f"kill -9 {_pids(rest)}" if rest else ""
+    last = f"kill -9 {_pids({*sources, *launches, *hals})}"
     return (
         f"{who}, because these processes are still running and may drive the robot:\n"
         + "".join(f"  {text}\n" for _, text in sorted(left.items()))
@@ -3794,17 +3806,16 @@ def _end_by_hand(launches: Iterable[int], drivers: Iterable[int], last: str) -> 
 
     The safety kernel gets no SIGINT, which it records as a normal end, and the next start would
     be free. So the launch, which would pass one on, is halted before the ``drivers`` get theirs.
-    ``last`` ends the rest, only once they are gone.
+    ``last`` ends the rest once they are gone, and one that does not end.
     """
     if not drivers:
         return last
     halt = f"kill -STOP {_pids(launches)}; " if launches else ""
-    ask = f"{halt}kill -INT {_pids(drivers)}"
-    if not last:
-        return ask
     return (
-        f"{ask}\nand once `ps -o pid,stat,args -p {_pids(drivers).replace(' ', ',')}` shows them "
-        f"gone or <defunct> (if not after 15 s, use the robot's hardware stop first):\n  {last}"
+        f"{halt}kill -INT {_pids(drivers)}\nand once "
+        f"`ps -o pid,stat,args -p {_pids(drivers).replace(' ', ',')}` shows them gone or "
+        "<defunct> (if not after 15 s, use the robot's hardware stop first):\n"
+        f"  {last}"
     )
 
 
@@ -3852,9 +3863,12 @@ def _program(argv: Sequence[str]) -> str:
     return "".join(_program_args(argv)[0][:1])
 
 
-#: Vendors' drivers that go on by themselves: of ros2_control (``ur_ros2_control_node``, too) and
-#: of ALOHA's arms. The end of a program's name.
-_VENDOR_DRIVERS: Final = ("ros2_control_node", "xs_sdk")
+#: Vendors' drivers that go on by themselves (``ur_ros2_control_node``, too): the end of a
+#: program's name.
+_VENDOR_DRIVERS: Final = ("ros2_control_node",)
+#: ALOHA's arms need this one before each deploy, and drop when it ends. So a clean-up says that
+#: it goes on, but does not wait for its end.
+_ARMS_DRIVER: Final = "xs_sdk"
 #: Programs that run another one in their own process: their arguments name it.
 _RUN_ANOTHER: Final = frozenset({"debugpy", "pdb", "cProfile", "valgrind"})
 
@@ -3885,16 +3899,21 @@ def _in_hal_package(program: Path) -> bool:
         >>> _in_hal_package(Path("/ws/openral_hal_fix/lib/openral_human_estop/forwarder_node.py"))
         False
     """
-    if program.name.startswith("openral"):  # also the CLI in a checkout's venv of any name
-        return program.name.startswith("openral_hal_")
-    # The innermost folder counts, unless packages or a venv lie in it: then it is a checkout.
+    hal = "openral_hal_"
+    if program.name.startswith(hal):
+        return True
     folders = program.parts[:-1]
-    ours = [i for i, folder in enumerate(folders) if folder.startswith("openral_")]
-    return (
-        bool(ours)
-        and folders[ours[-1]].startswith("openral_hal_")
-        and not {"install", "site-packages", "venv", ".venv"} & set(folders[ours[-1] + 1 :])
-    )
+    packages = [i for i, folder in enumerate(folders) if folder.startswith(hal)]
+    if not packages or program.name == "openral":  # the CLI, in a checkout's venv of any name
+        return False
+    # A checkout, if a venv, an install folder or another part of OpenRAL lies in it. Any other
+    # program counts: a driver that is missed loses its E-stop.
+    inside = folders[packages[-1] + 1 :]
+    if {"install", "site-packages", "venv", ".venv"} & set(inside):
+        return False
+    other = any(folder.startswith("openral_") for folder in inside)
+    known = _cmdline_is_openral_graph_process("/".join([*inside, program.name]))
+    return not (other and (known or {"packages", "python"} & set(inside)))
 
 
 def _sigkill(pids: Iterable[int]) -> int:
@@ -4216,10 +4235,12 @@ class _RunningGraph:
         """
         if not self.deployed:
             pids = [p.pid for p in self.processes if p.robot and not _is_first(p.pid)]
-            normal = " (its safety kernel takes that for a normal end: check the robot, the next"
-            normal += " start may be free)"
-            halted = any(p.launch for p in self.processes)
-            return f"kill -INT {_pids(pids)}{normal * halted}" if pids else ""
+            if not pids:
+                return ""
+            normal = "\nIts safety kernel takes that for a normal end: check the robot, the next"
+            normal += " start may be free."
+            launched = any(p.launch for p in self.processes)
+            return _end_by_hand([], pids, f"kill -9 {_pids(pids)}") + normal * launched
         pgid = self.processes[0].pgid
         launches = [p.pid for p in self.processes if p.launch]
         stay = {*launches, *(p.pid for p in self.processes if p.stops)}
@@ -4310,10 +4331,10 @@ def _refuse_second_graph_of_robot(robot_id: str, serial: str | None) -> None:
     has one set of motors, whatever domain its graph is on. There is no way to skip this.
 
     Several robots on one computer stay possible: a graph is another robot's when it has
-    another robot id and not the same serial or, for two of one model, when both serials are
-    known and differ. Each such graph is printed. One that does not say whose it is counts as
-    this robot's: it has neither launch nor HAL, so it is a leftover and no robot at work.
-    Simulations are left out.
+    another robot id (one enrolment gives every robot of a computer the same serial) or, for two
+    of one model, when both serials are known and differ. Each such graph is printed. One that
+    does not say whose it is counts as this robot's: it has neither launch nor HAL, so it is a
+    leftover and no robot at work. Simulations are left out.
     A program that may move this robot, but that nothing ties to a deploy, is printed only.
 
     A command to end something is given only for what certainly is this robot's; for the rest
@@ -4337,8 +4358,7 @@ def _refuse_second_graph_of_robot(robot_id: str, serial: str | None) -> None:
         if graph.sim:
             continue
         other_serial = bool(graph.serial and serial and graph.serial != serial)
-        same_serial = bool(serial and graph.serial == serial)
-        if other_serial or (graph.robot and graph.robot != robot and not same_serial):
+        if other_serial or (graph.robot and graph.robot != robot):
             _console.print(
                 "[yellow]another robot's graph runs on this computer:[/yellow] "
                 + escape(
