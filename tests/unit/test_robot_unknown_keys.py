@@ -162,7 +162,7 @@ def test_a_robot_file_that_0_4_0_wrote_still_starts_and_converts(
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         before = RobotDescription.from_yaml(str(source))
-        refuse_unknown_hal_defaults(before)
+        refuse_unknown_hal_defaults(before, mode="real")
     messages = [str(entry.message) for entry in caught]
     assert len(messages) == replaced
     if replaced:
@@ -203,7 +203,7 @@ def test_a_copy_of_a_shipped_0_4_0_robot_file_still_starts_and_converts(
     (tmp_path / "openarm").symlink_to(_REPO / "robots" / "openarm")  # it imports these arms
     with pytest.warns(FutureWarning, match="never did anything") as caught:
         before = RobotDescription.from_yaml(str(source))
-        refuse_unknown_hal_defaults(before)
+        refuse_unknown_hal_defaults(before, mode="real")
     messages = [str(warning.message) for warning in caught]
     for key, count in ignored.items():
         assert len([message for message in messages if f"{key}`" in message]) == count, key

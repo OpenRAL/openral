@@ -16,6 +16,8 @@ no ``"foo"`` placeholders).
 
 from __future__ import annotations
 
+import ast
+import copy
 import inspect
 from pathlib import Path
 
@@ -24,7 +26,12 @@ import structlog.testing
 from openral_core import HalEntrypoints, RobotDescription
 from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
 from openral_hal import build_hal
-from openral_hal.resolver import HalMode, _settings_of, refuse_unknown_hal_defaults
+from openral_hal.resolver import (
+    HAL_NODE_PARAMETERS,
+    HalMode,
+    _settings_of,
+    refuse_unknown_hal_defaults,
+)
 from pydantic import ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -117,15 +124,15 @@ class TestUnknownDriverSettings:
         robot = _load("so101_follower")
         robot.hal.parameters.defaults["made_up"] = 1
         with pytest.raises(ROSConfigError, match=r"calibrate_on_connect.*max_relative.*port"):
-            refuse_unknown_hal_defaults(robot)
+            refuse_unknown_hal_defaults(robot, mode="real")
 
     def test_a_composed_robot_takes_only_what_one_of_its_parts_takes(self) -> None:
         robot = _load("openamrobot_v2")
         robot.hal.parameters.defaults["left_can_interface"] = "can0"  # its OpenArm part's
-        refuse_unknown_hal_defaults(robot)
+        refuse_unknown_hal_defaults(robot, mode="real")
         robot.hal.parameters.defaults["left_can_interfce"] = "can0"
         with pytest.raises(ROSConfigError, match="did you mean `left_can_interface`"):
-            refuse_unknown_hal_defaults(robot)
+            refuse_unknown_hal_defaults(robot, mode="real")
 
     def test_a_real_driver_that_cannot_load_here_does_not_stop_the_simulation(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -139,13 +146,57 @@ class TestUnknownDriverSettings:
         robot.hal.real = "openral_broken_driver:Hal"
         robot.hal.parameters.defaults["prot"] = "/dev/ttyACM0"
         with structlog.testing.capture_logs() as logs:
-            refuse_unknown_hal_defaults(robot)
+            refuse_unknown_hal_defaults(robot, mode="sim")
         [warned] = [line for line in logs if line["event"] == "hal.settings_not_checked"]
         assert "openral_broken_driver" in warned["reason"][0]
         assert "prot" in warned["settings"]
         # The mode that does run it names the driver and the reason.
         with pytest.raises(ROSConfigError, match=r"openral_broken_driver.*OSError.*no_such_vendor"):
             build_hal(robot, mode="real")
+
+    @pytest.mark.parametrize("error", ["OSError", "ImportError"])
+    def test_a_real_run_does_not_start_with_a_setting_nobody_could_check(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: str
+    ) -> None:
+        """The driver ran on ``/dev/ttyUSB0``: ``prot`` might have been the other driver's."""
+        module = f"openral_no_load_{error.lower()}"
+        (tmp_path / f"{module}.py").write_text(f"raise {error}('gone')\n", encoding="utf-8")
+        monkeypatch.syspath_prepend(str(tmp_path))
+        robot = _load("so101_follower")
+        robot.hal.sim = f"{module}:Hal"
+        build_hal(robot, mode="real")  # nothing is in doubt: the real driver takes every key
+        robot.hal.parameters.defaults["prot"] = "/dev/ttyACM0"
+        with pytest.raises(ROSConfigError, match=rf"`prot` \(did you mean `port`\?\).*{module}"):
+            build_hal(robot, mode="real")
+
+    def test_a_real_run_needs_each_part_of_the_robots_file_also_a_replaced_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The launch reads their classes (``hal_needs_whole_joint_rows``)."""
+        (tmp_path / "openral_no_load_part.py").write_text("raise OSError('gone')\n", "utf-8")
+        monkeypatch.syspath_prepend(str(tmp_path))
+        robot = _load("openamrobot_v2")
+        parts: list[dict[str, object]] = copy.deepcopy(robot.hal.parameters.defaults["parts"])
+        robot.hal.parameters.defaults["parts"][0]["entry"] = "openral_no_load_part:Hal"
+        with pytest.raises(ROSConfigError, match=r"defaults\.parts does not load.*no_load_part"):
+            refuse_unknown_hal_defaults(robot, {"parts": parts}, mode="real")
+        refuse_unknown_hal_defaults(robot, {"parts": parts}, mode="sim")
+
+    def test_the_node_parameters_are_those_the_node_declares(self) -> None:
+        """A name missing here would refuse a good ``--hal``; one too many would hide a typo."""
+        source = (REPO_ROOT / "python/hal/src/openral_hal/lifecycle.py").read_text("utf-8")
+        declared = set()
+        for call in ast.walk(ast.parse(source)):
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
+                continue
+            if call.func.attr == "declare_parameter":
+                declared.add(ast.literal_eval(call.args[0]))
+            elif call.func.attr == "declare_parameters" and isinstance(call.args[1], ast.List):
+                pairs = [pair for pair in call.args[1].elts if isinstance(pair, ast.Tuple)]
+                declared |= {ast.literal_eval(pair.elts[0]) for pair in pairs}
+        to_the_driver = {"port", "robot_ip", "fci_ip", "id", "calibration_dir", "walking_enabled"}
+        assert to_the_driver < declared
+        assert declared - to_the_driver == HAL_NODE_PARAMETERS
 
     def test_a_hal_without_a_readable_signature_is_not_checked(self) -> None:
         with pytest.raises(ValueError, match="no signature"):
@@ -156,7 +207,7 @@ class TestUnknownDriverSettings:
         "robot_id", sorted(p.parent.name for p in (REPO_ROOT / "robots").glob("*/robot.yaml"))
     )
     def test_every_shipped_robot_holds_only_settings_a_hal_takes(self, robot_id: str) -> None:
-        refuse_unknown_hal_defaults(_load(robot_id))
+        refuse_unknown_hal_defaults(_load(robot_id), mode="real")
 
 
 class TestRealMode:

@@ -1667,14 +1667,14 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
         )
     from openral_hal.resolver import refuse_unknown_hal_defaults, refuse_unsupported_real_hal
 
-    refuse_unknown_hal_defaults(description)
+    scene_hal_binding = deploy_scene.hal if deploy_scene is not None else None
+    given = {  # in the order `hal_params` is merged below; `None` leaves the manifest's
+        **(scene_hal_binding.defaults if scene_hal_binding is not None else {}),
+        **(hal_param_overrides or {}),
+    }
+    refuse_unknown_hal_defaults(description, given, mode="real" if hal_mode == "real" else "sim")
     # The driver this mode runs must load here, not first when the HAL node is configured.
     if hal_mode == "real":
-        scene_hal_binding = deploy_scene.hal if deploy_scene is not None else None
-        given = {  # in the order `hal_params` is merged below; `None` leaves the manifest's
-            **(scene_hal_binding.defaults if scene_hal_binding is not None else {}),
-            **(hal_param_overrides or {}),
-        }
         refuse_unsupported_real_hal(
             description,
             description.hal.parameters.defaults

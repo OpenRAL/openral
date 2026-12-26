@@ -317,6 +317,52 @@ def test_a_mistake_in_the_robots_file_is_one_readable_error(
         assert part in result.output
 
 
+@pytest.mark.parametrize("mode", ["run", "sim"])
+@pytest.mark.parametrize("file", ["robot.yaml", "units/bench_laptop.yaml"])
+def test_a_robots_file_that_is_not_utf_8_is_one_readable_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, file: str
+) -> None:
+    path = _so101_with(monkeypatch, tmp_path, file, "")
+    path.write_bytes("# Prüfstand\n".encode("latin-1") + path.read_bytes())
+    scene = str(_REPO_ROOT / "scenes" / "deploy" / "so101_bench.yaml")
+    result = CliRunner(env={"COLUMNS": "100000"}).invoke(
+        app, ["deploy", mode, "--config", scene, "--dry-run"]
+    )
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert f"failed to load {path}: not UTF-8 text" in result.output, result.output
+
+
+@pytest.mark.parametrize("argv", [["run", "--dry-run"], ["validate"]], ids=["run", "validate"])
+@pytest.mark.parametrize("place", ["robot", "scene", "--hal"])
+@pytest.mark.parametrize("loads", [True, False])
+def test_a_misspelled_driver_setting_does_not_reach_a_real_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str], place: str, loads: bool
+) -> None:
+    """The setting was dropped, and the driver opened its default port."""
+    path = _so101_with(monkeypatch, tmp_path, "robot.yaml", "")
+    (tmp_path / "openral_broken_sim.py").write_text("raise ImportError('gone')\n", "utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    scene = tmp_path / "scene.yaml"
+    text = (_REPO_ROOT / "scenes" / "deploy" / "so101_bench.yaml").read_text(encoding="utf-8")
+    if place == "scene":
+        text = text.replace("    port: ", "    prot: ", 1)
+    scene.write_text(text, encoding="utf-8")
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if place == "robot":
+        data["hal"].setdefault("parameters", {}).setdefault("defaults", {})["prot"] = "/dev/x"
+    if not loads:
+        data["hal"]["sim"] = "openral_broken_sim:Hal"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    extra = ["--hal", "prot=/dev/x"] if place == "--hal" else []
+    result = CliRunner(env={"COLUMNS": "100000"}).invoke(
+        app, ["deploy", *argv, "--config", str(scene), *extra]
+    )
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1, result.output
+    assert "`prot` (did you mean `port`?)" in result.output, result.output
+    assert ("openral_broken_sim" in result.output) is not loads, result.output
+
+
 def test_rskill_check_and_dataset_convert_name_a_mistake_in_the_robots_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -368,6 +414,13 @@ def test_a_mistake_in_a_robot_whose_geometry_is_imported_names_that_robot(tmp_pa
     )
     assert result.exit_code == 1, result.output
     assert "collision_geometry_imports.openarm.safety.max_base_linear_speed_m_s: " in result.output
+    source.unlink()
+    result = CliRunner(env={"COLUMNS": "100000"}).invoke(
+        app,
+        ["rskill", "check", "act-aloha", "--robot", str(tmp_path / "openamrobot_v2/robot.yaml")],
+    )
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert f"No such file or directory: {source}" in result.output, result.output
 
 
 @pytest.mark.parametrize("command", ["validate", "sim"])

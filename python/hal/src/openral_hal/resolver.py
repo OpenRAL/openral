@@ -38,6 +38,7 @@ from openral_hal.protocol import HAL
 log = structlog.get_logger(__name__)
 
 __all__ = [
+    "HAL_NODE_PARAMETERS",
     "UrdfJointMap",
     "build_hal",
     "hal_joint_states_topic",
@@ -49,6 +50,74 @@ __all__ = [
 ]
 
 HalMode = Literal["sim", "real"]
+
+#: What ``--hal`` and a scene's ``hal.defaults`` may set on the HAL node itself: the parameters
+#: that ``openral_hal.lifecycle`` declares, less those it hands to the driver (``port``, ...).
+HAL_NODE_PARAMETERS = frozenset(
+    [
+        "attachment_kernel_checked",
+        "attachment_kernel_link_names",
+        "camera_publish_rate_hz",
+        "cmd_vel_topic",
+        "depth_max_range_m",
+        "depth_pixel_stride",
+        "depth_publish_rate_hz",
+        "hal_mode",
+        "hal_transport_json",
+        "odom_publish_rate_hz",
+        "publish_rate_hz",
+        "robot_yaml",
+        "scan_max_range_m",
+        "scan_min_range_m",
+        "scan_n_beams",
+        "scan_publish_rate_hz",
+        "scene_composition_json",
+        "self_filter_period_target",
+        "sim_env_yaml",
+        "tracking_fault_tolerance_m",
+        "tracking_fault_tolerance_rad",
+        "tracking_fault_window_s",
+        "urdf_joint_curves",
+        "urdf_joint_names",
+        "urdf_joint_offsets",
+        "urdf_joint_scales",
+        "viewer_enabled",
+        "viewer_sync_rate_hz",
+        "vision_attachment_camera",
+        "vision_attachment_camera_info_topic",
+        "vision_attachment_deadline_s",
+        "vision_attachment_depth_topic",
+        "vision_attachment_enabled",
+        "vision_attachment_evidence_timeout_s",
+        "vision_attachment_grasp_target_approach_m",
+        "vision_attachment_grasp_target_enabled",
+        "vision_attachment_grasp_target_freeze_s",
+        "vision_attachment_grasp_target_margin_m",
+        "vision_attachment_grasp_target_min_cells",
+        "vision_attachment_grasp_target_min_cover",
+        "vision_attachment_grasp_target_occluder_margin_m",
+        "vision_attachment_grasp_target_premeasure",
+        "vision_attachment_grasp_target_rate_hz",
+        "vision_attachment_grasp_target_support_probe_margin_m",
+        "vision_attachment_grasp_target_support_search_below_m",
+        "vision_attachment_grid_max_age_s",
+        "vision_attachment_jaw_tip_frames",
+        "vision_attachment_mask_depth_max_skew_s",
+        "vision_attachment_place_target_enabled",
+        "vision_attachment_place_target_extrinsic_error_m",
+        "vision_attachment_place_target_freeze_s",
+        "vision_attachment_place_target_rate_hz",
+        "vision_attachment_place_target_search_depth_m",
+        "vision_attachment_publish_attachment_state",
+        "vision_attachment_release_clear_m",
+        "vision_attachment_release_timeout_s",
+        "vision_attachment_self_filtered_cloud_topic",
+        "vision_attachment_service",
+        "vision_attachment_tcp_frame",
+        "vision_attachment_tf_frames",
+        "vision_attachment_trigger_max_gap_s",
+    ]
+)
 
 
 def twin_scene_composition(
@@ -126,7 +195,7 @@ def build_hal(
     # needs no bespoke lifecycle subclass. Explicit ``transport`` overrides
     # them; _construct() then drops any key the constructor does not accept (the
     # manifest serves both modes, so it may hold a setting of the other one).
-    refuse_unknown_hal_defaults(description)
+    refuse_unknown_hal_defaults(description, mode="real" if mode == "real" else "sim")
     # The joint-state window is a typed safety field, not a free-form default
     # (the schema refuses both); it reaches every HAL that takes
     # `staleness_limit_s`, sim-derived included, as before.
@@ -295,56 +364,99 @@ def _settings_of(ctor: object) -> tuple[set[str], bool]:
     return settings, any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
 
 
-def refuse_unknown_hal_defaults(description: RobotDescription) -> None:
-    """Refuse a ``hal.parameters.defaults`` key that none of the robot's HALs takes.
+def refuse_unknown_hal_defaults(
+    description: RobotDescription,
+    overrides: Mapping[str, object] | None = None,
+    *,
+    mode: HalMode,
+) -> None:
+    """Refuse a driver setting that none of the robot's HALs takes.
 
     ``build_hal`` drops a key the constructor does not take, so a misspelled one would leave
-    the driver's default in force without a word. The block serves both modes: a setting of
+    the driver's default in force without a word. The settings serve both modes: one of
     the simulation HAL is fine on a real robot, and the other way round. A composed robot's
-    settings are those of its parts. Reads constructor signatures; constructs nothing. A HAL
-    that takes ``**kwargs`` of its own is not checked. When one cannot be imported here, the
-    keys that no other takes may be its own: they are logged (``hal.settings_not_checked``).
+    settings are those of its parts. Reads constructor signatures; constructs nothing. A robot
+    with a HAL that takes ``**kwargs`` of its own is not checked.
+
+    A HAL that cannot be imported here may be the one that takes a key no other does. A real
+    run is then refused. A simulation goes on and logs it (``hal.settings_not_checked``).
+
+    Args:
+        description: The robot manifest, for its ``hal.parameters.defaults``.
+        overrides: What the scene's ``hal.defaults`` and ``--hal`` set on top. They may also
+            name a parameter of the HAL node.
+        mode: ``"real"`` for whatever leads to a real run.
 
     Raises:
-        ROSConfigError: Names every such key, with the closest real one or the settings.
+        ROSConfigError: Names every such key, with the closest real one or the settings. In
+            ``"real"`` mode also: a part of a composed robot in its manifest does not load.
 
     Example:
         >>> from openral_core import RobotDescription
-        >>> refuse_unknown_hal_defaults(RobotDescription.from_yaml("robots/ur5e/robot.yaml"))
+        >>> ur5e = RobotDescription.from_yaml("robots/ur5e/robot.yaml")
+        >>> refuse_unknown_hal_defaults(ur5e, {"viewer_enabled": False}, mode="real")
     """
     defaults, hal = description.hal.parameters.defaults, description.hal
+    given = overrides or {}
     known: set[str] = set()
     if hal.sim is None and description.sim is not None:
         known |= _settings_of(MujocoArmHAL.from_description)[0] | {"mjcf_path"}
     entries = [entry for entry in (hal.real, hal.sim) if entry is not None]
-    if not defaults or not (known or entries):
+    if not (defaults or given) or not (known or entries):
         return
+    own_parts = _part_entries(defaults)
     unread = []
-    for entry in entries + _part_entries(defaults):
+    open_ended = False
+    for entry in dict.fromkeys(entries + own_parts + _part_entries(given)):
         try:
             settings, takes_any = _settings_of(_import_object(entry))
-        except ROSConfigError as exc:  # `build_hal` refuses it when it is the one to run
+        except ROSConfigError as exc:
+            if mode == "real" and entry in own_parts:  # the launch reads it, replaced or not
+                raise ROSConfigError(
+                    f"robot {description.name!r}: a part in hal.parameters.defaults.parts does "
+                    f"not load: {exc}"
+                ) from exc
             unread.append(str(exc))
             continue
-        if takes_any and "parts" not in settings:  # ComposedHAL hands the rest to its parts
-            return
+        # ComposedHAL hands the rest to its parts.
+        open_ended |= takes_any and "parts" not in settings
         known |= settings
-    unknown = sorted(set(defaults) - known)
-    if unknown and unread:  # they may be settings of the driver that could not be read
+    wrong = {
+        "hal.parameters.defaults": sorted(set(defaults) - known),
+        "the scene's hal.defaults or --hal": sorted(
+            set(given) - set(defaults) - known - HAL_NODE_PARAMETERS
+        ),
+    }
+    if open_ended or not any(wrong.values()):
+        return
+    if unread and mode != "real":
         log.warning(
-            "hal.settings_not_checked", robot=description.name, settings=unknown, reason=unread
+            "hal.settings_not_checked",
+            robot=description.name,
+            settings=sorted(key for keys in wrong.values() for key in keys),
+            reason=unread,
         )
         return
-    wrong = []
-    for key in unknown:
-        near = difflib.get_close_matches(key, sorted(known), n=1)
-        wrong.append(f"`{key}`" + (f" (did you mean `{near[0]}`?)" if near else ""))
-    if wrong:
+    found = []
+    for place, keys in wrong.items():
+        named = []
+        for key in keys:
+            near = difflib.get_close_matches(key, sorted(known), n=1)
+            named.append(f"`{key}`" + (f" (did you mean `{near[0]}`?)" if near else ""))
+        if named:
+            found.append(f"{place} holds {', '.join(named)}")
+    if unread:
         raise ROSConfigError(
-            f"robot {description.name!r}: hal.parameters.defaults holds {', '.join(wrong)}, which "
-            f"its driver does not take, so it would do nothing. The settings are {sorted(known)}. "
-            "Correct the key or delete it."
+            f"robot {description.name!r}: {' and '.join(found)}, which no driver that loads here "
+            f"takes. It may belong to one that does not load: {'; '.join(unread)}. A real run "
+            "does not start with a setting that nobody could check: correct the key or delete "
+            "it, or make that driver load."
         )
+    raise ROSConfigError(
+        f"robot {description.name!r}: {' and '.join(found)}, which "
+        f"its driver does not take, so it would do nothing. The settings are {sorted(known)}. "
+        "Correct the key or delete it."
+    )
 
 
 def hal_needs_whole_joint_rows(description: RobotDescription, *, mode: HalMode) -> bool:
