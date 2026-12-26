@@ -2749,6 +2749,48 @@ def test_a_goal_that_completes_under_a_latched_estop_is_not_a_success() -> None:
     assert "while a safety stop was latched" in result.failure_reason, result.failure_reason
 
 
+def test_the_runner_lists_an_ended_goal_as_long_as_the_deadman_counts_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deadman takes a goal that is missing sooner for one whose runner was replaced."""
+    import openral_rskill_ros.rskill_runner_node as runner_module
+    from action_msgs.msg import GoalStatusArray
+    from openral_core.exceptions import ROSConfigError
+    from openral_core.stop_epoch import ENDED_GOAL_LISTED_S
+    from openral_msgs.action import ExecuteRskill
+    from openral_safety_watchdog import deadman_watchdog_node
+    from rclpy.qos import qos_profile_action_status_default
+
+    assert deadman_watchdog_node.ENDED_GOAL_LISTED_S == ENDED_GOAL_LISTED_S
+    assert runner_module.ENDED_GOAL_LISTED_S == ENDED_GOAL_LISTED_S
+    listed_s = 2.0  # the same, but short enough to see its end
+    monkeypatch.setattr(runner_module, "ENDED_GOAL_LISTED_S", listed_s)
+
+    def _resolver(*_a: Any, **_k: Any) -> Any:
+        raise ROSConfigError("every goal ends at once")
+
+    goal = ExecuteRskill.Goal(rskill_id="openral/test-none", prompt="go")
+    listed: list[int] = []
+    with _compose_harness(resolver=_resolver) as (executor, runtime, _s, _o):
+        rig = _EstopRig(executor, runtime)
+        try:
+            rig.helper.create_subscription(
+                GoalStatusArray,
+                "/openral/execute_rskill/_action/status",
+                lambda m: listed.append(len(m.status_list)),
+                qos_profile_action_status_default,
+            )
+            for goals in (1, 2):
+                rig.result(rig.send(goal), 10.0)
+                rig.spin_until(lambda n=goals: listed and listed[-1] == n, 1.5, f"{goals} listed")
+            waited = time.monotonic() + listed_s + 0.5
+            rig.spin_until(lambda: time.monotonic() > waited, listed_s + 2.0, "their end")
+            rig.result(rig.send(goal), 10.0)
+            rig.spin_until(lambda: listed[-1] == 1, 1.5, "only the new goal to be listed")
+        finally:
+            rig.close()
+
+
 @pytest.mark.parametrize("busy", ["queued", "loading", "stepping"])
 def test_a_goal_that_was_stopped_never_moves_after_the_reset(
     busy: str, monkeypatch: pytest.MonkeyPatch

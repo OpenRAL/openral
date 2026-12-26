@@ -55,6 +55,7 @@ from typing import Any
 import rclpy
 from openral_core.ros_log_dir import writable_ros_log_dir
 from openral_core.ros_signals import hangup_as_terminate, let_callbacks_finish, spin_until_signal
+from openral_core.stop_epoch import ENDED_GOAL_LISTED_S
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
@@ -116,10 +117,6 @@ _NEVER_REPEATED = (
 _OWN_GAP_S = 0.5
 """What one deadline check adds to that silence at most: when this node was itself frozen, the
 repeats of that time are still in its queue, and the time was not the runner's."""
-
-_LISTED_S = 900.0
-"""An action server goes on listing an ended goal this long (rclpy's default, which the runner's
-server uses)."""
 
 _RESULT_ONLY_MAX_TRACKED = 16
 #: A chunk received this soon after a "warming" reopen or a planning-step announcement was
@@ -567,10 +564,10 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         )
         for goal in live_ids & self._repeats.keys():
             self._repeats[goal].listed = True
-        # A server lists an ended goal as ended, for `_LISTED_S`. A running or a younger one that
-        # is missing had its runner replaced: nobody waits for it, and Nav2 may still drive to it.
-        # So it stays watched, and its silence counts on.
-        old_ns = time.monotonic_ns() - int(_LISTED_S * 1e9)
+        # The runner lists an ended goal as ended, for `ENDED_GOAL_LISTED_S`. A running or a younger
+        # one that is missing had its runner replaced: nobody waits for it, and Nav2 may still
+        # drive to it. So it stays watched, and its silence counts on.
+        old_ns = time.monotonic_ns() - int(ENDED_GOAL_LISTED_S * 1e9)
         listed = {bytes(entry.goal_info.goal_id.uuid) for entry in msg.status_list}
         live_ids |= {
             goal

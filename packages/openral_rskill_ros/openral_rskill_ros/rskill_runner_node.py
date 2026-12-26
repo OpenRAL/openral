@@ -63,6 +63,7 @@ from openral_core.exceptions import ROSConfigError, ROSError, ROSSafetyViolation
 from openral_core.kinematics import hand_half_width_m
 from openral_core.licensing import commercial_deployment_from_env
 from openral_core.schemas import BASE_MOTION_NOT_STATED, ControlMode, JointType
+from openral_core.stop_epoch import ENDED_GOAL_LISTED_S
 from openral_core.success import SuccessJudge
 from openral_observability.failure_bus import drop_reason_label
 from openral_rskill.execution_budget import (
@@ -1301,6 +1302,8 @@ if _ROS2_AVAILABLE:
                 handle_accepted_callback=self._accepted_cb,
                 cancel_callback=self._cancel_cb,
                 callback_group=self._action_cb_group,
+                # Said here, not left to rclpy's default: the deadman counts on it.
+                result_timeout=ENDED_GOAL_LISTED_S,
             )
             # move_group's state check (`_hand_in_carrier_clearance`), made now so it is
             # discovered long before a refused move home asks it: created on that first

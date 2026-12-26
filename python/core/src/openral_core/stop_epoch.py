@@ -39,6 +39,7 @@ from __future__ import annotations
 from typing import Final, NamedTuple
 
 __all__ = [
+    "ENDED_GOAL_LISTED_S",
     "PASSTHROUGH_FRAME_ID",
     "STOP_HELD_PERIOD_S",
     "STOP_HELD_TOPIC",
@@ -57,6 +58,11 @@ PASSTHROUGH_FRAME_ID: Final[str] = "safety_passthrough"
 STOP_HELD_TOPIC: Final[str] = "/openral/stop_held"
 #: Shorter than the kernel's reset cooldown (0.5 s): a person's reset comes after the report.
 STOP_HELD_PERIOD_S: Final[float] = 0.2
+
+#: The runner's action server goes on listing an ended ``ExecuteRskill`` goal, as ended, this long.
+#: By it the deadman watchdog tells a goal that is over from one whose runner was replaced: a
+#: younger goal that a status does not list stays watched.
+ENDED_GOAL_LISTED_S: Final[float] = 900.0
 
 
 class StopEpochGate:
