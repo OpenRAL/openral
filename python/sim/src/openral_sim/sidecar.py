@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import structlog
 from numpy.typing import NDArray
-from openral_core.exceptions import ROSConfigError, ROSRuntimeError
+from openral_core.exceptions import ROSConfigError, ROSError, ROSRuntimeError
 from openral_core.sidecar_identity import SIDECAR_INSTANCE_ENV, require_sidecar_identity
 
 from openral_sim._sidecar_common import sidecar_env
@@ -440,8 +440,8 @@ class SidecarClient:
         any request: the sidecar may still be busy with one that timed out, which it carries
         out all the same.
 
-        A ``reset`` that is not answered in time raises ``ROSRuntimeError``, any other request
-        the transport's ``zmq.Again``.
+        A ``reset`` that is not answered in time, or not readably, raises ``ROSRuntimeError``;
+        any other request the transport's own error, such as ``zmq.Again``.
         """
         if endpoint == "reset":
             import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in sidecar group
@@ -457,6 +457,11 @@ class SidecarClient:
                         f"{self.name} sidecar on {self.host}:{self.port} did not answer 'reset' "
                         f"within {self.timeout_ms / 1000:g} s: the episode is not started. It is "
                         "gone, or busy with another request."
+                    ) from exc
+                if isinstance(exc, Exception) and not isinstance(exc, ROSError):
+                    raise ROSRuntimeError(
+                        f"{self.name} sidecar on {self.host}:{self.port} did not answer 'reset' "
+                        f"({type(exc).__name__}: {exc}): the episode is not started."
                     ) from exc
                 raise
         if not self._checked and endpoint != "ping":

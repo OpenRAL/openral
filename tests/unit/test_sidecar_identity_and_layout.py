@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 from openral_core import SimEnvironment, VLASpec
-from openral_core.exceptions import ROSConfigError
+from openral_core.exceptions import ROSConfigError, ROSRuntimeError
 from openral_rskill.loader import load_rskill_manifest
 from openral_rskill.quantization_gate import pro_quantization_installed
 from openral_sim.sidecar import SidecarClient
@@ -362,6 +362,34 @@ def test_a_late_reply_is_never_the_answer_to_the_next_request() -> None:
         finally:
             client.close()
     assert asked == ["ping", "slow", "ping", "get_action", "get_action"]
+
+
+def test_a_reset_with_an_unreadable_answer_is_a_runtime_error() -> None:
+    """The runner ends a graded goal as graded on a ``ROSError`` only; others fail it."""
+    import msgpack
+    import zmq
+
+    hello = msgpack.packb({"identity": {"model": "asked", "instance": "asked"}})
+
+    sock = zmq.Context.instance().socket(zmq.REP)
+    port = sock.bind_to_random_port("tcp://127.0.0.1")
+
+    def _serve() -> None:
+        for reply in (hello, hello, b"\xc1"):  # msgpack never uses that byte
+            if sock.poll(5_000):
+                sock.recv()
+                sock.send(reply)
+
+    thread = threading.Thread(target=_serve, daemon=True)
+    thread.start()
+    client = _sidecar_client(port)
+    try:
+        with pytest.raises(ROSRuntimeError, match=r"did not answer 'reset' .*not started"):
+            client.call("reset")
+    finally:
+        client.close()
+        thread.join(timeout=10)
+        sock.close(linger=0)
 
 
 def test_a_sidecar_that_took_the_port_after_a_timeout_gets_no_request() -> None:
