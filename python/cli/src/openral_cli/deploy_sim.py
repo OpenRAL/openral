@@ -2909,7 +2909,7 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
         try:
             assert_ros2_packages_discoverable(_required_ros2_packages(invocation))
         except ROSConfigError as exc:
-            _console.print(f"[red]config error:[/red] {exc}")
+            _console.print(f"[red]config error:[/red] {escape(str(exc))}")
             raise typer.Exit(code=1) from exc
 
         try:
@@ -4898,7 +4898,7 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
             rskill_auto_install=rskill_install and not dry_run,
         )
     except ROSConfigError as exc:
-        _console.print(f"[red]config error:[/red] {exc}")
+        _console.print(f"[red]config error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     _console.print(
@@ -5003,7 +5003,7 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
     try:
         assert_ros2_packages_discoverable(_required_ros2_packages(invocation))
     except ROSConfigError as exc:
-        _console.print(f"[red]config error:[/red] {exc}")
+        _console.print(f"[red]config error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     # Provision the scene's sim backend now, not inside the HAL's

@@ -2379,7 +2379,7 @@ def rskill_check(
         with readable_load_errors(robot):
             description = RobotDescription.from_yaml(str(robot))
     except ROSConfigError as exc:
-        console.print(f"[red]config error:[/red] {exc}")
+        console.print(f"[red]config error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     if rskill_id is not None:
@@ -4338,7 +4338,7 @@ def deploy_run(
     try:
         deploy_scene = DeployScene.from_yaml(str(config))
     except (FileNotFoundError, ROSConfigError, ValidationError) as exc:
-        console.print(f"[red]config error:[/red] {exc}")
+        console.print(f"[red]config error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     overrides = _parse_hal_overrides(hal)
@@ -4371,7 +4371,7 @@ def deploy_run(
             rskill_auto_install=rskill_install and not dry_run,
         )
     except (ROSConfigError, ROSCapabilityMismatch) as exc:
-        console.print(f"[red]deploy run:[/red] {exc}")
+        console.print(f"[red]deploy run:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     console.print(
@@ -4480,7 +4480,7 @@ def deploy_validate(  # noqa: PLR0915  # reason: linear readiness checklist; eac
     except (ROSConfigError, ROSCapabilityMismatch) as exc:
         # Also a robot manifest that fails its real-hardware contract (control rate, explicit
         # safety limits, joint velocity limits): the message names every missing value.
-        console.print(f"[red]✗ resolve:[/red] {exc}")
+        console.print(f"[red]✗ resolve:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     errors: list[str] = []

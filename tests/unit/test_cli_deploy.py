@@ -330,3 +330,40 @@ def test_rskill_check_and_dataset_convert_name_a_mistake_in_the_robots_file(
         assert isinstance(result.exception, SystemExit), repr(result.exception)
         assert result.exit_code == 1, result.output
         assert "did you mean `max_ee_speed_m_s`?" in result.output
+
+
+def test_a_message_with_square_brackets_is_printed_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rich takes ``[a-z0-9]`` for markup and left it out."""
+    path = _so101_with(monkeypatch, tmp_path, "robot.yaml", "  max_ee_sped_m_s: 0.1\n")
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace('"generic/usb_uvc_rgb"', '"RealSense D455"'), encoding="utf-8")
+    scene = str(_REPO_ROOT / "scenes" / "deploy" / "so101_bench.yaml")
+    for argv in (
+        ["deploy", "run", "--config", scene, "--dry-run"],
+        ["deploy", "sim", "--config", scene, "--dry-run"],
+        ["deploy", "validate", "--config", scene],
+        ["rskill", "check", "act-aloha", "--robot", str(path)],
+    ):
+        result = CliRunner(env={"COLUMNS": "100000"}).invoke(app, argv)
+        assert result.exit_code == 1, result.output
+        assert "'^[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_.-]*$'" in result.output, result.output
+
+
+def test_a_mistake_in_a_robot_whose_geometry_is_imported_names_that_robot(tmp_path: Path) -> None:
+    for robot in ("openarm", "openamrobot_v2"):
+        (tmp_path / robot).mkdir()
+        shutil.copy(_REPO_ROOT / "robots" / robot / "robot.yaml", tmp_path / robot)
+    source = tmp_path / "openarm" / "robot.yaml"
+    text = source.read_text(encoding="utf-8")
+    source.write_text(
+        text.replace("\nsafety:\n", "\nsafety:\n  max_base_linear_speed_m_s: fast\n", 1),
+        encoding="utf-8",
+    )
+    result = CliRunner(env={"COLUMNS": "100000"}).invoke(
+        app,
+        ["rskill", "check", "act-aloha", "--robot", str(tmp_path / "openamrobot_v2/robot.yaml")],
+    )
+    assert result.exit_code == 1, result.output
+    assert "collision_geometry_imports.openarm.safety.max_base_linear_speed_m_s: " in result.output
