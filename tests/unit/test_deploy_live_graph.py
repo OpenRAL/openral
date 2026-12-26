@@ -13,7 +13,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -263,25 +262,18 @@ def test_after_a_crash_only_the_robots_driver_is_asked_and_the_kernel_never_is(
 def test_what_can_stop_the_robot_outlives_its_driver(tmp_path: Path) -> None:
     from openral_cli import deploy_sim
 
-    slow = _NODE.replace("sys.exit(0)", "time.sleep(1.0); sys.exit(0)")
-    nodes = _nodes_of(
-        tmp_path, tmp_path, hal=slow, kernel=_NODE, forwarder=_NODE, deadman=_NODE, estop=_NODE
+    nodes = _nodes_of(tmp_path, tmp_path, kernel=_NODE, forwarder=_NODE, deadman=_NODE, estop=_NODE)
+    # The driver takes a second to let go, and then writes who else still runs.
+    states = (
+        f"[open(f'/proc/{{p}}/stat').read().split()[2] for p in {[n.pid for n in nodes.values()]}]"
     )
-    ended: dict[str, float] = {}
-
-    def watch(name: str, node: subprocess.Popen[bytes]) -> None:
-        node.wait()
-        ended[name] = time.monotonic()
-
-    watchers = [threading.Thread(target=watch, args=item) for item in nodes.items()]
+    slow = _NODE.replace("def end(signum, _frame):", "def end(*_):\n    time.sleep(1.0)")
+    slow = slow.replace("str(signum)", f"''.join({states})")
+    nodes |= _nodes_of(tmp_path, tmp_path, hal=slow)
     try:
-        for w in watchers:
-            w.start()
         assert deploy_sim._stop_leftover_graph(_env(tmp_path), grace_s=5.0) == 5
-        for w in watchers:
-            w.join(5)
-        assert (tmp_path / "hal.got").exists()
-        assert min(ended, key=lambda n: ended[n]) == "hal"
+        assert (tmp_path / "hal.got").read_text() == "SSSS"
+        assert {n: p.wait(5) for n, p in nodes.items()} == dict.fromkeys(nodes, -9) | {"hal": 0}
     finally:
         _end(nodes)
 
