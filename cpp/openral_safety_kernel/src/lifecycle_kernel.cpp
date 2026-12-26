@@ -903,15 +903,27 @@ bool SafetyKernelLifecycleNode::restore_stop() {
     std::string ignored;  // written a moment ago, and "running" starts the next kernel latched
     mark_record_running(latched_by_, ignored);
   }
+  // Oldest first. The first crash says most: a supervisor may have restarted it since.
   std::string unplanned;
+  std::size_t later = 0;
   const std::vector<std::string> notes =
       this->get_parameter("unplanned_end_records").as_string_array();
   for (const std::string& note : notes) {
     std::string reason;
     if (!note.empty() && note_exists(note, reason)) {
       other_stops_.push_back(note);
-      unplanned = reason.empty() ? "nothing readable was noted in '" + note + "'" : reason;
+      if (reason.empty()) {
+        reason = "nothing readable was noted in '" + note + "'";
+      }
+      if (unplanned.empty()) {
+        unplanned = reason;
+      } else {
+        ++later;
+      }
     }
+  }
+  if (later > 0) {
+    unplanned += " (and " + std::to_string(later) + " later)";
   }
   if (!unplanned.empty() && !fault_latch_) {
     if (why.empty()) {
@@ -921,7 +933,7 @@ bool SafetyKernelLifecycleNode::restore_stop() {
     } else {
       why += "; ";
     }
-    why += "the last deploy did not end as planned: " + unplanned;
+    why += "a deploy did not end as planned: " + unplanned;
   }
   if (why.empty()) {
     return true;
@@ -4541,6 +4553,10 @@ void SafetyKernelLifecycleNode::on_estop_reset(
   const std::string own = this->get_parameter("stop_record_file").as_string();
   for (const std::string& path : other_stops_) {
     const std::string noted_by = unit_that_noted(path);
+    if (std::string reason; !noted_by.empty() && note_exists(path, reason)) {
+      RCLCPP_WARN(this->get_logger(), "safety.stop_record: reset '%s': %s", path.c_str(),
+                  reason.c_str());
+    }
     // A deploy under the robot's other name left it: that name's next start is a first one.
     if ((!noted_by.empty() && noted_by != own && !forget_record(noted_by)) ||
         !forget_record(path)) {

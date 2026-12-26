@@ -47,7 +47,8 @@ def end(event, context):
     return EmitEvent(event=Shutdown(reason=f"the recorder exited {{event.returncode}}"))
 
 
-record = deploy._EndRecord(UnplannedEndRecord("so101", "A1"))
+note = sys.argv[4] if len(sys.argv) > 4 else None
+record = deploy._EndRecord(UnplannedEndRecord("so101", "A1", path=note))
 service = LaunchService()
 service.include_launch_description(
     LaunchDescription(
@@ -110,6 +111,58 @@ def test_only_a_person_ends_a_deploy_as_planned(
     else:
         assert len(notes) == 1
         assert left in notes[0], log.read_text()
+
+
+_CLI = """
+import os, sys
+from pathlib import Path
+from openral_cli.deploy_sim import _run_launch
+
+_run_launch([sys.executable, "-c", *sys.argv[1:]], dict(os.environ), end_note=Path(sys.argv[-1]))
+"""
+
+
+@pytest.mark.parametrize(
+    ("runner", "signals", "left"),
+    [
+        (_STAYS, [signal.SIGINT], None),
+        (_STAYS, [signal.SIGINT, signal.SIGHUP], None),  # Ctrl+C, then the window is closed
+        (_STAYS, [signal.SIGTERM, signal.SIGINT], "ended by SIGTERM"),
+        (_STAYS, [signal.SIGHUP], "the terminal was closed or the connection lost"),
+        ("echo up; kill -SEGV $$", [signal.SIGTERM], "the runner exited -11"),
+    ],
+    ids=["ctrl-c", "ctrl-c, then hang-up", "SIGTERM, then ctrl-c", "hang-up", "crash, SIGTERM"],
+)
+def test_openral_deploy_run_tells_a_person_from_a_machine(
+    runner: str, signals: list[signal.Signals], left: str | None, tmp_path: Path
+) -> None:
+    """The launch gets SIGINT for each of them."""
+    env = {**os.environ, "XDG_STATE_HOME": str(tmp_path), "ROS_LOG_DIR": str(tmp_path / "ros")}
+    env["OPENRAL_SKIP_ORPHAN_REAP"] = "1"
+    folder = tmp_path / "openral" / "safety"
+    log = tmp_path / "launch.log"
+    with log.open("wb") as out:
+        cli = subprocess.Popen(
+            [sys.executable, "-c", _CLI, _GRAPH, runner, _STAYS, "",
+             str(folder / "so101@A1.stop.17.unplanned")],
+            env=env, stdout=out, stderr=out, start_new_session=True,
+        )  # fmt: skip
+    try:
+        until = time.monotonic() + 60.0
+        while log.read_text().count("] up") < 2:
+            assert time.monotonic() < until and cli.poll() is None, log.read_text()
+            time.sleep(0.1)
+        time.sleep(1.0)
+        for sig in signals:
+            cli.send_signal(sig)
+            time.sleep(0.05)
+        cli.wait(60.0)
+    finally:
+        cli.kill()
+        cli.wait()
+    notes = [note.read_text() for note in folder.glob("so101@A1.stop.*.unplanned")]
+    assert len(notes) == (left is not None), log.read_text()
+    assert left is None or left in notes[0]
 
 
 def test_a_deploy_that_cannot_leave_a_note_starts_nothing(tmp_path: Path) -> None:

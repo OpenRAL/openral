@@ -413,6 +413,26 @@ TEST_F(StopRecordTest, ADeployThatDidNotEndAsPlannedStartsTheNextKernelStoppedUn
       << "that robot may be another one: its own next start is a first one, stopped";
 }
 
+TEST_F(StopRecordTest, TheFirstOfSeveralUnplannedEndsIsShownAndAllAreReset) {
+  write_record(record_text("clear"));
+  std::vector<std::string> notes;
+  for (const char* text : {"the deadman exited -11", "it was killed", ""}) {
+    notes.push_back(path_ + "." + std::to_string(17 + notes.size()) + ".unplanned");
+    std::ofstream(notes.back()) << text;
+  }
+  auto node = kernel(0.2, "", notes);
+  ASSERT_TRUE(up(*node));
+  const auto detail = status_of(node).detail;
+  EXPECT_NE(detail.find("a deploy did not end as planned: the deadman exited -11 (and 2 later)"),
+            std::string::npos)
+      << detail;
+  ASSERT_TRUE(reset(node).success);
+  for (const std::string& note : notes) {
+    EXPECT_FALSE(std::filesystem::exists(note));
+  }
+  down(*node);
+}
+
 // Two kernels may run under two names; the reset of one must not take the other's note away.
 TEST_F(StopRecordTest, TheNoteOfADeployThatStillRunsIsNotDeleted) {
   const std::string note = path_ + ".17.unplanned";

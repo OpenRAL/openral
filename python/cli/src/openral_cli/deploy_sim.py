@@ -2901,8 +2901,20 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
         record = _begin_start_record(invocation) if invocation.hal_mode == "real" else None
         if record is not None:
             argv.append(f"start_record_file:={record.path}")
+        end_note: Path | None = None
+        if invocation.hal_mode == "real":
+            from openral_core.start_record import UnplannedEndRecord
+
+            end_note = UnplannedEndRecord(
+                invocation.robot_manifest_name, invocation.unit_serial
+            ).path
+            argv.append(f"unplanned_end_file:={end_note}")
         return _run_launch(
-            argv, venv_env, orphan_guard=invocation.hal_mode != "real", start_record=record
+            argv,
+            venv_env,
+            orphan_guard=invocation.hal_mode != "real",
+            start_record=record,
+            end_note=end_note,
         )
     finally:
         with contextlib.suppress(OSError):
@@ -3328,6 +3340,20 @@ def _spawn_orphan_guard(launch_pid: int, launch_tag: str) -> subprocess.Popen[by
     )  # fmt: skip
 
 
+#: A signal that ends a deploy although no person at the robot asked for it.
+_UNPLANNED_SIGNALS: Final[Mapping[int, str]] = {
+    signal.SIGHUP: "the terminal was closed or the connection lost",
+    signal.SIGTERM: "the deploy was ended by SIGTERM: a service manager, docker or a shutdown",
+}
+
+
+def _keep_end_note(note: Path, reason: str) -> None:
+    from openral_core.start_record import end_unplanned
+
+    with contextlib.suppress(OSError):  # the graph must end all the same
+        end_unplanned(note, reason)
+
+
 def _run_launch(
     argv: list[str],
     env: dict[str, str],
@@ -3335,6 +3361,7 @@ def _run_launch(
     grace_s: float = 12.0,
     orphan_guard: bool = False,
     start_record: StartRecord | None = None,
+    end_note: Path | None = None,
 ) -> int:
     """Run ``ros2 launch`` in its own session, reaping the whole tree on exit.
 
@@ -3378,8 +3405,11 @@ def _run_launch(
        node or sim sidecar on the ROS domain (#418 r4dr_shadow2). Sim deploys only for
        now: a real HAL's teardown on its CLI's death is a Safety-WG decision.
 
-    ``start_record`` (a real deploy) learns whether this run was asked to end by SIGINT or
-    SIGTERM; a graph that stopped by itself, or a dropped session (SIGHUP), was not.
+    Real deploys: only the first SIGINT (Ctrl+C) is a person who ends the run, and
+    ``start_record`` learns of it. SIGTERM (a service manager, docker, a shutdown), SIGHUP (a
+    dropped session) and an error of this CLI are not: ``end_note``, the note that the launch
+    keeps (``openral_core.start_record.UnplannedEndRecord``), then outlasts the launch, and the
+    next start is stopped.
 
     Returns the launch process's exit code (0 if it exited via signal
     with no recorded returncode).
@@ -3389,11 +3419,23 @@ def _run_launch(
         env = {**env, "OPENRAL_LAUNCH_TAG": launch_tag}  # _launch_guard.LAUNCH_TAG_ENV
     proc: subprocess.Popen[bytes] | None = None
     pending = False
+    is_ending = False
+
+    def _ends(reason: str | None) -> None:
+        """Before the launch hears of it; ``None``: a person ends it. The first word counts."""
+        nonlocal is_ending
+        if is_ending:
+            return
+        is_ending = True
+        if reason is None:
+            if start_record is not None:
+                start_record.stopping()
+        elif end_note is not None:
+            _keep_end_note(end_note, reason)
 
     def _forward(signum: int, _frame: object) -> None:
         nonlocal pending
-        if start_record is not None and signum != signal.SIGHUP:
-            start_record.stopping()
+        _ends(_UNPLANNED_SIGNALS.get(signum))
         if proc is None:  # before the spawn returned: forwarded right after it
             pending = True
             return
@@ -3413,6 +3455,10 @@ def _run_launch(
         if pending:
             _forward(signal.SIGINT, None)
         proc.wait()
+    except BaseException as exc:
+        if proc is not None and proc.poll() is None:
+            _ends(f"openral deploy run failed: {type(exc).__name__}: {exc}")
+        raise
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)

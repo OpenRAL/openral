@@ -121,8 +121,9 @@ The first `deploy run` on a machine starts with the safety kernel stopped: it ha
 record that the robot was not stopped. Check the robot and run
 `openral estop reset --robot <id>` once. The same happens after a stop that was not reset
 before you quit, and after a deploy that you did not end yourself: any part of it crashed
-and ended it, it refused to start, or the computer lost power. Quit with Ctrl+C and the
-next start is free; that no longer holds if the safety kernel, the robot's driver or the
+and ended it, it refused to start, the computer lost power or restarted, the terminal or the
+ssh connection closed, or `docker stop` or `systemctl stop` ended it. Quit with Ctrl+C (for a
+container, `docker kill --signal=INT`) and the next start is free; that no longer holds if the safety kernel, the robot's driver or the
 skill runner had died before. The command says why the robot was stopped. The records are
 `~/.local/state/openral/safety/<robot>@<serial>.stop*`; in a container, keep
 `~/.local/state` on a volume, or every start needs a reset. While they cannot be written

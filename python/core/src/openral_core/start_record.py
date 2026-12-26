@@ -12,7 +12,7 @@ go       A person started this run after a clean one: one start prompt may move 
 wait     Anything else, a stop since then included: the start prompt waits for an operator.
 running  The ``go`` was used: a restarted node that sends the prompt again waits.
 ended    The reasoner ended normally, with proof that nothing ran and nothing was stopped.
-clear    The run was asked to end, and did (the only word that allows a ``go``).
+clear    A person (Ctrl+C) ended the run, and it did (the only word that allows a ``go``).
 ======== ==========================================================================
 
 A missing, unreadable or unknown word counts as ``running``: when it is not known how the
@@ -35,6 +35,7 @@ from urllib.parse import quote
 __all__ = [
     "StartRecord",
     "UnplannedEndRecord",
+    "end_unplanned",
     "kernel_ended_stopped",
     "other_stop_records",
     "start_record_path",
@@ -48,6 +49,7 @@ __all__ = [
 _KERNEL_CLEAR = f"{'openral-stop-record 1 clear':<62} c".encode()
 
 _UNPLANNED = ".unplanned"
+_KILLED = "was killed, or the computer went down"
 _MAX_NOTE = 199  # what the safety kernel reads of a note (``note_exists``), less the line's end
 
 
@@ -137,9 +139,9 @@ class UnplannedEndRecord:
 
     It is on disk from before the first node starts and is deleted only when a person ends the
     deploy (Ctrl+C). So whatever else ends it leaves the note: a part that crashed, an error of
-    the launch, ``kill -9`` of the launch, a power cut. Each deploy writes a file of its own,
-    ``<stop record>.<when>.unplanned``, and holds a lock on it, so that a reset deletes only
-    those of deploys that are gone.
+    the launch, ``kill -9`` of the launch, SIGTERM, a lost ssh connection, a power cut. Each
+    deploy writes a file of its own, ``<stop record>.<when>.unplanned``, and holds a lock on it,
+    so that a reset deletes only those of deploys that are gone.
 
     Example:
         >>> import tempfile
@@ -152,10 +154,10 @@ class UnplannedEndRecord:
         True
     """
 
-    def __init__(self, robot: str, serial: str | None) -> None:
-        """Nothing is written yet."""
+    def __init__(self, robot: str, serial: str | None, *, path: Path | str | None = None) -> None:
+        """Nothing is written yet. ``path``: as chosen by ``openral deploy run``."""
         record = stop_record_path(robot, serial)
-        self.path = record.with_name(f"{record.name}.{time.time_ns()}{_UNPLANNED}")
+        self.path = Path(path or record.with_name(f"{record.name}.{time.time_ns()}{_UNPLANNED}"))
         self._fd = -1
         self._is_final = False
 
@@ -169,21 +171,25 @@ class UnplannedEndRecord:
         self._fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         started = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-        self._write(f"the one started {started} was killed, or the computer went down")
+        self._write(f"the one started {started} {_KILLED}")
+        os.fsync(self._fd)
         _sync_folder(self.path.parent)
 
     def note(self, reason: str) -> None:
         """The deploy ends, or lost a part, for ``reason``. The first reason stays.
 
+        Does not wait for the disk: the graph must end now. Only the reason can be lost by that,
+        in a power cut.
+
         Raises:
-            OSError: The reason is not on disk. The note itself still is.
+            OSError: The reason is not written. The note itself still is.
         """
         if self._fd >= 0 and not self._is_final:
             self._is_final = True
             self._write(reason)
 
     def ended_as_asked(self) -> None:
-        """A person ends the deploy, and nothing went wrong before that.
+        """A person ends the deploy (or see ``end_unplanned``), and nothing went wrong before.
 
         Raises:
             OSError: The note cannot be deleted; the next start is stopped for it.
@@ -194,10 +200,47 @@ class UnplannedEndRecord:
             _sync_folder(self.path.parent)
 
     def _write(self, text: str) -> None:
-        line = " ".join(text.split()).encode("ascii", "replace")[:_MAX_NOTE] + b"\n"
-        os.pwrite(self._fd, line, 0)
-        os.ftruncate(self._fd, len(line))
-        os.fsync(self._fd)
+        _write_note(self._fd, text)
+
+
+def end_unplanned(note: Path, reason: str) -> None:
+    """Keep another process's ``UnplannedEndRecord``: it is asked to end, but not by a person.
+
+    ``ros2 launch`` gets the same signal for every end and would delete its note. Renamed, it
+    stays, on a full disk too. A reason that is already in it stays as well. Does not wait for
+    the disk.
+
+    Raises:
+        OSError: The note may be deleted. (A disk that is read-only does not let it be.)
+
+    Example:
+        >>> import tempfile
+        >>> os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp()
+        >>> deploy = UnplannedEndRecord("so101", "A1")
+        >>> deploy.begin()
+        >>> end_unplanned(deploy.path, "the terminal was closed")
+        >>> deploy.ended_as_asked()
+        >>> [note.read_text().strip() for note in unplanned_ends("so101", "A1")]
+        ['the terminal was closed']
+    """
+    record = note.name.removesuffix(_UNPLANNED).rpartition(".")[0]
+    kept = note.with_name(f"{record}.{time.time_ns()}{_UNPLANNED}")
+    with contextlib.suppress(FileNotFoundError):  # the launch has not come that far
+        note.rename(kept)
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(kept, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        text = os.pread(fd, _MAX_NOTE + 1, 0).decode("ascii", "replace").strip()
+        if not text or text.endswith(_KILLED):
+            _write_note(fd, reason)
+    finally:
+        os.close(fd)
+
+
+def _write_note(fd: int, text: str) -> None:
+    line = " ".join(text.split()).encode("ascii", "replace")[:_MAX_NOTE] + b"\n"
+    os.pwrite(fd, line, 0)
+    os.ftruncate(fd, len(line))
 
 
 def _sync_folder(path: Path) -> None:
@@ -317,7 +360,7 @@ class StartRecord:
             self._write("ended")
 
     def stopping(self) -> None:
-        """The run is asked to end. A reasoner that ended before this did so on its own."""
+        """A person asks the run to end. A reasoner that ended before this did so on its own."""
         self._asked_to_end = self._asked_to_end or self._read() != "ended"
 
     def finish(self) -> None:

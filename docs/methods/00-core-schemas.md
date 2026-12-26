@@ -817,25 +817,26 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
 ### `python/core/src/openral_core/start_record.py`
 _Whether a real deploy may act on its start prompt or must wait for a person: a one-word file written by `openral deploy run` around the launch and by the reasoner in between. The safety kernel keeps a record of its own (`stop_record_file`), which voids the go too._
 
-- `start_record_path(robot: str, serial: str | None) -> Path` (L54) — `$XDG_STATE_HOME/openral/deploy/<robot>[@<serial>].start`; both parts are percent-encoded, so two units never share a file.
-- `started_by_a_person() -> bool` (L223) — Whether this process was typed at an interactive shell: stdin is a terminal, this process group is in its foreground, and it is not the session leader's group (a supervised command, or one from a shell's start-up file, is).
-- `kernel_ended_stopped(robot, serial) -> bool` (L69) — Whether the next safety kernel of this unit starts latched, by its stop record (`openral/safety/<manifest name>[@<serial>].stop`) or one under this robot's other name, or by a deploy that did not end as planned; `True` when there is none.
-- `stop_record_path(robot: str, serial: str | None) -> Path` (L87) — That file.
-- `other_stop_records(robot: str, serial: str | None) -> Path` (L98) — The kernel's records of this robot under its other name: without its serial, or `<robot>@*.stop` with any. One that does not say clear counts, whichever is newer. The launch passes it to the kernel as `other_stop_records`.
-- `unplanned_ends(robot: str, serial: str | None) -> list[Path]` (L116) — The notes of this unit's deploys that did not end as a person asked, oldest first, under its other name too. The launch passes them to the kernel as `unplanned_end_records`.
-- `class UnplannedEndRecord(robot, serial)` (L135) — A deploy's own note, `<stop record>.<when>.unplanned`, locked while it runs. Raises `OSError` when it cannot be kept.
-  - `begin(self) -> None` (L162) — Before anything starts: from here on every end counts as unplanned.
-  - `note(self, reason) -> None` (L175) — Why; the first reason stays, one ASCII line of at most 199 characters.
-  - `ended_as_asked(self) -> None` (L185) — Deletes the note, unless a reason was noted.
-- `class StartRecord(path)` (L239) — Words `go` / `wait` / `running` / `ended` / `clear`; anything unreadable counts as `running`.
-  - `begin(self, *, by_person, kernel_stopped=False) -> str | None` (L267) — Before the launch: writes `go` and returns `None` only for a person after `clear` whose kernel does not start latched, else writes `wait` and returns why.
-  - `take_go(self) -> bool` (L287) — Use up the go, once.
-  - `revoke(self) -> None` (L297) — The robot was stopped: the go no longer counts, on disk too.
-  - `reopen(self) -> None` (L309) — A reasoner starts again: an earlier `ended` no longer counts.
-  - `ended(self) -> None` (L314) — The reasoner ends normally on a robot that is not stopped.
-  - `stopping(self) -> None` (L319) — The run is asked to end.
-  - `finish(self) -> None` (L323) — `clear` when the run was asked to end and the reasoner then ended.
-  - `is_stale(self) -> bool` (L328) — Whether an old word is still on a disk that takes no new one. Any word that cannot be written deletes the record, so the next start asks; on a read-only disk a mark in `/dev/shm` voids it until the computer restarts, and `openral deploy run` tells the operator to delete it.
+- `start_record_path(robot: str, serial: str | None) -> Path` (L56) — `$XDG_STATE_HOME/openral/deploy/<robot>[@<serial>].start`; both parts are percent-encoded, so two units never share a file.
+- `started_by_a_person() -> bool` (L266) — Whether this process was typed at an interactive shell: stdin is a terminal, this process group is in its foreground, and it is not the session leader's group (a supervised command, or one from a shell's start-up file, is).
+- `kernel_ended_stopped(robot, serial) -> bool` (L71) — Whether the next safety kernel of this unit starts latched, by its stop record (`openral/safety/<manifest name>[@<serial>].stop`) or one under this robot's other name, or by a deploy that did not end as planned; `True` when there is none.
+- `stop_record_path(robot: str, serial: str | None) -> Path` (L89) — That file.
+- `other_stop_records(robot: str, serial: str | None) -> Path` (L100) — The kernel's records of this robot under its other name: without its serial, or `<robot>@*.stop` with any. One that does not say clear counts, whichever is newer. The launch passes it to the kernel as `other_stop_records`.
+- `unplanned_ends(robot: str, serial: str | None) -> list[Path]` (L118) — The notes of this unit's deploys that did not end as a person asked, oldest first, under its other name too. The launch passes them to the kernel as `unplanned_end_records`.
+- `end_unplanned(note: Path, reason: str) -> None` (L206) — For `openral deploy run`, before it passes on a signal that is not a person's: renames the launch's note, so that the launch cannot delete it, and writes why. Does not wait for the disk.
+- `class UnplannedEndRecord(robot, serial, *, path=None)` (L137) — A deploy's own note, `<stop record>.<when>.unplanned`, locked while it runs. Raises `OSError` when it cannot be kept.
+  - `begin(self) -> None` (L164) — Before anything starts: from here on every end counts as unplanned.
+  - `note(self, reason) -> None` (L178) — Why; the first reason stays, one ASCII line of at most 199 characters. Does not wait for the disk.
+  - `ended_as_asked(self) -> None` (L191) — Deletes the note, unless a reason was noted.
+- `class StartRecord(path)` (L282) — Words `go` / `wait` / `running` / `ended` / `clear`; anything unreadable counts as `running`.
+  - `begin(self, *, by_person, kernel_stopped=False) -> str | None` (L310) — Before the launch: writes `go` and returns `None` only for a person after `clear` whose kernel does not start latched, else writes `wait` and returns why.
+  - `take_go(self) -> bool` (L330) — Use up the go, once.
+  - `revoke(self) -> None` (L340) — The robot was stopped: the go no longer counts, on disk too.
+  - `reopen(self) -> None` (L352) — A reasoner starts again: an earlier `ended` no longer counts.
+  - `ended(self) -> None` (L357) — The reasoner ends normally on a robot that is not stopped.
+  - `stopping(self) -> None` (L362) — The run is asked to end.
+  - `finish(self) -> None` (L366) — `clear` when the run was asked to end and the reasoner then ended.
+  - `is_stale(self) -> bool` (L371) — Whether an old word is still on a disk that takes no new one. Any word that cannot be written deletes the record, so the next start asks; on a read-only disk a mark in `/dev/shm` voids it until the computer restarts, and `openral deploy run` tells the operator to delete it.
 
 ### `python/core/src/openral_core/can.py`
 _Robot-agnostic SocketCAN transport discovery — a CAN-bus robot is invisible to USB/serial discovery, so this is the one place that reads the kernel's view of CAN links. Linux-only, dependency-free, needs no root, and never perturbs a running robot._

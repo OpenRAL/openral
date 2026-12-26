@@ -2453,10 +2453,10 @@ class _StartGate:
 class _EndRecord:
     """Remembers a real deploy that did not end as a person asked, for the next safety kernel.
 
-    Only the first word counts: Ctrl+C on the launch (``openral deploy run`` sends the same for
-    SIGTERM and a closed terminal) is a planned end, whatever a node does while it shuts down.
-    Every other end is not: a gate of this file, an error of the launch, SIGTERM or ``kill -9``
-    on ``ros2 launch`` itself.
+    Only the first word counts: Ctrl+C on the launch is a planned end, whatever a node does while
+    it shuts down (``openral deploy run`` sends the same for SIGTERM and a closed terminal, and
+    puts the note out of reach before: ``end_unplanned``). Every other end is not: a gate of this
+    file, an error of the launch, SIGTERM or ``kill -9`` on ``ros2 launch`` itself.
     """
 
     def __init__(self, record: UnplannedEndRecord) -> None:
@@ -7574,7 +7574,13 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         )
 
     if hal_mode == "real":
-        ended = _EndRecord(UnplannedEndRecord(description.name, unit_identity.serial))
+        ended = _EndRecord(
+            UnplannedEndRecord(
+                description.name,
+                unit_identity.serial,
+                path=LaunchConfiguration("unplanned_end_file").perform(context) or None,
+            )
+        )
         # The graph outlives these on a real robot (ending it could drop an arm), and then a
         # person's Ctrl+C is not a planned end any more.
         needed = {
@@ -8531,6 +8537,14 @@ def generate_launch_description() -> LaunchDescription:
                 "openral deploy run's record of how this start came about "
                 "(openral_core.start_record). Without it, initial_task_prompt waits for an "
                 "operator on a real robot."
+            ),
+        ),
+        DeclareLaunchArgument(
+            "unplanned_end_file",
+            default_value="",
+            description=(
+                "Where a real deploy keeps its note that no person ended it "
+                "(openral_core.start_record.UnplannedEndRecord). Empty = a name of its own."
             ),
         ),
         DeclareLaunchArgument(
