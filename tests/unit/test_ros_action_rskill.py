@@ -1243,7 +1243,7 @@ def test_goal_params_cannot_ask_for_an_endless_plan(allowed: Any) -> None:
         prompt_metadata_json="",
         goal_params_json=json.dumps({"request": {"allowed_planning_time": allowed}}),
     )
-    with pytest.raises(ROSReasonerInvalidPlan, match=r"allowed_planning_time must be .* up to 30"):
+    with pytest.raises(ROSReasonerInvalidPlan, match=r"allowed_planning_time must be .* up to 15"):
         skill._configure_impl()
 
 

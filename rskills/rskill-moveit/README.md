@@ -106,7 +106,7 @@ adapter over `ROSActionRskill`, in a planning group of the robot's MoveIt model:
 generates that model from the manifest (`openral_core.moveit_config`) and runs `move_group`
 (OMPL) on it, with the safety kernel's voxels as its octomap (`moveit_scene_node`).
 
-MoveIt gets 5 s to find a path (`allowed_planning_time`, at most 30 s), and the skill waits 10 s longer for
+MoveIt gets 5 s to find a path (`allowed_planning_time`, at most 15 s), and the skill waits 10 s longer for
 its answer. A search that runs out of time fails with "no plan within the 5 s allowed".
 The robot holds still while MoveIt plans. A stop or a cancel ends the wait at once and leaves
 the plan to run out unused: MoveIt 2.12's `move_group` crashes if a goal is cancelled

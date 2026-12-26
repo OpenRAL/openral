@@ -24,6 +24,7 @@ calls ``aggregator.snapshot()`` in-process via the shared instance the
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import shutil
@@ -2958,9 +2959,15 @@ def test_a_stop_does_not_wait_for_a_moveit_plan(ends: str) -> None:
         assert "grasp declaration is about to lapse" in str(ended[0])
 
 
-@pytest.mark.parametrize("move", ["runner's own", "goal"])
-@pytest.mark.parametrize("plan", ["found", "failed"])
-@pytest.mark.parametrize("ends", ["estop", "cancel", "grasp"])
+@pytest.mark.parametrize(
+    ("ends", "plan", "move"),
+    [
+        *itertools.product(
+            ["estop", "cancel", "grasp"], ["found", "failed"], ["runner's own", "goal"]
+        ),
+        ("backing out", "found", "goal"),
+    ],
+)
 def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(
     ends: str, plan: str, move: str
 ) -> None:
@@ -3049,8 +3056,14 @@ def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(
                     rig.spin_until(cancel.done, 5.0, "the cancel")
             else:
                 runner._active_grasp_declaration = _lapsing_grasp(runner)
+            if ends == "backing out":  # the cube is placed: the retreat has its own window
+                now_ns = runner.get_clock().now().nanoseconds
+                runner._retreat_started_ns, runner._retreat_by_ns = now_ns, now_ns + 10**9
             may_return.set()
             rig.spin_until(lambda: bool(ended) or bool(observed["candidate"]), 5.0, "an end")
+            if ends == "backing out":
+                assert observed["candidate"], "a placed goal is past its grasp allowance"
+                return
         finally:
             own.is_cancel_requested = True
             may_return.set()

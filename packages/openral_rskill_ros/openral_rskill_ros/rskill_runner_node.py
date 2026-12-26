@@ -2966,6 +2966,11 @@ if _ROS2_AVAILABLE:
                         float(budget.wall_bound_s),
                         wall_start_ns=budget_wall_start_ns,
                     )
+
+            def _grasp_lapsing() -> bool:
+                # A placement backing out is past its declaration (`_goal_deadline_lapsed`).
+                return self._retreat_by_ns is None and self._grasp_declaration_lapsing(chunk_index)
+
             # Absolute deadlines absorb tick work into the configured period.
             chunk_index, next_tick_deadline = 0, time.perf_counter()
             skill_info = getattr(skill, "info", None)
@@ -3049,9 +3054,7 @@ if _ROS2_AVAILABLE:
                         raise
                     except ROSError as exc:
                         # The end of the grasp allowance as a plan failed is why the goal ends.
-                        if isinstance(exc, ROSDeadlineMissed) or not (
-                            self._grasp_declaration_lapsing(chunk_index)
-                        ):
+                        if isinstance(exc, ROSDeadlineMissed) or not _grasp_lapsing():
                             raise
                         self._note_unterminated_wrapped(skill)
                         return "deadline"
@@ -3078,7 +3081,7 @@ if _ROS2_AVAILABLE:
                 # seconds, and nothing of that plan goes out then.
                 if self._cancel_requested or goal_handle.is_cancel_requested:
                     return "cancelled"
-                if self._grasp_declaration_lapsing(chunk_index):
+                if _grasp_lapsing():
                     return "deadline"
                 # Stamp every slot chunk of THIS tick with the same
                 # 1-based tick index (read by ROSPublishingHAL via its

@@ -124,8 +124,9 @@ _MIN_RESULT_DEADLINE_S = 2.0
 _PLANNING_OVERHEAD_S = 10.0
 
 # The longest search a MoveGroup goal may ask for. A plan that is given up on is not
-# cancelled, so it keeps move_group busy for all of it. 30 s found no more paths than 5 s.
-_MAX_PLANNING_TIME_S = 30.0
+# cancelled, so it keeps move_group busy for all of it, and the runner's next move waits for that
+# within the 55 s after which the deadman brakes. 30 s found no more paths than 5 s.
+_MAX_PLANNING_TIME_S = 15.0
 
 # Cadence at which we poll rclpy futures while the wrapped server runs.
 # Matches the runner's bounded polling cadence.
@@ -1496,8 +1497,8 @@ class ROSActionRskill(rSkillBase):
 
         The wrapped server's accept wait plus the manifest's result deadline: a MoveIt plan
         publishes nothing until it returns. The planning overhead (``_result_wait_s``) and a wait
-        for an abandoned plan are left out, so the deadman never brakes later for them; its own
-        grace covers both. Trajectory (replay) mode, whose result wait runs on the wall clock; a
+        for an abandoned plan are left out, so the deadman never brakes later for them; its 30 s
+        grace covers both (15 s accept wait + 25 s abandoned plan + 15 s plan at most). Trajectory (replay) mode, whose result wait runs on the wall clock; a
         result-only skill's wait runs on the graph clock and is announced by its own execution
         budget instead.
         """
