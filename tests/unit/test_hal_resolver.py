@@ -20,6 +20,7 @@ import inspect
 from pathlib import Path
 
 import pytest
+import structlog.testing
 from openral_core import HalEntrypoints, RobotDescription
 from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
 from openral_hal import build_hal
@@ -137,7 +138,10 @@ class TestUnknownDriverSettings:
         robot = _load("so101_follower")
         robot.hal.real = "openral_broken_driver:Hal"
         assert robot.hal.parameters.defaults
-        refuse_unknown_hal_defaults(robot)
+        with structlog.testing.capture_logs() as logs:
+            refuse_unknown_hal_defaults(robot)
+        [warned] = [line for line in logs if line["event"] == "hal.settings_not_checked"]
+        assert "openral_broken_driver" in warned["reason"]
         # The mode that does run it names the driver and the reason.
         with pytest.raises(ROSConfigError, match=r"openral_broken_driver.*OSError.*no_such_vendor"):
             build_hal(robot, mode="real")

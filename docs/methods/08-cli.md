@@ -283,15 +283,15 @@ _Issue #418 (r4dr_shadow2): a SIGKILLed or crashed `openral deploy sim` CLI neve
 ### `python/cli/src/openral_cli/dataset.py`
 _`openral dataset` Typer app + `push` subcommand._
 
-- `dataset_app: typer.Typer` — Public Typer group mounted under `openral` at `name="dataset"`. (L41)
-- `push_command(root, *, repo_id, yes, dry_run, token, commit_message) -> None` — `openral dataset push <root>`. Reads `meta/info.json`, resolves the repo_id, runs the PII consent prompt (skippable via `--yes` or `OPENRAL_DATASET_CONSENT=1`), then `HfApi.create_repo(private=True) → ensure_private → upload_folder`. (L328)
-- `from_bag_command(bag_path, *, robot, output, repo_id, license, fps) -> None` — `openral dataset from-bag <bag.mcap> --robot robots/<x>/robot.yaml --output <ds-root>`. Calls `Rosbag2ToLeRobotConverter.from_bag`; produces a v3 dataset ready for `openral dataset push`. (L59)
-- `_read_info_json(root: Path) -> dict[str, object]` — Parse `meta/info.json`; raises `ROSConfigError` on missing / malformed file. (L219)
-- `_camera_keys_from_info(info) -> list[str]` — Extract `observation.images.*` feature keys for the consent prompt's camera disclosure. (L246)
-- `_confirm_consent(repo_id, root, info, yes) -> None` — Render the PII / regulatory disclosure Panel, accept `--yes` / env-var overrides, refuse non-TTY without override. (L254)
-- `_resolve_repo_id(root, info, cli_repo_id) -> str` — CLI override → info.json → error. Validates `<org>/<name>` format. (L300)
-- `_CONSENT_ENV_VAR: Final[str]` — `"OPENRAL_DATASET_CONSENT"`; unattended-consent override for the PII disclosure prompt (mirrors `--yes`). (L38)
-- `_CONSENT_PROMPT_BODY: str` — Rendered body text of the PII / regulatory disclosure Panel shown by `_confirm_consent`. (L161)
+- `dataset_app: typer.Typer` — Public Typer group mounted under `openral` at `name="dataset"`. (L42)
+- `push_command(root, *, repo_id, yes, dry_run, token, commit_message) -> None` — `openral dataset push <root>`. Reads `meta/info.json`, resolves the repo_id, runs the PII consent prompt (skippable via `--yes` or `OPENRAL_DATASET_CONSENT=1`), then `HfApi.create_repo(private=True) → ensure_private → upload_folder`. (L329)
+- `from_bag_command(bag_path, *, robot, output, repo_id, license, fps) -> None` — `openral dataset from-bag <bag.mcap> --robot robots/<x>/robot.yaml --output <ds-root>`. Calls `Rosbag2ToLeRobotConverter.from_bag`; produces a v3 dataset ready for `openral dataset push`. (L60)
+- `_read_info_json(root: Path) -> dict[str, object]` — Parse `meta/info.json`; raises `ROSConfigError` on missing / malformed file. (L220)
+- `_camera_keys_from_info(info) -> list[str]` — Extract `observation.images.*` feature keys for the consent prompt's camera disclosure. (L247)
+- `_confirm_consent(repo_id, root, info, yes) -> None` — Render the PII / regulatory disclosure Panel, accept `--yes` / env-var overrides, refuse non-TTY without override. (L255)
+- `_resolve_repo_id(root, info, cli_repo_id) -> str` — CLI override → info.json → error. Validates `<org>/<name>` format. (L301)
+- `_CONSENT_ENV_VAR: Final[str]` — `"OPENRAL_DATASET_CONSENT"`; unattended-consent override for the PII disclosure prompt (mirrors `--yes`). (L39)
+- `_CONSENT_PROMPT_BODY: str` — Rendered body text of the PII / regulatory disclosure Panel shown by `_confirm_consent`. (L162)
 
 ### `python/cli/src/openral_cli/collision.py`
 _`openral collision lower|check` Typer app: offline URDF/SRDF → manifest self-collision model. Defers `openral_safety.urdf_lowering.lower_robot` (yourdfpy/trimesh) so `openral --help` stays fast._

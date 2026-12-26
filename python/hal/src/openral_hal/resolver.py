@@ -25,6 +25,7 @@ import difflib
 import inspect
 from typing import Literal, cast
 
+import structlog
 from openral_core import RobotDescription, SceneComposition, sim_scene_description
 from openral_core.code_refs import import_code_ref
 from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
@@ -32,6 +33,8 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from openral_hal._mujoco_arm import MujocoArmHAL
 from openral_hal.protocol import HAL
+
+log = structlog.get_logger(__name__)
 
 __all__ = [
     "UrdfJointMap",
@@ -278,7 +281,8 @@ def refuse_unknown_hal_defaults(description: RobotDescription) -> None:
     the driver's default in force without a word. The block serves both modes: a setting of
     the simulation HAL is fine on a real robot, and the other way round. A composed robot's
     settings are those of its parts. Reads constructor signatures; constructs nothing. A HAL
-    that takes ``**kwargs`` of its own, or cannot be imported here, is not checked.
+    that takes ``**kwargs`` of its own is not checked; with one that cannot be imported here
+    nothing is, which is logged as ``hal.settings_not_checked``.
 
     Raises:
         ROSConfigError: Names every such key, with the closest real one or the settings.
@@ -306,8 +310,9 @@ def refuse_unknown_hal_defaults(description: RobotDescription) -> None:
             if takes_any and "parts" not in settings:  # ComposedHAL hands the rest to its parts
                 return
             known |= settings
-    except ROSConfigError:
-        return  # named by `build_hal` when it is the one to run
+    except ROSConfigError as exc:  # `build_hal` refuses it when it is the one to run
+        log.warning("hal.settings_not_checked", robot=description.name, reason=str(exc))
+        return
     wrong = []
     for key in sorted(set(defaults) - known):
         near = difflib.get_close_matches(key, sorted(known), n=1)
