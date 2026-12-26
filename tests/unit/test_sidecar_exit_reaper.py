@@ -14,6 +14,7 @@ CLAUDE.md §1.11 — doubles only at the process boundary (``os.killpg``,
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Iterator
 from typing import Any
 
@@ -94,9 +95,10 @@ def test_terminate_child_deregisters_from_reaper(monkeypatch: pytest.MonkeyPatch
         launch_argv=[],
         auto_spawn=True,
     )
-    dead = _FakeChild(444, alive=False)  # already exited
-    client._child = dead  # type: ignore[assignment]
-    sc._spawned_children.append(dead)  # type: ignore[arg-type]
+    dead = subprocess.Popen(["true"], start_new_session=True)
+    dead.wait(timeout=10)
+    client._child = dead
+    sc._spawned_children.append(dead)
 
     client._terminate_child()
 

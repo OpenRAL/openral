@@ -121,6 +121,56 @@ def _deregister_spawned_child(child: subprocess.Popen[bytes]) -> None:
         _spawned_children.remove(child)
 
 
+#: How long a launcher and its children have to end on SIGTERM before SIGKILL.
+_TERM_WAIT_S = 15.0
+
+
+def _group_runs(pgid: int) -> bool:
+    """Whether a process of the group still runs; one that ended and awaits its parent does not."""
+    if not Path("/proc/self/stat").exists():  # not Linux
+        try:
+            os.killpg(pgid, 0)
+        except OSError:
+            return False
+        return True
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with contextlib.suppress(OSError):  # it ended meanwhile
+            state, _ppid, group = stat.read_text(errors="replace").rsplit(")", 1)[1].split()[:3]
+            if int(group) == pgid and state not in "ZX":
+                return True
+    return False
+
+
+def end_process_group(child: subprocess.Popen[bytes]) -> None:
+    """End ``child`` and what it started: SIGTERM, then SIGKILL for whatever is left.
+
+    ``child`` was started with ``start_new_session=True``, so its pid is its group's id. A
+    launcher builds the sidecar's environment in children of its own (``git``, ``uv``), which
+    would go on without it. They are ended also if the launcher itself has gone already.
+    """
+    pgid = child.pid
+    if child.poll() is not None:
+        try:
+            os.kill(pgid, 0)
+        except ProcessLookupError:
+            pass  # free, or still the id of a group that goes on without its launcher
+        except PermissionError:
+            return
+        else:
+            return  # its group is empty, and the number belongs to another process by now
+    for signum, wait_s in ((signal.SIGTERM, _TERM_WAIT_S), (signal.SIGKILL, 5.0)):
+        if not _group_runs(pgid):
+            break
+        with contextlib.suppress(OSError):
+            os.killpg(pgid, signum)
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline and _group_runs(pgid):
+            child.poll()
+            time.sleep(0.05)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        child.wait(timeout=5.0)
+
+
 def encode_ndarray(obj: Any) -> Any:
     """Msgpack ``default`` hook: serialize ndarrays via ``np.save``.
 
@@ -561,21 +611,12 @@ class SidecarClient:
         return False
 
     def _terminate_child(self) -> None:
-        """Best-effort SIGTERM → SIGKILL of any child we own."""
+        """End the child we own and what it started; no-op without one."""
         child = self._child
-        if child is None or child.poll() is not None:
-            if child is not None:
-                _deregister_spawned_child(child)
-            self._child = None
+        if child is None:
             return
         _log.info("sidecar_terminating", sidecar=self.name, pid=child.pid)
-        with contextlib.suppress(Exception):
-            child.terminate()
-            try:
-                child.wait(timeout=15.0)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait(timeout=5.0)
+        end_process_group(child)
         _deregister_spawned_child(child)
         self._child = None
 

@@ -1005,19 +1005,14 @@ class _Gr00tFamilySidecarAdapter:
         )
 
     def _terminate_child(self) -> None:
-        """Best-effort SIGTERM → SIGKILL of any child we own."""
+        """End the child we own and what it started; no-op without one."""
+        from openral_sim.sidecar import end_process_group
+
         child = self._child
-        if child is None or child.poll() is not None:
-            self._child = None
+        if child is None:
             return
         _log.info("rldx_sidecar_terminating", pid=child.pid)
-        with contextlib.suppress(Exception):  # pragma: no cover - teardown
-            child.terminate()
-            try:
-                child.wait(timeout=10.0)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait(timeout=5.0)
+        end_process_group(child)
         self._child = None
 
     def _is_port_busy(self) -> bool:
