@@ -100,8 +100,8 @@ Both nodes are spawned by `packages/openral_rskill_ros/launch/deploy_e2e.launch.
 the safety kernel, the deadman, the pendant when `hardware_estop_device` is set, and on a real robot
 the human forwarder. Only when all of them are ACTIVE does it configure and activate the HAL. If
 one does not get there, the deploy ends with exit code 1 and one `FATAL` line that names the node
-and repeats its last error. In simulation a missing forwarder is only an ERROR, as nothing real
-would miss its stop.
+and repeats its last error. In simulation a missing forwarder, or one that dies before that, is
+only an ERROR (`deploy.human_estop_forwarder_missing`), as nothing real would miss its stop.
 
 **What happens when one dies later:**
 

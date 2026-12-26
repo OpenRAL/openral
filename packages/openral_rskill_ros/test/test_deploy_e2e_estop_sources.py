@@ -280,6 +280,37 @@ def test_a_deploy_ends_when_one_that_was_up_dies_before_the_driver_starts(hal_mo
         _handle(entities, _exited(_lifecycle_nodes(entities)[names[0].lstrip("/")], -9))
 
 
+def test_a_simulated_deploy_says_once_that_its_forwarder_is_missing() -> None:
+    """Its autostart fails, or it was up and died before the gate opened, or both."""
+    import structlog
+    from launch import LaunchContext
+
+    def said(*exits: tuple[str, int], context: Any = None) -> list[Any]:
+        entities, names = _gate_of("sim")
+        with structlog.testing.capture_logs() as logs:
+            for who, returncode in exits:
+                if who == "gate":
+                    for name in names:
+                        _handle(entities, _exited(_autostart(entities, name), 0))
+                    continue
+                node = _lifecycle_nodes(entities)["openral_human_estop_forwarder"]
+                autostart = _autostart(entities, "/openral_human_estop_forwarder")
+                _handle(
+                    entities, _exited(node if who == "node" else autostart, returncode), context
+                )
+        return [entry["log_level"] for entry in logs if entry["event"].endswith("der_missing")]
+
+    assert said(("autostart", 1)) == ["error"]
+    assert said(("autostart", 0), ("node", -9)) == ["error"]
+    assert said(("autostart", 0), ("node", 0)) == ["error"], "nobody asked it to end"
+    assert said(("node", 1), ("autostart", 1)) == ["error"]
+    assert said(("autostart", 0), ("gate", 0)) == []
+    assert said(("autostart", 0), ("gate", 0), ("node", -9)) == [], "the deadman's stop says so"
+    stopping = LaunchContext()
+    stopping._set_is_shutdown(True)
+    assert said(("node", -2), ("autostart", 1), context=stopping) == []
+
+
 @pytest.mark.parametrize("returncode", [0, -9])
 @pytest.mark.parametrize("name", ["openral_human_estop_forwarder", "openral_hardware_estop"])
 @pytest.mark.parametrize("hal_mode", ["sim", "real"])

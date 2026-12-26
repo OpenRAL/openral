@@ -2428,7 +2428,8 @@ class _StartGate:
                 return [] if self._waits_for else [self._then]
             said = errors.get(process) or errors.get(autostart) or "it said nothing"
             raise RuntimeError(
-                f"FATAL: {what} (/{name}) did not start (exit code {event.returncode}): {said} "
+                f"FATAL: {what} (/{name}) did not start or stay up "
+                f"(exit code {event.returncode}): {said} "
                 "-- without it the robot could not be stopped safely, so this deploy ends before "
                 "the robot's driver is started."
             )
@@ -5922,8 +5923,16 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     else:
         forwarder_autostart = _poll_autostart("openral_human_estop_forwarder", 30.0, required=True)
 
-        def _no_forwarder(event: object, context: LaunchContext) -> None:
-            if getattr(event, "returncode", None) != 0 and not context.is_shutdown:
+        said_missing: list[bool] = []
+
+        def _no_forwarder(event: Any, context: LaunchContext) -> None:
+            # Its autostart failed, or it was up and is gone before the deadman watches it.
+            if event.action is forwarder_autostart:
+                missing = event.returncode != 0
+            else:
+                missing = not gate.is_open
+            if missing and not said_missing and not context.is_shutdown:
+                said_missing.append(True)
                 structlog.get_logger("deploy_e2e").error(
                     "deploy.human_estop_forwarder_missing",
                     effect="presses on "
@@ -5932,8 +5941,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
 
         autostart += [
             forwarder_autostart,
-            RegisterEventHandler(
-                OnProcessExit(target_action=forwarder_autostart, on_exit=_no_forwarder)
+            *(
+                RegisterEventHandler(OnProcessExit(target_action=p, on_exit=_no_forwarder))
+                for p in (forwarder_autostart, human_estop_forwarder)
             ),
         ]
     # The compliance recorder (issue #467/#468). On real hardware it is REQUIRED, like the
