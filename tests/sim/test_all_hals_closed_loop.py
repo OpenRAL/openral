@@ -1,30 +1,19 @@
-"""Cross-HAL integration test: drive every HAL twin through ``DeployRunner``.
+"""Cross-HAL integration test: close the read / snapshot / skill / send loop on every HAL twin.
 
-This is the strongest "all wiring is correct" signal in the repo.  Each
-per-HAL ``tests/sim/test_<robot>_hal_mujoco.py`` validates one HAL in
-isolation; this suite parametrizes the **production**
-``openral_runner.DeployRunner`` over every HAL twin and runs a
-real rate-limited inference loop end-to-end:
+Each per-HAL ``tests/sim/test_<robot>_hal_mujoco.py`` validates one HAL in isolation. This
+suite runs the same loop over every twin:
 
-    activate → for max_ticks:
-        sensors → HAL.read_state → aggregator.snapshot →
-        skill.step → safety.check_action → HAL.send_action
-    → deactivate
+    connect -> N times: read_state -> aggregator.snapshot -> skill.step -> send_action
+    -> disconnect
 
-If a HAL's joint indexing, units, lifecycle, or schema doesn't line up
-with the rest of the stack (``WorldStateAggregator``, ``rSkillBase``,
-``SafetyClient``, ``DeployRunner``), this suite catches it.  Every
-per-robot sim test could pass while this one still fails — the
-integration boundary is the new contract being exercised here.
+If a HAL's joint indexing, units or schema doesn't line up with ``WorldStateAggregator`` and
+``rSkillBase``, it fails here even when every per-robot test passes. The deploy graph's own
+path (runner -> C++ safety kernel -> HAL node) is covered by the ROS integration tests; only
+simulated twins are driven directly.
 
-No mocks (CLAUDE.md §1.11).  Real ``MujocoArmHAL`` / ``AlohaMujocoHAL``
-subclasses, real ``WorldStateAggregator``, real ``DeployRunner`` with
-``NullSafetyClient`` (the same default the production CLI uses for
-twins).  The skill is a tiny ``EchoCurrentPoseSkill`` that returns the
-robot's current joint state as a 1-step JOINT_POSITION action chunk —
-that's always a valid, safety-envelope-clean command for any
-embodiment, regardless of joint count, units, or asymmetric
-conventions.
+No mocks (CLAUDE.md §1.11): real HAL twins and a real ``WorldStateAggregator``. The skill is
+a tiny ``_EchoCurrentPoseSkill`` that returns the current joint state as a 1-step
+JOINT_POSITION chunk, a valid command for any embodiment.
 """
 
 from __future__ import annotations
@@ -81,7 +70,6 @@ from openral_hal import (
 from openral_hal.protocol import HAL
 from openral_hal.so100_sim import SO100DigitalTwin, SO100DigitalTwinConfig
 from openral_rskill.base import rSkillBase
-from openral_runner import DeployRunner
 from openral_world_state.aggregator import WorldStateAggregator
 
 if TYPE_CHECKING:
@@ -106,15 +94,13 @@ pytestmark = [
 # **valid** skill for every HAL — the units are whatever the HAL's
 # ``read_state`` returns (rad for arms, [0, 1] for SO-100 / Franka
 # grippers, m for ALOHA fingers, ...).  Echoing the read pose is by
-# construction inside every safety envelope, so the safety client never
-# trips and we isolate the test signal to "does the wiring work".
+# construction a legal command, so the test signal is "does the wiring work".
 
 
 class _EchoCurrentPoseSkill(rSkillBase):
     """Read the current joint pose, send it back unchanged.
 
-    Counts ``step()`` invocations so the test can assert the runner is
-    driving the skill at every tick.
+    Counts ``step()`` invocations so the test can assert the skill ran every tick.
     """
 
     def __init__(self, n_joints: int, embodiment_tags: list[str]) -> None:
@@ -129,12 +115,9 @@ class _EchoCurrentPoseSkill(rSkillBase):
 
     def _step_impl(self, world_state: WorldState) -> Action:
         self.step_count += 1
-        # ``world_state.joint_state`` is always populated by the runner
-        # before ``skill.step`` — the aggregator's snapshot fans the
-        # HAL's just-read JointState into the WorldState before the
-        # inference phase (see ``DeployRunner._tick_impl``).
+        # The aggregator's snapshot carries the HAL's just-read JointState.
         js = world_state.joint_state
-        assert js is not None, "runner must populate joint_state before step()"
+        assert js is not None, "the snapshot must carry the joint state"
         positions = list(js.position)[: self._n_joints]
         # Pad just in case a future refactor changes the description
         # joint count out from under the skill — the test skill should
@@ -155,13 +138,13 @@ class _EchoCurrentPoseSkill(rSkillBase):
 # ``settle_steps`` budget so the integration test runs fast (the per-robot
 # HAL tests already validate closed-loop convergence; this one only needs
 # to verify that connect / read / step / send / disconnect form a coherent
-# stack with the runner).
+# stack with the skill and the aggregator).
 
 
 def _so100_follower_factory() -> HAL:
     """SO-100 follower over the in-process digital twin (no serial port,
-    no MuJoCo).  Validates that lerobot-driven HALs also wire through
-    the runner — the kinematic twin is a different code path from the
+    no MuJoCo).  Validates that lerobot-driven HALs also fit
+    the loop — the kinematic twin is a different code path from the
     MuJoCo-backed ``SO100MujocoHAL``."""
     twin = SO100DigitalTwin(SO100DigitalTwinConfig())
     return SO100FollowerHAL(robot=twin)
@@ -229,10 +212,6 @@ _HAL_CASES: list[tuple[str, Callable[[], HAL], int, str]] = [
 
 
 # ── The matrix test ──────────────────────────────────────────────────────────
-# A SINGLE parametrized test that proves end-to-end runner wiring for
-# every HAL.  10 ticks at 30 Hz on a gravity-off twin — long enough to
-# exercise the rate-limited loop multiple times, short enough to keep
-# the suite under a second per robot in steady state.
 
 
 @pytest.mark.parametrize(
@@ -240,101 +219,33 @@ _HAL_CASES: list[tuple[str, Callable[[], HAL], int, str]] = [
     [(f, n, e) for (_, f, n, e) in _HAL_CASES],
     ids=[label for (label, _, _, _) in _HAL_CASES],
 )
-def test_hal_drives_through_deploy_runner_end_to_end(
+def test_hal_twin_closes_the_loop(
     factory: Callable[[], HAL],
     n_joints: int,
     embodiment_tag: str,
 ) -> None:
-    """For each HAL: ``DeployRunner.run(max_ticks=10)`` completes without
-    exception, the skill sees one ``step()`` per tick, and the runner's
-    ``RunResult.n_ticks`` matches.  Any breakage in the joint-indexing /
-    units / lifecycle / aggregator / safety wiring surfaces here as an
-    exception or a step-count mismatch.
-    """
+    """Ten echo ticks run without error, with every manifest joint reported by name."""
     hal = factory()
     aggregator = WorldStateAggregator(hal.description)
     assert len(hal.description.joints) == n_joints, (
         f"Description for {hal.description.name!r} declares "
         f"{len(hal.description.joints)} joints, test expected {n_joints}"
     )
-
     skill = _EchoCurrentPoseSkill(n_joints=n_joints, embodiment_tags=[embodiment_tag])
     skill.configure()
     skill.activate()
-
-    # Use a rate the cheap settle_steps=10 budget can keep — at 30 Hz
-    # each tick has ~33 ms; mj_step iterations on a 29-DoF humanoid
-    # take a fraction of that.  No latency budget — this test isn't
-    # about timing, it's about wiring.
-    runner = DeployRunner(
-        hal=hal,
-        skill=skill,
-        aggregator=aggregator,
-        rate_hz=30.0,
-        runner_name=f"deploy_runner.{hal.description.name}",
-    )
-
-    max_ticks = 10
-    runner.activate()
+    hal.connect()
     try:
-        result = runner.run(max_ticks=max_ticks)
+        for _ in range(10):
+            state = hal.read_state()
+            aggregator.update_joint_state(state)
+            action = skill.step(aggregator.snapshot())
+            assert isinstance(action, Action)
+            hal.send_action(action)
+        assert list(state.name) == [j.name for j in hal.description.joints]
+        assert len(hal.read_state().position) == n_joints
     finally:
-        runner.deactivate()
-        if skill.state.value == "active":
-            skill.deactivate()
-        if skill.state.value != "finalized":
-            skill.shutdown()
-
-    # End-to-end wiring assertions
-    assert result.n_ticks == max_ticks, f"runner ran {result.n_ticks} ticks, expected {max_ticks}"
-    assert skill.step_count == max_ticks, (
-        f"skill.step() was called {skill.step_count} times, expected {max_ticks}"
-    )
-    # Sanity: aggregated timings are populated and finite.
-    assert result.avg_tick_ms > 0
-    assert result.p99_tick_ms >= result.avg_tick_ms
-
-
-# ── Lifecycle-only smoke ─────────────────────────────────────────────────────
-# Cheaper sibling that just exercises activate → 1 tick → deactivate.
-# Useful when the full 10-tick run is too expensive on a constrained
-# host; also serves as the "fast failure" path so a broken HAL shows up
-# in the first second of the suite rather than after eight other HALs
-# have run.
-
-
-@pytest.mark.parametrize(
-    "factory, n_joints, embodiment_tag",
-    [(f, n, e) for (_, f, n, e) in _HAL_CASES],
-    ids=[label for (label, _, _, _) in _HAL_CASES],
-)
-def test_hal_activate_one_tick_deactivate(
-    factory: Callable[[], HAL],
-    n_joints: int,
-    embodiment_tag: str,
-) -> None:
-    """One-tick smoke: build the full stack, run a single tick, tear down."""
-    hal = factory()
-    aggregator = WorldStateAggregator(hal.description)
-    skill = _EchoCurrentPoseSkill(n_joints=n_joints, embodiment_tags=[embodiment_tag])
-    skill.configure()
-    skill.activate()
-    runner = DeployRunner(
-        hal=hal,
-        skill=skill,
-        aggregator=aggregator,
-        rate_hz=30.0,
-        runner_name=f"deploy_runner.{hal.description.name}.smoke",
-    )
-    runner.activate()
-    try:
-        result = runner.run(max_ticks=1)
-    finally:
-        runner.deactivate()
-        if skill.state.value == "active":
-            skill.deactivate()
-        if skill.state.value != "finalized":
-            skill.shutdown()
-
-    assert result.n_ticks == 1
-    assert skill.step_count == 1
+        hal.disconnect()
+        skill.deactivate()
+        skill.shutdown()
+    assert skill.step_count == 10

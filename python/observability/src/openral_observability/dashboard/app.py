@@ -614,6 +614,16 @@ def _released_since(store: Any, generation: int | None) -> bool:
     return generation is None or store is None or store.estop_generation == generation
 
 
+def _stopped_by(store: Any) -> str:
+    """Why the kernel is stopped, as it last said; ``""`` when it is not or never said."""
+    status = store.snapshot()["topics"].get("safety_status") or {}
+    if not status.get("latched"):
+        return ""
+    return f"{status['drop_reason_label']}: {status['detail']}"
+
+
+#: The kernel's answer to a reset that found nothing latched (``lifecycle_kernel.cpp``).
+_NOTHING_TO_RESET = "no estop to reset"
 #: How long the dashboard waits for the kernel's answer to a reset, and how often it then looks
 #: for the kernel's next status.
 _RESET_ANSWER_S = 15.0
@@ -641,7 +651,7 @@ async def _released_without_an_answer(asked: KernelStatus, store: Any) -> bool |
 
 
 async def _estop_reset_response(
-    estop: Any = None, store: Any = None, generation: int | None = None
+    estop: Any = None, store: Any = None, generation: int | None = None, stopped_by: str = ""
 ) -> JSONResponse:
     """Clear a latched safety e-stop via the kernel's ``/openral/estop_reset``.
 
@@ -654,7 +664,9 @@ async def _estop_reset_response(
     releases the HAL and runner on ``/openral/estop_cleared``, naming the newest stop it
     covers (ADR-0140). Re-prompt once this succeeds. With ``generation`` (read from
     ``store.estop_generation`` before the call), a stop recorded while the call was awaited
-    stops the kernel again and answers 409.
+    stops the kernel again and answers 409. The answer carries ``stopped_by``, the
+    stop as the kernel's last status before the reset named it; ``""`` when the kernel answers
+    that nothing was stopped, such as to a second reset right behind the first.
 
     The answer can be lost although the kernel released the stop. Without one the kernel's next
     statuses decide (``UnansweredReset``): released answers as an accepted reset, still stopped
@@ -706,6 +718,7 @@ async def _estop_reset_response(
         {
             "ok": accepted,
             "accepted": accepted,
+            "stopped_by": "" if _NOTHING_TO_RESET in stdout else stopped_by,
             "stdout": stdout,
             **({} if accepted else {"error": "the kernel refused the reset (cooldown?)"}),
         },
@@ -1812,8 +1825,9 @@ async def _run_action(  # noqa: PLR0911, PLR0912  # reason: one branch per actio
         return absent
     if action.kind == "estop_reset":
         generation = app_state.store.estop_generation
+        stopped_by = _stopped_by(app_state.store)  # before the reset clears it
         await _announce_operator_action("estop_reset", principal, client_ip)
-        resp = await _estop_reset_response(app_state.estop, app_state.store, generation)
+        resp = await _estop_reset_response(app_state.estop, app_state.store, generation, stopped_by)
         # Clear the latch flag only when the kernel accepted the reset (a cooldown
         # rejection, 409, leaves the robot latched) and no E-STOP came in meanwhile.
         if resp.status_code == http.HTTPStatus.OK:

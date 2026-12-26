@@ -88,7 +88,7 @@ def _mock_env(
 
 
 def test_sim_runner_satisfies_inference_runner_protocol() -> None:
-    """Structural ``isinstance`` check passes (matches DeployRunner)."""
+    """Structural ``isinstance`` check passes."""
     runner = SimRunner(_mock_env())
     assert isinstance(runner, InferenceRunner)
 

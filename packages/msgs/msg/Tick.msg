@@ -1,4 +1,4 @@
-# openral_msgs/Tick — per-tick metadata from DeployRunner.
+# openral_msgs/Tick — per-tick metadata of a recorded rollout.
 #
 # Published once per InferenceRunnerBase tick alongside the per-sensor
 # image streams and /joint_states. Carries the fields the dataset

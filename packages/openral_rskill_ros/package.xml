@@ -5,8 +5,8 @@
   <version>0.1.0</version>
   <description>
     rskill_runner_node lifecycle node that owns the
-    openral_msgs/ExecuteRskill action server and the in-process
-    HardwareRunner. Composes one shared openral_world_state.WorldStateAggregator
+    openral_msgs/ExecuteRskill action server and
+    steps the skill. Composes one shared openral_world_state.WorldStateAggregator
     with the world_state lifecycle node (single subscriber of /joint_states)
     and publishes openral_msgs/ActionChunk on
     /openral/candidate_action via openral_runner.ROSPublishingHAL. One node

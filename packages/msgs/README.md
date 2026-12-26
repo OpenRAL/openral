@@ -49,7 +49,7 @@ where it departs from that.
 | `JogStep` | One operator jog step on `/openral/jog_step` (`RELIABLE, VOLATILE`, depth 1): the open session's `session_id`, a `joint`, a signed `delta` in rad. The safety kernel ignores a step with another id, ramps the joint through every open check, and drops a refused step without a latch (#847). |
 | `OperatorAction` | An operator acting through a channel, announced so the compliance recorder can attribute it: `action` (`estop_reset`, `param_set`, `estop`, `prompt`, `skill_execute`), `channel_label`, pseudonymous `actor_id` (HMAC-SHA256 under `$OPENRAL_ACTOR_KEY`, or empty), `detail`. On `/openral/operator_action` (`RELIABLE, VOLATILE`, depth 10). Published just before the action, except `estop`, which is announced after it fires. The recorder observes the effect itself; this message only says who. |
 | `Episode` | Episode-boundary marker on `/openral/episode` (`PHASE_START` / `PHASE_END`, `task_string`, `success`); the dataset converter segments bags on it. |
-| `Tick` | Per-tick metadata from `DeployRunner` on `/openral/tick` (episode/step index, reward, termination flags, `trace_id` / `span_id`); mirrors `openral_core.TickResult`. |
+| `Tick` | Per-tick metadata of a recorded rollout on `/openral/tick` (episode/step index, reward, termination flags, `trace_id` / `span_id`); mirrors `openral_core.TickResult`. |
 
 ## Services (`srv/`)
 

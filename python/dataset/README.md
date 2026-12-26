@@ -62,8 +62,8 @@ Dataset-bridge PR series status:
   package exists. The deploy recorder does not need it: `DatasetRecorderBridge`
   reads camera frames from the aggregator snapshot the runner feeds the policy.
 - **PR3** ✅ — `Rosbag2Sink` (mcap, daemon writer thread) + `openral_msgs/Tick`
-  / `openral_msgs/Episode` IDLs + explicit `episode_start` / `episode_end`
-  API on `DeployRunner` (`bag.py`).
+  / `openral_msgs/Episode` IDLs + explicit episode boundaries
+  (`bag.py`).
 - **PR4** ✅ — `Rosbag2ToLeRobotConverter.from_bag` + `openral dataset from-bag`
   CLI subcommand (`converter.py`).
 - **PR5** ✅ — `openral dataset push` with consent prompt + `_hf_publish` shared
@@ -135,9 +135,8 @@ on hosts without `lerobot[dataset]>=0.6.0` (installed by
   with real ACT weights + gym-aloha physics + SVT-AV1 video encoding, then
   re-opens the produced v3 dataset (CUDA + `lerobot` + `gym_aloha` gated; skips
   on CPU/CI).
-- **Hardware / rosbag path**: `tests/unit/test_deploy_runner_dataset_recording.py`
-  drives `DeployRunner` + `Rosbag2Sink` directly, plus the converter / CLI unit
-  tests. The deploy graph's own recorder — `DatasetRecorderBridge`, attached by
+- **Hardware / rosbag path**: the `python/dataset/tests` sink and
+  converter tests and the CLI unit tests. The deploy graph's own recorder — `DatasetRecorderBridge`, attached by
   `compose_runtime(dataset_out=...)` — is covered against a real aggregator,
   real `Rosbag2Sink` and real bag read-back in
   `tests/integration/test_dataset_recorder_bridge.py` (including the

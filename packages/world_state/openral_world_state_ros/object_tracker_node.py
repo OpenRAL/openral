@@ -652,7 +652,8 @@ def main() -> None:
     """Entry point for ``ros2 run openral_world_state object_tracker_node``."""
     import rclpy
     from openral_observability import configure_observability
-    from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+    from openral_observability.rclpy_spin import multi_threaded_executor
+    from rclpy.executors import ExternalShutdownException
 
     configure_observability(service_name="openral.object_tracker")
     rclpy.init()
@@ -660,7 +661,7 @@ def main() -> None:
     try:
         try:
             # Two threads: the callback group of the heartbeat fill runs beside a long fit.
-            executor = MultiThreadedExecutor(num_threads=2)
+            executor = multi_threaded_executor(2)
             executor.add_node(node)
             executor.spin()
         except (KeyboardInterrupt, ExternalShutdownException):
