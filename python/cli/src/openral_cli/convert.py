@@ -16,7 +16,7 @@ import reprlib
 import stat
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 
 import yaml
 from openral_core import RobotDescription, SafetyEnvelope, SensorSpec
@@ -394,8 +394,8 @@ def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
     """Convert one file; returns the result and its unified diff.
 
     With ``write``, copies the original to ``<path>.bak`` first and then writes the file in place,
-    so its owner, its permissions, a link and a mount stay. Nothing is written, and no copy is
-    left, when the file may not be written to or its disk has no room for the new content.
+    so its owner, its permissions, a link and a mount stay. When that fails, as on a full disk,
+    the file gets its original text back and the copy goes; the copy stays if even that fails.
 
     Raises:
         ConvertError: See ``convert_text``; also when ``<path>.bak`` already exists, or when the
@@ -422,12 +422,12 @@ def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
         )
     )
     if write and done.changes:
-        with path.open("r+b") as file:  # raises for a file that may not be written to
+        with path.open("r+b", buffering=0) as file:  # raises if it may not be written to
             if file.read() != original:
                 raise ConvertError(
                     "the file was changed meanwhile; nothing was written, run it again."
                 )
-            _write_in_place(file, original, done.text.encode("utf-8"), path)
+            _write_in_place(file.fileno(), original, done.text.encode("utf-8"), path)
     return done, diff
 
 
@@ -455,24 +455,26 @@ def _write_new(path: Path, content: bytes, *, like: Path) -> None:
             raise
 
 
-def _write_in_place(file: BinaryIO, original: bytes, content: bytes, path: Path) -> None:
-    """Write ``content`` over ``original`` in ``file``, open at ``path``, after a copy of it."""
-    try:
-        os.posix_fallocate(file.fileno(), 0, len(content))  # no room: found before any change
-    except OSError:
-        os.ftruncate(file.fileno(), len(original))
-        raise
+def _write_in_place(fd: int, original: bytes, content: bytes, path: Path) -> None:
+    """Write ``content`` over ``original`` in ``fd``, open at ``path``, after a copy of it."""
     backup = path.with_name(path.name + ".bak")
     try:
         _write_new(backup, original, like=path)
-    except BaseException as exc:
-        os.ftruncate(file.fileno(), len(original))
-        if isinstance(exc, FileExistsError):
-            raise ConvertError(f"{backup} already exists; move it away first.") from exc
+    except FileExistsError as exc:
+        raise ConvertError(f"{backup} already exists; move it away first.") from exc
+    try:
+        _overwrite(fd, content)
+    except OSError:
+        _overwrite(fd, original)  # fits: it was there before; if not, the copy stays
+        backup.unlink()  # a second run needs the name
         raise
-    # From here on the copy stays, whatever happens: the file may be half written.
-    file.seek(0)
-    file.write(content)
-    file.truncate()
-    file.flush()
-    os.fsync(file.fileno())
+
+
+def _overwrite(fd: int, content: bytes) -> None:
+    """Make ``content`` all that the open file ``fd`` holds."""
+    os.lseek(fd, 0, os.SEEK_SET)
+    left = memoryview(content)
+    while left:
+        left = left[os.write(fd, left) :]
+    os.ftruncate(fd, len(content))
+    os.fsync(fd)
