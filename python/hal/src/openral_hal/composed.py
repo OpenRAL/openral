@@ -317,10 +317,24 @@ class ComposedHAL:
             raise
 
     def disconnect(self) -> None:
-        """Disconnect every part (idempotent per the protocol)."""
+        """Disconnect every part (idempotent per the protocol), whatever another one raises.
+
+        The base goes first: it may keep its last twist, and the process ends at a time limit.
+        The first failure is re-raised once they are all done, the later ones noted on it.
+        """
         self._slot_group.reset()
-        for part in reversed(self._parts):
-            part.disconnect()
+        failures: list[Exception] = []
+        order = sorted(reversed(range(len(self._parts))), key=lambda i: i != self._base)
+        for part in (self._parts[i] for i in order):
+            try:
+                part.disconnect()
+            except Exception as exc:  # reason: the other parts must still be disconnected
+                exc.add_note(f"ComposedHAL: disconnect of part {type(part).__name__} failed.")
+                failures.append(exc)
+        if failures:
+            for later in failures[1:]:
+                failures[0].add_note(f"also failed: {type(later).__name__}: {later}")
+            raise failures[0]
 
     def estop(self) -> None:
         """Stop every part, then raise.
