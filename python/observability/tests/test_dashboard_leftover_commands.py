@@ -83,7 +83,8 @@ def _acts_after_the_dashboard(tmp_path: Path, call: str, end: signal.Signals) ->
         dashboard.wait(timeout=20)
         time.sleep(0.2)
         receiver.touch()  # the robot appears only now
-        _wait_until(acted.exists, 2.0)
+        # The whole line: the file is there a moment before the text in it.
+        _wait_until(lambda: acted.exists() and acted.read_text().endswith("\n"), 2.0)
         return acted.read_text() if acted.exists() else ""
     finally:
         if dashboard.poll() is None:

@@ -47,8 +47,10 @@ def main(args: Sequence[str] | None = None) -> None:
     import sys
 
     import rclpy
-    from openral_observability.rclpy_spin import spin_executor_until_shutdown
-    from rclpy.executors import MultiThreadedExecutor
+    from openral_observability.rclpy_spin import (
+        multi_threaded_executor,
+        spin_executor_until_shutdown,
+    )
     from rclpy.utilities import remove_ros_args
 
     from openral_perception_ros.ros_image_detector_node import make_detector_node
@@ -62,7 +64,7 @@ def main(args: Sequence[str] | None = None) -> None:
         nodes.append(make_segmenter_node(names.segmenter_node))
     # Three threads: the segmenter's service waits on a Condition for a frame its
     # image callbacks (their own group) deliver, while the detector keeps serving.
-    executor = MultiThreadedExecutor(num_threads=3)
+    executor = multi_threaded_executor(3)
     for node in nodes:
         executor.add_node(node)
     try:

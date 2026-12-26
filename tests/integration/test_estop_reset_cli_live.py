@@ -57,9 +57,9 @@ _HOLDS_THE_KERNEL = """
 import os, signal, typer
 echo = typer.echo
 def hold(message=None, *args, **kwargs):
-    echo(message, *args, **kwargs)
     if "the kernel was stopped by" in str(message) and not kwargs.get("err"):
-        os.killpg({pid}, signal.SIGSTOP)
+        os.killpg({pid}, signal.SIGSTOP)  # first: the test may kill the kernel at this message
+    echo(message, *args, **kwargs)
 typer.echo = hold
 from openral_cli.main import app
 app()

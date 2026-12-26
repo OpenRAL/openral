@@ -14,6 +14,12 @@ profile that fixes it. Which middleware a real robot should use:
 apply; Cyclone best-effort lost 9/40 clouds at 2.8 MB in the measurements below
 (row d). The rest of this page covers hosts running Fast DDS.
 
+**Nodes with more than one executor thread.** Under Fast DDS, rclpy's own
+`MultiThreadedExecutor` busy-loops while a subscription callback is queued, and that
+starves the callback of the GIL. OpenRAL's nodes use
+`openral_observability.rclpy_spin.multi_threaded_executor`; use it in your own nodes, or
+set `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`, which has no such loop.
+
 ## Symptom
 
 Without the profile, the sim bridge's depth cloud arrived at ~3 Hz and the

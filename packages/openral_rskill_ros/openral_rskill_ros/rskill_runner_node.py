@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """F1 — `rskill_runner_node` lifecycle node.
 
-Owns the ``openral_msgs/action/ExecuteRskill`` action server and the in-process
-``openral_runner.DeployRunner`` mandated by the F1 design. One node per robot.
+Owns the ``openral_msgs/action/ExecuteRskill`` action server and steps the skill.
+One node per robot.
 
 Action-goal lifecycle (CLAUDE.md §3 rSkill packaging + the F1 design):
 
@@ -12,7 +12,7 @@ Action-goal lifecycle (CLAUDE.md §3 rSkill packaging + the F1 design):
    ``ROSConfigError``, CLAUDE.md §5) stamp both the prose ``failure_reason`` and the
    uint8 ``failure_kind`` for the reasoner's replanning ladder
    (``_failure_kind_for_exception`` maps the §5 hierarchy).
-2. **execute_cb** — instantiate/reuse a ``openral_runner.DeployRunner`` with the
+2. **execute_cb** — step the skill against the
    ``openral_runner.ROSPublishingHAL`` sink and the shared
    ``openral_world_state.WorldStateAggregator``; run until completion or ``deadline_s``.
 3. **cancel_cb** — drain the in-flight chunk (≤100 ms), then idle-hold the last commanded
@@ -2903,9 +2903,8 @@ if _ROS2_AVAILABLE:
                 by up to one step duration. Reported ``elapsed_s`` is the true elapsed time, not
                 the budget, so the overrun stays visible.
 
-            Trimmed sibling of ``openral_runner.DeployRunner._tick_impl``'s inner loop
-            (skips per-stage timing); the full integration lands with F2's
-            ``WorldStateStamped`` typed staleness array.
+            Skips per-stage timing; staleness is read from the aggregator snapshot, not a
+            ``WorldStateStamped`` typed array.
             """
             from openral_core.exceptions import ROSEStopRequested, ROSRskillGoalSatisfied
             from openral_msgs.action import ExecuteRskill

@@ -63,7 +63,7 @@ def modality_for_encoding(encoding: object) -> str:
 
     The dashboard's Perception card groups frames by modality
     (``rgb`` / ``mono`` / ``depth`` / ``raw``) — keep the mapping
-    centralised here so HAL nodes and the DeployRunner produce the
+    centralised here so every producer gives the
     same label for a given encoding.
     """
     value = getattr(encoding, "value", encoding)
@@ -218,8 +218,7 @@ def record_sensor_frame_attrs(
 
     ``thumbnail_bytes`` rides along as an inline base64 attribute — a preview
     channel for the dashboard's camera tiles, not a lossless video transport.
-    Callers range from DeployRunner's throttled per-camera cadence up to the
-    deploy sensor pump's full reader rate (~30 Hz per camera; 0.6 ms per
+    Callers run at up to the deploy sensor pump's full reader rate (~30 Hz per camera; 0.6 ms per
     1920x1200 frame on a Jetson AGX Thor, since the encoder downscales before
     it copies) — keep new callers within that envelope, since every thumbnail also transits the
     OTLP exporter. When set, the value is base64-encoded inline; downstream

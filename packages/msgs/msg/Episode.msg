@@ -1,7 +1,6 @@
 # openral_msgs/Episode — episode-boundary marker.
 #
-# Published TWICE per episode by DeployRunner.episode_start() /
-# episode_end():
+# Published TWICE per episode by the skill runner:
 #
 #   phase=0 (PHASE_START) — task_string carries the natural-language
 #     instruction; success is meaningless and MUST be ignored.

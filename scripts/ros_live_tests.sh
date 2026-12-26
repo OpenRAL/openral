@@ -37,6 +37,8 @@ TARGETS=(
     # A real robot's runner refuses every goal until a live, unstopped kernel is heard.
     tests/integration/test_runner_needs_kernel_live.py
     tests/integration/test_parameters_fixed_after_configure_live.py
+    # The multi-threaded nodes do not busy-loop under Fast DDS either.
+    tests/integration/test_multi_threaded_executor_live.py
     tests/integration/test_reasoner_vram_pair_refusal.py
     tests/integration/test_reasoner_vram_eviction.py
     tests/integration/test_reasoner_palette_primes_vram_gate.py
@@ -315,7 +317,6 @@ ISOLATED_TARGETS=(
     packages/openral_rskill_ros/test/test_world_state_executor.py
     packages/openral_safety/test/test_lowering_regression.py
     packages/openral_safety/test/test_supervisor_node.py
-    packages/openral_safety/test/test_supervisor_node_sigint_shape.py
     packages/openral_safety/test/test_urdf_lowering_always_colliding.py
     packages/openral_safety/test/test_urdf_lowering_fk.py
     packages/openral_safety/test/test_urdf_lowering_geometry.py

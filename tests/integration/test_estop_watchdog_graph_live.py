@@ -10,7 +10,7 @@ SIGKILLed says anything about it.
 Graph under test, shaped like the one
 ``packages/openral_rskill_ros/launch/deploy_e2e.launch.py`` now spawns:
 
-* ``openral_safety``'s ``supervisor_node`` — the in-band gate that turns
+* ``openral_safety``'s ``SafetyPassthroughNode`` — the in-band gate that turns
   ``/openral/candidate_action`` into ``/openral/safe_action``. This is the
   process that gets killed.
 * ``openral_safety_watchdog``'s ``deadman_watchdog_node``, gated on the same
@@ -111,14 +111,24 @@ def _executable(package: str, name: str) -> str:
     return os.path.join(get_package_prefix(package), "lib", package, name)
 
 
-def _spawn(package: str, executable: str, node_name: str, params: dict[str, str]) -> Any:
-    """Start one node as its own OS process, exactly as a launch action would.
+# The in-band node is a test stand-in for the C++ kernel, so no package installs it.
+_IN_BAND_NODE = """
+import rclpy
+from openral_safety.supervisor_node import SafetyPassthroughNode
+
+rclpy.init()
+rclpy.spin(SafetyPassthroughNode())
+"""
+
+
+def _spawn(program: list[str], node_name: str, params: dict[str, str]) -> Any:
+    """Start one node as its own OS process.
 
     Run through ``sys.executable`` rather than the script shebang so the node
     lands on the workspace venv interpreter (the one that can import
     ``openral_safety`` / ``openral_observability``) regardless of PATH.
     """
-    cmd = [sys.executable, _executable(package, executable), "--ros-args", "-r"]
+    cmd = [sys.executable, *program, "--ros-args", "-r"]
     cmd.append(f"__node:={node_name}")
     for key, value in params.items():
         cmd += ["-p", f"{key}:={value}"]
@@ -131,8 +141,7 @@ def estop_graph() -> Iterator[dict[str, Any]]:
     procs: dict[str, Any] = {}
     try:
         procs["safety"] = _spawn(
-            "openral_safety",
-            "supervisor_node",
+            ["-c", _IN_BAND_NODE],
             _SAFETY_NODE,
             # 3-DoF, no envelope bounds: every well-formed chunk passes through
             # onto /openral/safe_action, which is all this test needs from the
@@ -141,8 +150,7 @@ def estop_graph() -> Iterator[dict[str, Any]]:
             {"n_dof": "3"},
         )
         procs["deadman"] = _spawn(
-            "openral_safety_watchdog",
-            "deadman_watchdog_node.py",
+            [_executable("openral_safety_watchdog", "deadman_watchdog_node.py")],
             _DEADMAN_NODE,
             {
                 "arm_status_topic": _ARM_STATUS_TOPIC,
@@ -152,8 +160,7 @@ def estop_graph() -> Iterator[dict[str, Any]]:
             },
         )
         procs["forwarder"] = _spawn(
-            "openral_human_estop",
-            "forwarder_node.py",
+            [_executable("openral_human_estop", "forwarder_node.py")],
             _FORWARDER_NODE,
             {"channel_label": _CHANNEL_LABEL},
         )

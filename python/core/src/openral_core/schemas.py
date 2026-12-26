@@ -15835,8 +15835,8 @@ class TickResult(BaseModel):
     violations without re-instrumenting.
 
     The hardware fields (``sensors_ms``..``hal_ms``, ``safety_violations``,
-    ``action_applied``) are the original (v1) surface used by
-    ``DeployRunner``. The sim-specific fields
+    ``action_applied``) are the original (v1) hardware
+    surface. The sim-specific fields
     (``step_idx``..``truncated``) were added when
     ``SimRunner`` adopted per-step tick semantics; hardware leaves
     them at their defaults (``None``), so a hardware tick serialises
