@@ -221,8 +221,10 @@ def test_evidence_is_not_done_until_its_reader_has_it(
         found = report._publisher.get_subscription_count
         assert rig.spin(lambda: found() == 1, 20.0)
         reader.send_signal(signal.SIGSTOP)
+        # Its other threads run on until its main thread gets the CPU: up to 0.6 s, measured.
+        assert os.WIFSTOPPED(os.waitpid(reader.pid, os.WUNTRACED)[1])
         for _ in range(20):  # twice as long as it waits for further readers
-            assert not report.delivered(), "nobody can have it yet"
+            assert not report.delivered(), f"nobody can have it yet\n{capfd.readouterr().err}"
             rig.spin(lambda: False, 0.05)
         if comes_back:
             reader.send_signal(signal.SIGCONT)
