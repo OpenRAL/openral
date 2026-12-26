@@ -2867,6 +2867,79 @@ def test_a_goal_that_was_stopped_never_moves_after_the_reset(
     assert said.get(busy, "stopped while this goal was running") in result.failure_reason
 
 
+@pytest.mark.parametrize("ends", ["estop", "cancel"])
+def test_a_stop_does_not_wait_for_a_moveit_plan(ends: str) -> None:
+    """The runner's own MoveIt move (to a starting pose, or home) blocks while MoveIt plans.
+
+    A stop or a cancel in that time ends the move at once. Before, it was read only when the
+    plan came back or its deadline passed. The plan itself is left to run out: a cancel crashes
+    MoveIt's move_group. The real ``_run_approach_skill`` against a held ``/move_action``.
+    """
+    pytest.importorskip("moveit_msgs")
+    import threading
+    from types import SimpleNamespace
+
+    import rclpy
+    from openral_core import RSkillManifest
+    from openral_core.exceptions import ROSEStopRequested
+    from openral_rskill.ros_action_rskill import ROSActionRskill
+
+    from tests.integration.fakes.action_servers import held_move_group_server
+
+    manifest = RSkillManifest.from_yaml(str(_REPO / "rskills" / "rskill-moveit" / "rskill.yaml"))
+    outcomes: list[str] = []
+    ended: list[Any] = []
+    with _compose_harness(resolver=_nav2_skill_resolver()) as (executor, runtime, _s, observed):
+        runner = runtime.skill_runner_node
+        side = rclpy.create_node("openral_test_move_group")
+        server = held_move_group_server(side, outcomes)
+        executor.add_node(side)
+        rig = _EstopRig(executor, runtime)
+        goal = SimpleNamespace(is_cancel_requested=False, goal_id=SimpleNamespace(uuid=[7] * 16))
+
+        def _approach() -> None:
+            skill = ROSActionRskill(
+                manifest=manifest,
+                ros_node=runner,
+                robot_description=None,
+                prompt="",
+                prompt_metadata_json="",
+            )
+            try:
+                skill.configure()
+                skill.activate()
+                ended.append(runner._run_approach_skill(skill, goal))
+            except Exception as exc:
+                ended.append(exc)
+            finally:
+                skill.shutdown()
+
+        thread = threading.Thread(target=_approach, daemon=True)
+        thread.start()
+        try:
+            rig.spin_until(lambda: bool(outcomes) or bool(ended), 10.0, "MoveIt to be planning")
+            assert outcomes == ["executing"], ended
+            if ends == "estop":
+                rig.estop()
+            else:
+                goal.is_cancel_requested = True
+            rig.spin_until(lambda: bool(ended), 3.0, "the approach to end")
+        finally:
+            server.release()
+            rig.spin_until(lambda: not thread.is_alive(), 20.0, "the approach's thread")
+            rig.close()
+            server.destroy()
+            executor.remove_node(side)
+            side.destroy_node()
+
+    assert "canceled" not in outcomes
+    assert not observed["candidate"], "a stopped plan commanded the robot"
+    if ends == "estop":
+        assert isinstance(ended[0], ROSEStopRequested), ended
+    else:
+        assert ended == [False]
+
+
 def test_a_nav2_goal_longer_than_the_first_chunk_window_is_not_braked() -> None:
     """The runner announces a result-only goal; the deadman bounds it by that, not 0.8 s.
 

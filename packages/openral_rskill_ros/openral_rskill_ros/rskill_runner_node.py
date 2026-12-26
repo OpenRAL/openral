@@ -3524,16 +3524,35 @@ if _ROS2_AVAILABLE:
             and would otherwise never notice a latched kernel silently dropping every step.
 
             Raises:
-                ROSEStopRequested: When a safety stop is in effect between waypoints
-                    (``_raise_if_safety_aborted``).
+                ROSEStopRequested: When a safety stop is in effect between waypoints or
+                    while MoveIt plans (``_raise_if_safety_aborted``).
                 ROSRuntimeError: If the trajectory exceeds ``_MAX_APPROACH_WAYPOINTS`` (a
                     runaway guard; real MoveIt trajectories are far smaller), or the goal's
                     grasp declaration is about to lapse (``_grasp_allowance_lapsing``).
             """
-            from openral_core.exceptions import ROSRskillGoalSatisfied, ROSRuntimeError
+            from openral_core.exceptions import (
+                ROSDeadlineMissed,
+                ROSRskillGoalSatisfied,
+                ROSRuntimeError,
+            )
+            from openral_rskill.ros_action_rskill import ROSActionRskill
 
             assert self._hal is not None
             assert self._aggregator is not None
+
+            def _cancelled() -> bool:
+                return cancellable and bool(
+                    self._cancel_requested or goal_handle.is_cancel_requested
+                )
+
+            if isinstance(approach, ROSActionRskill):
+                # The planning step blocks for as long as MoveIt searches: a stop or a cancel
+                # ends the search instead of waiting for it.
+                def _approach_ended() -> str | None:
+                    self._raise_if_safety_aborted("planning the MoveIt approach")
+                    return "cancel requested" if _cancelled() else None
+
+                approach.stop_check = _approach_ended
             # The first step plans (MoveIt) and publishes nothing until the plan returns: the
             # deadman bounds that step by the plan's own deadline, not the 8 s stream
             # deadline (openral-pro#109: planning past 8 s on a loaded host e-stopped it).
@@ -3555,7 +3574,7 @@ if _ROS2_AVAILABLE:
                 for _ in range(_MAX_APPROACH_WAYPOINTS):
                     next_tick_deadline = _pace_tick(next_tick_deadline, period_s)
                     self._raise_if_safety_aborted("replaying the MoveIt approach to starting_pose")
-                    if cancellable and (self._cancel_requested or goal_handle.is_cancel_requested):
+                    if _cancelled():
                         return False
                     if self._grasp_allowance_lapsing():
                         # Stop while the kernel still grants the held contact, never after.
@@ -3575,6 +3594,10 @@ if _ROS2_AVAILABLE:
                         self._hal.send_action(action)
             except ROSRskillGoalSatisfied:
                 return True
+            except ROSDeadlineMissed:
+                if _cancelled():
+                    return False
+                raise
             raise ROSRuntimeError(
                 f"MoveIt approach exceeded {_MAX_APPROACH_WAYPOINTS} waypoints without "
                 "completing — aborting (runaway guard)."

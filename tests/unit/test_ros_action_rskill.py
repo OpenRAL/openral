@@ -505,6 +505,30 @@ def test_a_moveit_failure_names_a_start_state_in_collision(valid: bool) -> None:
         assert "error_code=-10; contacts: Tote - left_ee_link2" in str(err.value)
 
 
+def _moveit_manifest() -> RSkillManifest:
+    return RSkillManifest.from_yaml(str(_REPO_ROOT / "rskills" / "rskill-moveit" / "rskill.yaml"))
+
+
+def test_a_plan_is_abandoned_not_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MoveIt's move_group crashes on a cancel; a plan-only goal moves nothing and ends alone."""
+    from openral_core.exceptions import ROSEStopRequested
+
+    skill = _make_skill_with_fake_action(
+        _moveit_manifest(), _FakeResultWrapper(status=6, result=None)
+    )
+    skill._interface_type = type("_FakeIDL", (), {"Goal": dict})
+
+    def poll(_future: Any, *, what: str, **_k: Any) -> None:
+        if what == "result":
+            raise ROSEStopRequested("stop")
+
+    monkeypatch.setattr(skill, "_poll_future", poll)
+    # _FakeGoalHandle has no cancel_goal_async: a cancel would raise AttributeError.
+    with pytest.raises(ROSEStopRequested):
+        skill._send_action_goal_and_await_result()
+    assert skill.unterminated_result_future is None
+
+
 def test_result_only_mode_raises_on_action_canceled() -> None:
     """STATUS_CANCELED (5) also fails — the operator cancelled the goal."""
     from openral_core.exceptions import ROSRuntimeError

@@ -1186,16 +1186,7 @@ class ROSActionRskill(rSkillBase):
                 graph_clock=self._integration.result_trajectory_field is None,
             )
         except ROSError as exc:
-            # Giving up on the wait must not leave the wrapped server driving the
-            # robot toward a goal nobody is tracking any more.
-            log.warning("ros_action_rskill.cancelling_wrapped_goal", name=self.name)
-            try:
-                self._cancel_and_confirm_terminated(goal_handle, result_future)
-            except ROSRuntimeError as cancel_exc:
-                if isinstance(exc, ROSEStopRequested):
-                    # A safety stop stays a safety stop when its cancel fails.
-                    raise ROSEStopRequested(f"{exc}; {cancel_exc}") from cancel_exc
-                raise
+            self._give_up_on(goal_handle, result_future, exc)
             raise
         wrapper = result_future.result()
         if wrapper is None:
@@ -1293,6 +1284,36 @@ class ROSActionRskill(rSkillBase):
             return ""
         contacts = ", ".join(f"{c.contact_body_1} - {c.contact_body_2}" for c in response.contacts)
         return f" (start state in collision: error_code=-10; contacts: {contacts or 'none listed'})"
+
+    def _give_up_on(
+        self,
+        goal_handle: Any,  # noqa: ANN401  # reason: rclpy ClientGoalHandle is untyped
+        result_future: Any,  # noqa: ANN401  # reason: rclpy.task.Future is untyped
+        exc: ROSError,
+    ) -> None:
+        """End the wrapped goal whose result wait ``exc`` ended: cancel it, or let a plan run out.
+
+        Raises:
+            ROSEStopRequested: ``exc`` is a safety stop and the cancel was not confirmed.
+            ROSRuntimeError: The cancel was not confirmed.
+        """
+        if self._integration.interface_type == "MoveGroup" and not self.result_only:
+            # Never cancel a plan-only goal (`_require_plan_only_for_replay`): it moves
+            # nothing and ends with its planning time, and MoveIt 2.12's move_group, started
+            # without trajectory execution as ours is, crashes on any cancel (its handler
+            # stops a plan execution that does not exist).
+            log.warning("ros_action_rskill.plan_abandoned", name=self.name)
+            return
+        # Giving up on the wait must not leave the wrapped server driving the
+        # robot toward a goal nobody is tracking any more.
+        log.warning("ros_action_rskill.cancelling_wrapped_goal", name=self.name)
+        try:
+            self._cancel_and_confirm_terminated(goal_handle, result_future)
+        except ROSRuntimeError as cancel_exc:
+            if isinstance(exc, ROSEStopRequested):
+                # A safety stop stays a safety stop when its cancel fails.
+                raise ROSEStopRequested(f"{exc}; {cancel_exc}") from cancel_exc
+            raise
 
     def _cancel_and_confirm_terminated(
         self,
