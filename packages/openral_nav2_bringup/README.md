@@ -33,6 +33,7 @@ cuVSLAM + nvblox `/map` for visual.
 | `slam_backend` | `lidar` | `lidar` or `none` selects `nav2_panda_mobile.yaml`; `visual` selects `nav2_visual.yaml` |
 | `params_file` | `""` | Explicit Nav2 params file; empty selects by `slam_backend` |
 | `robot_yaml` | `""` | Rewrites the params with `RobotDescription.nav2_param_overrides()` (footprint, radius, inflation, motion model), clamps Nav2's velocity limits to the manifest's `max_base_*` bounds, docks a differential base through the rotation shim (below), sizes the backup-recovery tree (below; without `robot_yaml` Nav2's stock tree runs), and enables the scan filter's self half |
+| `max_base_linear_speed_m_s` / `max_base_angular_speed_rad_s` | `""` | A bound below the manifest's. The deploy passes what the kernel enforces, so a scene's `safety:` block slows Nav2 too |
 | `payload_scan_filter` | `true` | Run `payload_scan_filter_node` (lidar backend only) |
 | `cmd_vel_relay` | `false` | Run `twist_to_action_relay_node.py` (see below) |
 | `use_sim_time` / `autostart` / `use_composition` | `true` / `true` / `False` | Passed to Nav2 |
@@ -193,8 +194,8 @@ To route a platform, change its launch so that:
    publisher there. SROS2 does not protect `cmd_vel_topic`: any program allowed in the
    graph can publish there, past the kernel. OpenRAL then stops only its own commands.
    The platform's arbitration must accept OpenRAL alone;
-4. its Nav2 speed limits do not exceed the manifest's `max_base_*_speed`, or the
-   kernel E-stops the robot;
+4. its Nav2 speed limits do not exceed `max_base_*_speed` of the manifest and of the
+   deploy scene's `safety:` block, or the kernel E-stops the robot;
 5. it starts no motion on its own (automatic docking, for example). OpenRAL cannot see
    a stream that is not on `nav_twist_topic`.
 
