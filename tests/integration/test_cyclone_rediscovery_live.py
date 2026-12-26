@@ -196,8 +196,7 @@ def test_a_deploy_node_takes_the_receive_buffer_the_computer_allows() -> None:
     allowed = int(Path("/proc/sys/net/core/rmem_max").read_text())
     if allowed <= 2 * 1024 * 1024:
         pytest.skip(f"net.core.rmem_max is {allowed}: this computer allows Cyclone no more")
-    env = {**os.environ, "RMW_IMPLEMENTATION": "rmw_cyclonedds_cpp"}
-    env |= {"ROS_DOMAIN_ID": str(isolated_domain_id()), CYCLONEDDS_URI_ENV: ""}
+    env = _cyclone_env()
     _apply_rmw_default(env)
     sizes = subprocess.run(
         [sys.executable, "-c", _BUFFERS],

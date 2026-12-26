@@ -9,7 +9,6 @@ packages are not importable.
 from __future__ import annotations
 
 import math
-import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -376,13 +375,22 @@ def test_the_last_stop_goes_on_after_a_zero_that_fails(
     hal.send_action(_twist(0.1, 0.0, 0.0))
     _spin_until(node, lambda: [m.linear.x for m in got] == [0.1])
     hal._pub = gone  # publishing on it raises
-    back = threading.Timer(0.07, setattr, (hal, "_pub", works))
-    back.start()
+    drive, failed = hal._drive, []
+
+    def works_again_after_a_failure(vx: float, vy: float, wz: float) -> None:
+        try:
+            drive(vx, vy, wz)
+        except InvalidHandle:
+            failed.append(vx)
+            hal._pub = works
+            raise
+
+    hal._drive = works_again_after_a_failure  # type: ignore[method-assign]  # reason: observes it
     try:
         hal.disconnect()
     finally:
-        back.join()
         hal._pub = works  # the fixture releases it
+    assert failed == [0.0]
     _spin(node, 0.3)
     assert len(got) > 1 and not any(m.linear.x for m in got[1:])
 
