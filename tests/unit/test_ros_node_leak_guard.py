@@ -21,7 +21,7 @@ rclpy = pytest.importorskip("rclpy")
 
 
 class _Leave(Protocol):
-    def __call__(self, name: str, *, shut_down: bool) -> Node: ...
+    def __call__(self, name: str, *, shut_down: bool, lifecycle: bool = False) -> Node: ...
 
 
 @pytest.fixture
@@ -35,13 +35,16 @@ def release(request: pytest.FixtureRequest) -> Callable[[], list[str]]:
 @pytest.fixture
 def leave() -> Iterator[_Leave]:
     """Make a node that a timer callback of its own keeps alive, as most test helpers are."""
+    from rclpy.lifecycle import LifecycleNode
+
     contexts = []
 
-    def _leave(name: str, *, shut_down: bool) -> Node:
+    def _leave(name: str, *, shut_down: bool, lifecycle: bool = False) -> Node:
         context = rclpy.context.Context()
         rclpy.init(context=context)
         contexts.append(context)
-        node = rclpy.create_node(name, context=context)
+        kind = LifecycleNode if lifecycle else rclpy.node.Node
+        node = kind(name, context=context)
         node.create_timer(60.0, node.get_name)
         if shut_down:
             rclpy.shutdown(context=context)
@@ -68,3 +71,20 @@ def test_a_node_that_still_runs_is_named(leave: _Leave, release: Callable[[], li
     leave("left_running", shut_down=False)
     assert release() == ["/left_running"]
     assert release() == []
+
+
+@pytest.mark.parametrize("by", ["the guard", "its own test"])
+def test_a_destroyed_lifecycle_node_leaves_the_graph(
+    leave: _Leave, release: Callable[[], list[str]], by: str
+) -> None:
+    """``destroy_node()`` leaves it there with its services, on both RMWs, while anything refers to
+    it: its state machine holds the ROS node."""
+    from rclpy.exceptions import InvalidHandle
+
+    node = leave("left_lifecycle", shut_down=False, lifecycle=True)
+    if by == "its own test":
+        node.destroy_node()
+    assert node._state_machine.current_state[1] == "unconfigured"  # the premise: it still lives
+    assert release() == ([] if by == "its own test" else ["/left_lifecycle"])
+    with pytest.raises(InvalidHandle), node._state_machine:  # reading its state would crash
+        pass
