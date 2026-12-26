@@ -29,7 +29,7 @@ from openral_core.exceptions import ROSConfigError
 from openral_rskill.loader import check_deployment_license
 from openral_rskill.quantization_gate import (
     manifest_weights_source,
-    require_pro_for_checkpoint,
+    require_finished_check,
     runtime_dtype_for_manifest,
 )
 
@@ -109,9 +109,9 @@ class TOPRewardMonitor:
         """Load lerobot's stock TOPRewardModel (bf16, or 4-bit from a pack) + encoder once."""
         if self._model is not None:
             return
-        self._weights_source = require_pro_for_checkpoint(
+        self._weights_source = require_finished_check(
             self._weights_source, what=f"rSkill {self._model_id!r}"
-        ).source
+        )
         # expandable_segments must precede the first CUDA alloc (8 GB NF4 fit);
         # never on Jetson, where it crashes torch's NVML fabric query.
         from openral_sim._sidecar_common import default_expandable_segments  # noqa: PLC0415

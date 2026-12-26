@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from openral_core.exceptions import ROSRuntimeError
-from openral_rskill.quantization_gate import require_pro_for_checkpoint
+from openral_rskill.quantization_gate import require_finished_check
 
 __all__ = ["SAM3_FORWARD_LOCK", "SharedSam3", "acquire_sam3", "release_sam3"]
 
@@ -80,7 +80,8 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
 
     Raises:
         ROSConfigError: The weights are 8 bits or fewer without OpenRAL Pro, or the Hub
-            refuses to show their types (gated repo without access) and they are not cached.
+            does not show their types (no answer, or a gated repo without access) and they are
+            not cached.
         ROSRuntimeError: If torch / transformers (with SAM 3) are not installed, or the
             weights cannot be fetched (offline cache miss).
     """
@@ -110,7 +111,7 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
         if entry is None:
             # A model is kept under the commit that was checked, so ``repo`` and its
             # ``repo@<sha>`` share one.
-            key = (require_pro_for_checkpoint(weights_source, what="SAM 3").source, device)
+            key = (require_finished_check(weights_source, what="SAM 3"), device)
             entry = _CACHE.get(key)
         repo, revision = split_repo_revision_or_main(key[0], what="SAM 3")
         if entry is None:

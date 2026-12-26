@@ -749,9 +749,9 @@ def require_pro_for_checkpoint(
 def require_finished_check(
     source: str, *, what: str, subfolder: str = "", loader: Loader = "transformers"
 ) -> str:
-    """:func:`require_pro_for_checkpoint` for a process that opens the weights itself.
+    """:func:`require_pro_for_checkpoint` right before a load, by a library or a sidecar.
 
-    A sidecar may reach the Hub after the check did not, so an unfinished check is no answer:
+    The load may reach the Hub after the check did not, so an unfinished check is no answer:
     the Hub has to answer, or the cache has to hold the weights. Offline use stays possible.
 
     Args:

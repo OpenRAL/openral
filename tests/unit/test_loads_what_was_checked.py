@@ -384,8 +384,8 @@ _BACKENDS = {
 }
 
 
-@pytest.mark.parametrize("skill", _BACKENDS)
-def test_a_perception_model_loads_the_commit_that_was_checked(hub: FakeHub, skill: str) -> None:
+def _backend(hub: FakeHub, skill: str, source: str) -> Any:
+    """The skill's model backend with other weights, nothing loaded yet."""
     from openral_runner.backends.gstreamer.detector_factory import build_manifest_detector
     from openral_runner.backends.gstreamer.qwen_scene_vlm import build_scene_vlm
     from openral_runner.backends.gstreamer.segmenter_factory import build_manifest_segmenter
@@ -393,9 +393,9 @@ def test_a_perception_model_loads_the_commit_that_was_checked(hub: FakeHub, skil
 
     if skill == "topreward-qwen3vl-4b-nf4":
         processor = {"tokenizer.json": b"{}", "video_preprocessor_config.json": b"{}"}
-        hub.commits[_CHECKED] = {**hub.commits[_CHECKED], **processor}
+        hub.commits = {commit: {**files, **processor} for commit, files in hub.commits.items()}
     manifest = load_rskill_manifest(f"rskills/{skill}")
-    manifest = manifest.model_copy(update={"weights_uri": f"hf://{_REPO}"})
+    manifest = manifest.model_copy(update={"weights_uri": source})
     build: Any = {
         "detector": lambda: build_manifest_detector(manifest)[0],
         "segmenter": lambda: build_manifest_segmenter(manifest),
@@ -404,34 +404,110 @@ def test_a_perception_model_loads_the_commit_that_was_checked(hub: FakeHub, skil
     }[_BACKENDS[skill]]
     backend = build()
     backend._auto_spawn = False  # the VLM: no sidecar process
+    return backend
+
+
+def _load_error(backend: Any) -> Exception:
+    """What the backend's load stops with: the checkpoints hold no loadable model."""
     with pytest.raises(Exception) as caught:  # each library's own error
         backend._ensure_ready()
     if isinstance(caught.value, ImportError) or isinstance(caught.value.__cause__, ImportError):
-        pytest.skip(f"{skill}: {caught.value}")
+        pytest.skip(str(caught.value))
+    return caught.value
+
+
+@pytest.mark.parametrize("skill", _BACKENDS)
+def test_a_perception_model_loads_the_commit_that_was_checked(hub: FakeHub, skill: str) -> None:
+    backend = _backend(hub, skill, f"hf://{_REPO}")
+    error = _load_error(backend)
     assert {commit for repo, commit in hub.served if repo == _REPO} == {_CHECKED}
     if _BACKENDS[skill] == "vlm":
         assert backend._weights_source == f"{_REPO}@{_CHECKED}"
         return
     # The check alone asks for that commit too, so the error has to come out of the loader.
     # Robometer has its weights by the time it asks for the processor of another repo.
-    loader = "local_snapshot_dir" if skill == "robometer-4b" else "from_pretrained"
-    assert loader in {frame.name for frame in traceback.extract_tb(caught.value.__traceback__)}
+    assert _loader(skill) in _called(error)
+
+
+def _loader(skill: str) -> str:
+    return "local_snapshot_dir" if skill == "robometer-4b" else "from_pretrained"
+
+
+def _called(error: Exception) -> set[str]:
+    return {frame.name for frame in traceback.extract_tb(error.__traceback__)}
+
+
+_IN_PROCESS = [skill for skill, kind in _BACKENDS.items() if kind != "vlm"]
+
+
+@pytest.mark.parametrize("skill", _IN_PROCESS)
+def test_a_perception_model_does_not_load_weights_nobody_checked(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch, skill: str
+) -> None:
+    """The Hub failed for the check and answered the load, which took int8 weights."""
+    offline = "huggingface_hub.constants.HF_HUB_OFFLINE"
+    backend = _backend(hub, skill, f"hf://{_REPO}@{_MOVED}")
+    monkeypatch.setattr(offline, True)
+    for _ in range(2):  # a refused load is not remembered as a checked one
+        error = _load_error(backend)
+        assert isinstance(error, ROSConfigError)
+        assert "could be checked for weights" in str(error)
+        assert _loader(skill) not in _called(error)
+    monkeypatch.setattr(offline, False)
+    assert "q.weight" in str(_load_error(backend))
+
+
+@pytest.mark.parametrize("skill", _IN_PROCESS)
+def test_a_perception_model_still_loads_from_the_cache_without_a_network(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch, skill: str
+) -> None:
+    """Also from a cache with no list of the repo's files, as an older start left it."""
+    backend = _backend(hub, skill, f"hf://{_REPO}@{_CHECKED}")
+    for name in hub.commits[_CHECKED]:
+        hf_hub_download(_REPO, name, revision=_CHECKED)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    error = _load_error(backend)
+    assert _loader(skill) in _called(error), error
 
 
 def test_the_depth_launcher_passes_the_commit_that_was_checked(
     hub: FakeHub, tmp_path: Path
 ) -> None:
-    """In a process of its own, since the launcher replaces itself with the sidecar."""
+    _, noted = _launch_depth(hub, tmp_path, f"hf://{_REPO}", offline=False)
+    assert _CHECKED in noted
+
+
+def test_the_depth_launcher_does_not_start_a_sidecar_on_weights_nobody_checked(
+    hub: FakeHub, tmp_path: Path
+) -> None:
+    """The sidecar may reach the Hub after the check did not."""
+    source = f"hf://{_REPO}@{_CHECKED}"
+    error, noted = _launch_depth(hub, tmp_path, source, offline=True)
+    assert ("could be checked for weights" in error, noted) == (True, ""), error
+    for name in hub.commits[_CHECKED]:
+        hf_hub_download(_REPO, name, revision=_CHECKED)
+    error, noted = _launch_depth(hub, tmp_path, source, offline=True)
+    assert _CHECKED in noted, error
+
+
+def _launch_depth(hub: FakeHub, tmp_path: Path, source: str, *, offline: bool) -> tuple[str, str]:
+    """Its error, and the arguments the sidecar got ("": it was not started).
+
+    In a process of its own, since the launcher replaces itself with the sidecar.
+    """
     python, noted = _recorder(tmp_path)
-    skill = _skill(tmp_path / "skill", "rskill-da3_small-any-depth", weights_uri=f"hf://{_REPO}")
+    skill = _skill(tmp_path / "skill", "rskill-da3_small-any-depth", weights_uri=source)
     argv = ["depth", "--manifest", f"{skill}/rskill.yaml", "--port", "1"]
     code = (
         f"import runpy, sys; sys.argv, sys.executable = {argv!r}, {str(python)!r}; "
         "runpy.run_path('tools/depth_estimator_sidecar.py', run_name='__main__')"
     )
     env = {**os.environ, "HF_ENDPOINT": hub.url, "HF_HUB_CACHE": str(tmp_path / "hub")}
-    subprocess.run([sys.executable, "-c", code], env={**env, "HF_HUB_OFFLINE": "0"}, check=False)
-    assert _CHECKED in noted.read_text()
+    env["HF_HUB_OFFLINE"] = "1" if offline else "0"
+    done = subprocess.run(
+        [sys.executable, "-c", code], env=env, check=False, capture_output=True, text=True
+    )
+    return done.stderr, noted.read_text() if noted.exists() else ""
 
 
 def _cache_without_a_file_list() -> str:
