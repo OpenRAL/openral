@@ -33,7 +33,9 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
+import threading
 from typing import Any
 
 import rclpy
@@ -50,6 +52,12 @@ __all__ = ["DEFAULT_POLL_RATE_HZ", "HardwareEstopNode", "main"]
 
 DEFAULT_POLL_RATE_HZ = 100.0
 """How often (Hz) to query the hardware estop state."""
+
+_READ_HUNG_S = 2.0
+"""A read that takes this long hangs. With the finisher's time, less than the 10 s to SIGKILL."""
+
+_LOOK_AGAIN_S = 0.2
+"""How often a hung read is looked at again: the signal can come later than the hang."""
 
 
 class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untyped
@@ -221,6 +229,31 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
             return bool(self.read_pressed_hook())
         return False
 
+    def _read_pressed_or_end(self) -> bool:
+        """``_read_pressed``, interrupted when it hangs and a signal has ended the node.
+
+        The signals that follow the first come too late or not at all: ``ros2 launch`` and
+        ``docker stop`` kill 10 s after it. While ROS runs nothing is interrupted.
+
+        Raises:
+            KeyboardInterrupt: The ROS context is closed and the read has taken
+                ``_READ_HUNG_S``. Only on the main thread, where Python runs signal handlers.
+        """
+        if threading.current_thread() is not threading.main_thread():
+            return self._read_pressed()
+
+        def look(_signum: int, _frame: object) -> None:
+            if not self.context.ok():
+                raise KeyboardInterrupt
+
+        before = signal.signal(signal.SIGALRM, look)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, _READ_HUNG_S, _LOOK_AGAIN_S)
+            return self._read_pressed()
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0.0)
+            signal.signal(signal.SIGALRM, before)
+
     # ── Polling ──────────────────────────────────────────────────────────────
 
     def _poll(self) -> None:
@@ -234,7 +267,7 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
         if not self._active or self._read_failed:
             return
         try:
-            pressed = self._read_pressed()
+            pressed = self._read_pressed_or_end()
         except Exception as exc:  # reason: any driver fault -> unknown -> fail closed
             self._read_failed = True
             self.get_logger().error(
@@ -253,7 +286,7 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
         if not self._active or self._read_failed or self._last_pressed:
             return None
         try:
-            pressed = self._read_pressed()
+            pressed = self._read_pressed_or_end()
         except Exception as exc:  # reason: any driver fault -> unknown -> fail closed, as _poll
             return self._last_press("read_failed", f" error={exc!r}")
         return self._last_press("pressed") if pressed else None

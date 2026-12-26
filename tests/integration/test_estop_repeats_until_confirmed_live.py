@@ -634,9 +634,11 @@ def make():
 def test_ending_a_pendant_whose_driver_hangs_in_a_read_stops_the_robot(
     hangs_in: str, rmw: str
 ) -> None:
-    """A signal 10 s (here 1 s) after the first ends it: a hung read may hide a press.
+    """One signal is enough: a hung read may hide a press.
 
-    So it stops, as for a read that raises, and does not read the driver again.
+    So it stops, as for a read that raises, and does not read the driver again. `docker stop` sends
+    only one signal and `ros2 launch` its second after 5 s; both kill after 10 s. The bridge waited
+    for one that came more than 10 s after the first.
     """
     _skip_without(rmw)
     hangs = f"""
@@ -649,21 +651,20 @@ def read():
 node._read_pressed = read
 """
     set_up = _PRESSED_AT_THE_END["hardware pendant"].format(pressed=False) + hangs
-    before_main = "import time\nfrom openral_core import ros_signals\nros_signals._HUNG_S = 1.0"
-    pendant = _start(_source_command("hardware pendant", before_main, set_up), 0, rmw)
+    pendant = _start(_source_command("hardware pendant", "import time", set_up), 0, rmw)
     with _killed_after([pendant], 30.0):
         first = "READING" if hangs_in == "a-poll" else "POLLED"
         said = _read_until(pendant, first)
         assert first in said, said
+        signalled_at = time.monotonic()
         pendant.send_signal(signal.SIGTERM)
         if hangs_in == "the-last-look":
             said = _read_until(pendant, "READING")
             assert "READING" in said, said
-        time.sleep(2.0)
-        assert pendant.poll() is None
-        pendant.send_signal(signal.SIGTERM)
         said = _read_until(pendant, _MAIN_ENDED)
+        took_s = time.monotonic() - signalled_at
     assert _MAIN_ENDED in said, said
+    assert took_s < 10.0, "killed before it could say so"
     assert "reason='read_hung'" in said and "safety.stop_abandoned" in said, said
     assert "READING" not in said, said
 
