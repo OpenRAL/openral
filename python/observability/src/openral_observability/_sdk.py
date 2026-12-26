@@ -151,6 +151,7 @@ class _Retries(threading.Event):
         self._refused = False
         self._accepted_at = 0.0
         self.lost = False
+        self._also: list[tuple[_Retries, Any]] = []  # reason: as `watch`
 
     def watch(self, exporter: Any) -> Any:  # reason: six exporter types without a common base
         """Take the place of ``exporter``'s own event, and note what is accepted."""
@@ -173,9 +174,17 @@ class _Retries(threading.Event):
                     self._accepted_at = time.monotonic()
                 elif self._ending.is_set():
                     self.lost = True
+                for retries, other in self._also:
+                    if not retries._ending.is_set():
+                        with contextlib.suppress(Exception):  # OTel logs it; not this signal's
+                            other.export(*args, **kwargs)
 
         exporter.export = noting
         return exporter
+
+    def also(self, retries: _Retries, exporter: Any) -> None:  # reason: as `watch`
+        """Give ``exporter`` every batch too, until its own exit begins."""
+        self._also.append((retries, exporter))
 
     def wait(self, timeout: float | None = None) -> bool:
         """The exporter's sleep after a failed attempt."""
@@ -211,10 +220,13 @@ class _Pipeline:
 
     service_name: str
     endpoint: str
-    signals: tuple[tuple[TracerProvider | MeterProvider | LoggerProvider, _Retries], ...]
+    traces: tuple[TracerProvider, _Retries]
+    metrics: tuple[MeterProvider, _Retries]
+    logs: tuple[LoggerProvider, _Retries]
 
 
-_pipelines: list[_Pipeline] = []  # not shut down yet; OTel's global providers are the first's
+_pipelines: list[_Pipeline] = []  # not shut down yet
+_first: _Pipeline | None = None  # its providers stay OTel's global ones, also when shut down
 
 
 def configure_observability(
@@ -243,6 +255,9 @@ def configure_observability(
             100 Hz over 24 h runs under the OTLP/gRPC headroom. Also
             reads ``OPENRAL_OTEL_SAMPLE_RATIO`` as a fallback.
 
+    A later call with another endpoint adds that collector to the first (``--dashboard`` beside a
+    collector of one's own); ``shutdown_observability`` ends the latest one.
+
     Returns:
         ``True`` if exporters were installed; ``False`` if no endpoint was
         resolved (no-op mode).
@@ -253,6 +268,7 @@ def configure_observability(
         _tracer_provider, \
         _meter_provider, \
         _logger_provider, \
+        _first, \
         _atexit_registered
 
     resolved = endpoint if endpoint is not None else os.environ.get(_ENV_ENDPOINT)
@@ -271,7 +287,7 @@ def configure_observability(
 
             apply_structlog_level_floor()
             return False
-        if _service_name == service_name and _endpoint == resolved:
+        if any((p.service_name, p.endpoint) == (service_name, resolved) for p in _pipelines):
             return True
 
         resource = Resource.create({"service.name": service_name})
@@ -293,12 +309,11 @@ def configure_observability(
         sampler = _resolve_sampler(sample_ratio)
         # Not the providers' own exit handlers: they wait up to 30 s each for a dead collector.
         tracer_provider = TracerProvider(resource=resource, sampler=sampler, shutdown_on_exit=False)
-        tracer_provider.add_span_processor(
-            BatchSpanProcessor(
-                _FailureCountingSpanExporter(span_exporter),
-                schedule_delay_millis=_resolve_span_schedule_delay_ms(),
-            )
+        span_processor = BatchSpanProcessor(
+            _FailureCountingSpanExporter(span_exporter),
+            schedule_delay_millis=_resolve_span_schedule_delay_ms(),
         )
+        tracer_provider.add_span_processor(span_processor)
         trace.set_tracer_provider(tracer_provider)
 
         meter_provider = MeterProvider(
@@ -314,7 +329,8 @@ def configure_observability(
         metrics.set_meter_provider(meter_provider)
 
         logger_provider = LoggerProvider(resource=resource, shutdown_on_exit=False)
-        logger_provider.add_log_record_processor(BatchLogRecordProcessor(log_exporter))
+        log_processor = BatchLogRecordProcessor(log_exporter)
+        logger_provider.add_log_record_processor(log_processor)
         set_logger_provider(logger_provider)
 
         _service_name = service_name
@@ -322,10 +338,21 @@ def configure_observability(
         _tracer_provider = tracer_provider
         _meter_provider = meter_provider
         _logger_provider = logger_provider
-        providers = (tracer_provider, meter_provider, logger_provider)
-        _pipelines.append(
-            _Pipeline(service_name, resolved, tuple(zip(providers, retries, strict=True)))
+        pipeline = _Pipeline(
+            service_name,
+            resolved,
+            traces=(tracer_provider, retries[0]),
+            metrics=(meter_provider, retries[1]),
+            logs=(logger_provider, retries[2]),
         )
+        if _first is None:
+            _first = pipeline
+        elif all(p.endpoint != resolved for p in _pipelines):
+            # The workload reports to the global providers: they send it here too.
+            _first.traces[0].add_span_processor(span_processor)
+            _first.metrics[1].also(retries[1], metric_exporter)
+            _first.logs[0].add_log_record_processor(log_processor)
+        _pipelines.append(pipeline)
 
         # Install the structlog→OTel log bridge once both providers exist.
         # Imported lazily to avoid a circular dep at module import time.
@@ -591,9 +618,9 @@ def _flush(pipelines: list[_Pipeline], *, threaded: bool = True) -> None:
 
     running = []
     # Traces first: the metrics count what of them was lost.
-    for number, signal in enumerate(("traces", "metrics", "logs")):
+    for signal in ("traces", "metrics", "logs"):
         for pipeline in pipelines:
-            provider, retries = pipeline.signals[number]
+            provider, retries = getattr(pipeline, signal)
             retries.end()
             thread = threading.Thread(
                 target=_shut_down_provider, args=(provider, signal, pipeline.endpoint), daemon=True

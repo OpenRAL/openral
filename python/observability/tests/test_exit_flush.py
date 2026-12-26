@@ -53,11 +53,12 @@ def _run(
     spans: int = _SPANS,
     then: str = "",
     interrupt_after_s: float | None = None,
+    **env: str,
 ) -> tuple[float, str]:
     """Seconds from the end of a node's work to its exit, and what it said."""
     node = subprocess.Popen(
         [sys.executable, "-uc", _NODE + then, endpoint, str(spans)],
-        env={**os.environ, "OTEL_EXPORTER_OTLP_PROTOCOL": protocol},
+        env={**os.environ, "OTEL_EXPORTER_OTLP_PROTOCOL": protocol, **env},
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )  # fmt: skip
     try:
@@ -229,6 +230,45 @@ root.end()
     with _collector() as collector, _collector() as dashboard:
         _run(collector.url, spans=5, then=then.format(dashboard.url))
     assert collector.spans["cli.command"] == 1
+
+
+def test_a_dashboard_beside_another_collector_gets_the_workload_too() -> None:
+    """OTel keeps the first global providers: an attached dashboard stayed empty."""
+    then = """
+configure_observability(service_name="exit-flush", endpoint={!r})
+trace.get_tracer("t").start_span("work").end()
+structlog.get_logger("x").warning("work.log")
+time.sleep(1.0)  # two metric intervals
+shutdown_observability()
+trace.get_tracer("t").start_span("later").end()
+"""
+    with _collector() as collector, _collector() as dashboard:
+        _, said = _run(
+            collector.url,
+            spans=5,
+            then=then.format(dashboard.url),
+            OPENRAL_OTEL_METRIC_INTERVAL_MS="400",
+        )
+    before = {f"span {i}": 1 for i in range(5)}
+    assert collector.spans == {**before, "work": 1, "later": 1}, said
+    assert dashboard.spans == {"work": 1}
+    assert dashboard.signals == _ALL
+    assert any(b"work.log" in body for _, body in dashboard.batches)
+    assert "already shutdown" not in said, said
+
+
+def test_telemetry_can_be_set_up_again_after_an_explicit_shutdown() -> None:
+    """Two ``--dashboard`` commands in one ``openral`` session: the second one's stayed empty."""
+    then = """
+shutdown_observability()
+configure_observability(service_name="exit-flush", endpoint=sys.argv[1])
+trace.get_tracer("t").start_span("second").end()
+structlog.get_logger("x").warning("second.log")
+"""
+    with _collector() as collector:
+        _run(collector.url, spans=5, then=then)
+    assert collector.spans == {**{f"span {i}": 1 for i in range(5)}, "second": 1}
+    assert sum(b"second.log" in body for _, body in collector.batches) == 1
 
 
 def test_a_python_that_starts_no_thread_at_exit_still_sends_everything() -> None:

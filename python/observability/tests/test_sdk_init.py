@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Iterator
 
 import pytest
@@ -57,7 +58,9 @@ def test_a_call_without_an_endpoint_does_not_lift_the_consent(
     for name in ("OTEL_EXPORTER_OTLP_ENDPOINT", "OPENRAL_TELEMETRY_IMAGE_CONSENT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("OPENRAL_TELEMETRY_TEXT_CONSENT", raising=False)
-    public = _sdk._Pipeline("test-public", "https://otlp.example.com", signals=())
+    # On this machine, where nothing listens: only the name is public.
+    assert configure_observability(service_name="test-a", endpoint="http://127.0.0.1:9") is True
+    public = dataclasses.replace(_sdk._pipelines.pop(), endpoint="https://otlp.example.com")
     monkeypatch.setattr(_sdk, "_pipelines", [public])
     monkeypatch.setattr(_sdk, "_endpoint", public.endpoint)
 
