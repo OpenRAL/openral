@@ -6,11 +6,13 @@ Real ``EntryPoint`` objects over real modules; only the metadata lookup is repla
 from __future__ import annotations
 
 import importlib.metadata
+import time
 from collections.abc import Callable
 from importlib.metadata import EntryPoint
 from pathlib import Path
 
 import pytest
+import typer
 from openral_cli import deploy_sim
 from openral_core.exceptions import ROSSafetyViolation
 
@@ -100,3 +102,57 @@ def test_a_plugin_can_stop_a_start_for_safety(plugins: Callable[..., dict[str, s
     raises = "from openral_core.exceptions import ROSSafetyViolation as E; raise E('unsafe')"
     with pytest.raises(ROSSafetyViolation, match="unsafe"):
         plugins(guard=raises)
+
+
+def test_a_name_that_is_set_already_is_not_replaced(
+    plugins: Callable[..., dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The operator's own setting, and an earlier plugin's, were lost without a word."""
+    monkeypatch.setenv("OPENRAL_PRO_MINE", "operator")
+    env = plugins(
+        first="return {'OPENRAL_PRO_RUN': '1'}",
+        second="return {'OPENRAL_PRO_RUN': '2'}",
+        third="return {'OPENRAL_PRO_MINE': 'plugin'}",
+    )
+    assert (env["OPENRAL_PRO_RUN"], env["OPENRAL_PRO_MINE"]) == ("1", "operator")
+    out = " ".join(capsys.readouterr().out.split())
+    assert "second: refused, already set: OPENRAL_PRO_RUN" in out
+    assert "third: refused, already set: OPENRAL_PRO_MINE" in out
+
+
+def test_a_plugin_that_never_answers_does_not_hold_the_start(
+    plugins: Callable[..., dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(deploy_sim, "_PLUGIN_TIMEOUT_S", 0.5, raising=False)
+    began = time.monotonic()
+    env = plugins(
+        asks="import time; time.sleep(8); return {'OPENRAL_PRO_LATE': '1'}",
+        good="return {'OPENRAL_PRO_RUN': '1'}",
+    )
+    assert time.monotonic() - began < 6 and "OPENRAL_PRO_LATE" not in env
+    assert env["OPENRAL_PRO_RUN"] == "1"
+    assert "asks: no answer in 0.5 s" in capsys.readouterr().out
+
+
+def test_a_safety_refusal_is_said_and_ends_the_start(
+    tmp_path: Path, plugins: Callable[..., dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    """It ended ``openral deploy`` with a traceback."""
+    raises = "from openral_core.exceptions import ROSSafetyViolation as E; raise E('unsafe [/x]')"
+    with pytest.raises(ROSSafetyViolation):
+        plugins(guard=raises)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    invocation = deploy_sim.resolve_launch_invocation(
+        config=None, robot_override="so100_follower", dashboard_port=4318,
+        reset_to_pose_service=None, hal_mode="real",
+        hal_param_overrides={"port": "/dev/ttyUSB0"},
+    )  # fmt: skip
+    with pytest.raises(typer.Exit) as ended:
+        deploy_sim.run_launch_invocation(invocation, run_preflight=False)
+    assert ended.value.exit_code == 1
+    assert "refusing to launch: unsafe [/x]" in " ".join(capsys.readouterr().out.split())

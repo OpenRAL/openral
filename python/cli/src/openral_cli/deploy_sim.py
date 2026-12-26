@@ -53,6 +53,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -2877,7 +2878,7 @@ def _prepare_launch_env(*, hal_mode: str = "sim", robot_id: str = "") -> dict[st
     env["OPENRAL_VENV_SITE"] = venv_site
     env[GRAPH_ROOT_ENV] = str(repo_root_from(Path(__file__)))
     env[DEPLOY_ROBOT_ENV] = f"{hal_mode}:{robot_id}"
-    env.update(_plugin_launch_env())
+    env.update(_plugin_launch_env(env))
     existing = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{venv_site}{os.pathsep}{existing}" if existing else venv_site
     venv_bin = os.path.dirname(sys.executable)
@@ -2977,7 +2978,8 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
             venv_env = _prepare_launch_env(
                 hal_mode=invocation.hal_mode, robot_id=invocation.robot_id
             )
-        except ROSConfigError as exc:
+        # A plugin's safety refusal ends the start too, said and not as a traceback.
+        except (ROSConfigError, ROSSafetyViolation) as exc:
             _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
             raise typer.Exit(code=1) from exc
         holds.append(_claim_robot_or_exit(invocation))
@@ -3036,18 +3038,50 @@ _LAUNCH_ENV_GROUP: Final[str] = "openral.launch_env"
 _PLUGIN_ENV_PREFIX: Final[str] = "OPENRAL_PRO_"
 
 
-def _plugin_launch_env() -> dict[str, str]:
+#: How long one plugin may take: a licence server that does not answer must not hold a start.
+_PLUGIN_TIMEOUT_S: Final[float] = 30.0
+
+
+def _ask_plugin(ep: importlib.metadata.EntryPoint) -> dict[str, str]:
+    """What the plugin ``ep`` returns, or whatever it raises.
+
+    Raises:
+        TimeoutError: It did not answer in ``_PLUGIN_TIMEOUT_S``. Its thread is left behind, and
+            ends with this process at the latest.
+    """
+    given: dict[str, str] = {}
+    raised: list[BaseException] = []
+
+    def ask() -> None:
+        try:
+            given.update(ep.load()())
+        except BaseException as exc:  # reason: raised again below, in the caller's thread
+            raised.append(exc)
+
+    thread = threading.Thread(target=ask, name=f"launch-env-{ep.name}", daemon=True)
+    thread.start()
+    thread.join(_PLUGIN_TIMEOUT_S)
+    if raised:
+        raise raised[0]
+    if thread.is_alive():
+        raise TimeoutError(f"no answer in {_PLUGIN_TIMEOUT_S:g} s")
+    return given
+
+
+def _plugin_launch_env(env: Mapping[str, str]) -> dict[str, str]:
     """What the installed ``openral.launch_env`` plugins want every process of the graph to know.
 
     For a check that belongs to a deploy's start: OpenRAL Pro asks for its licence here, so
-    that a robot never has to ask in the middle of a run. A plugin that fails, or that returns
-    anything but text under ``_PLUGIN_ENV_PREFIX`` names, adds nothing and is named; the deploy
-    goes on without it. Only a ``ROSSafetyViolation`` from one stops the start.
+    that a robot never has to ask in the middle of a run. A plugin that fails or does not
+    answer, or that returns anything but text under ``_PLUGIN_ENV_PREFIX`` names, adds nothing
+    and is named; the deploy goes on without it. So is one that returns a name the operator set
+    in ``env``, or that another plugin gave already. Only a ``ROSSafetyViolation`` from one stops
+    the start.
     """
     added: dict[str, str] = {}
     for ep in importlib.metadata.entry_points(group=_LAUNCH_ENV_GROUP):
         try:
-            given = dict(ep.load()())
+            given = _ask_plugin(ep)
             if wrong := [
                 name
                 for name, value in given.items()
@@ -3059,6 +3093,8 @@ def _plugin_launch_env() -> dict[str, str]:
                 raise ROSConfigError(
                     f"refused, it may only set {_PLUGIN_ENV_PREFIX}* to text, not {wrong}"
                 )
+            if twice := sorted(name for name in given if name in env or name in added):
+                raise ROSConfigError(f"refused, already set: {', '.join(twice)}")
         except ROSSafetyViolation:
             raise
         # reason: a private package must not stop an open deploy, nor end it with sys.exit
@@ -5784,7 +5820,8 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
             venv_env = _prepare_launch_env(
                 hal_mode=invocation.hal_mode, robot_id=invocation.robot_id
             )
-        except ROSConfigError as exc:
+        # A plugin's safety refusal ends the start too, said and not as a traceback.
+        except (ROSConfigError, ROSSafetyViolation) as exc:
             _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
             raise typer.Exit(code=1) from exc
         _print_ros_scope(venv_env, hal_mode=invocation.hal_mode, robot_id=invocation.robot_id)
