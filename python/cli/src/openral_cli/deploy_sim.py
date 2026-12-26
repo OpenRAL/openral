@@ -77,6 +77,11 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.markup import escape
 
+from openral_cli._cyclone import (
+    CYCLONEDDS_URI_ENV,
+    apply_cyclone_config,
+    missing_cyclone_settings,
+)
 from openral_cli._launch_guard import _same, _stat
 
 if TYPE_CHECKING:
@@ -251,6 +256,8 @@ class LaunchInvocation:
     robot_id: str
     robot_yaml: Path
     robot_manifest_name: str
+    sensors: tuple[SensorSpec, ...]
+    """The sensors the launch gets: the robot manifest's plus the deploy scene's."""
     hal: _HalSpec
     hal_params: dict[str, object]
     hal_mode: str
@@ -1671,9 +1678,10 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
             f"robot {robot_id!r} has no real-hardware HAL (hal.real is null); it is "
             "simulation-only. Use `openral deploy sim` instead of `openral deploy run`."
         )
-    if hal_mode == "real":
-        from openral_hal.resolver import refuse_unsupported_real_hal
+    from openral_hal.resolver import refuse_unknown_hal_defaults, refuse_unsupported_real_hal
 
+    refuse_unknown_hal_defaults(description)
+    if hal_mode == "real":
         refuse_unsupported_real_hal(description)
 
     # SLAM is ON BY DEFAULT for any robot that can localise/map: a lidar
@@ -2571,6 +2579,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
         robot_id=robot_id,
         robot_yaml=robot_yaml,
         robot_manifest_name=description.name,
+        sensors=tuple(estimated_sensors),
         hal=hal,
         enable_slam=enable_slam,
         slam_backend=slam_backend,
@@ -2759,6 +2768,71 @@ def _print_ros_scope(env: Mapping[str, str], *, hal_mode: str = "sim", robot_id:
         _console.print(f"  or pass them --robot {robot_id} instead of exporting")
 
 
+#: Camera images and depth clouds need this much kernel socket buffer under Cyclone, which sends
+#: them in pieces. Ubuntu's own limit is 212992 (``docs/reference/real-robot-middleware.md``).
+_CAMERA_RMEM_MAX: Final = 4_194_304
+
+
+def _warn_about_middleware(
+    env: Mapping[str, str], sensors: Sequence[SensorSpec], *, rmem_max: int | None = None
+) -> None:
+    """Say before a real robot starts what its ROS middleware cannot be trusted with.
+
+    Refuses and changes nothing. ``sensors`` are those of the robot and its deploy scene.
+    ``rmem_max`` is the machine's ``net.core.rmem_max``, read when not given.
+    """
+    from openral_core import SensorModality
+
+    rmw = env.get("RMW_IMPLEMENTATION", "")
+    fast_dds = not rmw or "fastrtps" in rmw
+    if not fast_dds and "cyclonedds" not in rmw:
+        return
+    warnings = []
+    if fast_dds:
+        warnings.append(
+            "this real robot runs on Fast DDS. A program that is killed at the wrong moment can "
+            "make the others wait for ever, the e-stop programs included. Cyclone DDS does not "
+            "have this fault, but needs some settings: see the page. To switch, install it "
+            "once:\n"
+            "    sudo apt install ros-$ROS_DISTRO-rmw-cyclonedds-cpp\n"
+            "  then in EVERY terminal that talks to the robot, before you start anything:\n"
+            "    export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp"
+        )
+    elif env.get(CYCLONEDDS_URI_ENV, "").strip() and (missing := missing_cyclone_settings(env)):
+        warnings.append(
+            f"your CYCLONEDDS_URI does not set {' and '.join(missing)}. Without "
+            "MaxAutoParticipantIndex only 32 ROS programs fit on this computer, and one of the "
+            "next may be an e-stop program. Without SPDPInterval a stop pressed after a break of "
+            "more than 10 s is heard up to 7 s late. Add to it, inside <Domain>:\n"
+            "    <Discovery><MaxAutoParticipantIndex>99</MaxAutoParticipantIndex>"
+            "<SPDPInterval>1s</SPDPInterval></Discovery>"
+        )
+    if rmem_max is None:
+        with contextlib.suppress(OSError, ValueError):
+            rmem_max = int(Path("/proc/sys/net/core/rmem_max").read_text())
+    cameras = {
+        SensorModality.RGB,
+        SensorModality.DEPTH,
+        SensorModality.STEREO,
+        SensorModality.IR,
+        SensorModality.POINT_CLOUD,
+    }
+    if (rmem_max or _CAMERA_RMEM_MAX) < _CAMERA_RMEM_MAX and any(
+        s.modality in cameras for s in sensors
+    ):
+        warnings.append(
+            ("Cyclone DDS also" if fast_dds else "this deploy has cameras, and Cyclone DDS")
+            + f" needs a larger network buffer (net.core.rmem_max is {rmem_max}), or it loses "
+            "most depth clouds and large images, and the safety kernel refuses motion that needs "
+            "them. Until the next reboot:\n"
+            f"    sudo sysctl -w net.core.rmem_max={_CAMERA_RMEM_MAX}"
+        )
+    for warning in warnings:
+        _console.print(f"[yellow]warning:[/yellow] {warning}", soft_wrap=True, highlight=False)
+    if warnings:
+        _console.print("  more: docs/reference/real-robot-middleware.md", highlight=False)
+
+
 def _prepare_launch_env(*, hal_mode: str = "sim", robot_id: str = "") -> dict[str, str]:
     """Build the environment for the ``ros2 launch`` subprocess (deploy sim + deploy run).
 
@@ -2911,6 +2985,8 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
                 _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
                 raise typer.Exit(code=1) from exc
         _print_ros_scope(venv_env, hal_mode=invocation.hal_mode, robot_id=invocation.robot_id)
+        if invocation.hal_mode == "real":
+            _warn_about_middleware(venv_env, invocation.sensors)
         # Both directions, one rule: a sim must not start beside a robot and a
         # robot must not start beside a sim (#227). Checked against the scope
         # actually about to be used, so a confined sim sees the empty graph it
@@ -3242,7 +3318,10 @@ def _reap_orphans_with_log(hal_mode: str = "sim", robot_id: str = "") -> socket.
 _ORPHAN_GRAPH_NEEDLES: tuple[str | tuple[str, ...], ...] = (
     "deploy_e2e.launch.py",
     "openral_rskill_ros/runtime_node",
+    # Both of colcon's layouts and any folder name: with only `install/lib/...` a driver in
+    # another one stayed, and held its arm up, while its kernel was ended.
     "/lib/openral_hal_node/",
+    "openral_hal_node/lifecycle_node.py",
     "openral_reasoner_ros/reasoner_node.py",
     "openral_prompt_router/prompt_router_node.py",
     "openral_safety_kernel/safety_kernel_node",
@@ -3324,6 +3403,17 @@ _ORPHAN_GRAPH_NEEDLES: tuple[str | tuple[str, ...], ...] = (
 )
 
 
+#: The nodes that can stop the robot. Ended last, once no driver of this graph is left.
+_STOP_SOURCE_NEEDLES: tuple[str, ...] = (
+    "openral_safety_kernel/safety_kernel_node",
+    "openral_safety_watchdog/deadman_watchdog_node.py",
+    "openral_safety_watchdog/hardware_estop_node.py",
+    "openral_human_estop/forwarder_node.py",
+)
+#: How long a killed process may take to be gone.
+_KILLED_GONE_S: Final[float] = 2.0
+
+
 def _cmdline_is_openral_graph_process(cmdline: str) -> bool:
     """Return True when ``cmdline`` matches an openral deploy-graph process.
 
@@ -3373,11 +3463,15 @@ def _proc_identity(entry: Path) -> tuple[str, str | None] | None:
     return _ros_domain(env), env.get(GRAPH_ROOT_ENV)
 
 
-def _kill_orphan_openral_graph_processes(env: Mapping[str, str] | None = None) -> int:
-    """SIGKILL what is left of this CLI's own graph once its launch has ended.
+def _is_stop_source(argv: Sequence[str]) -> bool:
+    """Whether ``argv`` is of a node that can stop the robot (``_STOP_SOURCE_NEEDLES``)."""
+    return any(n in " ".join(argv) for n in _STOP_SOURCE_NEEDLES)
 
-    The sweep at a deploy's *start* is ``_stop_leftover_graph``. A member another running
-    ``openral deploy`` started (``DEPLOY_OWNER_ENV``) is never touched.
+
+def _kill_orphan_openral_graph_processes(
+    env: Mapping[str, str] | None = None, *, before_start: bool = False
+) -> int:
+    """SIGKILL orphaned openral-graph processes from a prior ``openral deploy sim``.
 
     A graceful ``Ctrl-C`` doesn't always propagate through ``ros2
     launch`` to every child — under load, the launch dispatcher
@@ -3400,46 +3494,183 @@ def _kill_orphan_openral_graph_processes(env: Mapping[str, str] | None = None) -
     session's graph on the same host, on another domain or from another worktree, is
     never touched (#418 Spark, 2026-10-17). A process without the tag is not ours. Best-effort:
     SIGKILL failures (permission denied, race) are silently
-    skipped. Returns the count of processes killed for logging.
+    skipped. Returns the count of processes killed for logging. A process that another running
+    ``openral deploy`` started (``_live_owner``) is never ended.
+
+    The safety kernel and the other nodes that can stop the robot (``_STOP_SOURCE_NEEDLES``) go
+    last, once everything else is gone. While anything else of this graph is still there, or a
+    robot driver that is not known to be of another graph, they stay.
+
+    Raises:
+        ROSConfigError: They had to stay and ``before_start`` is set: a new deploy must not
+            start beside them. The check for ``/joint_states`` misses a driver that hangs.
     """
+    identity = _graph_identity(os.environ if env is None else env)
+
+    def is_other(argv: Sequence[str]) -> bool:
+        return _cmdline_is_openral_graph_process(" ".join(argv)) and not _is_stop_source(argv)
+
+    def ours(matches: Callable[[Sequence[str]], bool]) -> list[int]:
+        found = _graph_pids(matches, identity)
+        return [pid for pid in found if not _live_owner(Path(f"/proc/{pid}"))]
+
+    # Only the ones there now: a deploy that starts meanwhile keeps its own.
+    old_sources = ours(_is_stop_source)
+    killed = _sigkill(ours(is_other))
+    if not old_sources:
+        return killed
+    give_up = time.monotonic() + _KILLED_GONE_S
+    while left := {
+        **_graph_pids(is_other, identity),
+        **_graph_pids(_is_driver, identity, or_unknown=True),
+    }:
+        if time.monotonic() > give_up:
+            break
+        time.sleep(0.02)
+    sources = sorted(set(old_sources) & _graph_pids(_is_stop_source, identity).keys())
+    if left and sources:
+        stay = (
+            "the safety kernel and E-stop nodes of an old deploy stay, because these processes "
+            "are still running and may drive the robot:\n"
+            + "".join(f"  {text}\n" for _, text in sorted(left.items()))
+            + "The E-stop of OpenRAL may not reach them: use the robot's own stop. Support the "
+            "robot before you end one of them, it can fall. End a driver that you started "
+            "yourself, too: the deploy does not start beside it. Only if none of them is of this "
+            "robot, end the old kernel and E-stop nodes instead:\n"
+            f"  kill -9 {' '.join(map(str, sources))}\n"
+            "Then start the deploy again."
+        )
+        if before_start:
+            raise ROSConfigError(stay)
+        with contextlib.suppress(OSError):  # a closed terminal must not end the clean-up
+            _console.print(stay, style="red", markup=False)
+        return killed
+    return killed + _sigkill(sources)
+
+
+def _program_args(argv: Sequence[str]) -> tuple[list[str], bool]:
+    """The program ``argv`` runs with its arguments, and whether Python runs it as a module.
+
+    Python itself is left out. A module may run another program (``debugpy``): its arguments say
+    which. Nothing at all for ``python -c``, whose words are no program.
+
+    Example:
+        >>> _program_args(["/usr/bin/python3", "-u", "/x/node.py", "--ros-args"])
+        (['/x/node.py', '--ros-args'], False)
+        >>> _program_args(["python3", "-X", "dev", "-um", "debugpy", "/x/node.py"])
+        (['debugpy', '/x/node.py'], True)
+        >>> _program_args(["python3", "-c", "print()", "/x/node.py"])
+        ([], False)
+    """
+    args = list(argv)
+    if not args or not re.fullmatch(r"python[\d.]*", Path(args[0]).name):
+        return args, False
+    at = 1
+    while at < len(args) and args[at].startswith("-"):
+        if given := re.fullmatch(r"-[bBdEiIOPqsSuvx]*([cm])(.*)", args[at], re.DOTALL):
+            module = given[1] == "m"
+            return ([given[2]] * bool(given[2]) + args[at + 1 :] if module else []), module
+        at += 2 if args[at] in ("-W", "-X", "--check-hash-based-pycs") else 1
+    return args[at:], False
+
+
+def _program(argv: Sequence[str]) -> str:
+    """The program that ``argv`` runs: a path, or a module's name after ``python -m``.
+
+    Nothing for ``python -c``, whose words are no program.
+
+    Example:
+        >>> _program(["/usr/bin/python3", "-u", "/x/node.py", "--ros-args"])
+        '/x/node.py'
+        >>> _program(["python3", "-X", "dev", "-um", "pytest", "/x/node.py"])
+        'pytest'
+        >>> _program(["vim", "/x/node.py"])
+        'vim'
+        >>> _program(["python3", "-c", "print()", "/x/node.py"])
+        ''
+    """
+    return "".join(_program_args(argv)[0][:1])
+
+
+def _is_driver(argv: Sequence[str]) -> bool:
+    """Whether ``argv`` runs a robot's driver, not only names its file as an editor does.
+
+    That is an OpenRAL one, or a vendor's ros2_control node (``ur_ros2_control_node``, too),
+    which finishes a trajectory on its own.
+    """
+    program = _program(argv)
+    return "/openral_hal_" in f"/{program}" or program.endswith("ros2_control_node")
+
+
+def _sigkill(pids: Iterable[int]) -> int:
     killed = 0
-    # The robot's HAL before what supervises it.
-    for member in sorted(_graph_members(env), key=lambda m: m.supervises):
-        if not member.owned:
-            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                os.kill(member.pid, signal.SIGKILL)
-                killed += 1
+    for pid in pids:
+        with contextlib.suppress(OSError):  # it is gone, or not ours to kill
+            os.kill(pid, signal.SIGKILL)
+            killed += 1
     return killed
 
 
-#: Graph members that may stop the robot: a new deploy asks them last and SIGKILLs none.
-_SUPERVISOR_NEEDLES: Final = (
-    "/safety_kernel_node",
-    "deadman_watchdog_node.py",
-    "hardware_estop_node.py",
-)
+def _cmdline(entry: Path) -> tuple[Path, bytes]:
+    """The raw command line of ``/proc/<pid>``, and the part of ``/proc`` that tells it.
+
+    Linux shows none once the main thread has ended, also while other threads still run and
+    drive a robot. Then one of those tells it. A dead process has none at all.
+    """
+    if raw := (entry / "cmdline").read_bytes():
+        return entry, raw
+    for thread in (entry / "task").iterdir():
+        with contextlib.suppress(OSError):  # it ended meanwhile
+            if raw := (thread / "cmdline").read_bytes():
+                return thread, raw
+    return entry, b""
 
 
-@dataclass(frozen=True)
-class _GraphMember:
-    """A running process of this domain's and checkout's deploy graph."""
+def _graph_pids(
+    matches: Callable[[Sequence[str]], bool], identity: tuple[str, str], *, or_unknown: bool = False
+) -> dict[int, str]:
+    """This user's running processes of the graph ``identity`` whose arguments ``matches``.
 
-    pid: int
-    start: int  # clock ticks: with ``pid``, one process and not a later one
-    cmdline: str
-    owner: str  # the other ``openral deploy`` that started it and still runs, or ""
+    Each pid comes with a text for the operator.
 
-    @property
-    def owned(self) -> bool:
-        return bool(self.owner)
-
-    @property
-    def supervises(self) -> bool:
-        return any(needle in self.cmdline for needle in _SUPERVISOR_NEEDLES)
-
-    @property
-    def runs(self) -> bool:
-        return _same(self.pid, self.start)
+    ``or_unknown``: also one on the same ROS domain that no deploy tagged (a driver started by
+    hand), and one whose environment cannot be read.
+    """
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        # No procfs (macOS dev hosts) — nothing to sweep. Deployment
+        # targets are Linux; on Darwin the reap is a no-op rather than a
+        # FileNotFoundError crash inside _run_launch.
+        return {}
+    me = os.getuid()
+    found: dict[int, str] = {}
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == os.getpid():
+            continue
+        try:
+            st = entry.stat()
+        except (FileNotFoundError, PermissionError):
+            continue
+        if st.st_uid != me:
+            continue  # other users' processes are not ours to kill
+        try:
+            alive, raw = _cmdline(entry)
+        except OSError:
+            continue
+        argv = raw.decode(errors="replace").rstrip("\x00").split("\x00")
+        if not matches(argv):  # a dead process nobody waited for has none
+            continue
+        found_identity = _proc_identity(alive)
+        is_unknown = found_identity is None or found_identity == (identity[0], None)
+        if found_identity != identity and not (or_unknown and is_unknown):
+            continue  # another graph's (domain or checkout), or untagged
+        command = _printable(" ".join(argv)[:600])
+        unknown = " (its ROS domain cannot be read)" if found_identity is None else ""
+        found[pid] = f"pid {pid}{unknown}: {command}"
+    return found
 
 
 def _is_deploy_command(pid: int) -> bool:
@@ -3478,10 +3709,11 @@ def _deploy_above(pid: int) -> str:
 def _live_owner(entry: Path) -> str:
     """The other live deploy that started ``/proc/<pid>``, or ``""``."""
     try:
-        pairs = (entry / "environ").read_bytes().decode(errors="replace").split("\x00")
+        alive, _raw = _cmdline(entry)
+        pairs = (alive / "environ").read_bytes().decode(errors="replace").split("\x00")
         owner = dict(kv.split("=", 1) for kv in pairs if "=" in kv).get(DEPLOY_OWNER_ENV, "")
         # In another container the owner's pid means nothing here; its graph ends with it.
-        if os.readlink(entry / "ns/pid") != os.readlink("/proc/self/ns/pid"):
+        if os.readlink(alive / "ns/pid") != os.readlink("/proc/self/ns/pid"):
             return f"in another container, with pid {entry.name} here in its graph"
         if not owner:
             return _deploy_above(int(entry.name))
@@ -3491,79 +3723,13 @@ def _live_owner(entry: Path) -> str:
     return f"pid {pid}" if pid != os.getpid() and _same(pid, start) else ""
 
 
-def _graph_members(env: Mapping[str, str] | None = None) -> list[_GraphMember]:
-    """This user's processes of the graph ``env`` (default: the CLI's own) launches."""
-    proc_root = Path("/proc")
-    if not proc_root.is_dir():
-        # No procfs (macOS dev hosts) — nothing to sweep. Deployment
-        # targets are Linux; on Darwin the reap is a no-op rather than a
-        # FileNotFoundError crash inside _run_launch.
-        return []
-    me = os.getuid()
-    identity = _graph_identity(os.environ if env is None else env)
-    members = []
-    for entry in proc_root.iterdir():
-        if not entry.name.isdigit() or int(entry.name) == os.getpid():
-            continue
-        try:
-            if entry.stat().st_uid != me:
-                continue  # other users' processes are not ours to kill
-            raw = (entry / "cmdline").read_bytes()
-        except (FileNotFoundError, PermissionError, ProcessLookupError):
-            continue
-        cmdline = raw.replace(b"\x00", b" ").decode(errors="replace")
-        if not _cmdline_is_openral_graph_process(cmdline):
-            continue
-        if _proc_identity(entry) != identity:
-            continue  # another graph's (domain or checkout), or untagged
-        stat = _stat(int(entry.name))
-        if stat is not None:
-            members.append(_GraphMember(int(entry.name), stat[1], cmdline, _live_owner(entry)))
-    return members
-
-
 #: The robot in a command line: the launch's argument, or the HAL's own node name.
 _HAL_NODE_ARG: Final = re.compile(r"(?:hal_node_name|__node):=(openral_hal_\w+)")
-
-#: OpenRAL's programs that drive or stop a robot, as ``<folder>/<file>``; a HAL is any program
-#: in an ``openral_hal_*`` folder.
-_STOP_PROGRAMS: Final = (
-    "openral_safety_kernel/safety_kernel_node",
-    "openral_safety_watchdog/deadman_watchdog_node.py",
-    "openral_safety_watchdog/hardware_estop_node.py",
-    "openral_human_estop/forwarder_node.py",
-)
 
 
 def _printable(text: str) -> str:
     """``text`` of another process, without what would steer the terminal."""
     return "".join(c if c.isprintable() else "?" for c in text)
-
-
-def _program(argv: Sequence[str]) -> tuple[list[str], bool]:
-    """The program ``argv`` runs with its arguments, and whether Python runs it as a module.
-
-    Python itself is left out. A module may run another program (``debugpy``): its arguments say
-    which. Nothing at all for ``python -c``, whose words are no program.
-
-    Example:
-        >>> _program(["/usr/bin/python3", "-u", "/x/node.py", "--ros-args"])
-        (['/x/node.py', '--ros-args'], False)
-        >>> _program(["python3", "-X", "dev", "-um", "debugpy", "/x/node.py"])
-        (['debugpy', '/x/node.py'], True)
-        >>> _program(["python3", "-c", "print()", "/x/node.py"])
-        ([], False)
-    """
-    args = list(argv)
-    if not args or not re.fullmatch(r"python[\d.]*", Path(args[0]).name):
-        return args, False
-    at = 1
-    while at < len(args) and args[at].startswith("-"):
-        if given := re.fullmatch(r"-[bBdEiIOPqsSuvx]*([cm])(.*)", args[at], re.DOTALL):
-            module = given[1] == "m"
-            return ([given[2]] * bool(given[2]) + args[at + 1 :] if module else []), module
-        at += 2 if args[at] in ("-W", "-X") else 1
-    return args[at:], False
 
 
 @dataclass(frozen=True)
@@ -3576,7 +3742,7 @@ class _GraphProcess:
     name: str
     robot: str  # the HAL's node name in its arguments, or ""
     launch: bool
-    stops: bool  # one of _STOP_PROGRAMS
+    stops: bool  # one of _STOP_SOURCE_NEEDLES
     hal: bool
     sim: bool
     env: Mapping[str, str] | None  # None: another user's, not readable
@@ -3614,7 +3780,8 @@ def _user(uid: int) -> str:
 def _environ(pid: int) -> dict[str, str] | None:
     """The environment ``pid`` was started with; ``None`` where it cannot be read."""
     try:
-        raw = Path(f"/proc/{pid}/environ").read_bytes().decode(errors="replace")
+        alive, _raw = _cmdline(Path(f"/proc/{pid}"))
+        raw = (alive / "environ").read_bytes().decode(errors="replace")
     except OSError:
         return None
     return dict(kv.split("=", 1) for kv in raw.split("\x00") if "=" in kv)
@@ -3633,11 +3800,11 @@ def _graph_process(pid: int) -> _GraphProcess | None:
     or a shell whose script names a node is none.
     """
     try:
-        raw = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace")
+        raw = _cmdline(Path(f"/proc/{pid}"))[1].decode(errors="replace")
         uid, pgid = os.stat(f"/proc/{pid}").st_uid, os.getpgid(pid)
     except OSError:
         return None  # gone
-    args, module = _program(raw.rstrip("\x00").split("\x00"))
+    args, module = _program_args(raw.rstrip("\x00").split("\x00"))
     if not args or not args[0]:
         return None
     path = Path(args[0].replace(".", "/") + ".py" if module else args[0])
@@ -3649,7 +3816,7 @@ def _graph_process(pid: int) -> _GraphProcess | None:
     hal = any(p.parent.name.startswith("openral_hal_") for p in paths) or bool(
         robot and "--ros-args" in args
     )
-    stops = any(f"{p.parent.name}/{p.name}" in _STOP_PROGRAMS for p in paths)
+    stops = any(f"{p.parent.name}/{p.name}" in _STOP_SOURCE_NEEDLES for p in paths)
     dashboard = path.name == "openral" and args[1:2] == ["dashboard"]
     names = [a for a in args[1:] if a.startswith("__node:=")]
     if not (launch or hal or stops or dashboard) and not _cmdline_is_openral_graph_process(
@@ -3874,59 +4041,40 @@ def _stop_leftover_graph(env: Mapping[str, str], *, grace_s: float = 12.0) -> in
 
     A graph whose ``openral deploy`` still runs is no leftover: it is left alone and refused.
 
-    A leftover whose ``ros2 launch`` still runs gets the stop of a deploy's normal end: SIGINT
-    to the launch's process group, so to every node. (To the launch alone is not enough: one
-    started on a terminal takes it that the terminal has told the nodes.) The launch itself
-    sends SIGTERM after 5 s and SIGKILL after 10 s to a node that has not ended, its safety
-    kernel included.
-
-    Without its launch, SIGINT goes to the HAL and the rest first, and to what supervises them
-    only once they are gone. Whatever is left after ``grace_s`` gets SIGKILL from here, except a
-    safety kernel, a deadman watchdog or a hardware E-stop node.
+    The robot's driver and the rest get SIGINT and ``grace_s`` to let go of the robot, then
+    ``_kill_orphan_openral_graph_processes`` ends what is left, the nodes that can stop the
+    robot last. Those never get SIGINT: a safety kernel takes that for a normal end and records
+    one, and the robot would start freely after a crash. An old ``ros2 launch`` would pass a
+    SIGINT on to them, and its own death would close the nodes' output, so it is halted
+    (SIGSTOP) until it is killed.
 
     Raises:
-        ROSConfigError: Another deploy runs this graph, or a leftover safety process did not
-            end. Nothing may start beside it.
+        ROSConfigError: Another deploy runs this graph, or a driver is still there. Nothing may
+            start beside it.
     """
-    leftover = _graph_members(env)
-    if owned := [m for m in leftover if m.owned]:
-        owner = owned[0].owner
+    identity = _graph_identity(env)
+    leftover = _graph_pids(lambda a: _cmdline_is_openral_graph_process(" ".join(a)), identity)
+    if owner := next(filter(None, (_live_owner(Path(f"/proc/{p}")) for p in leftover)), ""):
         raise ROSConfigError(
             f"another `openral deploy` already runs this robot's graph ({owner}). "
             f"{_way_out(int(owner[4:]) if owner.startswith('pid ') else 0)}"
         )
-
-    def wait(members: list[_GraphMember], wait_s: float) -> None:
-        deadline = time.monotonic() + wait_s
-        while time.monotonic() < deadline and any(m.runs for m in members):
-            time.sleep(0.1)
-
-    def ask(members: list[_GraphMember], signum: signal.Signals, wait_s: float) -> None:
-        for m in members:
-            if m.runs:
-                with contextlib.suppress(OSError):
-                    os.kill(m.pid, signum)
-        wait(members, wait_s)
-
-    launches = [m for m in leftover if "deploy_e2e.launch.py" in m.cmdline]
-    supervisors = [m for m in leftover if m.supervises]
-    others = [m for m in leftover if not m.supervises]
-    for launch in launches:
-        with contextlib.suppress(OSError):
-            os.killpg(launch.pid, signal.SIGINT)  # its leader: `_spawn_launch` starts a session
-    if launches:
-        wait(leftover, grace_s)
-    else:
-        ask(others, signal.SIGINT, grace_s)
-    ask(others, signal.SIGKILL, 1.0)
-    ask(supervisors, signal.SIGINT, 5.0)
-    if stuck := [m for m in supervisors if m.runs]:
-        raise ROSConfigError(
-            "a crashed deploy left a safety process that does not end: "
-            f"{', '.join(f'pid {m.pid} ({m.cmdline[:80].strip()})' for m in stuck)}. Check that "
-            "the robot stands still, end it by hand, then start again."
-        )
-    return len(leftover)
+    launches = _graph_pids(lambda a: "deploy_e2e.launch.py" in " ".join(a), identity)
+    sources = _graph_pids(_is_stop_source, identity)
+    asked = {
+        pid: stat[1]
+        for pid in leftover
+        if pid not in launches and pid not in sources and (stat := _stat(pid)) is not None
+    }
+    for pids, signum in ((launches, signal.SIGSTOP), (asked, signal.SIGINT)):
+        for pid in pids:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signum)
+    give_up = time.monotonic() + grace_s
+    while time.monotonic() < give_up and any(_same(p, start) for p, start in asked.items()):
+        time.sleep(0.1)
+    ended = sum(not _same(pid, start) for pid, start in asked.items())
+    return ended + _kill_orphan_openral_graph_processes(env, before_start=True)
 
 
 def _terminate_launch_group(proc: subprocess.Popen[bytes], *, grace_s: float = 12.0) -> None:
@@ -4114,9 +4262,10 @@ DDS_TRANSPORT_READY_MARKER: Final[str] = "dds_transport_ready:"
 The orphan reap and the stale ``/dev/shm/fastrtps_*`` purge have run by the
 time this line appears, and ``ros2 launch`` has not been spawned yet. The line
 reads ``dds_transport_ready: rmw=<rmw> shm_purged=<N> shm_kept_live=<M>
-fastdds_profile=<path>`` (``n/a`` for both counts and the profile when Cyclone/Zenoh
-is selected; the profile is ``apply_fastdds_large_data_profile``'s, or the
-operator's own). The purge only
+fastdds_profile=<path> cyclonedds_uri=<openral|operator|n/a>`` (``n/a`` for both counts and
+the profile when Cyclone/Zenoh is selected; the profile is
+``apply_fastdds_large_data_profile``'s, or the operator's own; ``cyclonedds_uri`` says whose
+Cyclone config is used, ``apply_cyclone_config``). The purge only
 unlinks files no live process uses, so a participant that joined earlier keeps
 working; the validation matrix's evidence monitor still waits for this line so
 it attaches to the graph ``ros2 launch`` is about to build, not a leftover one.
@@ -4133,12 +4282,7 @@ def _apply_rmw_default(env: dict[str, str]) -> None:
     bind with ``[RTPS_TRANSPORT_SHM Error] Failed init_port
     fastrtps_port7000: open_and_lock_file failed`` — breaking every
     subsequent ``openral deploy sim`` until the operator manually
-    cleans them. CLAUDE.md §2 names Cyclone as the OpenRAL default,
-    but the launch_ros lifecycle_event_manager in Jazzy has a
-    sharp edge with Cyclone (deserialisation race on the
-    auto-CONFIGURE → ACTIVATE chain) that takes down the
-    prompt_router; until that's resolved we stay on Fast-DDS and
-    clean its stale state (``_clean_stale_fastrtps_shm``).
+    cleans them. So its stale state is cleaned first (``_clean_stale_fastrtps_shm``).
 
     Only files **no live process uses** are unlinked, so a Fast-DDS
     participant already running on this host (a camera driver started
@@ -4154,6 +4298,7 @@ def _apply_rmw_default(env: dict[str, str]) -> None:
     On Fast-DDS it also exports the large-data profile
     (``apply_fastdds_large_data_profile``) and names it on that line, so a run
     whose depth clouds crossed the graph under a different transport says so.
+    On Cyclone it exports ``CYCLONE_CONFIG`` (``openral_cli._cyclone.apply_cyclone_config``).
     """
     rmw = env.get("RMW_IMPLEMENTATION", "")
     opted_out = "rmw_cyclonedds" in rmw or "rmw_zenoh" in rmw
@@ -4163,8 +4308,10 @@ def _apply_rmw_default(env: dict[str, str]) -> None:
         purged, kept = _clean_stale_fastrtps_shm()
         counts = f"shm_purged={purged} shm_kept_live={kept}"
     profile = "n/a" if opted_out else apply_fastdds_large_data_profile(env)
+    cyclone = apply_cyclone_config(env)
     _console.print(
-        f"  {DDS_TRANSPORT_READY_MARKER} rmw={rmw or 'default'} {counts} fastdds_profile={profile}"
+        f"  {DDS_TRANSPORT_READY_MARKER} rmw={rmw or 'default'} {counts} "
+        f"fastdds_profile={profile} cyclonedds_uri={cyclone}"
     )
     # A waiter reads this line out of a redirected stdout, so it must not sit
     # in a block buffer while the graph comes up around it.

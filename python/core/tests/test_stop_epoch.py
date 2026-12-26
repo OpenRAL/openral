@@ -7,8 +7,16 @@ the kernel's (wall-clock seeded); nothing is read back from the gate under test.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
-from openral_core.stop_epoch import KernelStatus, StopAcknowledgement, StopEpochGate
+from openral_core.stop_epoch import (
+    KernelStatus,
+    StopAcknowledgement,
+    StopEpochGate,
+    UnansweredReset,
+)
 
 BASE = 1_765_000_000_000_000  # a kernel's wall-clock microsecond seed
 
@@ -154,3 +162,43 @@ def test_the_first_status_ever_acknowledges_nothing() -> None:
     assert not ack.by(KernelStatus(1, True, 100))
     assert not ack.by(KernelStatus(2, True, 100))
     assert ack.by(KernelStatus(3, True, 101))
+
+
+@pytest.mark.parametrize(
+    ("statuses", "released"),
+    [
+        ([], None),  # nothing since the time ran out: the kernel may be dead
+        ([(0.9, False, 101)], True),
+        ([(0.1, True, 101)], None),  # held up: this one can be from before the reset
+        ([(0.1, True, 101), (0.2, False, 101)], True),
+        ([(0.1, True, 101), (0.2, True, 101)], None),  # right behind it: no better
+        ([(0.1, True, 101), (0.2, True, 101), (1.1, True, 101)], False),
+        ([(0.1, True, 102), (1.1, True, 102)], False),  # released, and stopped again
+        ([(0.9, False, 100)], None),  # another kernel, with an older clock
+        ([(0.9, False, 101 + 1_000_000), (1.9, False, 101 + 1_000_000)], None),  # restarted
+        ([(0.9, True, 101 + 1_000_000), (1.9, True, 101 + 1_000_000)], None),
+    ],
+)
+def test_what_a_reset_without_an_answer_did(
+    statuses: list[tuple[float, bool, int]], released: bool | None
+) -> None:
+    timed_out = KernelStatus(9, True, 101)
+    reset = UnansweredReset(KernelStatus(4, True, 101), timed_out)
+    told = [reset.by(timed_out, 0.0)]
+    for received, (at_s, latched, stop_epoch) in enumerate(statuses, start=10):
+        told.append(reset.by(KernelStatus(received, latched, stop_epoch), at_s))
+    assert told[-1] is released
+    assert not any(answer is not None for answer in told[:-1])
+
+
+@pytest.mark.parametrize("name", ["DROP_JOG_ACTIVE", "DROP_JOG_REFUSED"])
+def test_an_open_jog_session_does_not_say_that_a_reset_worked(name: str) -> None:
+    """The kernel is unstopped then because somebody else started to jog, for that jog only."""
+    idl = Path(__file__).resolve().parents[3] / "packages/msgs/msg/SafetyStatus.msg"
+    found = re.search(rf"^uint8 {name}\s*=\s*(\d+)$", idl.read_text(encoding="utf-8"), re.M)
+    assert found is not None
+    asked = KernelStatus(4, True, 101)
+    reset = UnansweredReset(asked, asked)
+    assert reset.by(KernelStatus(5, False, 101, int(found[1])), 0.9) is None
+    assert reset.by(KernelStatus(6, False, 101, int(found[1])), 1.9) is None
+    assert reset.by(KernelStatus(7, False, 101), 2.9) is True  # the session is over

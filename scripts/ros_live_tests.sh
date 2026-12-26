@@ -100,6 +100,12 @@ TARGETS=(
     # mode against a fake DA3 sidecar at its ZMQ boundary (no GPU).
     tests/integration/test_estimated_depth_provider_live.py
     tests/integration/test_hal_sigint_teardown_live.py
+    # The kernel hangs or dies, or the twist relay does: the base stops by itself.
+    tests/integration/test_silent_kernel_live.py
+    # A signal ends the HAL process of a base: the platform still gets the zero twist.
+    tests/integration/test_platform_base_exit_live.py
+    # The same on an SO-100: the disconnect finishes, or the torque watcher cuts the torque.
+    tests/integration/test_hal_exit_live.py
     # Defense-in-depth E-stop, on a real three-process graph: the in-band
     # safety node is SIGKILLed mid chunk-stream and /openral/estop still fires,
     # from a different process, with the structured KIND_TIMEOUT trigger. Needs
@@ -178,6 +184,9 @@ TARGETS=(
     tests/integration/test_operator_cli_robot_domain_live.py
     # Issue #664: under the deploy Fast DDS profile, sims on adjacent ROS domains do not merge.
     tests/integration/test_adjacent_domain_isolation_live.py
+    # Cyclone with OpenRAL's settings: 40 nodes and an `openral estop reset` fit on one computer,
+    # and nodes that lost each other meet again within a second.
+    tests/integration/test_cyclone_rediscovery_live.py
     # ADR-0130: each SROS2 enclave gets exactly its surfaces under Enforce; keyless participants are shut out.
     tests/integration/test_sros2_enclaves_live.py
     # Opt-in /cmd_vel relay for body_twist robots without base_joints: real
@@ -399,6 +408,7 @@ ISOLATED_TARGETS=(
     tests/sim/safety/test_kernel_with_openarm_twin.py
     tests/sim/safety/test_kernel_with_rizon4_twin.py
     tests/sim/safety/test_kernel_with_so100_digital_twin.py
+    tests/unit/test_composed_hal_parts.py
     tests/unit/test_deploy_e2e_camera_wiring.py
     tests/unit/test_deploy_e2e_coverage_ball.py
     tests/unit/test_deploy_e2e_voxel_resolution.py

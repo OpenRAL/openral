@@ -1,0 +1,991 @@
+"""What a new deploy does about a graph it finds running, and about another deploy.
+
+``test_orphan_sweep_scope.py`` has the sweep itself: whose processes it ends and in which order.
+Real processes with the command lines and environments of a deploy's nodes.
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+
+#: This run's own ROS domain: another run on this machine may be at the same test.
+_DOMAIN = str(110 + os.getpid() % 100)
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the sweep reads /proc")
+
+
+# --- what a new deploy may do to a graph it finds running ---
+
+_CLI = """
+import os, sys
+from openral_cli import deploy_sim
+sys.exit(deploy_sim._run_launch(
+    [sys.executable, "-c", {node!r}, {up!r}, "openral_safety_kernel/safety_kernel_node"],
+    {{**os.environ, "ROS_DOMAIN_ID": {domain!r}, "OPENRAL_DEPLOY_GRAPH_ROOT": {root!r}}}))
+"""
+#: Says when it runs, and which signal ended it.
+_NODE = """
+import signal, sys, time
+def end(signum, _frame):
+    open(sys.argv[1] + ".got", "w").write(str(signum)); sys.exit(0)
+signal.signal(signal.SIGINT, end)
+open(sys.argv[1], "w").write("up")
+time.sleep(60)
+"""
+
+
+def _until(ready: Path, timeout_s: float = 60.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while not ready.is_file():
+        assert time.monotonic() < deadline, f"no {ready.name}"
+        time.sleep(0.05)
+
+
+def _env(root: Path) -> dict[str, str]:
+    return {"ROS_DOMAIN_ID": _DOMAIN, "OPENRAL_DEPLOY_GRAPH_ROOT": str(root)}
+
+
+@pytest.fixture
+def checkout(monkeypatch: pytest.MonkeyPatch) -> Path:
+    """This checkout, on a domain no graph of this host runs on: what a new deploy sweeps."""
+    from openral_cli import deploy_sim
+
+    monkeypatch.setenv("ROS_DOMAIN_ID", _DOMAIN)
+    monkeypatch.delenv("OPENRAL_SKIP_ORPHAN_REAP", raising=False)
+    return deploy_sim.repo_root_from(Path(deploy_sim.__file__))
+
+
+def _node(
+    root: Path,
+    up: Path,
+    source: str = _NODE,
+    name: str = "openral_safety_kernel/safety_kernel_node",
+) -> subprocess.Popen[bytes]:
+    node = subprocess.Popen(
+        [sys.executable, "-c", source, str(up), name], env={**os.environ, **_env(root)}
+    )
+    _until(up)
+    return node
+
+
+@pytest.fixture
+def deploy(tmp_path: Path) -> Iterator[subprocess.Popen[bytes]]:
+    """A running ``openral deploy run``, as far as its command line goes."""
+    (tmp_path / "openral").write_text("import time; time.sleep(60)")
+    running = subprocess.Popen([sys.executable, str(tmp_path / "openral"), "deploy", "run"])
+    _until(Path(f"/proc/{running.pid}/cmdline"))
+    while b"deploy" not in Path(f"/proc/{running.pid}/cmdline").read_bytes():
+        time.sleep(0.01)
+    yield running
+    running.kill()
+    running.wait()
+
+
+def test_a_second_deploy_refuses_a_running_one_and_touches_nothing(
+    tmp_path: Path, checkout: Path
+) -> None:
+    """The start-up sweep SIGKILLed a live robot's kernel and HAL, then took its place."""
+    from openral_cli import deploy_sim
+    from openral_core.exceptions import ROSConfigError
+
+    up = tmp_path / "up"
+    cli = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            _CLI.format(node=_NODE, up=str(up), domain=_DOMAIN, root=str(checkout)),
+        ]
+    )
+    try:
+        _until(up)
+        with pytest.raises(ROSConfigError, match=rf"robot's graph \(pid {cli.pid}\)"):
+            deploy_sim._reap_orphans_with_log()
+        # Nor does the sweep at the end of another deploy, which started at the same moment.
+        assert deploy_sim._kill_orphan_openral_graph_processes(_env(checkout)) == 0
+        with pytest.raises(subprocess.TimeoutExpired):
+            cli.wait(timeout=0.5)
+        assert not (tmp_path / "up.got").exists()
+    finally:
+        cli.send_signal(signal.SIGINT)
+        assert cli.wait(timeout=30) == 0
+    assert (tmp_path / "up.got").read_text() == str(int(signal.SIGINT))
+
+
+@pytest.mark.parametrize("how", ["script", "module", "file", "prompt"])
+def test_a_running_deploy_of_an_older_version_is_refused_too(
+    tmp_path: Path, checkout: Path, how: str
+) -> None:
+    """It did not tag its graph, which so passed for a crash's leftover and was ended. Once its
+    command is gone, it is one."""
+    from openral_cli import deploy_sim
+    from openral_core.exceptions import ROSConfigError
+
+    up = tmp_path / "up"
+    argv = [sys.executable, "-c", _LAUNCH, str(up), _NODE, "x/lib/openral_hal_node/hal",
+            "deploy_e2e.launch.py"]  # fmt: skip
+    old = f"import subprocess; subprocess.run({argv!r}, start_new_session=True)"
+    if how in ("script", "prompt"):
+        (tmp_path / "openral").write_text(old)
+        command = [str(tmp_path / "openral")]
+    else:
+        (tmp_path / "openral_cli").mkdir()
+        (tmp_path / "openral_cli/__init__.py").touch()
+        (tmp_path / "openral_cli/main.py").write_text(old)
+        module = ["-m", "openral_cli.main"]
+        command = module if how == "module" else [str(tmp_path / "openral_cli/main.py")]
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"} | _env(checkout)
+    cli = subprocess.Popen(
+        [sys.executable, *command, *(["deploy", "run"] if how != "prompt" else [])],
+        env=env,
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+    )
+    try:
+        _until(up)
+        with pytest.raises(ROSConfigError, match=rf"\(pid {cli.pid}\).*`kill -INT {cli.pid}`"):
+            deploy_sim._reap_orphans_with_log()
+        assert deploy_sim._kill_orphan_openral_graph_processes(_env(checkout)) == 0
+        assert cli.poll() is None and not (tmp_path / "up.got").exists()
+        cli.kill()
+        cli.wait()
+        hold = deploy_sim._reap_orphans_with_log()
+        assert hold is not None
+        hold.close()
+        assert (tmp_path / "up.got").read_text() == str(int(signal.SIGINT))
+    finally:
+        cli.kill()
+        cli.wait()
+        deploy_sim._kill_orphan_openral_graph_processes(_env(checkout))
+
+
+#: Process 1 of a container: an older ``openral deploy``. Beside it, a new one starts.
+_FIRST_PROCESS = """
+import os, pathlib, subprocess, sys, time
+assert os.getpid() == 1
+launch = subprocess.Popen({argv!r}, start_new_session=True)
+while not pathlib.Path({up!r}).is_file(): time.sleep(0.05)
+subprocess.run([sys.executable, "-c", {new!r}])
+print("launch", "runs" if launch.poll() is None else "ended")
+"""
+
+
+def test_a_running_older_deploy_that_is_process_1_is_refused_too(
+    tmp_path: Path, checkout: Path
+) -> None:
+    from openral_core.exceptions import ROSConfigError
+
+    container = ["unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount-proc",
+                 "--kill-child"]  # fmt: skip
+    if (
+        shutil.which("unshare") is None
+        or subprocess.run([*container, "true"], check=False).returncode
+    ):
+        pytest.skip("this machine gives an ordinary user no pid namespace")
+    up = tmp_path / "up"
+    argv = [sys.executable, "-c", _LAUNCH, str(up), _NODE, "x/lib/openral_hal_node/hal",
+            "deploy_e2e.launch.py"]  # fmt: skip
+    new = "from openral_cli import deploy_sim as d; d._reap_orphans_with_log()"
+    (tmp_path / "openral").write_text(_FIRST_PROCESS.format(argv=argv, up=str(up), new=new))
+    done = subprocess.run(
+        [*container, sys.executable, str(tmp_path / "openral"), "deploy", "run"],
+        env={**os.environ, **_env(checkout)},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=100,
+        check=False,
+    )
+    assert "launch runs" in done.stdout, done.stderr[-2000:]
+    assert ROSConfigError.__name__ in done.stderr and "(pid 1)" in done.stderr
+    assert not (tmp_path / "up.got").exists()
+
+
+def test_the_way_out_names_only_a_running_deploy(deploy: subprocess.Popen[bytes]) -> None:
+    """And says first what every end of a graph does to a raised arm."""
+    from openral_cli import deploy_sim
+
+    said = deploy_sim._way_out(deploy.pid)
+    assert said.index("support the arm and its load first") < said.index("`kill -INT")
+    assert f"`kill -INT {deploy.pid}`" in said
+    for pid in (0, 1 << 30, os.getpid()):  # in another container, gone, another program
+        assert "kill" not in deploy_sim._way_out(pid)
+
+
+def _nodes_of(root: Path, tmp_path: Path, **sources: str) -> dict[str, subprocess.Popen[bytes]]:
+    names = {
+        "launch": "deploy_e2e.launch.py",
+        "hal": "install/lib/openral_hal_node/hal",
+        "kernel": "openral_safety_kernel/safety_kernel_node",
+        "forwarder": "openral_human_estop/forwarder_node.py",
+        "deadman": "openral_safety_watchdog/deadman_watchdog_node.py",
+        "estop": "openral_safety_watchdog/hardware_estop_node.py",
+    }
+    return {n: _node(root, tmp_path / n, source, names[n]) for n, source in sources.items()}
+
+
+def _end(nodes: dict[str, subprocess.Popen[bytes]]) -> None:
+    for node in nodes.values():
+        node.kill()
+        node.wait()
+
+
+def test_after_a_crash_only_the_robots_driver_is_asked_and_the_kernel_never_is(
+    tmp_path: Path, checkout: Path
+) -> None:
+    """A safety kernel takes SIGINT for a normal end, and records one: the next start was free
+    (F1). The launch would have passed one on to it, so it does not hear one either."""
+    from openral_cli import deploy_sim
+
+    nodes = _nodes_of(checkout, tmp_path, launch=_NODE, hal=_NODE, kernel=_NODE, forwarder=_NODE)
+    try:
+        hold = deploy_sim._reap_orphans_with_log()
+        assert hold is not None
+        hold.close()
+        ends = {n: p.wait(timeout=5) for n, p in nodes.items()}
+        assert ends == {"launch": -9, "hal": 0, "kernel": -9, "forwarder": -9}
+        assert [p.name for p in tmp_path.glob("*.got")] == ["hal.got"]
+    finally:
+        _end(nodes)
+
+
+def test_what_can_stop_the_robot_outlives_its_driver(tmp_path: Path) -> None:
+    from openral_cli import deploy_sim
+
+    slow = _NODE.replace("sys.exit(0)", "time.sleep(1.0); sys.exit(0)")
+    nodes = _nodes_of(
+        tmp_path, tmp_path, hal=slow, kernel=_NODE, forwarder=_NODE, deadman=_NODE, estop=_NODE
+    )
+    ended: dict[str, float] = {}
+
+    def watch(name: str, node: subprocess.Popen[bytes]) -> None:
+        node.wait()
+        ended[name] = time.monotonic()
+
+    watchers = [threading.Thread(target=watch, args=item) for item in nodes.items()]
+    try:
+        for w in watchers:
+            w.start()
+        assert deploy_sim._stop_leftover_graph(_env(tmp_path), grace_s=5.0) == 5
+        for w in watchers:
+            w.join(5)
+        assert (tmp_path / "hal.got").exists()
+        assert min(ended, key=lambda n: ended[n]) == "hal"
+    finally:
+        _end(nodes)
+
+
+#: A driver whose main thread has ended: ``/proc/<pid>/cmdline`` is empty, and it drives on.
+_HEADLESS = """
+import ctypes, sys, threading, time
+threading.Thread(target=lambda: time.sleep(60)).start()
+open(sys.argv[1], "w").write("up")
+ctypes.CDLL(None).syscall({exit}, 0)
+"""
+
+
+@pytest.mark.parametrize("driver", ["by hand", "vendor", "main thread ended"])
+def test_no_start_and_no_loss_of_the_kernel_while_a_driver_lives(
+    tmp_path: Path, driver: str
+) -> None:
+    """The kernel was ended under a driver the clean-up did not know, and the start went on."""
+    from openral_cli import deploy_sim
+    from openral_core.exceptions import ROSConfigError
+
+    nodes = _nodes_of(tmp_path, tmp_path, kernel=_NODE)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("OPENRAL_")}
+    env["ROS_DOMAIN_ID"] = _DOMAIN
+    if driver == "main thread ended":
+        if platform.machine() != "x86_64":
+            pytest.skip("the number of the exit call is x86_64's")
+        argv = ["-c", _HEADLESS.format(exit=60), str(tmp_path / "up"), "x/lib/openral_hal_node/hal"]
+        env |= {**_env(tmp_path), "OPENRAL_DEPLOY_OWNER": _owner(os.getpid())}
+    else:
+        name = (
+            "openral_hal_node/hal"
+            if driver == "by hand"
+            else ("controller_manager/ros2_control_node")
+        )
+        program = tmp_path / "lib" / name
+        program.parent.mkdir(parents=True)
+        program.write_text(_NODE)
+        argv = [str(program), str(tmp_path / "up")]
+    left = subprocess.Popen([sys.executable, *argv], env=env)
+    try:
+        _until(tmp_path / "up")
+        if driver == "main thread ended":
+            # Its deploy runs (this one, which is no other): it must be found, and ended.
+            deploy_sim._stop_leftover_graph(_env(tmp_path), grace_s=0.5)
+            assert left.wait(timeout=5) == -9 and nodes["kernel"].wait(timeout=5) == -9
+            return
+        with pytest.raises(ROSConfigError, match=str(left.pid)):
+            deploy_sim._stop_leftover_graph(_env(tmp_path), grace_s=0.5)
+        assert left.poll() is None and nodes["kernel"].poll() is None
+    finally:
+        _end({**nodes, "left": left})
+
+
+def test_a_driver_of_a_running_deploy_counts_though_its_main_thread_ended(
+    tmp_path: Path, deploy: subprocess.Popen[bytes]
+) -> None:
+    """Its owner was read from ``/proc/<pid>/environ``, which is empty then: it was killed."""
+    from openral_cli import deploy_sim
+    from openral_core.exceptions import ROSConfigError
+
+    if platform.machine() != "x86_64":
+        pytest.skip("the number of the exit call is x86_64's")
+    argv = [sys.executable, "-c", _HEADLESS.format(exit=60), str(tmp_path / "up"),
+            "x/lib/openral_hal_node/hal"]  # fmt: skip
+    env = {**os.environ, **_env(tmp_path), "OPENRAL_DEPLOY_OWNER": _owner(deploy.pid)}
+    hal = subprocess.Popen(argv, env=env)
+    try:
+        _until(tmp_path / "up")
+        while Path(f"/proc/{hal.pid}/cmdline").read_bytes():
+            time.sleep(0.01)
+        with pytest.raises(ROSConfigError, match=rf"\(pid {deploy.pid}\)"):
+            deploy_sim._stop_leftover_graph(_env(tmp_path), grace_s=0.5)
+        assert deploy_sim._kill_orphan_openral_graph_processes(_env(tmp_path)) == 0
+        assert hal.poll() is None
+    finally:
+        hal.kill()
+        hal.wait()
+
+
+#: ``ros2 launch`` as far as Ctrl-C goes (ros2launch's ``--noninteractive`` default and launch's
+#: ``ExecuteLocal``): its node, in its own process group, gets SIGINT from it unless stdin is a
+#: terminal, and SIGTERM 5 s later.
+_LAUNCH = """
+import signal, subprocess, sys, time
+node = subprocess.Popen([sys.executable, "-c", sys.argv[2], sys.argv[1], sys.argv[3]])
+def stop(*_):
+    if not sys.stdin.isatty():
+        node.send_signal(signal.SIGINT)
+    try:
+        node.wait(5)
+    except subprocess.TimeoutExpired:
+        node.terminate()
+    sys.exit(0)
+signal.signal(signal.SIGINT, stop)
+while True: time.sleep(0.1)
+"""
+
+
+@pytest.mark.parametrize("ends", ["ctrl-c", "crash"])
+def test_a_deploy_typed_on_a_terminal_passes_its_stop_to_the_nodes_at_once(
+    tmp_path: Path, ends: str
+) -> None:
+    """After a crash they heard nothing for 5 s, and ended by SIGTERM."""
+    from openral_cli import deploy_sim
+
+    up = tmp_path / "up"
+    argv = [sys.executable, "-c", _LAUNCH, str(up), _NODE, "x/lib/openral_hal_node/hal",
+            "deploy_e2e.launch.py"]  # fmt: skip
+    env = {**os.environ, **_env(tmp_path)}
+    main, terminal = os.openpty()
+    code = f"from openral_cli import deploy_sim; deploy_sim._run_launch({argv!r}, {env!r})"
+    cli = subprocess.Popen([sys.executable, "-c", code], stdin=terminal)
+    try:
+        _until(up)
+        if ends == "ctrl-c":
+            cli.send_signal(signal.SIGINT)
+        else:
+            cli.kill()
+            cli.wait()
+            assert deploy_sim._stop_leftover_graph(_env(tmp_path)) == 2
+        cli.wait(timeout=30)
+        assert (tmp_path / "up.got").read_text() == str(int(signal.SIGINT))
+    finally:
+        cli.kill()
+        cli.wait()
+        deploy_sim._kill_orphan_openral_graph_processes(_env(tmp_path))
+        os.close(main)
+        os.close(terminal)
+
+
+# --- two deploys started in the same moment ---
+
+
+@pytest.mark.parametrize("ending", ["close", "sigkill"])
+def test_one_ros_domain_is_held_by_one_deploy(checkout: Path, tmp_path: Path, ending: str) -> None:
+    """Both saw no leftover and an empty graph, and both kernels then ran on one domain."""
+    from openral_cli import deploy_sim
+    from openral_core.exceptions import ROSConfigError
+
+    (tmp_path / "openral").write_text(
+        "import sys; from openral_cli import deploy_sim as d; h = d._reap_orphans_with_log();"
+        "print('held', flush=True); sys.stdin.readline(); h.close();"
+        "print('open', flush=True); sys.stdin.readline()"
+    )
+    first = subprocess.Popen(
+        [sys.executable, str(tmp_path / "openral"), "deploy", "run"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert first.stdin is not None and first.stdout is not None
+    try:
+        assert first.stdout.readline() == "held\n"
+        with pytest.raises(
+            ROSConfigError, match=rf"\(its pid: {first.pid}\).*`kill -INT {first.pid}`"
+        ):
+            deploy_sim._reap_orphans_with_log()
+        # Another domain is another graph.
+        other = deploy_sim._hold_ros_domain({"ROS_DOMAIN_ID": "94"})
+        assert other is not None
+        other.close()
+        if ending == "close":
+            first.stdin.write("\n")
+            first.stdin.flush()
+            assert first.stdout.readline() == "open\n"
+        else:
+            first.kill()
+            first.wait()
+        mine = deploy_sim._reap_orphans_with_log()
+        assert mine is not None
+        mine.close()
+    finally:
+        first.kill()
+        first.wait()
+        first.stdin.close()
+        first.stdout.close()
+
+
+@pytest.mark.parametrize("spelling", [f"0{int(_DOMAIN):o}", f"0x{int(_DOMAIN):x}", f" {_DOMAIN} "])
+def test_a_ros_domain_is_the_one_ros_reads(tmp_path: Path, spelling: str) -> None:
+    """rcl takes ROS_DOMAIN_ID as C does: 0156 is 110. As text they were two domains."""
+    from openral_cli import deploy_sim
+    from openral_core.exceptions import ROSConfigError
+
+    hold = deploy_sim._hold_ros_domain({"ROS_DOMAIN_ID": _DOMAIN})
+    assert hold is not None
+    try:
+        with pytest.raises(ROSConfigError, match="set another ROS_DOMAIN_ID"):
+            deploy_sim._hold_ros_domain({"ROS_DOMAIN_ID": spelling})
+    finally:
+        hold.close()
+    kernel = _node(tmp_path, tmp_path / "up")
+    try:
+        assert deploy_sim._kill_orphan_openral_graph_processes(
+            {**_env(tmp_path), "ROS_DOMAIN_ID": spelling}
+        )
+    finally:
+        kernel.kill()
+        kernel.wait()
+
+
+def test_the_hold_lasts_as_long_as_the_launch(checkout: Path) -> None:
+    from openral_cli import deploy_sim
+
+    second = (
+        "from openral_cli import deploy_sim as d; from openral_core.exceptions import *\n"
+        "try: d._reap_orphans_with_log()\nexcept ROSConfigError: raise SystemExit(7)"
+    )
+    argv = [sys.executable, "-c", second]
+    env = {**os.environ, "ROS_DOMAIN_ID": _DOMAIN}
+    hold = deploy_sim._reap_orphans_with_log()
+    assert deploy_sim._run_launch(argv, env, domain_hold=hold) == 7
+    assert deploy_sim._run_launch(argv, env) == 0
+
+
+# --- a graph of the same robot, wherever it runs ---
+
+_HAL = "/lib/openral_hal_node/openral_hal_node --ros-args -r __node:=openral_hal_{robot}"
+_KERNEL = "/lib/openral_safety_kernel/safety_kernel_node"
+_LAUNCHES = "ros2 launch openral_rskill_ros deploy_e2e.launch.py hal_node_name:=openral_hal_{robot}"
+
+#: Its environment cannot be read by an ordinary user, as if it ran under another one.
+_HIDDEN = "import ctypes; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)\n"
+
+
+@pytest.fixture
+def graph(tmp_path: Path) -> Iterator[Callable[..., subprocess.Popen[bytes]]]:
+    """Starts one process of a graph, in a session of its own, as a deploy's launch does.
+
+    ``args``: the program's path, which is made below ``tmp_path``, and its arguments.
+    """
+    running: list[subprocess.Popen[bytes]] = []
+
+    def start(args: str, *, source: str = _NODE, **env: str) -> subprocess.Popen[bytes]:
+        up = tmp_path / f"up{len(running)}"
+        path, *rest = args.split()
+        program = tmp_path / str(len(running)) / path.lstrip("/")
+        program.parent.mkdir(parents=True)
+        program.write_text(source)
+        kept = {k: v for k, v in os.environ.items() if not k.startswith(("OPENRAL_", "OTEL_"))}
+        # A domain of its own, and another checkout: nothing of the sweep at the start sees it.
+        env = {**kept, "ROS_DOMAIN_ID": "34", "OPENRAL_DEPLOY_GRAPH_ROOT": str(tmp_path), **env}
+        running.append(
+            subprocess.Popen(
+                [sys.executable, str(program), str(up), *rest],
+                env={k: v for k, v in env.items() if v},
+                start_new_session=True,
+            )
+        )
+        _until(up)
+        return running[-1]
+
+    yield start
+    for p in running:
+        p.kill()
+        p.wait()
+
+
+def _nodes(serial: str, mode: str = "hardware") -> str:
+    """What the launch file gives every node (``_run_resource_attrs``)."""
+    return f"openral.run.id=1,openral.run.mode={mode},openral.unit.serial={serial}"
+
+
+def _start(robot: str = "testarm", serial: str = "SN-1") -> None:
+    from openral_cli import deploy_sim
+
+    deploy_sim._refuse_second_graph_of_robot(robot, serial)
+
+
+@pytest.mark.parametrize(
+    ("args", "env"),
+    [
+        (_HAL.format(robot="testarm"), {"OTEL_RESOURCE_ATTRIBUTES": _nodes("SN-1")}),
+        # The launch, before it has started a node: it has no serial yet.
+        (_LAUNCHES.format(robot="testarm") + " hal_mode:=real", {}),
+        (_KERNEL, {"OPENRAL_DEPLOY_ROBOT": "real:testarm"}),
+        (_KERNEL, {"OTEL_RESOURCE_ATTRIBUTES": _nodes("SN-1")}),  # left by an older version
+        # Started by hand, by no deploy.
+        (_HAL.format(robot="testarm"), {"OPENRAL_DEPLOY_GRAPH_ROOT": ""}),
+    ],
+    ids=["hal", "launch", "kernel", "older kernel", "by hand"],
+)
+def test_a_real_robot_does_not_start_beside_a_graph_of_it_on_another_domain(
+    args: str, env: dict[str, str], graph: Callable[..., subprocess.Popen[bytes]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    from openral_core.exceptions import ROSConfigError
+
+    left = graph(args, **env)
+    monkeypatch.setenv("OPENRAL_SKIP_ORPHAN_REAP", "1")  # skips the sweep, never this
+    with pytest.raises(ROSConfigError, match="Nothing was stopped") as refused:
+        _start()
+    said = str(refused.value)
+    assert f"process group {left.pid} (" in said and "ROS_DOMAIN_ID=34" in said
+    by_hand = env.get("OPENRAL_DEPLOY_GRAPH_ROOT") == ""
+    command = f"kill -INT {left.pid if by_hand else -left.pid}"
+    assert said.index("support the arm and its load first") < said.index(command)
+    assert f"{command}. Type it now" in said
+    assert said.index("hardware stop first") < said.index("with -KILL")
+    assert left.poll() is None
+    subprocess.run(["sh", "-c", command], check=True)  # what it advises works
+    left.wait(timeout=10)
+    _start()
+
+
+def test_a_leftover_that_does_not_say_whose_it_is_gets_no_command(
+    graph: Callable[..., subprocess.Popen[bytes]],
+) -> None:
+    """It is refused, but it may be another robot's: a person looks at it first."""
+    from openral_core.exceptions import ROSConfigError
+
+    left = graph(_KERNEL)
+    with pytest.raises(ROSConfigError, match="Nothing was stopped") as refused:
+        _start()
+    said = str(refused.value)
+    assert f"pid {left.pid} (safety_kernel_node)" in said and "kill" not in said
+    assert f"`ps -o pid,user,lstart,args -p {left.pid}`" in said
+
+
+def _owner(pid: int) -> str:
+    from openral_cli._launch_guard import _stat
+
+    stat = _stat(pid)
+    assert stat is not None
+    return f"{pid}:{stat[1]}"
+
+
+def test_a_graph_whose_deploy_still_runs_is_ended_there(
+    graph: Callable[..., subprocess.Popen[bytes]], deploy: subprocess.Popen[bytes]
+) -> None:
+    from openral_core.exceptions import ROSConfigError
+
+    graph(_HAL.format(robot="testarm"), OPENRAL_DEPLOY_OWNER=_owner(deploy.pid))
+    with pytest.raises(ROSConfigError, match=f"or `kill -INT {deploy.pid}`") as refused:
+        _start()
+    said = str(refused.value)
+    assert said.index("support the arm and its load first") < said.index("kill -INT")
+
+
+def test_a_graph_cannot_have_any_process_ended_by_naming_it_its_deploy(
+    graph: Callable[..., subprocess.Popen[bytes]],
+) -> None:
+    from openral_core.exceptions import ROSConfigError
+
+    graph(_HAL.format(robot="testarm"), OPENRAL_DEPLOY_OWNER=_owner(os.getppid()))
+    with pytest.raises(ROSConfigError, match="Nothing was stopped") as refused:
+        _start()
+    assert "kill" not in str(refused.value)
+
+
+#: A deploy's check as an ordinary user, who cannot read what others run with.
+_AS_USER = "from openral_cli import deploy_sim as d; d._refuse_second_graph_of_robot('testarm', '')"
+
+
+def _start_as_user() -> subprocess.CompletedProcess[str]:
+    argv = [sys.executable, "-c", _AS_USER]
+    if os.getuid() == 0:  # without the rights that let root read it all the same
+        argv = ["setpriv", "--bounding-set=-all", *argv]
+        if shutil.which("setpriv") is None:
+            pytest.skip("no setpriv to give root's rights up with")
+    env = {**os.environ, "COLUMNS": "2000"}
+    return subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        "/lib/robot_state_publisher/robot_state_publisher --ros-args -r "
+        "__node:=robot_state_publisher",
+        "/lib/nav2_controller/controller_server --ros-args",
+        "/lib/openral_hal_node/lifecycle_node.py --ros-args",
+    ],
+)
+def test_another_users_node_that_no_deploy_started_is_printed_and_blocks_nothing(
+    args: str, graph: Callable[..., subprocess.Popen[bytes]]
+) -> None:
+    """A vendor's ``robot_state_publisher`` service kept every robot on its computer from starting,
+    and the advice was to kill it."""
+    other = graph(args, source=_HIDDEN + _NODE)
+    done = _start_as_user()
+    # Another graph on this machine, of another test run, may be refused; this one is not.
+    assert str(other.pid) not in done.stderr
+    name = Path(args.split(maxsplit=1)[0]).name
+    assert f"pid {other.pid} ({name}" in done.stdout and "kill" not in done.stdout
+
+
+@pytest.mark.parametrize("args", [_HAL.format(robot="testarm"), _KERNEL], ids=["hal", "kernel"])
+def test_another_users_graph_of_this_robot_is_refused(
+    args: str, graph: Callable[..., subprocess.Popen[bytes]]
+) -> None:
+    other = graph(args, source=_HIDDEN + _NODE)
+    done = _start_as_user()
+    assert "ROSConfigError" in done.stderr and f"process group {other.pid} (" in done.stderr
+    # Its group may hold more than the graph: nothing readable says that a deploy started it.
+    assert f"kill -INT -{other.pid}" not in done.stderr
+    assert (f"kill -INT {other.pid}" in done.stderr) == ("hal" in args)
+    see = f"`sudo cat /proc/{other.pid}/environ | tr '\\0' '\\n' | grep OPENRAL_DEPLOY_ROBOT`"
+    assert (see in done.stderr) == (args == _KERNEL)
+    (text,) = re.findall(rf"(?:, |: )pid {other.pid} \(.*", done.stderr) or [""]
+    if args == _KERNEL:
+        assert "ask " in text and "this robot does not start beside it" in text
+
+
+#: Process 1 of a container: a launch typed by hand. Beside it run its HAL and another program.
+_BY_HAND = """
+import os, pathlib, subprocess, sys, time
+assert os.getpid() == 1
+subprocess.Popen({hal!r}); subprocess.Popen(["sleep", "50"])
+while not pathlib.Path({up!r}).is_file(): time.sleep(0.05)
+subprocess.run([sys.executable, "-c", {new!r}])
+"""
+
+
+@pytest.mark.parametrize("with_hal", [True, False])
+def test_the_command_never_reaches_a_whole_container(tmp_path: Path, with_hal: bool) -> None:
+    """``kill -INT -1`` is no group: it is every process there is."""
+    container = ["unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount-proc",
+                 "--kill-child"]  # fmt: skip
+    if (
+        shutil.which("unshare") is None
+        or subprocess.run([*container, "true"], check=False).returncode
+    ):
+        pytest.skip("this machine gives an ordinary user no pid namespace")
+    up = tmp_path / "up"
+    node = tmp_path / "lib/openral_hal_node" / "hal"
+    node.parent.mkdir(parents=True)
+    node.write_text(_NODE)
+    hal = [sys.executable, str(node), str(up)]
+    hal += ["--ros-args", "__node:=openral_hal_testarm"] if with_hal else []
+    new = _AS_USER
+    (tmp_path / "ros2").write_text(_BY_HAND.format(hal=hal, up=str(up), new=new))
+    launch = _LAUNCHES.format(robot="testarm").split()[1:]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("OPENRAL_")}
+    done = subprocess.run(
+        [*container, "setsid", sys.executable, str(tmp_path / "ros2"), *launch],
+        env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100, check=False,
+    )  # fmt: skip
+    assert "Nothing was stopped" in done.stderr, done.stderr[-2000:]
+    commands = re.findall(r"kill -INT ([-\d ]*\d)", done.stderr)
+    assert len(commands) == with_hal and not {"-1", "-0", "1", "0"} & set(
+        " ".join(commands).split()
+    )
+    assert "or the container it runs in" in done.stderr or with_hal
+
+
+def test_process_1_of_a_container_is_not_named_from_outside(tmp_path: Path) -> None:
+    """A launch typed by hand: its number is another there. The HAL alone is named."""
+    root = os.getuid() == 0  # else the container is this user's own, and is told from its graph
+    container = ["unshare", *([] if root else ["--user", "--map-root-user"]),
+                 "--pid", "--fork", "--mount-proc", "--kill-child"]  # fmt: skip
+    if (
+        shutil.which("unshare") is None
+        or subprocess.run([*container, "true"], check=False).returncode
+    ):
+        pytest.skip("this machine gives this user no pid namespace")
+    up = tmp_path / "up"
+    node = tmp_path / "lib/openral_hal_node/hal"
+    node.parent.mkdir(parents=True)
+    node.write_text(_HIDDEN + _NODE)
+    hal = [sys.executable, str(node), str(up), "--ros-args", "__node:=openral_hal_testarm"]
+    (tmp_path / "ros2").write_text(f"{_HIDDEN}import subprocess; subprocess.run({hal!r})")
+    launch = [
+        sys.executable,
+        str(tmp_path / "ros2"),
+        *_LAUNCHES.format(robot="testarm").split()[1:],
+    ]
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENRAL_", "OTEL_"))}
+    outside = subprocess.Popen([*container, *launch], env=env, start_new_session=True)
+    try:
+        _until(up)
+        said = _start_as_user().stderr
+        assert "openral_hal_testarm" in said
+        commands = re.findall(r"kill -INT ([-\d ]*\d)", said)
+        assert len(commands) == root
+        for command in commands:
+            args = Path(f"/proc/{int(command)}/cmdline").read_bytes()
+            assert b"openral_hal_node/hal" in args
+    finally:
+        outside.kill()
+        outside.wait()
+
+
+#: Two HALs in one process group, as a script starts them.
+_TWO = """
+import subprocess, sys, time
+for args in {commands!r}: subprocess.Popen(args)
+time.sleep(60)
+"""
+
+
+@pytest.mark.parametrize("other", ["otherarm", "testarm", ""])
+def test_a_script_with_the_tag_and_two_robots_is_not_ended_whole(
+    tmp_path: Path, other: str
+) -> None:
+    """The tag was inherited from its shell. ``kill -INT -<group>`` ended the other robot too."""
+    from openral_core.exceptions import ROSConfigError
+
+    node = tmp_path / "lib/openral_hal_node/hal"
+    node.parent.mkdir(parents=True)
+    node.write_text(_NODE)
+    named = [["--ros-args", f"__node:=openral_hal_{r}"] if r else [] for r in ("testarm", other)]
+    serials = ["env", "-u", "OTEL_RESOURCE_ATTRIBUTES"]
+    commands = [
+        [*serials, f"OPENRAL_UNIT_SERIAL=SN-{i + 1}", sys.executable, str(node),
+         str(tmp_path / f"up{i}"), *args]
+        for i, args in enumerate(named)
+    ]  # fmt: skip
+    script = subprocess.Popen(
+        [sys.executable, "-c", _TWO.format(commands=commands)],
+        env={**os.environ, **_env(tmp_path)}, start_new_session=True,
+    )  # fmt: skip
+    try:
+        for i in range(2):
+            _until(tmp_path / f"up{i}")
+        with pytest.raises(ROSConfigError) as refused:
+            _start()
+        (command,) = re.findall(r"kill -INT ([-\d ]*\d)", str(refused.value))
+        env = Path(f"/proc/{int(command)}/environ").read_bytes()
+        assert b"OPENRAL_UNIT_SERIAL=SN-1" in env.split(b"\0")
+    finally:
+        os.killpg(script.pid, signal.SIGKILL)
+        script.wait()
+
+
+@pytest.mark.parametrize("tagged", [True, False])
+@pytest.mark.parametrize(
+    ("args", "named"),
+    [
+        (
+            "runner /lib/openral_hal_node/lifecycle_node.py --ros-args __node:=openral_hal_testarm",
+            1,
+        ),
+        ("runner deploy_e2e.launch.py hal_node_name:=openral_hal_testarm hal_mode:=real", 1),
+        ("runner /lib/openral_hal_node/lifecycle_node.py", 0),
+        ("openral_hal_node.lifecycle_node", 0),
+        ("openral_safety_watchdog.deadman_watchdog_node", 0),
+    ],
+)
+def test_what_runs_as_a_python_module_is_found_too(
+    args: str, named: int, tagged: bool, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A HAL under ``python3 -m debugpy`` was refused, and then started beside without a word."""
+    from openral_core.exceptions import ROSConfigError
+
+    module, *rest = args.split()
+    path = tmp_path / (module.replace(".", "/") + ".py")
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(_NODE.replace("sys.argv[1]", repr(str(tmp_path / "up"))))
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENRAL_", "OTEL_"))}
+    env |= {"PYTHONPATH": str(tmp_path)} | (_env(tmp_path) if tagged else {})
+    hal = subprocess.Popen(
+        [sys.executable, "-X", "dev", "-um", module, *rest], env=env, start_new_session=True
+    )
+    try:
+        _until(tmp_path / "up")
+        if tagged or named:
+            with pytest.raises(ROSConfigError, match=f"process group {hal.pid} ") as refused:
+                _start()
+            # No deploy starts a module, so its group is not known to be the graph's alone.
+            assert (
+                re.findall(r"kill -INT ([-\d ]*\d)", str(refused.value)) == [str(hal.pid)] * named
+            )
+        else:
+            _start()
+            out = " ".join(capsys.readouterr().out.split())
+            assert f"pid {hal.pid} (python -m {module})" in out and "stop now" in out
+    finally:
+        hal.kill()
+        hal.wait()
+
+
+def test_words_in_a_command_line_are_no_graph(
+    graph: Callable[..., subprocess.Popen[bytes]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A shell whose script only named the watchdog kept a robot from starting."""
+    words = "/lib/openral_safety_watchdog/deadman_watchdog_node.py __node:=openral_hal_testarm"
+    running = [
+        subprocess.Popen(["sh", "-c", f"sleep 60; : {words}"], start_new_session=True),
+        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *words.split()]),
+        graph(f"/usr/bin/vim {words}"),
+    ]
+    try:
+        time.sleep(0.3)
+        _start()
+        out = capsys.readouterr().out
+        assert not [p.pid for p in running if str(p.pid) in out]
+    finally:
+        for p in running[:2]:
+            p.kill()
+            p.wait()
+        subprocess.run(["pkill", "-g", str(running[0].pid)], check=False)
+
+
+@pytest.mark.parametrize("name", ["", " --ros-args -r __node:=my_arm"])
+def test_a_hal_started_by_hand_that_names_no_robot_is_printed(
+    name: str,
+    graph: Callable[..., subprocess.Popen[bytes]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hal = graph(f"/lib/openral_hal_node/lifecycle_node.py{name}", OPENRAL_DEPLOY_GRAPH_ROOT="")
+    _start()
+    out = " ".join(capsys.readouterr().out.split())
+    assert f"pid {hal.pid} (lifecycle_node.py)" in out and "stop now" in out
+
+
+@pytest.mark.parametrize(
+    ("args", "env", "said"),
+    [
+        (_HAL.format(robot="otherarm"), {"OTEL_RESOURCE_ATTRIBUTES": _nodes("SN-2")}, True),
+        (_HAL.format(robot="otherarm"), {}, True),
+        (_KERNEL, {"OPENRAL_DEPLOY_ROBOT": "real:otherarm"}, True),
+        # Two arms of one model, each with its serial.
+        (_HAL.format(robot="testarm"), {"OTEL_RESOURCE_ATTRIBUTES": _nodes("SN-2")}, True),
+        # Simulations of the same robot: they reach no motor.
+        (_HAL.format(robot="testarm"), {"OTEL_RESOURCE_ATTRIBUTES": _nodes("SN-1", "sim")}, False),
+        (_LAUNCHES.format(robot="testarm") + " hal_mode:=sim", {}, False),
+        (_KERNEL, {"OPENRAL_DEPLOY_ROBOT": "sim:testarm"}, False),
+        # Not a deploy's at all.
+        ("/lib/nav2_controller/controller_server", {"OPENRAL_DEPLOY_GRAPH_ROOT": ""}, False),
+    ],
+)
+def test_another_robot_or_a_simulation_may_run_beside_it(
+    args: str, env: dict[str, str], said: bool, graph: Callable[..., subprocess.Popen[bytes]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    other = graph(args, **env)
+    _start()
+    out = capsys.readouterr().out
+    assert (
+        f"another robot's graph runs on this computer: process group {other.pid}" in out
+    ) == said
+    assert other.poll() is None
+
+
+def test_what_one_process_of_a_graph_says_counts_for_its_group(
+    tmp_path: Path, graph: Callable[..., subprocess.Popen[bytes]]
+) -> None:
+    """Of a two-process graph the one names the robot and the other the serial."""
+    from openral_cli.deploy_sim import _running_graphs
+
+    up = tmp_path / "child"
+    kernel = tmp_path / "openral_safety_kernel/safety_kernel_node"
+    kernel.parent.mkdir()
+    kernel.write_text(_NODE)
+    shell = f"""
+import os, subprocess, sys, time
+env = {{**os.environ, "OTEL_RESOURCE_ATTRIBUTES": {_nodes("SN-2")!r}}}
+subprocess.Popen([sys.executable, {str(kernel)!r}, {str(up)!r}], env=env)
+time.sleep(60)
+"""
+    (tmp_path / "ros2").write_text(shell)
+    launch = subprocess.Popen(
+        [sys.executable, str(tmp_path / "ros2"), *_LAUNCHES.format(robot="testarm").split()[1:]],
+        env={**os.environ, **_env(tmp_path), "OPENRAL_UNIT_SERIAL": ""}, start_new_session=True,
+    )  # fmt: skip
+    try:
+        _until(up)
+        (found,) = [g for g in _running_graphs()[0] if g.processes[0].pgid == launch.pid]
+        assert (found.robot, found.serial, len(found.processes)) == (
+            "openral_hal_testarm",
+            "SN-2",
+            2,
+        )
+        _start()  # another serial: another arm
+    finally:
+        os.killpg(launch.pid, signal.SIGKILL)
+        launch.wait()
+
+
+def test_deploy_run_checks_it_whatever_else_is_skipped(
+    graph: Callable[..., subprocess.Popen[bytes]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import typer
+    from openral_cli.deploy_sim import resolve_launch_invocation, run_launch_invocation
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    serial = f"SN-{os.getpid()}"
+    monkeypatch.setenv("OPENRAL_UNIT_SERIAL", serial)
+    invocation = resolve_launch_invocation(
+        config=None, robot_override="so100_follower", dashboard_port=4318,
+        reset_to_pose_service=None, hal_mode="real",
+        hal_param_overrides={"port": "/dev/ttyUSB0"},
+    )  # fmt: skip
+    left = graph(_HAL.format(robot="so100_follower"), ROS_DOMAIN_ID="[/x]")  # no markup
+    with pytest.raises(typer.Exit):
+        run_launch_invocation(invocation, run_preflight=False)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "ROS_DOMAIN_ID=[/x]" in out
+    assert "refusing to launch: a graph of this robot" in out and f"kill -INT -{left.pid}" in out
+
+
+def test_what_another_process_says_of_itself_is_printed_as_text(
+    graph: Callable[..., subprocess.Popen[bytes]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``[/x]`` in it ended ``deploy run`` with rich's MarkupError; an escape code is worse."""
+    odd = "[/x]\x1b[2J"
+    other = graph(_HAL.format(robot="otherarm"), OTEL_RESOURCE_ATTRIBUTES=_nodes(odd))
+    _start()
+    out = capsys.readouterr().out
+    assert f"process group {other.pid}" in out and "[/x]?[2J" in out and "\x1b[2J" not in out

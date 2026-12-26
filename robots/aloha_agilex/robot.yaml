@@ -389,7 +389,7 @@ action_spec:
   dim: 14
   representation: "joint_positions"
   control_freq_hz: 25.0
-schema_version: "0.2"
+schema_version: "0.3"
 
 # The URDF's fixed joints between the root / manifest links and the links the
 # arm joints hang from (generated from the URDF; the twin MJCF has the same frames).

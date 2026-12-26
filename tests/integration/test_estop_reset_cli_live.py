@@ -10,7 +10,9 @@ real DDS graph with the real ``SafetyPassthroughNode`` (which serves the same
    refused (exit 1) and broadcasts nothing — the runner stays latched;
 2. a latched runner rejects a goal sent through a real action client AND says why at
    WARNING, naming the recovery command;
-3. after the cooldown the same command clears the kernel AND the runner.
+3. after the cooldown the same command clears the kernel AND the runner;
+4. when the answer never comes, it goes by the kernel's next statuses and never claims more,
+   also with the real kernel held up, or killed and started again, before it saw the reset.
 
 Gated on ``OPENRAL_TEST_ROS_LIVE=1``, listed in ``scripts/ros_live_tests.sh``.
 """
@@ -18,10 +20,12 @@ Gated on ``OPENRAL_TEST_ROS_LIVE=1``, listed in ``scripts/ros_live_tests.sh``.
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -45,6 +49,21 @@ def _wait_until(predicate: Any, *, timeout_s: float = 10.0) -> bool:
             return True
         time.sleep(0.02)
     return bool(predicate())
+
+
+#: ``openral estop reset`` that holds the kernel (process group ``{pid}``) just before it sends the
+#: reset: right after it has said why the kernel is stopped.
+_HOLDS_THE_KERNEL = """
+import os, signal, typer
+echo = typer.echo
+def hold(message=None, *args, **kwargs):
+    echo(message, *args, **kwargs)
+    if "the kernel was stopped by" in str(message) and not kwargs.get("err"):
+        os.killpg({pid}, signal.SIGSTOP)
+typer.echo = hold
+from openral_cli.main import app
+app()
+"""
 
 
 def _openral_estop_reset(
@@ -185,4 +204,185 @@ def test_estop_reset_cli_clears_kernel_then_runner_and_rejection_is_loud(
         runner.destroy_node()
         runtime.world_state_node.destroy_node()
         safety.destroy_node()
+        rclpy.try_shutdown()
+
+
+@pytest.mark.parametrize(
+    ("grants", "answers_after_s", "code", "says"),
+    [
+        ("at-once", 3.5, 0, "the reset took effect, the robot can move"),
+        ("after-a-status", 3.5, 0, "the reset took effect, the robot can move"),
+        ("never", 3.5, 3, "it is still stopped"),
+        ("at-once", 9.0, 3, "Treat the robot as released and free to move"),
+        ("jogged", 3.5, 3, "Treat the robot as released and free to move"),
+    ],
+    ids=["released", "held-up", "still-stopped", "unknown", "somebody-else-jogs"],
+)
+def test_a_reset_without_an_answer_goes_by_the_kernels_next_statuses(
+    grants: str, answers_after_s: float, code: int, says: str
+) -> None:
+    """The command waits 2 s here. A granted reset whose answer is lost has released the robot."""
+    rclpy = pytest.importorskip("rclpy")
+    from openral_safety.supervisor_node import SafetyPassthroughNode
+    from rclpy.executors import SingleThreadedExecutor
+    from std_msgs.msg import Empty
+
+    class _AnswersLate(SafetyPassthroughNode):  # type: ignore[misc]  # reason: rclpy base is Any
+        """The real node, held up between its decision and its answer."""
+
+        def _on_estop_reset(self, request: object, response: Any) -> Any:
+            if grants == "at-once":
+                super()._on_estop_reset(request, response)
+            time.sleep(answers_after_s)
+            if grants == "after-a-status":
+                self._publish_safety_status_now()  # the one that was due, before the reset
+                time.sleep(0.2)
+                super()._on_estop_reset(request, response)
+            if grants == "jogged":  # what the kernel says while a jog session is open
+                self._set_safety_status(
+                    latched=False,
+                    drop_reason=self._status_msg_cls.DROP_JOG_ACTIVE,
+                    detail="operator jog active: only /openral/jog_step moves the robot",
+                    rskill_id="",
+                    trace_id="",
+                )
+            return response
+
+    rclpy.init()
+    safety = _AnswersLate(node_name="openral_estop_reset_late_kernel")
+    safety.set_parameters([rclpy.parameter.Parameter("estop_reset_cooldown_s", value=0.2)])
+    helper = rclpy.create_node("openral_estop_reset_late_helper")
+    press = helper.create_publisher(Empty, "/openral/estop", 10)
+    executor = SingleThreadedExecutor()
+    for node in (safety, helper):
+        executor.add_node(node)
+    stop = threading.Event()
+
+    def _spin() -> None:
+        while not stop.is_set():
+            executor.spin_once(timeout_sec=0.05)
+
+    spinner = threading.Thread(target=_spin, daemon=True)
+    try:
+        assert safety.trigger_configure() and safety.trigger_activate()
+        spinner.start()
+        assert _wait_until(lambda: press.publish(Empty()) or safety._estopped)
+        time.sleep(0.5)
+        done = _openral_estop_reset(service_timeout_s=2.0, discovery_wait_s=2.0)
+        assert done.returncode == code, done.stdout + done.stderr
+        assert says in done.stdout + done.stderr
+        assert "Nothing cleared" not in done.stderr
+        assert safety._estopped is (grants in ("never", "jogged"))
+    finally:
+        stop.set()
+        spinner.join(timeout=12.0)
+        executor.shutdown()
+        safety.trigger_deactivate()
+        safety.trigger_cleanup()
+        for node in (safety, helper):
+            node.destroy_node()
+        rclpy.try_shutdown()
+
+
+@pytest.mark.parametrize("restarted", [False, True], ids=["held-up", "restarted"])
+def test_a_kernel_that_has_not_seen_the_reset_yet_is_not_taken_at_its_first_word(
+    restarted: bool, tmp_path: Path
+) -> None:
+    """The real kernel, held up as the reset goes out, for longer than the command waits for it.
+
+    Then it goes on: it first sends the status that was due, "stopped", and handles the reset
+    after that. Or it was killed: a new one starts unstopped and never hears of the reset.
+    """
+    rclpy = pytest.importorskip("rclpy")
+    from openral_msgs.msg import SafetyStatus
+    from rclpy.qos import DurabilityPolicy, QoSProfile
+    from std_msgs.msg import Empty
+
+    from tests.sim.safety._kernel_subprocess import (
+        activate_kernel_node,
+        start_kernel,
+        terminate_kernel,
+    )
+
+    limits: dict[str, object] = {
+        "n_dof": 1,
+        "joint_position_min": [-1.0],
+        "joint_position_max": [1.0],
+        "joint_velocity_max": [1.0],
+        "joint_torque_max": [1.0],
+    }
+
+    def started(name: str) -> Any:
+        log = tmp_path / f"{name}.log"
+        kernel = start_kernel(limits, name, int(os.environ["ROS_DOMAIN_ID"]), log_path=log)
+        kernels.append(kernel)
+        assert activate_kernel_node(
+            name, helper, service_timeout_s=30.0, transition_timeout_s=30.0
+        ), log.read_text()[-3000:]
+        return kernel
+
+    def spin_until(predicate: Any, timeout_s: float = 10.0) -> bool:
+        deadline = time.monotonic() + timeout_s
+        while not predicate() and time.monotonic() < deadline:
+            rclpy.spin_once(helper, timeout_sec=0.05)
+        return bool(predicate())
+
+    kernels: list[Any] = []
+    said: list[Any] = []
+    os.environ.setdefault("ROS_DOMAIN_ID", "0")
+    rclpy.init()
+    helper = rclpy.create_node("openral_estop_reset_held_helper")
+    helper.create_subscription(
+        SafetyStatus,
+        "/openral/safety_status",
+        said.append,
+        QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+    )
+    press = helper.create_publisher(Empty, "/openral/estop", 10)
+    command = None
+    try:
+        kernel = started("estop_reset_held_kernel")
+        assert spin_until(lambda: press.publish(Empty()) or (said and said[-1].latched))
+        spin_until(lambda: False, 0.5)  # past its cooldown
+        command = subprocess.Popen(
+            [
+                *(sys.executable, "-c", _HOLDS_THE_KERNEL.format(pid=kernel.pid), "estop", "reset"),
+                *("--service-timeout-s", "5", "--discovery-wait-s", "2"),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        assert command.stdout is not None
+        before = next((ln for ln in command.stdout if "the kernel was stopped by" in ln), "")
+        assert before, "the command ended before it sent the reset"
+        sent = time.monotonic()
+        if restarted:
+            os.killpg(kernel.pid, signal.SIGKILL)
+            kernel.wait(timeout=10.0)
+            started("estop_reset_new_kernel")
+        else:
+            spin_until(lambda: False, 6.0 - (time.monotonic() - sent))
+            assert command.poll() is None
+            os.killpg(kernel.pid, signal.SIGCONT)
+        assert spin_until(lambda: command.poll() is not None, 20.0)
+        rest = command.stdout.read()
+        spin_until(lambda: False, 1.5)  # a reset it still had to handle would be done by now
+        if restarted:
+            assert not said[-1].latched, "the new kernel is stopped: nothing to tell apart"
+            assert command.returncode == 3, rest
+            assert "unknown" in rest and "free to move" in rest, rest
+        elif said[-1].latched:  # held up for so long, Fast DDS now and then drops the request
+            assert command.returncode == 3 and "it is still stopped" in rest, rest
+        else:
+            assert command.returncode == 0, rest
+            assert "the reset took effect, the robot can move" in rest, rest
+    finally:
+        if command is not None and command.poll() is None:
+            command.kill()
+        for started_kernel in kernels:
+            if started_kernel.poll() is None:
+                os.killpg(started_kernel.pid, signal.SIGCONT)
+            terminate_kernel(started_kernel)
+        helper.destroy_node()
         rclpy.try_shutdown()

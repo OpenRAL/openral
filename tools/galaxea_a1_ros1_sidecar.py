@@ -804,6 +804,7 @@ def main() -> int:
     except KeyboardInterrupt:
         return 130
     except Exception as exc:
+        stack.stop()  # first: a full output pipe would hold the line, and the arm would go on
         print(f"Galaxea A1 sidecar fault: {exc}", file=sys.stderr, flush=True)
         return 1
     finally:
