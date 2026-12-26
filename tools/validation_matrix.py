@@ -55,6 +55,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+from openral_cli._cyclone import apply_cyclone_config
 from openral_cli._dds_scope import confine_sim_scope
 from openral_sim._sidecar_common import default_expandable_segments
 
@@ -2145,6 +2146,7 @@ def _launch_env(run_dir: Path, stem: str) -> dict[str, str]:
     """
     env = os.environ.copy()
     confine_sim_scope(env)
+    apply_cyclone_config(env)  # else the monitor may find no place beside a large deploy
     env["OPENRAL_REPO_ROOT"] = str(REPO_ROOT)
     env["MUJOCO_GL"] = env.get("MUJOCO_GL", "egl")
     env.setdefault("OPENRAL_AUTO_INSTALL_DEPS", "1")
