@@ -178,11 +178,26 @@ async def test_a_busy_unchanged_stream_still_sends_keepalives(
     assert resp.text.count("data: ") == 1
 
 
-def _kernel_says(store: TelemetryStore, stop_epoch: int) -> None:
+def _status(store: TelemetryStore, stop_epoch: int, stamp_unix: float) -> None:
     store.set_safety_status(
         latched=False, drop_reason=255, drop_reason_label="drop_none", detail="", rskill_id="",
-        trace_id="", stamp_unix=0.0, stop_epoch=stop_epoch,
+        trace_id="", stamp_unix=stamp_unix, stop_epoch=stop_epoch,
     )  # fmt: skip
+
+
+def _kernel_says(store: TelemetryStore, stop_epoch: int) -> None:
+    """A live kernel: it repeats its status, each with a new stamp."""
+    _status(store, stop_epoch, time.monotonic())
+    _status(store, stop_epoch, time.monotonic())
+
+
+def test_the_last_status_of_a_kernel_that_hangs_is_no_count() -> None:
+    """The topic is durable, so a dashboard that starts gets it as if it were new."""
+    store = TelemetryStore()
+    _status(store, 100, 5.0)
+    assert mission_view(store.snapshot())["stop_epoch"] is None
+    _status(store, 100, 6.0)
+    assert mission_view(store.snapshot())["stop_epoch"] == 100
 
 
 def test_the_stop_count_is_the_kernels_or_unknown() -> None:

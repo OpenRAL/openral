@@ -891,6 +891,9 @@ class TelemetryStore:
                 self._kernel_status.received + 1, bool(latched), int(stop_epoch), int(drop_reason)
             )
             prev = self._topics.get("safety_status") or {}
+            # The first status can be the durable last one of a kernel that hangs: a live one
+            # stamps the next.
+            alive = "stamp_unix" in prev and prev["stamp_unix"] != stamp_unix
             was_latched = prev.get("latched") is True
             if not latched:
                 since, stop = None, None
@@ -908,8 +911,8 @@ class TelemetryStore:
                 "rskill_id": str(rskill_id),
                 "trace_id": str(trace_id),
                 "stamp_unix": float(stamp_unix),
-                # ``None``: may not have the newest stop yet (``note_stop``).
-                "stop_epoch": int(stop_epoch) if has_every_stop else None,
+                # ``None``: may not have the newest stop (``note_stop``, or a kernel that hangs).
+                "stop_epoch": int(stop_epoch) if has_every_stop and alive else None,
                 # When the dashboard received it, on the same clock the rest of
                 # the snapshot uses — the publisher's stamp can be sim-time.
                 "ts_unix": now,
