@@ -254,8 +254,9 @@ arms of one model on one computer, one of them without a serial, therefore start
 other: give each its serial. A mistyped serial is a robot of its own. So is another
 `XDG_STATE_HOME`.
 
-A stop that reaches the kernel while it already shuts down (a few milliseconds after Ctrl-C) is not
-recorded: the next kernel starts free if this one was not stopped before.
+A stop that waits unread when the kernel is told to end (Ctrl-C at the same moment) counts: the next
+kernel starts latched. One that arrives a few milliseconds later, while the kernel already takes
+itself down, is not recorded: the next kernel starts free if this one was not stopped before.
 
 A record that cannot be created or written (a full or read-only disk) also starts the kernel
 latched. The reason is in `SafetyStatus.detail`, and every reset and jog start is refused with it
