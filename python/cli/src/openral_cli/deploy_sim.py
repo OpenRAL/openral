@@ -3459,7 +3459,7 @@ def _graph_pids(
         is_unknown = found_identity is None or found_identity == (identity[0], None)
         if found_identity != identity and not (or_unknown and is_unknown):
             continue  # another graph's (domain or checkout), or untagged
-        command = "".join(c if c.isprintable() else "?" for c in " ".join(argv)[:160])
+        command = "".join(c if c.isprintable() else "?" for c in " ".join(argv)[:600])
         unknown = " (its ROS domain cannot be read)" if found_identity is None else ""
         found[pid] = f"pid {pid}{unknown}: {command}"
     return found

@@ -149,6 +149,7 @@ def test_the_sweep_leaves_the_kernel_and_the_deadman_while_a_driver_is_still_the
     ending it can drop the robot."""
     from openral_cli.deploy_sim import _kill_orphan_openral_graph_processes
 
+    tmp_path /= "a_long_folder_name_" * 8  # the path is what the operator looks for
     members = [
         *_members(tmp_path, _KERNEL, _DEADMAN),
         *_members(tmp_path, driver_exe, tagged=not by_hand),
