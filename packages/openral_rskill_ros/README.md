@@ -132,7 +132,7 @@ while the stop and its reset both happened: it never commands the robot after th
 | `ROSPublishingHAL._wait_for_group_applied` | `/openral/action_applied` goes silent |
 | rollout loop, before each inference tick | every chunk dropped |
 | `_wait_for_starting_pose` | a latched HAL stops publishing `/joint_states` |
-| `_run_approach_skill`, per MoveIt waypoint | every replayed waypoint dropped |
+| `_run_approach_skill`, while MoveIt plans and before each waypoint | every replayed waypoint dropped |
 
 A wrapped `ros_action` / `ros_service` skill blocked on its server polls the same
 `stop_check`, so a latch stops it within one 20 ms poll. An action skill cancels the wrapped

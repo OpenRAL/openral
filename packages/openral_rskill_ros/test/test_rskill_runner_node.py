@@ -2867,13 +2867,26 @@ def test_a_goal_that_was_stopped_never_moves_after_the_reset(
     assert said.get(busy, "stopped while this goal was running") in result.failure_reason
 
 
-@pytest.mark.parametrize("ends", ["estop", "cancel"])
+def _lapsing_grasp(runner: Any) -> Any:
+    """A grasp declaration of the running goal, within its expiry margin already."""
+    from openral_core import GraspDeclaration
+
+    return GraspDeclaration(
+        target_id="cell:box",
+        contact_links=["panda_leftfinger"],
+        stamp_ns=runner.get_clock().now().nanoseconds,
+        timeout_s=0.1,
+    )
+
+
+@pytest.mark.parametrize("ends", ["estop", "cancel", "grasp"])
 def test_a_stop_does_not_wait_for_a_moveit_plan(ends: str) -> None:
     """The runner's own MoveIt move (to a starting pose, or home) blocks while MoveIt plans.
 
-    A stop or a cancel in that time ends the move at once. Before, it was read only when the
-    plan came back or its deadline passed. The plan itself is left to run out: a cancel crashes
-    MoveIt's move_group. The real ``_run_approach_skill`` against a held ``/move_action``.
+    A stop, a cancel or the end of the grasp allowance in that time ends the move at once.
+    Before, it was read only when the plan came back or its deadline passed. The plan itself is
+    left to run out: a cancel crashes MoveIt's move_group. The real
+    ``_run_approach_skill`` against a held ``/move_action``.
     """
     pytest.importorskip("moveit_msgs")
     import threading
@@ -2921,10 +2934,13 @@ def test_a_stop_does_not_wait_for_a_moveit_plan(ends: str) -> None:
             assert outcomes == ["executing"], ended
             if ends == "estop":
                 rig.estop()
-            else:
+            elif ends == "cancel":
                 goal.is_cancel_requested = True
+            else:
+                runner._active_grasp_declaration = _lapsing_grasp(runner)
             rig.spin_until(lambda: bool(ended), 3.0, "the approach to end")
         finally:
+            runner._active_grasp_declaration = None
             server.release()
             rig.spin_until(lambda: not thread.is_alive(), 20.0, "the approach's thread")
             rig.close()
@@ -2936,8 +2952,90 @@ def test_a_stop_does_not_wait_for_a_moveit_plan(ends: str) -> None:
     assert not observed["candidate"], "a stopped plan commanded the robot"
     if ends == "estop":
         assert isinstance(ended[0], ROSEStopRequested), ended
-    else:
+    elif ends == "cancel":
         assert ended == [False]
+    else:
+        assert "grasp declaration is about to lapse" in str(ended[0])
+
+
+@pytest.mark.parametrize("ends", ["estop", "cancel", "grasp"])
+def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(ends: str) -> None:
+    """A goal that ends just as its plan comes back sends no waypoint of that plan.
+
+    The checks ran before the step that plans, which takes up to 15 s, and not after it. The
+    real ``_run_approach_skill``; the step returns a waypoint once the goal has ended.
+    """
+    import threading
+    from types import SimpleNamespace
+
+    from openral_core import Action, ControlMode, RSkillManifest
+    from openral_core.exceptions import ROSEStopRequested, ROSRuntimeError
+    from openral_rskill.ros_action_rskill import ROSActionRskill
+
+    manifest = RSkillManifest.from_yaml(str(_REPO / "rskills" / "rskill-moveit" / "rskill.yaml"))
+    planned, may_return = threading.Event(), threading.Event()
+
+    class _Planned(ROSActionRskill):
+        def step(self, world_state: Any) -> Any:
+            planned.set()
+            assert may_return.wait(10.0)
+            n_dof = len(runner._description.joints)
+            return Action(
+                control_mode=ControlMode.JOINT_POSITION,
+                horizon=1,
+                joint_targets=[[0.0] * n_dof],
+            )
+
+    ended: list[Any] = []
+    with _compose_harness(resolver=_nav2_skill_resolver()) as (executor, runtime, _s, observed):
+        runner = runtime.skill_runner_node
+        rig = _EstopRig(executor, runtime)
+        goal = SimpleNamespace(is_cancel_requested=False, goal_id=SimpleNamespace(uuid=[7] * 16))
+        skill = _Planned(
+            manifest=manifest,
+            ros_node=runner,
+            robot_description=None,
+            prompt="",
+            prompt_metadata_json="",
+        )
+
+        def _approach() -> None:
+            try:
+                ended.append(runner._run_approach_skill(skill, goal))
+            except Exception as exc:
+                ended.append(exc)
+
+        thread = threading.Thread(target=_approach, daemon=True)
+        thread.start()
+        try:
+            rig.spin_until(planned.is_set, 10.0, "the planning step")
+            if ends == "estop":
+                rig.estop()
+                rig.spin_until(
+                    lambda: runner._safety_abort_reason() is not None, 5.0, "the stop to latch"
+                )
+            elif ends == "cancel":
+                goal.is_cancel_requested = True
+            else:
+                runner._active_grasp_declaration = _lapsing_grasp(runner)
+            may_return.set()
+            rig.spin_until(lambda: bool(ended) or bool(observed["candidate"]), 5.0, "an end")
+        finally:
+            goal.is_cancel_requested = True
+            may_return.set()
+            rig.spin_until(lambda: not thread.is_alive(), 10.0, "the approach's thread")
+            runner._active_grasp_declaration = None
+            rig.close()
+
+    assert not observed["candidate"], "a waypoint went out after the goal had ended"
+    assert runner._approach_actions_sent == 0
+    if ends == "cancel":
+        assert ended == [False]
+    elif ends == "estop":
+        assert isinstance(ended[0], ROSEStopRequested), ended
+    else:
+        assert isinstance(ended[0], ROSRuntimeError), ended
+        assert "grasp declaration is about to lapse" in str(ended[0])
 
 
 def test_a_nav2_goal_longer_than_the_first_chunk_window_is_not_braked() -> None:
