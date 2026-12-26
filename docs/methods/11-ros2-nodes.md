@@ -294,16 +294,18 @@ _C++ ros2_control plugin (`openral_hal_unitree/GuardedInferenceController`, issu
   - `DeadmanWatchdogNode.on_cleanup(state) -> TransitionCallbackReturn` (deadman_watchdog_node.py L376) — Releases the timer, subscriptions and publishers.
   - `DeadmanWatchdogNode.on_shutdown(state) -> TransitionCallbackReturn` (deadman_watchdog_node.py L406) — Forces cleanup (delegates to `on_cleanup`).
 - `main(args=None) -> int` (deadman_watchdog_node.py L644) — Entry point for `ros2 run openral_safety_watchdog deadman_watchdog_node`.
-- `class HardwareEstopNode(LifecycleNode)` (hardware_estop_node.py L63) — Polls a hardware E-stop source and publishes `/openral/estop` plus a `FailureTrigger` on the rising edge. With no device declared, `on_configure` refuses to activate rather than coming up ACTIVE over a stub; a read that raises latches as unknown-therefore-unsafe.
-- `DEFAULT_POLL_RATE_HZ` (hardware_estop_node.py L53) — `100.0`; how often to query the hardware estop state.
-  - `HardwareEstopNode.on_configure(state) -> TransitionCallbackReturn` (hardware_estop_node.py L121) — Opens publishers and starts the polling timer only if a device is really there; returns `FAILURE` (leaving the node UNCONFIGURED) when this host has no hardware E-stop this node could read.
-  - `HardwareEstopNode.on_activate(state) -> TransitionCallbackReturn` (hardware_estop_node.py L156) — Starts braking; a button already held at activation brakes on the first poll.
-  - `HardwareEstopNode.on_deactivate(state) -> TransitionCallbackReturn` (hardware_estop_node.py L164) — Stops braking; the timer keeps running but `_poll` is a no-op.
-  - `HardwareEstopNode.on_cleanup(state) -> TransitionCallbackReturn` (hardware_estop_node.py L170) — Releases the timer + publishers.
-  - `HardwareEstopNode.on_shutdown(state) -> TransitionCallbackReturn` (hardware_estop_node.py L184) — Forces cleanup (delegates to `on_cleanup`).
-  - `HardwareEstopNode.last_look() -> LastPress | None` (hardware_estop_node.py L284) — For `finish_stop`: reads the pendant once more, for a press since the last poll; a read that raises counts as pressed.
-  - `HardwareEstopNode.read_hung() -> LastPress | None` (hardware_estop_node.py L294) — For `finish_stop` when a signal cut off a read that hung: it may hide a press, so an active node stops (`reason='read_hung'`), without reading again.
-- `main(args=None) -> int` (hardware_estop_node.py L332) — Entry point for `ros2 run openral_safety_watchdog hardware_estop_node`.
+- `class HardwareEstopNode(LifecycleNode)` (hardware_estop_node.py L64) — Polls a hardware E-stop source and publishes `/openral/estop` plus a `FailureTrigger` on the rising edge. With no device declared, `on_configure` refuses to activate rather than coming up ACTIVE over a stub; a read that raises latches as unknown-therefore-unsafe.
+- `DEFAULT_POLL_RATE_HZ` (hardware_estop_node.py L54) — `100.0`; how often to query the hardware estop state.
+  - `HardwareEstopNode.on_configure(state) -> TransitionCallbackReturn` (hardware_estop_node.py L124) — Opens publishers and starts the polling timer only if a device is really there; returns `FAILURE` (leaving the node UNCONFIGURED) when this host has no hardware E-stop this node could read.
+  - `HardwareEstopNode.on_activate(state) -> TransitionCallbackReturn` (hardware_estop_node.py L159) — Starts braking; a button already held at activation brakes on the first poll.
+  - `HardwareEstopNode.on_deactivate(state) -> TransitionCallbackReturn` (hardware_estop_node.py L167) — Stops braking; the timer keeps running but `_poll` is a no-op.
+  - `HardwareEstopNode.on_cleanup(state) -> TransitionCallbackReturn` (hardware_estop_node.py L173) — Releases the timer + publishers.
+  - `HardwareEstopNode.on_shutdown(state) -> TransitionCallbackReturn` (hardware_estop_node.py L187) — Forces cleanup (delegates to `on_cleanup`).
+  - `HardwareEstopNode.read_hangs() -> bool` (hardware_estop_node.py L245) — Whether the running read has taken 2 s. Lock-free, for `let_callbacks_finish(hangs)`.
+  - `HardwareEstopNode.interrupt_hung_reads(ended) -> None` (hardware_estop_node.py L250) — Thread body in `main`: once the ROS context is closed, sends the main thread a SIGTERM when a read hangs, which interrupts it.
+  - `HardwareEstopNode.last_look() -> LastPress | None` (hardware_estop_node.py L293) — For `finish_stop`: reads the pendant once more, for a press since the last poll; a read that raises counts as pressed.
+  - `HardwareEstopNode.read_hung() -> LastPress | None` (hardware_estop_node.py L303) — For `finish_stop` when a signal cut off a read that hung: it may hide a press, so an active node stops (`reason='read_hung'`), without reading again.
+- `main(args=None) -> int` (hardware_estop_node.py L341) — Entry point for `ros2 run openral_safety_watchdog hardware_estop_node`.
 
 ### `packages/openral_rskill_ros/openral_rskill_ros/`
 

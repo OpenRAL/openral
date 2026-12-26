@@ -64,7 +64,8 @@ sent once.
   read, this last one included, is interrupted once ROS is closed and the read has taken 2 s. The
   bridge then sends a stop without reading again (`reason='read_hung'`, at ERROR): the hung read may
   hide a press. That leaves time before `ros2 launch` or `docker stop` sends SIGKILL, 10 s after the
-  first signal. It cannot interrupt a read that waits in C code and starts again after a signal
+  first signal. A driver may use the process's alarm signal, and no signal disturbs its read while ROS
+  runs. The bridge cannot interrupt a read that waits in C code and starts again after a signal
   (`EINTR`): a driver needs a timeout of its own there. While ROS runs, a hung read is not noticed.
   The forwarder sends one with `reason='read_interrupted'` when a signal more than 10 s after the
   first cuts off its last look.

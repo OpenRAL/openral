@@ -36,6 +36,7 @@ import os
 import signal
 import sys
 import threading
+import time
 from typing import Any
 
 import rclpy
@@ -57,7 +58,7 @@ _READ_HUNG_S = 2.0
 """A read that takes this long hangs. With the finisher's time, less than the 10 s to SIGKILL."""
 
 _LOOK_AGAIN_S = 0.2
-"""How often a hung read is looked at again: the signal can come later than the hang."""
+"""How often to look whether a read hangs."""
 
 
 class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untyped
@@ -105,6 +106,8 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
         self._last_pressed: bool = False
         # Set when a read raises; keeps a broken driver from storming.
         self._read_failed: bool = False
+        self._reading_since: float | None = None  # monotonic, while a read runs
+        self._interrupting = threading.Lock()
         # The poll timer exists from configure, but only an ACTIVE node may
         # brake: a poll from INACTIVE can land before /openral/estop has a
         # matched reader and be dropped, and it would set _last_pressed so a
@@ -230,29 +233,35 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
         return False
 
     def _read_pressed_or_end(self) -> bool:
-        """``_read_pressed``, interrupted when it hangs and a signal has ended the node.
-
-        The signals that follow the first come too late or not at all: ``ros2 launch`` and
-        ``docker stop`` kill 10 s after it. While ROS runs nothing is interrupted.
-
-        Raises:
-            KeyboardInterrupt: The ROS context is closed and the read has taken
-                ``_READ_HUNG_S``. Only on the main thread, where Python runs signal handlers.
-        """
-        if threading.current_thread() is not threading.main_thread():
-            return self._read_pressed()
-
-        def look(_signum: int, _frame: object) -> None:
-            if not self.context.ok():
-                raise KeyboardInterrupt
-
-        before = signal.signal(signal.SIGALRM, look)
+        """``_read_pressed``, which ``interrupt_hung_reads`` can interrupt."""
+        self._reading_since = time.monotonic()
         try:
-            signal.setitimer(signal.ITIMER_REAL, _READ_HUNG_S, _LOOK_AGAIN_S)
             return self._read_pressed()
         finally:
-            signal.setitimer(signal.ITIMER_REAL, 0.0)
-            signal.signal(signal.SIGALRM, before)
+            self._reading_since = None
+            with self._interrupting:  # an interrupt on its way arrives here, and raises nothing
+                pass
+
+    def read_hangs(self) -> bool:
+        """Whether the running read has taken ``_READ_HUNG_S``. Takes no lock."""
+        since = self._reading_since
+        return since is not None and time.monotonic() - since >= _READ_HUNG_S
+
+    def interrupt_hung_reads(self, ended: threading.Event) -> None:
+        """Until ``ended``: once ROS is closed, interrupt a read on the main thread that hangs.
+
+        The signals that follow the first come too late or not at all: ``ros2 launch`` and
+        ``docker stop`` kill 10 s after it. So this sends the main thread one more, on which
+        ``let_callbacks_finish(read_hangs)`` raises ``KeyboardInterrupt``. From a thread of its
+        own: a driver may use the process's alarm signal, and while ROS runs no signal may
+        disturb its read.
+        """
+        while not ended.wait(_LOOK_AGAIN_S):
+            if self.context.ok():
+                continue
+            with self._interrupting:
+                if self.read_hangs():
+                    signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGTERM)
 
     # ── Polling ──────────────────────────────────────────────────────────────
 
@@ -333,14 +342,21 @@ def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_safety_watchdog hardware_estop_node``."""
     os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
     hangup_as_terminate()  # a closed terminal: finish the stop, as after SIGTERM
+    node: HardwareEstopNode | None = None
     # A signal must not cut off the callback that sends a stop, nor a second one the finisher.
-    with let_callbacks_finish() as rclpy_handles_signals:
+    with let_callbacks_finish(
+        lambda: node is not None and node.read_hangs()
+    ) as rclpy_handles_signals:
         rclpy.init(args=args)
         rclpy_handles_signals()
         try:
             node = HardwareEstopNode()
             last_look = node.last_look
+            ended = threading.Event()
             try:
+                threading.Thread(
+                    target=node.interrupt_hung_reads, args=(ended,), name="hung_reads", daemon=True
+                ).start()
                 spin_until_signal(node)
             except ExternalShutdownException:
                 pass  # a signal closed the context
@@ -349,6 +365,7 @@ def main(args: list[str] | None = None) -> int:
             finally:
                 # The kernel may not have the last stop yet, nor this node the last press.
                 finish_stop(node._stop, args, last_look=last_look, look_interrupted=node.read_hung)
+                ended.set()
                 node.destroy_node()
         finally:
             rclpy.try_shutdown()  # idempotent — no-op if already shut down
