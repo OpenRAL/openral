@@ -2,16 +2,20 @@
 
 After Ctrl+C on a deploy the dashboard ends first, so every node flushes to nobody: the
 exporters' own retries held each exit for about 20 s, and ``ros2 launch`` killed the HAL.
+What a collector would still take must arrive all the same.
 """
 
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections import Counter
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -22,7 +26,7 @@ _SPANS = 1500  # three batches
 _NODE = """
 import sys, time
 import structlog
-from openral_observability import configure_observability
+from openral_observability import configure_observability, shutdown_observability
 from opentelemetry import metrics, trace
 configure_observability(service_name="exit-flush", endpoint=sys.argv[1])
 metrics.get_meter("m").create_counter("c").add(1)
@@ -44,30 +48,66 @@ trace.get_tracer_provider().add_span_processor(Fails())
 
 
 def _run(
-    endpoint: str, protocol: str = "http/protobuf", spans: int = _SPANS, then: str = ""
+    endpoint: str,
+    protocol: str = "http/protobuf",
+    spans: int = _SPANS,
+    then: str = "",
+    interrupt_after_s: float | None = None,
 ) -> tuple[float, str]:
     """Seconds from the end of a node's work to its exit, and what it said."""
-    done = subprocess.run(
-        [sys.executable, "-c", _NODE + then, endpoint, str(spans)],
+    node = subprocess.Popen(
+        [sys.executable, "-uc", _NODE + then, endpoint, str(spans)],
         env={**os.environ, "OTEL_EXPORTER_OTLP_PROTOCOL": protocol},
-        capture_output=True, text=True, timeout=120, check=False,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )  # fmt: skip
-    ended = time.time()
-    assert done.returncode == 0, done.stderr
-    stamp = next(line for line in done.stdout.splitlines() if line.replace(".", "").isdigit())
-    return ended - float(stamp), done.stdout + done.stderr
+    try:
+        assert node.stdout is not None
+        said, stamp = "", ""
+        while not stamp.replace(".", "").strip().isdigit():
+            stamp = node.stdout.readline()
+            assert stamp, said
+            said += stamp
+        if interrupt_after_s is not None:
+            time.sleep(interrupt_after_s)
+            node.send_signal(signal.SIGINT)
+        said += node.communicate(timeout=120)[0]
+        ended = time.time()
+    finally:
+        node.kill()
+        node.wait()
+    assert node.returncode == 0, said
+    return ended - float(stamp), said
 
 
 class _Collector(ThreadingHTTPServer):
-    """A real HTTP collector on loopback that takes ``answers_after_s`` for each batch."""
+    """A real HTTP collector on loopback."""
 
     daemon_threads = True
 
-    def __init__(self, answers_after_s: float) -> None:
+    def __init__(self, answers_after_s: float, refuses: Callable[[str], bool]) -> None:
         super().__init__(("127.0.0.1", 0), _Handler)
-        self.answers_after_s = answers_after_s
+        self.answers_after_s, self.refuses = answers_after_s, refuses
         self.released = threading.Event()
         self.batches: list[tuple[str, bytes]] = []
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server_port}"
+
+    @property
+    def signals(self) -> set[str]:
+        return {path.removeprefix("/v1/") for path, _ in self.batches}
+
+    @property
+    def spans(self) -> Counter[str]:
+        return Counter(
+            span.name
+            for path, body in self.batches
+            if path == "/v1/traces"
+            for resource in ExportTraceServiceRequest.FromString(body).resource_spans
+            for scope in resource.scope_spans
+            for span in scope.spans
+        )
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -75,19 +115,27 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers["Content-Length"]))
-        self.server.released.wait(self.server.answers_after_s)
-        self.server.batches.append((self.path, body))
-        self.send_response(200)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        refused = self.server.refuses(self.path)
+        if not refused:
+            self.server.released.wait(self.server.answers_after_s)
+        try:
+            self.send_response(503 if refused else 200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        except OSError:
+            return  # the node did not wait for the answer
+        if not refused:
+            self.server.batches.append((self.path, body))
 
     def log_message(self, format: str, *args: object) -> None:
         return None
 
 
-@pytest.fixture
-def collector(request: pytest.FixtureRequest) -> Iterator[_Collector]:
-    server = _Collector(request.param)
+@contextmanager
+def _collector(
+    answers_after_s: float = 0.0, refuses: Callable[[str], bool] = lambda _path: False
+) -> Iterator[_Collector]:
+    server = _Collector(answers_after_s, refuses)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -99,43 +147,105 @@ def collector(request: pytest.FixtureRequest) -> Iterator[_Collector]:
         thread.join()
 
 
+_ALL = {"traces", "metrics", "logs"}
+
+
 @pytest.mark.parametrize("protocol", ["http/protobuf", "grpc"])
 def test_a_node_whose_collector_is_gone_ends_soon(protocol: str, unused_tcp_port: int) -> None:
     after_s, said = _run(f"http://127.0.0.1:{unused_tcp_port}", protocol)
+    assert said.count("observability.flush_abandoned") == len(_ALL), said
+    assert after_s < 4.0, said  # 1.7 s, and the interpreter's own exit on a loaded machine
+
+
+def test_a_node_whose_collector_hangs_ends_before_the_launch_kills_it() -> None:
+    with _collector(answers_after_s=60.0) as collector:
+        after_s, said = _run(collector.url)
     assert "observability.flush_abandoned" in said
-    assert after_s < 4.0, said  # 1.5 s, and the interpreter's own exit on a loaded machine
+    assert after_s < 8.0, said  # 5 s, as above; the launch waits 10 s
 
 
-@pytest.mark.parametrize("collector", [60.0], indirect=True)
-def test_a_node_whose_collector_hangs_ends_soon(collector: _Collector) -> None:
-    after_s, said = _run(f"http://127.0.0.1:{collector.server_port}")
-    assert "observability.flush_abandoned" in said
-    assert after_s < 4.0, said
-
-
-@pytest.mark.parametrize("collector", [0.6], indirect=True)
-def test_a_slow_collector_gets_everything(collector: _Collector) -> None:
-    """Longer in all than the limit, but it goes on accepting."""
-    after_s, said = _run(f"http://127.0.0.1:{collector.server_port}")
+@pytest.mark.parametrize("answers_after_s", [0.6, 3.0])
+def test_a_slow_collector_gets_everything(answers_after_s: float) -> None:
+    """However long it takes in all, as long as it goes on accepting."""
+    with _collector(answers_after_s) as collector:
+        _, said = _run(collector.url)
     assert "observability.flush_abandoned" not in said
-    assert after_s > 1.5
-    names = {
-        span.name
-        for path, body in collector.batches
-        if path == "/v1/traces"
-        for resource in ExportTraceServiceRequest.FromString(body).resource_spans
-        for scope in resource.scope_spans
-        for span in scope.spans
-    }
-    assert names == {f"span {i}" for i in range(_SPANS)}
-    assert any(p == "/v1/metrics" for p, _ in collector.batches)
+    assert collector.spans == {f"span {i}": 1 for i in range(_SPANS)}
+    assert collector.signals == _ALL
     assert any(p == "/v1/logs" and b"last.log" in b for p, b in collector.batches)
 
 
-@pytest.mark.parametrize("collector", [0.0], indirect=True)
-def test_a_provider_that_fails_at_exit_costs_the_others_nothing(collector: _Collector) -> None:
-    _, said = _run(f"http://127.0.0.1:{collector.server_port}", then=_FAILS_AT_EXIT)
-    assert {path for path, _ in collector.batches} == {"/v1/traces", "/v1/metrics", "/v1/logs"}
+def test_a_provider_that_fails_at_exit_costs_the_others_nothing() -> None:
+    with _collector() as collector:
+        _, said = _run(collector.url, then=_FAILS_AT_EXIT)
+    assert collector.signals == _ALL
     assert any(p == "/v1/logs" and b"last.log" in b for p, b in collector.batches)
     assert "observability.shutdown_failed" in said, said
     assert "fails at exit" in said, said
+
+
+def test_a_signal_that_is_refused_costs_the_others_nothing() -> None:
+    """A collector whose trace pipeline is full. The metrics waited behind the traces."""
+    with _collector(refuses=lambda path: path == "/v1/traces") as collector:
+        after_s, said = _run(collector.url)
+    assert collector.signals == {"metrics", "logs"}
+    assert said.count("observability.flush_abandoned") == 1, said
+    assert after_s < 4.0, said
+
+
+def test_a_second_interrupt_does_not_cut_the_flush() -> None:
+    """A deploy's Ctrl+C reaches a node twice: from the terminal and from the launch."""
+    with _collector(answers_after_s=1.5) as collector:
+        _, said = _run(collector.url, interrupt_after_s=0.7)
+    assert collector.signals == _ALL, said
+    assert collector.spans == {f"span {i}": 1 for i in range(_SPANS)}
+    assert "KeyboardInterrupt" in said, said  # not swallowed
+
+
+def test_a_collector_that_is_back_before_the_exit_gets_everything() -> None:
+    """The exporter sleeps longer between two attempts than the exit waits."""
+    first: list[float] = []
+
+    def down(_path: str) -> bool:
+        first.append(time.monotonic())
+        return first[-1] - first[0] < 3.8
+
+    # Attempts after 0, 0.8 to 1.2 and 2.4 to 3.6 s; the next one only after 5.6 s or more.
+    with _collector(refuses=down) as collector:
+        _, said = _run(collector.url, spans=5, then="time.sleep(4.0)\n")
+    assert collector.signals == _ALL, said
+    assert collector.spans == {f"span {i}": 1 for i in range(5)}
+    assert "observability.flush_abandoned" not in said
+
+
+def test_an_explicit_shutdown_ends_only_the_latest_providers() -> None:
+    """``--dashboard`` beside a collector of one's own: ``cli.command`` ends after it."""
+    then = """
+root = trace.get_tracer("t").start_span("cli.command")
+configure_observability(service_name="exit-flush", endpoint={!r})
+shutdown_observability()
+root.end()
+"""
+    with _collector() as collector, _collector() as dashboard:
+        _run(collector.url, spans=5, then=then.format(dashboard.url))
+    assert collector.spans["cli.command"] == 1
+
+
+def test_a_python_that_starts_no_thread_at_exit_still_sends_everything() -> None:
+    """Python 3.12.0 and 3.12.1 do that; here the node's own ``Thread`` says what they say."""
+    then = """
+import threading
+def start(self):
+    raise RuntimeError("can't create new thread at interpreter shutdown")
+threading.Thread.start = start
+"""
+    with _collector() as collector:
+        _, said = _run(collector.url, then=then)
+    assert collector.signals == _ALL, said
+    assert collector.spans == {f"span {i}": 1 for i in range(_SPANS)}
+
+
+def test_a_password_in_the_collector_url_is_not_logged(unused_tcp_port: int) -> None:
+    _, said = _run(f"http://robot:s3cret-token@127.0.0.1:{unused_tcp_port}")
+    assert "observability.flush_abandoned" in said
+    assert "s3cret" not in said, said

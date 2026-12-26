@@ -28,7 +28,9 @@ import contextlib
 import os
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any, Final, Literal
+from urllib.parse import urlsplit
 
 import structlog
 from openral_core.exceptions import ROSConfigError
@@ -64,8 +66,11 @@ _ENV_SAMPLE_RATIO = "OPENRAL_OTEL_SAMPLE_RATIO"
 _ENV_SPAN_SCHEDULE_DELAY_MS = "OPENRAL_OTEL_SPAN_SCHEDULE_DELAY_MS"
 _DEFAULT_SPAN_SCHEDULE_DELAY_MS = 30
 
-#: `shutdown_observability` gives up once the collector has accepted nothing for this long.
-_FLUSH_SILENCE_S: Final = 1.5
+#: The exit gives a signal up when its collector has accepted nothing for this long:
+_GONE_S: Final = 1.5  # it refuses, and so does every retry
+_SLOW_S: Final = 5.0  # a request is under way; ``ros2 launch`` kills after 10 s
+_RETRY_S: Final = 0.5  # between two attempts at exit
+_HEAD_START_S: Final = 0.1  # of one signal before the next
 
 
 def _protocol() -> Literal["grpc", "http/protobuf"]:
@@ -130,24 +135,86 @@ _endpoint: str | None = None
 _tracer_provider: TracerProvider | None = None
 _meter_provider: MeterProvider | None = None
 _logger_provider: LoggerProvider | None = None
-_installed: list[TracerProvider | MeterProvider | LoggerProvider] = []  # not shut down yet
 _atexit_registered = False
-_last_accepted_at = 0.0  # time.monotonic(); written by the export threads
 
 
-def _note_accepted(exporter: Any) -> Any:  # reason: three exporter types without a common base
-    """Have ``exporter`` note when the collector last accepted a batch."""
-    export = exporter.export
+class _Retries(threading.Event):
+    """The shutdown event of one OTLP exporter, on which it also sleeps between two attempts.
 
-    def noting(*args: Any, **kwargs: Any) -> Any:  # reason: passed through
-        global _last_accepted_at
-        result = export(*args, **kwargs)
-        if result.name == "SUCCESS":
-            _last_accepted_at = time.monotonic()
-        return result
+    So the exit can wake it for a fresh attempt, and tell a collector that refuses from one
+    that is slow.
+    """
 
-    exporter.export = noting
-    return exporter
+    def __init__(self) -> None:
+        super().__init__()
+        self._ending = threading.Event()
+        self._refused = False
+        self._accepted_at = 0.0
+        self.lost = False
+
+    def watch(self, exporter: Any) -> Any:  # reason: six exporter types without a common base
+        """Take the place of ``exporter``'s own event, and note what is accepted."""
+        # On the exporter itself, or on its HTTP client since OTel 1.45; the name varies too.
+        for holder in (exporter, getattr(exporter, "_client", None)):
+            for name, value in dict(getattr(holder, "__dict__", {})).items():
+                if type(value) is threading.Event:
+                    setattr(holder, name, self)
+        export = exporter.export
+
+        def noting(*args: Any, **kwargs: Any) -> Any:  # reason: passed through
+            accepted = False
+            try:
+                result = export(*args, **kwargs)
+                accepted = result.name == "SUCCESS"
+                return result
+            finally:  # OTel 1.39 raises
+                self._refused = False
+                if accepted:
+                    self._accepted_at = time.monotonic()
+                elif self._ending.is_set():
+                    self.lost = True
+
+        exporter.export = noting
+        return exporter
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """The exporter's sleep after a failed attempt."""
+        self._refused = True
+        if self._ending.is_set():
+            if self.given_up:
+                return True
+            super().wait(_RETRY_S)
+        else:
+            self._ending.wait(timeout)
+        self._refused = False
+        return self.is_set()
+
+    def set(self) -> None:
+        super().set()
+        self._ending.set()
+
+    def end(self) -> None:
+        """The exit begins: retry now, and soon after every refusal."""
+        self._refused, self._accepted_at = False, time.monotonic()
+        self._ending.set()
+
+    @property
+    def given_up(self) -> bool:
+        """Whether the exit has waited long enough for this collector."""
+        limit_s = _GONE_S if self._refused else _SLOW_S
+        return time.monotonic() - self._accepted_at > limit_s
+
+
+@dataclass(frozen=True)
+class _Pipeline:
+    """The providers of one ``configure_observability`` call, each with its exporter's retries."""
+
+    service_name: str
+    endpoint: str
+    signals: tuple[tuple[TracerProvider | MeterProvider | LoggerProvider, _Retries], ...]
+
+
+_pipelines: list[_Pipeline] = []  # not shut down yet; OTel's global providers are the first's
 
 
 def configure_observability(
@@ -211,18 +278,19 @@ def configure_observability(
         protocol = _protocol()
         span_exporter_cls, metric_exporter_cls, log_exporter_cls = _load_exporters(protocol)
         insecure = {"insecure": True} if protocol == "grpc" else {}
-        span_exporter = _note_accepted(
+        retries = (_Retries(), _Retries(), _Retries())
+        span_exporter = retries[0].watch(
             span_exporter_cls(**exporter_kwargs(resolved, "traces", protocol), **insecure)
         )
-        metric_exporter = _note_accepted(
+        metric_exporter = retries[1].watch(
             metric_exporter_cls(**exporter_kwargs(resolved, "metrics", protocol), **insecure)
         )
-        log_exporter = _note_accepted(
+        log_exporter = retries[2].watch(
             log_exporter_cls(**exporter_kwargs(resolved, "logs", protocol), **insecure)
         )
 
         sampler = _resolve_sampler(sample_ratio)
-        # Not the providers' own exit handlers: each would wait for a dead collector again.
+        # Not the providers' own exit handlers: they wait up to 30 s each for a dead collector.
         tracer_provider = TracerProvider(resource=resource, sampler=sampler, shutdown_on_exit=False)
         tracer_provider.add_span_processor(
             BatchSpanProcessor(
@@ -253,7 +321,10 @@ def configure_observability(
         _tracer_provider = tracer_provider
         _meter_provider = meter_provider
         _logger_provider = logger_provider
-        _installed.extend((tracer_provider, meter_provider, logger_provider))
+        providers = (tracer_provider, meter_provider, logger_provider)
+        _pipelines.append(
+            _Pipeline(service_name, resolved, tuple(zip(providers, retries, strict=True)))
+        )
 
         # Install the structlog→OTel log bridge once both providers exist.
         # Imported lazily to avoid a circular dep at module import time.
@@ -270,7 +341,7 @@ def configure_observability(
         start_system_metrics_collector()
 
         if not _atexit_registered:
-            atexit.register(shutdown_observability)
+            atexit.register(_shutdown_all)
             _atexit_registered = True
         return True
 
@@ -446,61 +517,118 @@ def _resolve_span_schedule_delay_ms() -> int:
 
 
 def shutdown_observability() -> None:
-    """Flush and shut down the OTel providers installed by ``configure_observability``.
+    """Flush and shut down what the latest ``configure_observability`` call installed.
 
     Idempotent and safe to call when no exporter was installed (e.g. when
     ``OTEL_EXPORTER_OTLP_ENDPOINT`` was unset). Drains the
     BatchSpanProcessor, PeriodicExportingMetricReader, and
     BatchLogRecordProcessor queues so spans / metrics / logs reach the
-    collector before the process exits.
+    collector before the process exits. An earlier call's providers go on: OpenTelemetry
+    keeps the first ones as the global ones. All that are left are shut down at exit.
 
-    A collector that accepts nothing for ``_FLUSH_SILENCE_S`` (it is gone, or hangs) is
-    given up with a warning: the exporters' own retries held the exit for about 20 s, and
-    ``ros2 launch`` kills after 10. One that goes on accepting gets everything.
+    The exporters' own retries held an exit for about 20 s, and ``ros2 launch`` kills after 10.
+    So a signal (traces, metrics or logs) is given up, with a warning, once its collector has
+    accepted nothing for ``_GONE_S`` while it refuses, or for ``_SLOW_S`` while a request is
+    under way. One that goes on accepting gets everything. Ctrl+C meanwhile is raised at the
+    end.
     """
+    global _service_name, _endpoint
+
+    with _lock:
+        ended = [_pipelines.pop()] if _pipelines else []
+        if _pipelines:
+            _service_name, _endpoint = _pipelines[-1].service_name, _pipelines[-1].endpoint
+    _shut_down(ended)
+
+
+def _shutdown_all() -> None:
+    """The exit handler: everything not shut down yet."""
+    with _lock:
+        ended = list(_pipelines)
+        _pipelines.clear()
+    _shut_down(ended)
+
+
+def _shut_down(pipelines: list[_Pipeline]) -> None:
     global _tracer_provider, _meter_provider, _logger_provider
 
     with _lock:
-        providers = list(_installed)
-        _installed.clear()
-        endpoint = _endpoint
         _tracer_provider = None
         _meter_provider = None
         _logger_provider = None
 
+    flushed = threading.Event()  # an interrupted `Thread.join` takes the thread for ended
+
+    def flush() -> None:
+        try:
+            _flush(pipelines)
+        finally:
+            flushed.set()
+
+    # Daemons: the process may end while an exporter still retries.
+    try:
+        threading.Thread(target=flush, name="otel-flush", daemon=True).start()
+    except RuntimeError:  # Python 3.12.0 and 3.12.1 start no thread at exit
+        _flush(pipelines, threaded=False)
+        return
+    interrupted = False
+    while not flushed.is_set():
+        try:
+            flushed.wait()
+        except KeyboardInterrupt:  # a second Ctrl+C: the wait is short, the telemetry is not
+            interrupted = True
+    if interrupted:
+        raise KeyboardInterrupt
+
+
+def _flush(pipelines: list[_Pipeline], *, threaded: bool = True) -> None:
     # Stop the host sampler before draining the meter so the final tick
     # lands in the export batch instead of being dropped on shutdown.
     from openral_observability.system_metrics import stop_system_metrics_collector
 
     stop_system_metrics_collector()
 
-    if not providers:
-        return
-
-    def flush() -> None:
-        for provider in providers:
-            try:
-                provider.shutdown()
-            except Exception:  # reason: said here, and the next ones still hold telemetry
-                structlog.get_logger(__name__).error(
-                    "observability.shutdown_failed",
-                    provider=type(provider).__name__,
-                    endpoint=endpoint,
-                    exc_info=True,
-                )
-
-    began = time.monotonic()
-    # Daemon: the process may end while an exporter still retries.
-    thread = threading.Thread(target=flush, name="openral-otel-flush", daemon=True)
-    thread.start()
-    while thread.is_alive():
-        left_s = max(began, _last_accepted_at) + _FLUSH_SILENCE_S - time.monotonic()
-        if left_s <= 0.0:
+    running = []
+    # Traces first: the metrics count what of them was lost.
+    for number, signal in enumerate(("traces", "metrics", "logs")):
+        for pipeline in pipelines:
+            provider, retries = pipeline.signals[number]
+            retries.end()
+            thread = threading.Thread(
+                target=_shut_down_provider, args=(provider, signal, pipeline.endpoint), daemon=True
+            )
+            running.append((thread, retries, signal, pipeline.endpoint))
+            if not threaded:
+                thread.run()  # here and now
+                continue
+            thread.start()
+            thread.join(_HEAD_START_S)  # one that hangs does not keep the next from being sent
+    while any(thread.is_alive() and not retries.given_up for thread, retries, *_ in running):
+        time.sleep(0.02)
+    for thread, retries, signal, endpoint in running:
+        if thread.is_alive() or retries.lost:
             structlog.get_logger(__name__).warning(
                 "observability.flush_abandoned",
-                endpoint=endpoint,
-                silent_s=_FLUSH_SILENCE_S,
-                detail="the collector accepts nothing; the last telemetry is lost",
+                signal=signal,
+                collector=_host(endpoint),
+                detail="the collector did not take it; the last telemetry is lost",
             )
-            return
-        thread.join(left_s)
+
+
+def _shut_down_provider(
+    provider: TracerProvider | MeterProvider | LoggerProvider, signal: str, endpoint: str
+) -> None:
+    try:
+        provider.shutdown()
+    except Exception:  # reason: said here, and the others still hold telemetry
+        structlog.get_logger(__name__).error(
+            "observability.shutdown_failed",
+            signal=signal,
+            collector=_host(endpoint),
+            exc_info=True,
+        )
+
+
+def _host(endpoint: str) -> str | None:
+    """The host alone: a URL can hold a password."""
+    return urlsplit(endpoint if "//" in endpoint else f"//{endpoint}").hostname
