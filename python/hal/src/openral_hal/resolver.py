@@ -261,7 +261,10 @@ def _settings_of(ctor: object) -> tuple[set[str], bool]:
     """The settings a HAL constructor names, and whether it also takes any other (``**kwargs``)."""
     if not callable(ctor):
         return set(), True
-    params = inspect.signature(ctor).parameters.values()
+    try:
+        params = inspect.signature(ctor).parameters.values()
+    except (TypeError, ValueError):  # it has none to read; `_construct` calls it all the same
+        return set(), True
     named = {p.name for p in params if p.kind is not inspect.Parameter.VAR_KEYWORD}
     # Not values a file can hold: the manifest itself and the transport's callables.
     settings = {n for n in named - {"description"} if not n.endswith("_fn")}
