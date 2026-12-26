@@ -250,7 +250,10 @@ def test_a_private_file_stays_private_and_a_link_a_link(tmp_path: Path) -> None:
 
 
 def test_a_write_that_fails_leaves_the_original(tmp_path: Path) -> None:
-    """A full disk, by the file size limit: the longer new file does not fit, the backup does."""
+    """A full disk, by the file size limit: the longer new file does not fit, the backup does.
+
+    The backup goes again, so that a second run is not refused.
+    """
     path = tmp_path / "robot.yaml"
     original = _with_dead_fields(_OPENARM_01).encode("utf-8")
     path.write_bytes(original)
@@ -265,7 +268,20 @@ def test_a_write_that_fails_leaves_the_original(tmp_path: Path) -> None:
         os._exit(0)
     assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 7
     assert path.read_bytes() == original
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["robot.yaml", "robot.yaml.bak"]
+    assert [p.name for p in tmp_path.iterdir()] == ["robot.yaml"]
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root can give a file to another user")
+def test_root_leaves_the_file_to_its_owner(tmp_path: Path) -> None:
+    path = tmp_path / "robot.yaml"
+    path.write_bytes(_OPENARM_01.read_bytes())
+    path.chmod(0o600)
+    os.chown(path, 1234, 2345)
+    code, output = _run(str(path), "--write")
+    assert code == 0, output
+    for written in (path, tmp_path / "robot.yaml.bak"):
+        info = written.stat()
+        assert (info.st_uid, info.st_gid, info.st_mode & 0o777) == (1234, 2345, 0o600)
 
 
 def test_a_change_saved_meanwhile_is_not_overwritten(tmp_path: Path) -> None:

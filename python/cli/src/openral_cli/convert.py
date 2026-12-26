@@ -7,12 +7,13 @@ is parsed and compared with the original before it is returned: no other value m
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import difflib
 import os
 import re
 import reprlib
-import shutil
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -393,7 +394,8 @@ def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
     """Convert one file; returns the result and its unified diff.
 
     With ``write``, copies the original to ``<path>.bak`` first and then replaces it in one step.
-    Both keep its permissions, and a link stays a link.
+    Both keep its permissions, and as root its owner. A link stays a link. When the replacement
+    fails, the copy is removed again.
 
     Raises:
         ConvertError: See ``convert_text``; also when ``<path>.bak`` already exists, or when the
@@ -425,15 +427,23 @@ def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
             _write_new(backup, original, like=path)
         except FileExistsError as exc:
             raise ConvertError(f"{backup} already exists; move it away first.") from exc
-        _replace(path.resolve(), original, done.text.encode("utf-8"))
+        try:
+            _replace(path.resolve(), original, done.text.encode("utf-8"))
+        except BaseException:
+            backup.unlink(missing_ok=True)  # the original is untouched; a second run needs the name
+            raise
     return done, diff
 
 
 def _write_new(path: Path, content: bytes, *, like: Path) -> None:
-    """Create ``path``, readable by nobody else until it has the permissions of ``like``."""
+    """Create ``path``, readable by nobody else until it has the owner and mode of ``like``."""
     with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as new:
         try:
-            shutil.copymode(like, path)
+            theirs = like.stat()
+            if (theirs.st_uid, theirs.st_gid) != (os.geteuid(), os.getegid()):
+                with contextlib.suppress(PermissionError):  # only root may give a file away
+                    os.fchown(new.fileno(), theirs.st_uid, theirs.st_gid)
+            os.fchmod(new.fileno(), stat.S_IMODE(theirs.st_mode))
             new.write(content)
             new.flush()
             os.fsync(new.fileno())
