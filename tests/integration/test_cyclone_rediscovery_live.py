@@ -200,7 +200,12 @@ def test_a_deploy_node_takes_the_receive_buffer_the_computer_allows() -> None:
     env |= {"ROS_DOMAIN_ID": str(isolated_domain_id()), CYCLONEDDS_URI_ENV: ""}
     _apply_rmw_default(env)
     sizes = subprocess.run(
-        [sys.executable, "-c", _BUFFERS], env=env, capture_output=True, text=True, timeout=60
+        [sys.executable, "-c", _BUFFERS],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
     )
     # The kernel reports twice what it was asked for.
     want = 2 * min(allowed, 4 * 1024 * 1024)

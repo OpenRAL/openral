@@ -73,9 +73,11 @@ step 4. The cost is a little CPU: 50 idle nodes used 13 % of one core of a 2.1 G
     export ROS_DOMAIN_ID=43 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
     ```
 
-    Then press the stop once and see that the robot reports it, before you rely on it. If you have a `CYCLONEDDS_URI` of your own, OpenRAL leaves it as it is: add
-    these settings to it. `openral deploy run` warns when one of the first two is missing. It does
-    not check the values.
+    Then press the stop once and see that the robot reports it, before you rely on it.
+
+    If you have a `CYCLONEDDS_URI` of your own, OpenRAL leaves it as it is: add these settings to
+    it. `openral deploy run` warns when one of the first two is missing. It does not check the
+    values.
 
 Then start the deploy again. The line `dds_transport_ready: rmw=rmw_cyclonedds_cpp` confirms it.
 
