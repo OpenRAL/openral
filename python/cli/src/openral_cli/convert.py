@@ -13,7 +13,6 @@ import difflib
 import os
 import re
 import reprlib
-import stat
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -393,9 +392,10 @@ def _load_errors(
 def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
     """Convert one file; returns the result and its unified diff.
 
-    With ``write``, copies the original to ``<path>.bak`` first and then writes the file in place,
-    so its owner, its permissions, a link and a mount stay. When that fails, as on a full disk,
-    the file gets its original text back and the copy goes; the copy stays if even that fails.
+    With ``write``, copies the original to ``<path>.bak`` first, which only the file's owner can
+    read, and then writes the file in place, so its owner, its permissions, a link and a mount
+    stay. When that fails, as on a full disk, the file gets its original text back and the copy
+    goes; the copy stays if even that fails.
 
     Raises:
         ConvertError: See ``convert_text``; also when ``<path>.bak`` already exists, or when the
@@ -431,43 +431,39 @@ def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
     return done, diff
 
 
-def _write_new(path: Path, content: bytes, *, like: Path) -> None:
-    """Create ``path``, readable by nobody else until it has the owner and mode of ``like``."""
-    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as new:
-        try:
-            theirs = like.stat()
-            mode = stat.S_IMODE(theirs.st_mode)
-            ours = os.fstat(new.fileno())
-            if ours.st_gid != theirs.st_gid:
-                try:
-                    os.fchown(new.fileno(), -1, theirs.st_gid)
-                except PermissionError:
-                    mode &= ~stat.S_IRWXG  # not our group: what it may do is not for another one
-            if ours.st_uid != theirs.st_uid:
-                with contextlib.suppress(PermissionError):  # only root may give a file away
-                    os.fchown(new.fileno(), theirs.st_uid, -1)
-            os.fchmod(new.fileno(), mode)
-            new.write(content)
-            new.flush()
-            os.fsync(new.fileno())
-        except BaseException:
-            path.unlink()
-            raise
-
-
 def _write_in_place(fd: int, original: bytes, content: bytes, path: Path) -> None:
     """Write ``content`` over ``original`` in ``fd``, open at ``path``, after a copy of it."""
     backup = path.with_name(path.name + ".bak")
     try:
-        _write_new(backup, original, like=path)
+        _write_backup(backup, original, like=os.fstat(fd))
     except FileExistsError as exc:
         raise ConvertError(f"{backup} already exists; move it away first.") from exc
     try:
         _overwrite(fd, content)
-    except OSError:
-        _overwrite(fd, original)  # fits: it was there before; if not, the copy stays
+    except OSError as exc:
+        try:
+            _overwrite(fd, original)
+        except OSError:
+            raise ConvertError(
+                f"writing failed ({exc}); the file may be half written; the original is {backup}."
+            ) from exc
         backup.unlink()  # a second run needs the name
         raise
+
+
+def _write_backup(path: Path, content: bytes, *, like: os.stat_result) -> None:
+    """Create ``path`` for its owner alone: ``like``'s, as far as this process may say so."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        if os.geteuid() != like.st_uid:
+            with contextlib.suppress(OSError):  # only root may, and not for an unmapped user
+                os.fchown(fd, like.st_uid, -1)
+        _overwrite(fd, content)
+    except BaseException:
+        path.unlink()
+        raise
+    finally:
+        os.close(fd)
 
 
 def _overwrite(fd: int, content: bytes) -> None:

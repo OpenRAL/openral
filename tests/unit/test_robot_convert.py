@@ -13,7 +13,6 @@ from openral_cli import convert
 from openral_cli.convert import (
     Converted,
     ConvertError,
-    _write_new,
     convert_file,
     convert_text,
 )
@@ -286,39 +285,38 @@ def test_root_leaves_the_file_to_its_owner(tmp_path: Path) -> None:
     os.chown(path, 1234, 2345)
     code, output = _run(str(path), "--write")
     assert code == 0, output
+    assert (path.stat().st_uid, path.stat().st_gid) == (1234, 2345)
     for written in (path, tmp_path / "robot.yaml.bak"):
-        info = written.stat()
-        assert (info.st_uid, info.st_gid, info.st_mode & 0o777) == (1234, 2345, 0o600)
+        assert (written.stat().st_uid, written.stat().st_mode & 0o777) == (1234, 0o600)
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="only root can become another user")
-@pytest.mark.parametrize(
-    ("groups", "gid", "mode"), [([2345], 2345, 0o660), ([], 1000, 0o600)], ids=["member", "other"]
-)
-def test_another_users_file_keeps_its_group_or_loses_the_groups_rights(
-    tmp_path: Path, groups: list[int], gid: int, mode: int
+def test_the_copy_is_for_the_owner_alone_and_the_file_keeps_its_mode(tmp_path: Path) -> None:
+    """The copy may lie in a more open folder than the file: beside a link to it."""
+    path = tmp_path / "robot.yaml"
+    path.write_bytes(_OPENARM_01.read_bytes())
+    path.chmod(0o664)
+    convert_file(path, write=True)
+    assert path.stat().st_mode & 0o777 == 0o664
+    assert (tmp_path / "robot.yaml.bak").stat().st_mode & 0o777 == 0o600
+
+
+def test_when_even_the_original_cannot_be_put_back_the_message_names_the_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    shared = tmp_path / "shared"
-    shared.mkdir()
-    shared.chmod(0o777)
-    like = shared / "robot.yaml"
-    like.write_bytes(b"theirs")
-    os.chown(like, 0, 2345)
-    like.chmod(0o660)
-    child = os.fork()
-    if child == 0:  # by relative paths: the parents of tmp_path are root's alone
-        try:
-            os.chdir(shared)
-            os.setgroups(groups)
-            os.setgid(1000)
-            os.setuid(1000)
-            _write_new(Path("new"), b"ours", like=Path("robot.yaml"))
-        except BaseException:
-            os._exit(1)
-        os._exit(0)
-    assert os.waitpid(child, 0)[1] == 0
-    info = (shared / "new").stat()
-    assert (info.st_uid, info.st_gid, info.st_mode & 0o777) == (1000, gid, mode)
+    path = tmp_path / "robot.yaml"
+    path.write_bytes(_OPENARM_01.read_bytes())
+    sync, synced = os.fsync, []
+
+    def failing_after_the_copy(fd: int) -> None:
+        synced.append(fd)
+        if len(synced) > 1:
+            raise OSError(5, "Input/output error")
+        sync(fd)
+
+    monkeypatch.setattr(os, "fsync", failing_after_the_copy)
+    with pytest.raises(ConvertError, match=r"half written; the original is .*robot\.yaml\.bak"):
+        convert_file(path, write=True)
+    assert (tmp_path / "robot.yaml.bak").read_bytes() == _OPENARM_01.read_bytes()
 
 
 def test_a_change_saved_meanwhile_is_not_overwritten(
