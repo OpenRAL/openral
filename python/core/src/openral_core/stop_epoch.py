@@ -230,7 +230,9 @@ class UnansweredReset:
         if status.drop_reason in _JOG_OPEN:
             return None
         if not status.latched:
-            return True
+            # Unstopped before the reset too: this does not show that the reset ran, and a HAL or
+            # runner that waits for its release may still be stopped.
+            return True if self._asked.latched else None
         if self._stopped_since_s is None:
             self._stopped_since_s = now_s
         return False if now_s - self._stopped_since_s >= self._HANDLED_S else None
