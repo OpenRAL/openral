@@ -311,9 +311,12 @@ class ComposedHAL:
             for part in self._parts:
                 part.connect()
                 done.append(part)
-        except BaseException:
+        except BaseException as exc:
             for part in reversed(done):
-                part.disconnect()
+                try:
+                    part.disconnect()
+                except Exception as also:  # reason: the others must be disconnected too
+                    exc.add_note(f"ComposedHAL: disconnect of {type(part).__name__}: {also}")
             raise
 
     def disconnect(self) -> None:
