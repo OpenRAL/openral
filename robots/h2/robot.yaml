@@ -3821,4 +3821,4 @@ allowed_collision_pairs:
   - [torso_link, waist_roll_link]
   - [torso_link, waist_yaw_link]
   - [waist_roll_link, waist_yaw_link]
-schema_version: "0.2"
+schema_version: "0.3"

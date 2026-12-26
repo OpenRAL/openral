@@ -271,7 +271,7 @@ onboard_compute:
   gripper_command_topic: /gripper_position_control_host
   gripper_feedback_topic: /gripper_stroke_host
 
-schema_version: "0.2"
+schema_version: "0.3"
 
 # The two fingers, as the vendor URDF has them: `fixed` joints on arm_seg6 (at the
 # closed pose, q = 0) that declare a 0-0.03 m slide the twin's MJCF actuates. The

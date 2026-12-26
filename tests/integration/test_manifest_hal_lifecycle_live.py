@@ -144,13 +144,13 @@ def test_manifest_node_tolerates_hal_parameters_block(tmp_path: Path) -> None:
 
     ``build_hal`` threads ``hal.parameters.defaults`` into the constructor and
     drops keys the derived sim ``MujocoArmHAL`` does not accept (here a real
-    ``robot_ip`` transport default), so the node configures cleanly instead of
+    ``fci_ip`` transport default), so the node configures cleanly instead of
     raising — proving the ``hal.parameters`` seam is safe on the live path.
     """
     manifest = yaml.safe_load(FRANKA_YAML.read_text())
     manifest["hal"] = {
         **manifest.get("hal", {}),
-        "parameters": {"defaults": {"robot_ip": "192.168.1.10"}},
+        "parameters": {"defaults": {"fci_ip": "192.168.1.10"}},
     }
     patched = tmp_path / "robot.yaml"
     patched.write_text(yaml.safe_dump(manifest, sort_keys=False))
