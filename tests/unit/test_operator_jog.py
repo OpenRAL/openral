@@ -293,7 +293,7 @@ while not heard:
     signal.pause()  # the sender is running
 heard.clear()
 asked, stops = 0, []
-until = time.monotonic() + 45  # a busy computer gives the sender little time
+until = time.monotonic() + 25  # a busy computer gives the sender little time
 while asked < 20000 or (len(heard) <= 100 and time.monotonic() < until):
     asked += 1
     stop_through_signals(lambda: stops.append(1))

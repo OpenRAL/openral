@@ -7,6 +7,9 @@ the kernel's (wall-clock seeded); nothing is read back from the gate under test.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 from openral_core.stop_epoch import (
     KernelStatus,
@@ -186,3 +189,24 @@ def test_what_a_reset_without_an_answer_did(
         told.append(reset.by(KernelStatus(received, latched, stop_epoch), at_s))
     assert told[-1] is released
     assert not any(answer is not None for answer in told[:-1])
+
+
+def test_a_kernel_that_was_not_stopped_does_not_say_that_a_reset_worked() -> None:
+    """A second reset, for a HAL that missed the first release: its release may never go out."""
+    asked = KernelStatus(4, False, 101)
+    reset = UnansweredReset(asked, asked)
+    assert reset.by(KernelStatus(5, False, 101), 0.9) is None
+    assert reset.by(KernelStatus(6, False, 101), 1.9) is None
+
+
+@pytest.mark.parametrize("name", ["DROP_JOG_ACTIVE", "DROP_JOG_REFUSED"])
+def test_an_open_jog_session_does_not_say_that_a_reset_worked(name: str) -> None:
+    """The kernel is unstopped then because somebody else started to jog, for that jog only."""
+    idl = Path(__file__).resolve().parents[3] / "packages/msgs/msg/SafetyStatus.msg"
+    found = re.search(rf"^uint8 {name}\s*=\s*(\d+)$", idl.read_text(encoding="utf-8"), re.M)
+    assert found is not None
+    asked = KernelStatus(4, True, 101)
+    reset = UnansweredReset(asked, asked)
+    assert reset.by(KernelStatus(5, False, 101, int(found[1])), 0.9) is None
+    assert reset.by(KernelStatus(6, False, 101, int(found[1])), 1.9) is None
+    assert reset.by(KernelStatus(7, False, 101), 2.9) is True  # the session is over

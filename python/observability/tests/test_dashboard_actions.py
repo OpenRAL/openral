@@ -655,6 +655,7 @@ async def test_estop_reset(
         ([(0.0, True, 101), (0.1, True, 101)], 504, "free to move"),  # and it hangs again
         # Restarted: the reset never reached this kernel, which starts unstopped.
         ([(0.0, True, 101), (0.1, False, 101 + 2_000_000)], 504, "free to move"),
+        ([(0.0, True, 101), (0.1, None, 101)], 504, "free to move"),  # somebody else jogs
         ([(0.0, False, 101)], 504, "free to move"),  # the last word of a dead kernel
         ([], 504, "free to move"),
     ],
@@ -664,6 +665,7 @@ async def test_estop_reset(
         "held-up",
         "held-up-again",
         "restarted",
+        "jogged",
         "silent-since",
         "never-heard",
     ],
@@ -671,14 +673,14 @@ async def test_estop_reset(
 async def test_an_unanswered_reset_goes_by_the_kernels_next_statuses(
     ros2: Callable[[str], Path],
     monkeypatch: pytest.MonkeyPatch,
-    reports: list[tuple[float, bool, int]],
+    reports: list[tuple[float, bool | None, int]],
     status: int,
     says: str,
 ) -> None:
     """The kernel can release the stop and its answer be lost: silence is no "still stopped".
 
-    ``reports``: seconds after the time for the answer ran out, latched, stop count. The first one
-    comes before the reset.
+    ``reports``: seconds after the time for the answer ran out, latched (``None``: not, but a jog
+    session is open), stop count. The first one comes before the reset.
     """
     from openral_observability.dashboard import app
 
@@ -686,11 +688,11 @@ async def test_an_unanswered_reset_goes_by_the_kernels_next_statuses(
     log = ros2("slow_ok")  # the answer comes after 1 s
     store = TelemetryStore()
 
-    def report(latched: bool, stop_epoch: int) -> None:
+    def report(latched: bool | None, stop_epoch: int) -> None:
         store.set_safety_status(
-            latched=latched,
-            drop_reason=106 if latched else 255,
-            drop_reason_label="external_estop" if latched else "none",
+            latched=bool(latched),
+            drop_reason={True: 106, False: 255, None: 112}[latched],
+            drop_reason_label={True: "external_estop", False: "none", None: "jog_active"}[latched],
             detail="",
             rskill_id="",
             trace_id="",

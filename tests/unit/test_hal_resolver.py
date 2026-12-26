@@ -16,13 +16,14 @@ no ``"foo"`` placeholders).
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 
 import pytest
 from openral_core import HalEntrypoints, RobotDescription
 from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
 from openral_hal import build_hal
-from openral_hal.resolver import HalMode, refuse_unknown_hal_defaults
+from openral_hal.resolver import HalMode, _settings_of, refuse_unknown_hal_defaults
 from pydantic import ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -124,6 +125,11 @@ class TestUnknownDriverSettings:
         robot.hal.parameters.defaults["left_can_interfce"] = "can0"
         with pytest.raises(ROSConfigError, match="did you mean `left_can_interface`"):
             refuse_unknown_hal_defaults(robot)
+
+    def test_a_hal_without_a_readable_signature_is_not_checked(self) -> None:
+        with pytest.raises(ValueError, match="no signature"):
+            inspect.signature(dict)
+        assert _settings_of(dict) == (set(), True)
 
     @pytest.mark.parametrize(
         "robot_id", sorted(p.parent.name for p in (REPO_ROOT / "robots").glob("*/robot.yaml"))
