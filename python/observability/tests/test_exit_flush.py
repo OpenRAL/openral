@@ -170,7 +170,7 @@ _ALL = {"traces", "metrics", "logs"}
 
 @pytest.mark.parametrize("protocol", ["http/protobuf", "grpc"])
 def test_a_node_whose_collector_is_gone_ends_soon(protocol: str, unused_tcp_port: int) -> None:
-    after_s, said = _run(f"http://127.0.0.1:{unused_tcp_port}", protocol)
+    after_s, said = _run(f"http://127.0.0.1:{unused_tcp_port}", protocol, args=["--ros-args"])
     assert said.count("observability.flush_abandoned") == len(_ALL), said
     assert after_s < 4.0, said  # 1.7 s, and the interpreter's own exit on a loaded machine
 
@@ -267,7 +267,7 @@ part.shutdown = fails
 def test_a_signal_that_is_refused_costs_the_others_nothing() -> None:
     """A collector whose trace pipeline is full. The metrics waited behind the traces."""
     with _collector(refuses=lambda path: path == "/v1/traces") as collector:
-        after_s, said = _run(collector.url)
+        after_s, said = _run(collector.url, args=["--ros-args"])
     assert collector.signals == {"metrics", "logs"}
     assert said.count("observability.flush_abandoned") == 1, said
     assert after_s < 4.0, said
@@ -373,6 +373,21 @@ def test_a_collector_that_is_back_just_after_the_exit_began_gets_everything() ->
     with _collector(refuses=down) as collector:
         _, said = _run(collector.url, spans=5, then="time.sleep(4.0)\n")
     assert collector.spans == {f"span {i}": 1 for i in range(5)}, said
+
+
+def test_a_command_tries_again_for_as_long_as_the_exporter() -> None:
+    """Nothing kills a command: a collector that restarts at its end still gets everything."""
+    first: list[float] = []
+
+    def down(_path: str) -> bool:
+        first.append(time.monotonic())
+        return first[-1] - first[0] < 5.0
+
+    with _collector(refuses=down) as collector:
+        _, said = _run(collector.url)
+    assert collector.spans == {f"span {i}": 1 for i in range(_SPANS)}, said
+    assert collector.signals == _ALL
+    assert "observability.flush_abandoned" not in said
 
 
 def test_a_grpc_collector_that_is_back_just_after_the_exit_began_gets_everything(

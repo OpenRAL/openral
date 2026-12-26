@@ -74,9 +74,10 @@ _ENV_SPAN_SCHEDULE_DELAY_MS = "OPENRAL_OTEL_SPAN_SCHEDULE_DELAY_MS"
 _DEFAULT_SPAN_SCHEDULE_DELAY_MS = 30
 
 #: The exit gives a signal up when its collector has accepted nothing for this long:
-_GONE_S: Final = 1.5  # it refuses, and so does every retry
-_SLOW_S: Final = 10.0  # a request is under way; this is the exporters' default
-_SLOW_NODE_S: Final = 3.5  # the same in a ROS node: ``ros2 launch`` sends SIGTERM after 5 s
+_SLOW_S: Final = 10.0  # the exporters' default for one batch with all its retries
+#: A ROS node has less: ``ros2 launch`` sends SIGTERM after 5 s.
+_SLOW_NODE_S: Final = 3.5  # a request is under way
+_GONE_NODE_S: Final = 1.5  # it refuses, and so does every retry
 _SLOWEST_S: Final = 60.0  # OTEL_EXPORTER_OTLP_TIMEOUT counts up to here; some set milliseconds
 _SHARED_S: Final = 10.0  # for the queues of an exporter that goes on, and that may keep filling
 _RETRY_S: Final = 0.5  # between two attempts at exit
@@ -246,14 +247,12 @@ class _Retries(threading.Event):
     @property
     def given_up(self) -> bool:
         """Whether the exit has waited long enough for this collector."""
-        slow_s = (
-            _SLOW_NODE_S
-            if "--ros-args" in sys.argv
-            else max(_SLOW_S, min(self._timeout_s, _SLOWEST_S))
-        )
         now, refused_at = time.monotonic(), self._refused_at
-        gone = self._refused and refused_at is not None and now - refused_at > _GONE_S
-        return gone or now - self._accepted_at > slow_s
+        waited_s = now - self._accepted_at
+        if "--ros-args" not in sys.argv:
+            return waited_s > max(_SLOW_S, min(self._timeout_s, _SLOWEST_S))
+        gone = self._refused and refused_at is not None and now - refused_at > _GONE_NODE_S
+        return gone or waited_s > _SLOW_NODE_S
 
 
 @dataclass
@@ -675,11 +674,10 @@ def shutdown_observability() -> None:
 
     The exporters' own retries held an exit for about 20 s, and ``ros2 launch`` kills after 10.
     (It sends SIGTERM, which ends most nodes, after 5.) So a signal (traces, metrics or logs)
-    is given up, with a warning, once its collector has accepted nothing for ``_GONE_S`` while
-    it refuses, or for ``_SLOW_S`` (a node: ``_SLOW_NODE_S``) while a request is under way.
-    One that goes on accepting
-    gets everything, however long it takes. Ctrl+C meanwhile is raised at the end, a second one
-    at once. At exit on Python 3.12.0 and 3.12.1,
+    is given up, with a warning, once its collector has accepted nothing for ``_SLOW_S``. In a
+    ROS node that is ``_SLOW_NODE_S``, or ``_GONE_NODE_S`` while the collector refuses. One that
+    goes on accepting gets everything, however long it takes. Ctrl+C meanwhile is raised at the
+    end, a second one at once. At exit on Python 3.12.0 and 3.12.1,
     which start no thread there, the signals go one after the other, and a collector that hangs
     holds each for the exporter's own 10 s.
     """
