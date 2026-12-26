@@ -48,6 +48,28 @@ def test_endpoint_arg_overrides_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert configure_observability(service_name="test-env", endpoint=None) is True
 
 
+def test_a_call_without_an_endpoint_does_not_lift_the_consent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first call's providers still export to the public host."""
+    from openral_observability.compliance import free_text_may_leave_host, images_may_leave_host
+
+    for name in ("OTEL_EXPORTER_OTLP_ENDPOINT", "OPENRAL_TELEMETRY_IMAGE_CONSENT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("OPENRAL_TELEMETRY_TEXT_CONSENT", raising=False)
+    public = _sdk._Pipeline("test-public", "https://otlp.example.com", signals=())
+    monkeypatch.setattr(_sdk, "_pipelines", [public])
+    monkeypatch.setattr(_sdk, "_endpoint", public.endpoint)
+
+    assert configure_observability(service_name="test-later") is False
+    assert not images_may_leave_host()
+    assert not free_text_may_leave_host()
+
+    # Nor does a second collector on this machine.
+    monkeypatch.setattr(_sdk, "_endpoint", "http://127.0.0.1:4318")
+    assert not images_may_leave_host()
+
+
 def test_shutdown_is_safe_when_unconfigured() -> None:
     """shutdown_observability() must be a no-op if no exporter was installed."""
     shutdown_observability()

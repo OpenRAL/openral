@@ -317,7 +317,7 @@ def images_may_leave_host(endpoint: str | None = None) -> bool:
     is logged once per endpoint, so blank camera tiles are never a silent mystery.
 
     Args:
-        endpoint: The OTLP endpoint; default the one ``configure_observability`` installed.
+        endpoint: The OTLP endpoint; default every one this process exports to.
 
     Example:
         >>> images_may_leave_host("http://127.0.0.1:4318")
@@ -325,13 +325,7 @@ def images_may_leave_host(endpoint: str | None = None) -> bool:
         >>> images_may_leave_host("http://otelcol:4317")
         True
     """
-    if endpoint is None:
-        from openral_observability import _sdk
-
-        endpoint = _sdk._endpoint
-    return _may_leave_host(
-        endpoint or "", os.environ.get(_IMAGE_CONSENT_ENV) == "1", "images", _IMAGE_CONSENT_ENV
-    )
+    return _may_leave_host(endpoint, "images", _IMAGE_CONSENT_ENV)
 
 
 def free_text_may_leave_host(endpoint: str | None = None) -> bool:
@@ -343,23 +337,25 @@ def free_text_may_leave_host(endpoint: str | None = None) -> bool:
     consent). Withholding is logged once per endpoint.
 
     Args:
-        endpoint: The OTLP endpoint; default the one ``configure_observability`` installed.
+        endpoint: The OTLP endpoint; default every one this process exports to.
 
     Example:
         >>> free_text_may_leave_host("http://127.0.0.1:4318")
         True
     """
-    if endpoint is None:
-        from openral_observability import _sdk
+    return _may_leave_host(endpoint, "free_text", _TEXT_CONSENT_ENV)
 
-        endpoint = _sdk._endpoint
-    return _may_leave_host(
-        endpoint or "", os.environ.get(_TEXT_CONSENT_ENV) == "1", "free_text", _TEXT_CONSENT_ENV
-    )
+
+def _may_leave_host(endpoint: str | None, what: str, consent_env: str) -> bool:
+    from openral_observability import _sdk
+
+    consent = os.environ.get(consent_env) == "1"
+    to = _sdk.endpoints() if endpoint is None else {endpoint}
+    return all([_may_reach(e, consent, what, consent_env) for e in to])
 
 
 @functools.lru_cache(maxsize=16)
-def _may_leave_host(endpoint: str, consent: bool, what: str, consent_env: str) -> bool:
+def _may_reach(endpoint: str, consent: bool, what: str, consent_env: str) -> bool:
     """The decision for one ``(endpoint, consent)``; cached so it is logged once."""
     if consent or not endpoint:
         return True
@@ -372,7 +368,7 @@ def _may_leave_host(endpoint: str, consent: bool, what: str, consent_env: str) -
     if not local:
         log.warning(
             f"telemetry.{what}_withheld",
-            endpoint=endpoint,
+            endpoint=host,  # not the URL: it can hold a password
             hint=f"set {consent_env}=1 if the deployer consents to {what} leaving the host",
         )
     return local

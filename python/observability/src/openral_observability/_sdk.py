@@ -258,8 +258,9 @@ def configure_observability(
     resolved = endpoint if endpoint is not None else os.environ.get(_ENV_ENDPOINT)
     with _lock:
         if resolved is None:
-            _service_name = service_name
-            _endpoint = None
+            if not _pipelines:  # else an earlier call's go on exporting
+                _service_name = service_name
+                _endpoint = None
             # No exporters, but the log floor still applies (see
             # ``apply_structlog_level_floor``): the stock structlog config
             # prints every DEBUG event, and a deploy runtime emits hundreds
@@ -627,6 +628,12 @@ def _shut_down_provider(
             collector=_host(endpoint),
             exc_info=True,
         )
+
+
+def endpoints() -> set[str]:
+    """Every collector this process exports to now."""
+    with _lock:
+        return {p.endpoint for p in _pipelines} | ({_endpoint} if _endpoint else set())
 
 
 def _host(endpoint: str) -> str | None:
