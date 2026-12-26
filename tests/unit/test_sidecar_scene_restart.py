@@ -474,25 +474,43 @@ def test_the_answer_of_a_model_that_took_the_port_while_a_request_waited_is_not_
                 server.stdout.close()
 
 
-#: Our launcher up to its server: it leaves its record, and serves if it is told so.
-_RLDX_LAUNCHER = f"""
+_RLDX_UPSTREAM = """
 import sys, time
-sys.path[:0] = {sys.path!r}
-from openral_sim._sidecar_common import write_sidecar_identity
 import msgpack, zmq
-args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
-write_sidecar_identity(
-    port=int(args["--port"]), family="rldx", model=args["--model"],
-    embodiment_tag="GENERAL_EMBODIMENT", quantization="nf4",
-)
-print("recorded", flush=True)
-time.sleep(float(args.get("--loads-s", 120)))
+time.sleep(float(sys.argv[2]))
 sock = zmq.Context().socket(zmq.REP)
-sock.bind(f"tcp://127.0.0.1:{{args['--port']}}")
+sock.bind(f"tcp://127.0.0.1:{sys.argv[1]}")
 print("serving", flush=True)
 while True:
     msgpack.unpackb(sock.recv())
-    sock.send(msgpack.packb({{"status": "ok"}}))
+    sock.send(msgpack.packb({"status": "ok"}))
+"""
+
+#: The end of ``run_sidecar`` with that server: it leaves the record and becomes the server.
+_RLDX_LAUNCHER = f"""
+import os, sys
+from pathlib import Path
+from types import SimpleNamespace
+sys.path[:0] = {sys.path!r}
+from openral_sim import _sidecar_common as common
+args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+server = [sys.executable, "-c", {_RLDX_UPSTREAM!r}, args["--port"], args.get("--loads-s", "120")]
+# The clone and the environment come from the network.
+common.ensure_uv = lambda: "uv"
+common.ensure_source = lambda *_args: Path()
+common.make_isolated_env = lambda _venv: dict(os.environ)
+def _exec(_venv, _wrapper, env):
+    print("recorded", flush=True)
+    os.execvpe(server[0], server, env)
+common.exec_server = _exec
+common.run_sidecar(
+    label="rldx", family="rldx", repo_url="", repo_sha="",
+    args=SimpleNamespace(
+        home=Path(), port=int(args["--port"]), model=args["--model"],
+        embodiment_tag="GENERAL_EMBODIMENT", quantization="nf4",
+    ),
+    install_deps=lambda **_kw: Path(), make_wrapper=lambda **_kw: Path(),
+)
 """
 
 
@@ -502,8 +520,10 @@ def _launched(port: int, model: str, *, loads_s: float) -> Iterator[subprocess.P
     run = subprocess.Popen(
         [sys.executable, "-c", _RLDX_LAUNCHER, *words], stdout=subprocess.PIPE, text=True
     )
-    assert run.stdout is not None and run.stdout.readline() == "recorded\n"
+    assert run.stdout is not None
     try:
+        while run.stdout.readline() != "recorded\n":
+            assert run.poll() is None
         yield run
     finally:
         run.kill()
@@ -527,18 +547,19 @@ def test_a_launcher_that_does_not_get_the_port_changes_nothing_for_the_run_that_
         first.reset()
         with _launched(port, "org/two", loads_s=120):
             first.reset()
+            _rldx(port, "org/one", auto_spawn=False).close()
             # Whoever wants the other model must not get this one.
             with pytest.raises(ROSConfigError, match="org/two"):
                 _rldx(port, "org/two", auto_spawn=False)
-        # Its record is all there is now: as good as none.
         first.reset()
         first.close()
 
 
-def test_a_run_whose_boot_another_model_answers_does_not_use_it(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("model", ["org/one", "org/two"])
+def test_a_run_whose_boot_another_sidecar_answers_uses_it_only_with_its_own_model(
+    model: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Both started for one port, and the other one was loaded first."""
+    """Both started for one port, the other one was loaded first, and ours wrote its record last."""
     script = tmp_path / "launcher.py"
     script.write_text(_RLDX_LAUNCHER)
     monkeypatch.setenv("OPENRAL_RLDX_SIDECAR_SCRIPT", str(script))
@@ -552,37 +573,40 @@ def test_a_run_whose_boot_another_model_answers_does_not_use_it(
         started.append(popen(*args, **kwargs))
         return started[-1]
 
-    with _launched(port, "org/one", loads_s=4.0):
+    with _launched(port, "org/one", loads_s=4.0) as one:
         monkeypatch.setattr("openral_sim.policies.rldx.subprocess.Popen", _keep)
-        with pytest.raises(ROSConfigError, match="org/two"):
-            adapter = _rldx(port, "org/two", boot_timeout_s=60.0)
+        if model == "org/one":
+            adapter = _rldx(port, model, boot_timeout_s=60.0)
+            adapter.reset()
             adapter.close()
-        assert started[0].poll() is not None  # it never got the port
+        else:
+            with pytest.raises(ROSConfigError, match="org/two"):
+                _rldx(port, model, boot_timeout_s=60.0)
+        assert started[0].poll() is not None  # it can not get the port any more
+        assert one.poll() is None
 
 
-def test_our_launcher_keeps_the_record_of_the_sidecar_that_serves(tmp_path: Path) -> None:
+def test_the_record_of_a_process_that_is_not_on_the_port_says_nothing() -> None:
+    """After a reboot its pid may be another program's, and the sidecar is the operator's."""
     from openral_sim import _sidecar_common
 
     port = _free_port()
-    with _launched(port, "org/one", loads_s=0) as one:
-        assert one.stdout is not None and one.stdout.readline() == "serving\n"
-        before = _sidecar_common.read_sidecar_identity(port)
-        args = SimpleNamespace(home=tmp_path, port=port, model="org/two", quantization="nf4")
-        with pytest.MonkeyPatch.context() as patch, pytest.raises(SystemExit, match="in use"):
-            # The clone and the environment come from the network.
-            patch.setattr(_sidecar_common, "ensure_uv", lambda: "uv")
-            patch.setattr(_sidecar_common, "ensure_source", lambda *_args: tmp_path)
-            patch.setattr(_sidecar_common, "scrub_environ", lambda: None)
-            _sidecar_common.run_sidecar(
-                label="rldx",
-                family="rldx",
-                repo_url="",
-                repo_sha="",
-                args=args,  # type: ignore[arg-type]  # reason: all that it reads
-                install_deps=lambda **_kw: tmp_path,
-                make_wrapper=lambda **_kw: tmp_path,
-            )
-        assert before is not None and _sidecar_common.read_sidecar_identity(port) == before
+    _sidecar_common.write_sidecar_identity(
+        port=port, family="rldx", model="org/old", embodiment_tag="", quantization="nf4"
+    )  # with our pid: a process that runs
+    run = subprocess.Popen(
+        [sys.executable, "-c", _RLDX_UPSTREAM, str(port), "0"], stdout=subprocess.PIPE, text=True
+    )
+    assert run.stdout is not None
+    try:
+        assert run.stdout.readline() == "serving\n"
+        adapter = _rldx(port, "org/one", auto_spawn=False)
+        adapter.reset()
+        adapter.close()
+    finally:
+        run.kill()
+        run.wait(timeout=10)
+        run.stdout.close()
 
 
 def _lingbot_skill(client: SidecarClient) -> Any:

@@ -53,14 +53,14 @@ not is refused.
 
 - A GR00T or RLDX skill that runs in a sidecar uses the upstream server, which does not name
   what it loaded in its replies. OpenRAL compares the record that its launcher
-  (`tools/rldx_sidecar.py`) leaves on this machine: when the skill starts and, if another
-  process has the port, before each request and after its answer. The record has to be that of
-  the process that has the port; OpenRAL refuses the sidecar if it is that of another one that
-  still runs. Another model is still accepted if it was started without that launcher: if there
-  is no record of the process on the port, OpenRAL only logs a warning. A sidecar with the same
-  model that took the place of the first one is accepted, too. Where the owner of a port cannot
-  be read (a server on another machine, in another container or of another user), the record
-  alone decides, and a second start on the port stops the running skill: restart the run then.
+  (`tools/rldx_sidecar.py`) gives the server and leaves on this machine: when the skill starts
+  and, if another process has the port, before each request and after its answer. The record has
+  to be that of the process that has the port. Another model is still accepted if it was started
+  without that launcher: if there is no record of the process on the port, OpenRAL only logs a
+  warning. A sidecar with the same model that took the place of the first one is accepted, too.
+  Where the owner of a port cannot be read (a server on another machine, in another container or
+  of another user), the record alone decides, and a second start on the port stops the running
+  skill: restart the run then.
 - A request that timed out is still carried out when the sidecar was only slow. In simulation
   the scene can then be a step ahead of the policy. Restart the episode if that matters.
 - A sidecar that was replaced during an episode is refused for the rest of it. In a deploy the

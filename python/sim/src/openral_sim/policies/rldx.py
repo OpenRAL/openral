@@ -543,25 +543,16 @@ def _decode_ndarray(obj: dict[str, Any]) -> Any:
     return obj
 
 
-def _runs(pid: str | None) -> bool:
-    try:
-        os.kill(int(pid or ""), 0)
-    except (ValueError, ProcessLookupError):
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def _started_as(owners: set[int], pid: str | None) -> bool:
-    """Whether a port's owner is the process ``pid`` or of the group that it leads.
+def _started_as(owners: set[int], pid: str | None, *, or_by: bool = False) -> bool:
+    """Whether a port's owner is the process ``pid``, or with ``or_by`` of the group it leads.
 
     In a container a process has another pid than here, and its launcher recorded that one.
     """
+    fields = ("NSpid:", "NSpgid:") if or_by else ("NSpid:",)
     for owner in owners:
         with contextlib.suppress(OSError):
             for line in Path(f"/proc/{owner}/status").read_text().splitlines():
-                if line.startswith(("NSpid:", "NSpgid:")) and pid in line.split()[1:]:
+                if line.startswith(fields) and pid in line.split()[1:]:
                     return True
     return False
 
@@ -665,6 +656,7 @@ class _Gr00tFamilySidecarAdapter:
         # installer reproduces them on demand instead of leaving the
         # user with a `uv add` hint.
         from openral_sim._deps import ensure_backend_deps
+        from openral_sim._sidecar_common import socket_owners
 
         ensure_backend_deps("rldx_client")
         try:
@@ -721,6 +713,11 @@ class _Gr00tFamilySidecarAdapter:
         except ROSConfigError:
             self._terminate_child()
             raise
+        owners = socket_owners(self._server) if self._server is not None else set()
+        child = self._child
+        if child is not None and owners and not _started_as(owners, str(child.pid), or_by=True):
+            # Another run's sidecar with the same model has the port: ours cannot get it.
+            self._terminate_child()
         _log.info("rldx_sidecar_connected", endpoint=endpoint, mode="auto-spawned")
 
     # ─── Public PolicyAdapter contract ───────────────────────────────
@@ -868,35 +865,34 @@ class _Gr00tFamilySidecarAdapter:
 
         A missing record (sidecar booted before this control, or by some
         other path) is unverifiable, not a mismatch: we log and proceed,
-        preserving the operator-managed-sidecar workflow. So is the record
-        of a process that is gone, when another one has the port.
+        preserving the operator-managed-sidecar workflow. So is a record
+        on disk that is of another process than the one that has the port:
+        whoever launches last for a port writes it. The server's own record,
+        which it carries along, comes first.
 
         Raises:
             ROSConfigError: when the recorded identity disagrees with what
-                this adapter is configured to serve, or is that of a process
-                that runs but does not have the port.
+                this adapter is configured to serve.
         """
-        from openral_sim._sidecar_common import read_sidecar_identity, socket_owners
+        from openral_sim._sidecar_common import (
+            read_process_identity,
+            read_sidecar_identity,
+            socket_owners,
+        )
 
         server = self._listening_socket()
-        recorded = read_sidecar_identity(self.port)
         owners = socket_owners(server) if server is not None else set()
-        if recorded is not None and owners and not _started_as(owners, recorded.get("pid")):
-            if _runs(recorded.get("pid")):
-                raise ROSConfigError(
-                    f"The {self.family} sidecar on {endpoint} (pid {min(owners)}) is not the one "
-                    f"that was started last for this port (pid {recorded['pid']}, "
-                    f"{recorded.get('model')!r}), so it is unknown what it serves. Stop one of "
-                    f"them, or give this run a port of its own (OPENRAL_{self.family.upper()}_PORT "
-                    "/ vla.extra.port)."
-                )
-            recorded = None
+        recorded = next(filter(None, map(read_process_identity, sorted(owners))), None)
+        if recorded is None:
+            recorded = read_sidecar_identity(self.port)
+            if recorded is not None and owners and not _started_as(owners, recorded.get("pid")):
+                recorded = None
         if recorded is None:
             _log.warning(
                 "rldx_sidecar_identity_unverified",
                 endpoint=endpoint,
                 port=self.port,
-                reason="no identity record of this sidecar on disk; trusting it",
+                reason="no identity record of this sidecar; trusting it",
             )
             self._record, self._server = None, server
             return
