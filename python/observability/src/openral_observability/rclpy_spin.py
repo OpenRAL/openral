@@ -34,8 +34,7 @@ def multi_threaded_executor(num_threads: int) -> Any:  # reason: rclpy executor 
 
     Example:
         >>> import pytest
-        ...
-        ... _ = pytest.importorskip("rclpy")
+        >>> _ = pytest.importorskip("rclpy")
         >>> from openral_observability.rclpy_spin import multi_threaded_executor
         >>> callable(multi_threaded_executor)
         True
@@ -45,10 +44,13 @@ def multi_threaded_executor(num_threads: int) -> Any:  # reason: rclpy executor 
 
     class _Executor(MultiThreadedExecutor):  # type: ignore[misc]  # reason: rclpy is untyped
         def __init__(self) -> None:
-            self._reader_of: WeakKeyDictionary[Any, Any] = WeakKeyDictionary()
+            # reason for Any: rclpy's Subscription is untyped
+            self._reader_of: WeakKeyDictionary[object, weakref.ref[Any] | None] = (
+                WeakKeyDictionary()
+            )
             super().__init__(num_threads=num_threads)
 
-        def can_execute(self, entity: Any) -> bool:
+        def can_execute(self, entity: object) -> bool:
             if not super().can_execute(entity):
                 return False
             if not isinstance(entity, EventHandler):

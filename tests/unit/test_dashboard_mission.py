@@ -5,12 +5,16 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncGenerator, Iterator
 from pathlib import Path
 
 import pytest
 from openral_observability.dashboard import TelemetryStore, create_app
+from openral_observability.dashboard import app as app_mod
 from openral_observability.dashboard.app import mission_view
+from openral_observability.dashboard.remote_auth import Principal
+from starlette.requests import Request
+from starlette.types import Message
 
 from tests.unit.fakes.fake_openral_issuer import FakeIssuer
 from tests.unit.test_dashboard_remote import _auth, _remote, _store_with_manifest, _verifier
@@ -153,8 +157,6 @@ async def test_a_busy_unchanged_stream_still_sends_keepalives(
     issuer: FakeIssuer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Telemetry that doesn't change the view must not starve the keepalive."""
-    from openral_observability.dashboard import app as app_mod
-
     monkeypatch.setattr(app_mod, "_SSE_KEEPALIVE_S", 0.3)
     store = TelemetryStore()
     app = create_app(store, verifier=_verifier(issuer, tmp_path))
@@ -211,12 +213,45 @@ def test_an_old_stop_count_is_never_shown_after_a_newer_stop(seen: str) -> None:
     assert mission_view(store.snapshot())["stop_epoch"] == 101
 
 
+def _count(store: TelemetryStore) -> int | None:
+    count: int | None = mission_view(store.snapshot())["stop_epoch"]
+    return count
+
+
+def test_a_status_from_before_the_stop_does_not_bring_the_old_count_back() -> None:
+    store = TelemetryStore()
+    _kernel_says(store, 100)
+    store.note_stop()
+    _kernel_says(store, 100)  # sent before the kernel had the stop
+    store.note_stop()  # a repeat of it
+    _kernel_says(store, 100)
+    assert _count(store) is None
+    _kernel_says(store, 101)
+    assert _count(store) == 101
+    _kernel_says(store, 101)
+    assert _count(store) == 101
+    store.note_stop()
+    _kernel_says(store, 7)  # another kernel, its clock behind
+    assert _count(store) == 7
+
+
+def test_a_stop_heard_after_the_status_that_counts_it_leaves_the_count_known() -> None:
+    """DDS does not order the two topics: the kernel's own latch reaches the dashboard twice."""
+    store = TelemetryStore()
+    _kernel_says(store, 100)
+    _kernel_says(store, 101)
+    store.note_stop()
+    _kernel_says(store, 101)
+    assert _count(store) == 101
+    store.set_estopped(True)  # the press that this was, confirmed
+    _kernel_says(store, 101)
+    assert _count(store) == 101
+
+
 @pytest.mark.asyncio
 async def test_the_mission_stream_follows_the_stop_count_and_a_silent_kernel(
     issuer: FakeIssuer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from openral_observability.dashboard import app as app_mod
-
     monkeypatch.setattr(app_mod, "_SSE_KEEPALIVE_S", 0.3)
     monkeypatch.setattr(app_mod, "_KERNEL_STATUS_STALE_S", 1.0)
     store = TelemetryStore()
@@ -236,3 +271,64 @@ async def test_the_mission_stream_follows_the_stop_count_and_a_silent_kernel(
         await task
     frames = [json.loads(f[6:]) for f in resp.text.split("\n\n") if f.startswith("data: ")]
     assert [f["stop_epoch"] for f in frames] == [None, 100, 101, None]
+
+
+def _opened(store: TelemetryStore) -> AsyncGenerator[bytes, None]:
+    """The mission stream itself, so that a test decides when the client reads."""
+
+    async def connected() -> Message:
+        await asyncio.sleep(60)
+        return {"type": "http.disconnect"}
+
+    principal = Principal(mode="local", role="operator")
+    scope = {"type": "http", "app": create_app(store), "state": {"principal": principal}}
+    stream = app_mod._sse_stream(Request(scope, connected), view=mission_view)
+    assert isinstance(stream, AsyncGenerator)
+    return stream
+
+
+async def _next_count(stream: AsyncGenerator[bytes, None]) -> int | None:
+    count: int | None = json.loads((await anext(stream))[6:])["stop_epoch"]
+    return count
+
+
+@pytest.mark.asyncio
+async def test_the_mission_stream_tells_of_a_stop_at_once() -> None:
+    store = TelemetryStore()
+    _kernel_says(store, 100)
+    stream = _opened(store)
+    assert await _next_count(stream) == 100
+    store.note_stop()
+    async with asyncio.timeout(1):
+        assert await _next_count(stream) is None
+    await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_the_mission_stream_drops_the_count_when_the_kernel_falls_silent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At the limit a poll has too, not at the next keepalive (15 s)."""
+    monkeypatch.setattr(app_mod, "_KERNEL_STATUS_STALE_S", 0.5)
+    store = TelemetryStore()
+    _kernel_says(store, 100)
+    stream = _opened(store)
+    assert await _next_count(stream) == 100
+    async with asyncio.timeout(2):
+        assert await _next_count(stream) is None
+    await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_slow_reader_is_not_told_an_old_count_as_a_fresh_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_mod, "_KERNEL_STATUS_STALE_S", 0.5)
+    store = TelemetryStore()
+    stream = _opened(store)
+    assert await _next_count(stream) is None
+    _kernel_says(store, 100)  # waits in the stream's queue ...
+    await asyncio.sleep(0.8)  # ... until the client reads on
+    store.set_estopped(True)  # something to tell
+    assert await _next_count(stream) is None
+    await stream.aclose()

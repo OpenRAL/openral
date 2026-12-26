@@ -22,6 +22,7 @@ Source-scanning rather than behavioural, matching
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -58,7 +59,7 @@ def _source_files() -> list[Path]:
         root = _REPO_ROOT / top
         if not root.is_dir():
             continue
-        for pattern in ("*.py", "*.cpp", "*.hpp"):  # .hpp: the kernel names its event there
+        for pattern in ("*.py", "*.cpp", "*.hpp"):
             found.extend(
                 path
                 for path in root.rglob(pattern)
@@ -71,45 +72,68 @@ def _source_files() -> list[Path]:
 
 
 @pytest.fixture(scope="module")
-def sources() -> list[tuple[Path, str]]:
-    """Read every source file once; the scan is O(files), not O(files x names)."""
-    out: list[tuple[Path, str]] = []
+def used() -> set[str]:
+    """What the source tree emits or records; read once."""
+    sources: list[tuple[str, str]] = []
     for path in _source_files():
-        try:
-            out.append((path, path.read_text(encoding="utf-8", errors="ignore")))
-        except OSError:  # pragma: no cover - unreadable file is not this test's problem
-            continue
-    return out
-
-
-def _names_with_producers(
-    sources: list[tuple[Path, str]], candidates: set[str], *, literal_by_name: dict[str, str]
-) -> set[str]:
-    """Return the subset of ``candidates`` some non-defining file references."""
-    produced: set[str] = set()
-    for path, text in sources:
         if path.name in _NON_EMITTER_FILES:
             continue
-        for name in candidates:
-            if name in produced:
+        try:
+            sources.append((path.suffix, path.read_text(encoding="utf-8", errors="ignore")))
+        except OSError:  # pragma: no cover - unreadable file is not this test's problem
+            continue
+    return _used(sources)
+
+
+def _name(node: ast.expr) -> str:
+    """The last name of ``a.b.NAME``, or the text of a string; ``""`` for anything else."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return getattr(node, "attr", getattr(node, "id", ""))
+
+
+def _used(sources: list[tuple[str, str]]) -> set[str]:
+    """Metric getters in use, and names or texts of emitted events, in ``(suffix, text)``s.
+
+    An event counts where it is emitted: the first argument of ``add_event`` / ``AddEvent``, or a
+    log record's ``event_name``. A declaration, an import or a comment is no producer.
+    """
+    out: set[str] = set()
+    constants: dict[str, str] = {}
+    for suffix, text in sources:
+        if suffix != ".py":
+            code = re.sub(r"//[^\n]*|/\*.*?\*/", "", text, flags=re.S)
+            constants |= dict(re.findall(r'(\w+)\s*=\s*"([\w.]+)"\s*;', code))
+            events = re.findall(r'\bAddEvent\(\s*(?:"([\w.]+)"|(?:\w+::)*(\w+))', code)
+            out |= {literal or name for literal, name in events}
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, (ast.Name, ast.Attribute)) and _name(node).startswith("get_"):
+                out.add(_name(node))  # called, or handed on to a helper that records
+            if not isinstance(node, ast.Call):
                 continue
-            literal = literal_by_name.get(name)
-            if re.search(rf"\b{re.escape(name)}\b", text) or (
-                literal is not None and literal in text
-            ):
-                produced.add(name)
-    return produced
+            if _name(node.func) == "add_event" and node.args:
+                out.add(_name(node.args[0]))
+            out |= {_name(k.value) for k in node.keywords if k.arg == "event_name"}
+    return out | {constants[name] for name in out & constants.keys()}
 
 
-def test_unemitted_span_events_are_exactly_the_documented_set(
-    sources: list[tuple[Path, str]],
-) -> None:
+def test_a_declaration_is_no_producer() -> None:
+    header = '/// EVENT_X, "openral.event.x"\nconstexpr const char* kX = "openral.event.x";\n'
+    kernel = 'span->AddEvent(otel::kX, {{"safety.kind", kind}});'
+    assert "openral.event.x" not in _used([(".hpp", header)])
+    assert "openral.event.x" not in _used([(".hpp", header), (".cpp", f"// {kernel}")])
+    assert "openral.event.x" in _used([(".hpp", header), (".cpp", kernel)])
+    assert "EVENT_X" not in _used([(".py", "from semconv import EVENT_X  # EVENT_X\n")])
+    assert "EVENT_X" in _used([(".py", "span.add_event(\n    semconv.EVENT_X, attributes={})")])
+    assert "get_y" not in _used([(".py", '"""get_y()"""\nfrom metrics import get_y\n')])
+    assert "get_y" in _used([(".py", "metrics.get_y().record(1.0)")])
+
+
+def test_unemitted_span_events_are_exactly_the_documented_set(used: set[str]) -> None:
     """No producer for these; a producer for anything else."""
     all_events = {n for n in dir(semconv) if n.startswith("EVENT_")}
-    literals = {n: getattr(semconv, n) for n in all_events}
-
-    produced = _names_with_producers(sources, all_events, literal_by_name=literals)
-    unemitted = all_events - produced
+    unemitted = {n for n in all_events if not used & {n, getattr(semconv, n)}}
 
     assert unemitted == _EXPECTED_UNEMITTED_EVENTS, (
         "The declared-but-never-emitted span-event set changed.\n"
@@ -120,14 +144,11 @@ def test_unemitted_span_events_are_exactly_the_documented_set(
     )
 
 
-def test_unrecorded_metrics_are_exactly_the_documented_set(
-    sources: list[tuple[Path, str]],
-) -> None:
+def test_unrecorded_metrics_are_exactly_the_documented_set(used: set[str]) -> None:
     """These instruments exist but nothing ever records on them."""
     all_getters = {n for n in metrics.__all__ if n.startswith("get_") and n != "get_meter"}
 
-    produced = _names_with_producers(sources, all_getters, literal_by_name={})
-    unrecorded = all_getters - produced
+    unrecorded = all_getters - used
 
     assert unrecorded == _EXPECTED_UNRECORDED_METRICS, (
         "The declared-but-never-recorded metric set changed.\n"

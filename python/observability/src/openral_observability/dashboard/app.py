@@ -615,13 +615,15 @@ def _released_since(store: Any, generation: int | None) -> bool:
 
 
 def _stopped_by(store: Any) -> str:
-    """Why the safety kernel is stopped, in its own words; ``""`` when it is not or never said."""
+    """Why the kernel is stopped, as it last said; ``""`` when it is not or never said."""
     status = store.snapshot()["topics"].get("safety_status") or {}
     if not status.get("latched"):
         return ""
     return f"{status['drop_reason_label']}: {status['detail']}"
 
 
+#: The kernel's answer to a reset that found nothing latched (``lifecycle_kernel.cpp``).
+_NOTHING_TO_RESET = "no estop to reset"
 #: How long the dashboard waits for the kernel's answer to a reset, and how often it then looks
 #: for the kernel's next status.
 _RESET_ANSWER_S = 15.0
@@ -662,8 +664,9 @@ async def _estop_reset_response(
     releases the HAL and runner on ``/openral/estop_cleared``, naming the newest stop it
     covers (ADR-0140). Re-prompt once this succeeds. With ``generation`` (read from
     ``store.estop_generation`` before the call), a stop recorded while the call was awaited
-    stops the kernel again and answers 409. The answer carries ``stopped_by``, what the reset
-    was for.
+    stops the kernel again and answers 409. The answer carries ``stopped_by``, the
+    stop as the kernel's last status before the reset named it; ``""`` when the kernel answers
+    that nothing was stopped, such as to a second reset right behind the first.
 
     The answer can be lost although the kernel released the stop. Without one the kernel's next
     statuses decide (``UnansweredReset``): released answers as an accepted reset, still stopped
@@ -715,7 +718,7 @@ async def _estop_reset_response(
         {
             "ok": accepted,
             "accepted": accepted,
-            "stopped_by": stopped_by,
+            "stopped_by": "" if _NOTHING_TO_RESET in stdout else stopped_by,
             "stdout": stdout,
             **({} if accepted else {"error": "the kernel refused the reset (cooldown?)"}),
         },
@@ -1795,7 +1798,9 @@ async def _run_action(  # noqa: PLR0911, PLR0912  # reason: one branch per actio
     client_ip = request.client.host if request.client else ""
     if action.kind == "estop":
         # Counted before it is sent: a release awaited across this press is refused.
-        app_state.store.note_stop()
+        app_state.store.note_stop(publish=False)
+        # Told after the stop went out: this runs once ``_send_estop`` waits for the kernel.
+        asyncio.get_running_loop().call_soon(app_state.store.publish)
         resp = await _send_estop(app_state.estop, app_state.robot_hal, app_state.store)
         if resp.status_code == http.HTTPStatus.OK:
             # The kernel latched (or at least received it, without a status feed); it stops
@@ -2632,20 +2637,25 @@ async def _sse_stream(
     waiting for the next ingest, then every delta from the store's subscription
     queue, with a ``: keepalive`` comment every 15 s. ``images=False`` drops the
     camera thumbnails. With ``view`` (``mission_view``) each frame is that view of
-    the snapshot, sent only when it differs from the last one sent; it is looked at again
-    before each keepalive, when nothing was ingested. On the remote
-    listener the stream ends at the token's ``exp``: the client reconnects with a
-    fresh token.
+    the snapshot at the time of sending, sent only when it differs from the last one sent;
+    when nothing is ingested it is looked at again as soon as the kernel's status is too old
+    (``_KERNEL_STATUS_STALE_S``), and before each keepalive. On the remote listener the stream
+    ends at the token's ``exp``: the client reconnects with a fresh token.
     """
     store: TelemetryStore = request.app.state.store
     deadline: float | None = request.state.principal.exp
     last: bytes | None = None
+    fresh_until: float | None = None  # when the kernel status in the last view gets too old
 
     def frame(payload: dict[str, Any]) -> bytes:
-        nonlocal last
+        nonlocal last, fresh_until
         if view is None:
             return _sse_frame(payload if images else _without_images(payload))
-        data = _sse_frame(view(payload))
+        status = payload["topics"].get("safety_status") or {}
+        now = time.time()  # not the payload's: it may have waited in the queue for a slow client
+        until = (status.get("ts_unix") or 0.0) + _KERNEL_STATUS_STALE_S
+        fresh_until = until if until >= now else None
+        data = _sse_frame(view({**payload, "now_unix": now}))
         if data == last:
             return b""  # unchanged: nothing to send
         last = data
@@ -2665,15 +2675,19 @@ async def _sse_stream(
                 if deadline - time.time() <= 0:
                     return
                 wait_s = min(wait_s, deadline - time.time())
+            if fresh_until is not None:
+                wait_s = min(wait_s, max(0.0, fresh_until - time.time()) + 0.01)
             try:
                 payload = await asyncio.wait_for(queue.get(), timeout=wait_s)
             except TimeoutError:
                 if deadline is not None and deadline - time.time() <= 0:
                     return
                 # A view may change with time alone: a kernel that fell silent.
-                yield (frame(store.snapshot()) if view else b"") or b": keepalive\n\n"
-                sent_at = time.monotonic()
-                continue
+                payload = store.snapshot()
+                if view is None:
+                    yield b": keepalive\n\n"
+                    sent_at = time.monotonic()
+                    continue
             if data := frame(payload):
                 yield data
                 sent_at = time.monotonic()

@@ -446,6 +446,11 @@ class TelemetryStore:
         # Whether a live ``SafetyStatusSubscriber`` feeds ``set_safety_status``.
         self.safety_status_feed = False
         self._kernel_status = KernelStatus(0, False, 0)
+        # The kernel's stop count as an observer may be told it. ``_uncounted``: the count that a
+        # stop heard since is not in yet, ``None`` when there is none; ``_last_rise``: when the
+        # count last changed (monotonic), and from what.
+        self._uncounted: int | None = None
+        self._last_rise: tuple[float, int] | None = None
         # #847: the safety kernel's recent jog verdicts by the sender's step id (``jog_verdict``),
         # the oldest dropped past ``_JOG_VERDICTS_KEPT``.
         self._jog_verdicts: dict[str, tuple[bool, str]] = {}
@@ -734,7 +739,15 @@ class TelemetryStore:
         """
         return self._kernel_status
 
-    def note_stop(self) -> None:
+    def publish(self) -> None:
+        """Push the current state to the subscribers."""
+        with self._lock:
+            if not self._subscribers:
+                return
+            payload = self._snapshot_locked()
+        self._publish(payload)
+
+    def note_stop(self, *, publish: bool = True) -> None:
         """Record a stop seen on ``/openral/estop``: a release awaited across it is refused.
 
         #877 review. The kernel's latched status is depth-1 TRANSIENT_LOCAL, so a quick
@@ -742,10 +755,24 @@ class TelemetryStore:
         is seen. Every stop (an E-STOP from any node, the kernel's own latch) is
         published on ``/openral/estop``, and the kernel's 1 Hz status republish is not, so
         a pending release is never refused by a repeat.
+
+        The kernel's stop count is unknown from here until a status shows another one: a status
+        from before the stop can still be on its way. DDS does not order the two topics either,
+        so a count that rose within ``_STOP_BEHIND_STATUS_S`` before this may have the stop.
+
+        Args:
+            publish: Push the new state to the subscribers. ``False`` for a caller that has a
+                stop to send first; it calls ``publish()`` after.
         """
         with self._lock:
             self._count_stop()
             self._forget_kernel_count()
+            if self._uncounted is None and self._kernel_status.received:
+                risen_at, before = self._last_rise or (-math.inf, 0)
+                recent = time.monotonic() - risen_at <= _STOP_BEHIND_STATUS_S
+                self._uncounted = before if recent else self._kernel_status.stop_epoch
+        if publish:
+            self.publish()
 
     def _forget_kernel_count(self) -> None:
         """A stop the last status may not count yet: no count until the next one (lock held)."""
@@ -863,6 +890,11 @@ class TelemetryStore:
         """
         now = time.time()
         with self._lock:
+            known = self._kernel_status
+            if known.received and stop_epoch != known.stop_epoch:
+                self._last_rise = (time.monotonic(), known.stop_epoch)
+            if stop_epoch != self._uncounted:
+                self._uncounted = None
             self._kernel_status = KernelStatus(
                 self._kernel_status.received + 1, bool(latched), int(stop_epoch), int(drop_reason)
             )
@@ -884,7 +916,8 @@ class TelemetryStore:
                 "rskill_id": str(rskill_id),
                 "trace_id": str(trace_id),
                 "stamp_unix": float(stamp_unix),
-                "stop_epoch": int(stop_epoch),
+                # ``None``: does not have the newest stop yet (``note_stop``).
+                "stop_epoch": int(stop_epoch) if self._uncounted is None else None,
                 # When the dashboard received it, on the same clock the rest of
                 # the snapshot uses — the publisher's stamp can be sim-time.
                 "ts_unix": now,
@@ -2001,6 +2034,9 @@ _SAFETY_FAILURE_COALESCE_S = 5.0
 # A latch and the kernel FailureTrigger that caused it arrive on two topics; a trigger this
 # close (s, dashboard clock) to the latch's start, either side, is its stop detail.
 _LATCH_EVIDENCE_WINDOW_S = 2.0
+
+# How long after the kernel's status that counts a stop the stop itself may reach the dashboard.
+_STOP_BEHIND_STATUS_S = 2.0
 
 
 def _within_latch_window(stop_unix: float, latch_unix: float) -> bool:
