@@ -398,3 +398,38 @@ def test_the_driver_that_would_run_must_load_before_the_launch(
     assert isinstance(result.exception, SystemExit), repr(result.exception)
     assert result.exit_code == 1, result.output
     assert "libopenral_no_such_vendor.so" in result.output
+
+
+@pytest.mark.parametrize(
+    ("in_manifest", "in_scene", "refused"),
+    [
+        ("openarm_real:OpenArmRealHAL", "franka_panda_real:FrankaPandaRealHAL", True),
+        ("franka_panda_real:FrankaPandaRealHAL", "openarm_real:OpenArmRealHAL", False),
+    ],
+)
+def test_the_parts_the_scene_names_are_the_ones_checked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    in_manifest: str,
+    in_scene: str,
+    refused: bool,
+) -> None:
+    robots = tmp_path / "robots"
+    monkeypatch.setenv("OPENRAL_ROBOTS_DIR", str(robots))
+    for robot in ("openarm", "openamrobot_v2"):
+        shutil.copytree(_REPO_ROOT / "robots" / robot, robots / robot)
+    path = robots / "openamrobot_v2" / "robot.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    parts = data["hal"]["parameters"]["defaults"]["parts"]
+    scene = _write_deploy_scene_yaml(tmp_path, robot_id="openamrobot_v2")
+    parts[0]["entry"] = f"openral_hal.{in_scene}"
+    with scene.open("a", encoding="utf-8") as file:
+        file.write(yaml.safe_dump({"hal": {"defaults": {"parts": parts}}}))
+        file.write("runtime: {enable_octomap: false}\n")  # no octomap server here
+    parts[0]["entry"] = f"openral_hal.{in_manifest}"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    result = CliRunner(env={"COLUMNS": "100000"}).invoke(
+        app, ["deploy", "validate", "--config", str(scene)]
+    )
+    assert ("is supported in simulation only" in result.output) is refused, result.output
+    assert ("✗ resolve:" in result.output) is refused, result.output

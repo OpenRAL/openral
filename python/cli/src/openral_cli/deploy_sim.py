@@ -1670,7 +1670,16 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     refuse_unknown_hal_defaults(description)
     # The driver this mode runs must load here, not first when the HAL node is configured.
     if hal_mode == "real":
-        refuse_unsupported_real_hal(description)
+        scene_hal_binding = deploy_scene.hal if deploy_scene is not None else None
+        given = {  # in the order `hal_params` is merged below; `None` leaves the manifest's
+            **(scene_hal_binding.defaults if scene_hal_binding is not None else {}),
+            **(hal_param_overrides or {}),
+        }
+        refuse_unsupported_real_hal(
+            description,
+            description.hal.parameters.defaults
+            | {key: value for key, value in given.items() if value is not None},
+        )
     elif hal.bare_twin_sim and description.hal.sim is not None:
         import_code_ref(description.hal.sim, setting="hal.sim")
 

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import difflib
 import inspect
+from collections.abc import Mapping
 from typing import Literal, cast
 
 import structlog
@@ -176,7 +177,7 @@ def build_hal(
             return _construct(MujocoArmHAL.from_description, description, derived)
         return _construct(_import_object(entry, setting="hal.sim"), description, resolved)
     if mode == "real":
-        refuse_unsupported_real_hal(description)
+        refuse_unsupported_real_hal(description, resolved)
         entry = description.hal.real
         if entry is None:
             raise ROSCapabilityMismatch(
@@ -234,9 +235,9 @@ def hal_joint_states_topic(
     return f"/{hal_node_name}/joint_states" if ros_control_hal(description, mode=mode) else None
 
 
-def _part_entries(description: RobotDescription) -> list[str]:
-    """The drivers of a composed robot's parts; empty for any other robot."""
-    parts = description.hal.parameters.defaults.get("parts")
+def _part_entries(settings: Mapping[str, object]) -> list[str]:
+    """The drivers of a composed robot's parts, from its driver settings; else empty."""
+    parts = settings.get("parts")
     return [
         str(p["entry"])
         for p in (parts if isinstance(parts, list) else [])
@@ -244,13 +245,20 @@ def _part_entries(description: RobotDescription) -> list[str]:
     ]
 
 
-def refuse_unsupported_real_hal(description: RobotDescription) -> None:
+def refuse_unsupported_real_hal(
+    description: RobotDescription, settings: Mapping[str, object] | None = None
+) -> None:
     """Refuse the real HAL of a robot whose real HAL is written but not supported.
 
     Reads ``HALBase.real_unsupported`` on the ``hal.real`` class, and on the class of each part
-    of a composed robot, without constructing it. So each one must load here. A
+    in ``settings``, without constructing it. So each one must load here. A
     subclass inherits the refusal: one you validated on your own arm is accepted once it sets
     ``real_unsupported = None`` and the manifest's ``hal.real`` names it.
+
+    Args:
+        description: The robot manifest.
+        settings: The driver settings in force: a scene or ``--hal`` may replace the manifest's
+            ``parts``. Without them no part is read.
 
     Raises:
         ROSCapabilityMismatch: One of these classes declares itself unsupported.
@@ -263,7 +271,7 @@ def refuse_unsupported_real_hal(description: RobotDescription) -> None:
     if description.hal.real is None:
         return
     classes = [_import_object(description.hal.real, setting="hal.real")]
-    classes += [_import_object(e, setting="hal part") for e in _part_entries(description)]
+    classes += [_import_object(e, setting="hal part") for e in _part_entries(settings or {})]
     for cls in classes:
         reason = getattr(cls, "real_unsupported", None)
         if reason:
@@ -312,7 +320,7 @@ def refuse_unknown_hal_defaults(description: RobotDescription) -> None:
     if not defaults or not (known or entries):
         return
     unread = []
-    for entry in entries + _part_entries(description):
+    for entry in entries + _part_entries(defaults):
         try:
             settings, takes_any = _settings_of(_import_object(entry))
         except ROSConfigError as exc:  # `build_hal` refuses it when it is the one to run
@@ -359,7 +367,7 @@ def hal_needs_whole_joint_rows(description: RobotDescription, *, mode: HalMode) 
     """
     if mode != "real" or description.hal.real is None:
         return False
-    entries = [description.hal.real, *_part_entries(description)]
+    entries = [description.hal.real, *_part_entries(description.hal.parameters.defaults)]
     return any(getattr(_import_object(e), "needs_whole_joint_rows", False) for e in entries)
 
 
