@@ -11,6 +11,7 @@ import platform
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -538,6 +539,11 @@ def _nodes(serial: str, mode: str = "hardware") -> str:
     return f"openral.run.id=1,openral.run.mode={mode},openral.unit.serial={serial}"
 
 
+def _typed(said: str) -> list[str]:
+    """The commands that a refusal gives a person to type."""
+    return re.findall(r"^  (kill [-\w ;]*\w)", said, re.M)
+
+
 def _start(robot: str = "testarm", serial: str = "SN-1") -> None:
     from openral_cli import deploy_sim
 
@@ -570,12 +576,17 @@ def test_a_real_robot_does_not_start_beside_a_graph_of_it_on_another_domain(
     said = str(refused.value)
     assert f"process group {left.pid} (" in said and "ROS_DOMAIN_ID=34" in said
     by_hand = env.get("OPENRAL_DEPLOY_GRAPH_ROOT") == ""
-    command = f"kill -INT {left.pid if by_hand else -left.pid}"
-    assert said.index("support the arm and its load first") < said.index(command)
-    assert f"{command}. Type it now" in said
-    assert said.index("hardware stop first") < said.index("with -KILL")
+    hal, commands = "openral_hal_node" in args, _typed(said)
+    if by_hand:
+        assert commands == [f"kill -INT {left.pid}"]
+    else:
+        # As the clean-up: a SIGINT to the kernel, or to its launch, would clear its stop record.
+        assert commands == [f"kill -INT {left.pid}"] * hal + [f"kill -9 -- -{left.pid}"]
+    assert said.index("support the arm and its load first") < said.index(commands[0])
+    assert (said.find("hardware stop first") < said.index("kill -9")) if not by_hand else True
     assert left.poll() is None
-    subprocess.run(["sh", "-c", command], check=True)  # what it advises works
+    # What it advises works.
+    subprocess.run(["bash", "-c", commands[0]], check=True)
     left.wait(timeout=10)
     _start()
 
@@ -669,7 +680,7 @@ def test_another_users_graph_of_this_robot_is_refused(
     done = _start_as_user()
     assert "ROSConfigError" in done.stderr and f"process group {other.pid} (" in done.stderr
     # Its group may hold more than the graph: nothing readable says that a deploy started it.
-    assert f"kill -INT -{other.pid}" not in done.stderr
+    assert f"-- -{other.pid}" not in done.stderr
     assert (f"kill -INT {other.pid}" in done.stderr) == ("hal" in args)
     see = f"`sudo cat /proc/{other.pid}/environ | tr '\\0' '\\n' | grep OPENRAL_DEPLOY_ROBOT`"
     assert (see in done.stderr) == (args == _KERNEL)
@@ -713,7 +724,7 @@ def test_the_command_never_reaches_a_whole_container(tmp_path: Path, with_hal: b
         env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100, check=False,
     )  # fmt: skip
     assert "Nothing was stopped" in done.stderr, done.stderr[-2000:]
-    commands = re.findall(r"kill -INT ([-\d ]*\d)", done.stderr)
+    commands = [c.removeprefix("kill -INT ") for c in _typed(done.stderr)]
     assert len(commands) == with_hal and not {"-1", "-0", "1", "0"} & set(
         " ".join(commands).split()
     )
@@ -769,7 +780,7 @@ time.sleep(60)
 def test_a_script_with_the_tag_and_two_robots_is_not_ended_whole(
     tmp_path: Path, other: str
 ) -> None:
-    """The tag was inherited from its shell. ``kill -INT -<group>`` ended the other robot too."""
+    """The tag was inherited from its shell. A command for the group ended the other robot too."""
     from openral_core.exceptions import ROSConfigError
 
     node = tmp_path / "lib/openral_hal_node/hal"
@@ -966,7 +977,8 @@ def test_deploy_run_checks_it_whatever_else_is_skipped(
         run_launch_invocation(invocation, run_preflight=False)
     out = " ".join(capsys.readouterr().out.split())
     assert "ROS_DOMAIN_ID=[/x]" in out
-    assert "refusing to launch: a graph of this robot" in out and f"kill -INT -{left.pid}" in out
+    assert "refusing to launch: a graph of this robot" in out
+    assert f"kill -INT {left.pid} " in out and f"kill -9 -- -{left.pid} " in out
     again = _hold_robot("so100_follower", serial)  # the refused start keeps nothing
     assert again is not None
     again.close()
@@ -1130,3 +1142,137 @@ def test_a_simulation_in_the_same_group_does_not_hide_a_real_robots_graph(
     finally:
         os.killpg(script.pid, signal.SIGKILL)
         script.wait()
+
+
+#: In a process list of its own: a robot's kernel left behind, as a group whose number begins with
+#: 1, and a program that has nothing to do with it.
+_TYPED_WITH_SUDO = """
+import os, pathlib, shutil, subprocess, sys, time
+sys.path[:0] = {path!r}
+from openral_cli.deploy_sim import _refuse_second_graph_of_robot
+from tests.unit.test_deploy_live_graph import _typed
+while True:  # the next process is number 10
+    if (child := os.fork()) == 0: os._exit(0)
+    os.waitpid(child, 0)
+    if child >= 9: break
+kernel = subprocess.Popen([sys.executable, {node!r}], start_new_session=True,
+    env={{**os.environ, "OPENRAL_DEPLOY_GRAPH_ROOT": "/x", "OPENRAL_DEPLOY_ROBOT": "real:testarm",
+          "OPENRAL_UNIT_SERIAL": "SN-1"}})
+bystander = subprocess.Popen(["sleep", "60"], start_new_session=True)
+time.sleep(1.0)
+assert str(kernel.pid).startswith("1"), kernel.pid
+try:
+    _refuse_second_graph_of_robot("testarm", "SN-1")
+except Exception as exc:
+    said = str(exc)
+commands = _typed(said)
+for command in commands:
+    # Not the shell's own: ``sudo kill`` runs the program.
+    subprocess.run([shutil.which("kill"), *command.split()[1:]], check=False)
+time.sleep(0.5)
+print("COMMANDS", len(commands), "KERNEL", kernel.poll(), "BYSTANDER", bystander.poll(), flush=True)
+"""
+
+
+def test_the_advised_command_ends_this_graph_alone_also_with_sudo(tmp_path: Path) -> None:
+    """procps' ``kill -INT -12345`` reads ``-1``: it signalled every process on the computer."""
+    alone = ["unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount-proc",
+             "--kill-child"]  # fmt: skip
+    if (
+        shutil.which("unshare") is None
+        or shutil.which("kill") is None
+        or subprocess.run([*alone, "true"], check=False).returncode
+    ):
+        pytest.skip("this machine gives an ordinary user no process list of its own")
+    node = tmp_path / "lib/openral_safety_kernel/safety_kernel_node"
+    node.parent.mkdir(parents=True)
+    node.write_text("import time; time.sleep(60)")
+    path = [str(Path(__file__).parents[2]), *sys.path]
+    # The guard, first: were the list of processes not its own, nothing may be signalled.
+    guard = "import os; assert os.getppid() == 0\n"
+    code = guard + _TYPED_WITH_SUDO.format(path=path, node=str(node))
+    done = subprocess.run(
+        [*alone, sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert "COMMANDS 1 KERNEL -9 BYSTANDER None" in done.stdout, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("robot", ["testarm", "otherarm"])
+def test_a_vendors_driver_in_another_graphs_group_is_said_too(
+    graph: Callable[..., subprocess.Popen[bytes]],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    robot: str,
+) -> None:
+    """One script started both. The driver alone was printed, beside another robot it was not."""
+    from openral_cli.deploy_sim import _running_graphs
+
+    hal, vendor = tmp_path / "lib/openral_hal_node/hal", tmp_path / "ros2_control_node"
+    hal.parent.mkdir(parents=True)
+    hal.write_text(_NODE)
+    vendor.write_text(_NODE)
+    commands = [
+        [sys.executable, str(hal), str(tmp_path / "up0"), "--ros-args",
+         f"__node:=openral_hal_{robot}"],
+        [sys.executable, str(vendor), str(tmp_path / "up1")],
+    ]  # fmt: skip
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENRAL_", "OTEL_"))}
+    script = subprocess.Popen(
+        [sys.executable, "-c", _TWO.format(commands=commands)], env=env, start_new_session=True
+    )
+    try:
+        for i in range(2):
+            _until(tmp_path / f"up{i}")
+        _graphs, unsure = _running_graphs()
+        assert [p.name for p in unsure if p.pgid == script.pid] == ["ros2_control_node"]
+        if robot == "otherarm":
+            _start()
+            assert "(ros2_control_node)" in " ".join(capsys.readouterr().out.split())
+    finally:
+        os.killpg(script.pid, signal.SIGKILL)
+        script.wait()
+
+
+def test_one_serial_is_one_machine_whatever_the_robot_is_called(
+    graph: Callable[..., subprocess.Popen[bytes]],
+) -> None:
+    from openral_core.exceptions import ROSConfigError
+
+    left = graph(_HAL.format(robot="testarm_v2"), OTEL_RESOURCE_ATTRIBUTES=_nodes("SN-1"))
+    with pytest.raises(ROSConfigError, match=f"process group {left.pid} "):
+        _start()
+    _start(serial="SN-2")
+
+
+@pytest.mark.parametrize(
+    ("argv", "deploy"),
+    [
+        ("python3 /venv/bin/openral deploy run", True),
+        ("python3 /venv/bin/openral", True),
+        ("python3 -m openral_cli.main deploy run", True),
+        ("python3 /ws/openral_cli/main.py deploy sim", True),
+        ("python3 /venv/bin/openral dashboard", False),
+        ("code /home/u/openral", False),
+        ("vim openral", False),
+        ("sh /home/u/openral deploy", False),
+    ],
+)
+def test_an_editor_on_a_folder_named_openral_is_no_deploy(argv: str, deploy: bool) -> None:
+    from openral_cli.deploy_sim import _runs_deploy
+
+    assert _runs_deploy(argv.split()) is deploy
+
+
+def test_a_socket_with_an_odd_name_does_not_stop_a_start() -> None:
+    """``/proc/net/unix`` is bytes: any program's socket that is no UTF-8 ended every start."""
+    from openral_cli.deploy_sim import _hold_robot
+
+    with socket.socket(socket.AF_UNIX) as odd:
+        odd.bind(b"\0odd-\xff\xfe" + str(os.getpid()).encode())
+        hold = _hold_robot("testarm", f"SN-{os.getpid()}")
+        assert hold is not None
+        hold.close()

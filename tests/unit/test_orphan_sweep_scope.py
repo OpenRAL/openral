@@ -244,6 +244,11 @@ def test_a_program_that_only_names_a_drivers_file_does_not_hold_up_the_start(
         ("/ws/lib/openral_hal_vendor/driver", True),
         ("/opt/interbotix/lib/interbotix_xs_sdk/xs_sdk --ros-args", True),
         ("python3 -m debugpy --listen 5678 /ws/lib/openral_hal_node/lifecycle_node.py", True),
+        ("/ws/src/openral_hal_vendor/scripts/driver.py", True),
+        ("python3 /venv/bin/openral_hal_vendor", True),
+        ("python3 /u/src/openral_hal_fix/.venv/bin/openral dashboard", False),
+        # Ubuntu's /usr/bin/valgrind runs this one.
+        ("/usr/bin/valgrind.bin /opt/ros/jazzy/lib/controller_manager/ros2_control_node", True),
         ("valgrind --tool=memcheck /opt/ros/jazzy/lib/controller_manager/ros2_control_node", True),
         ("/u/openral_hal_fix/install/lib/openral_safety_kernel/safety_kernel_node", False),
         ("/usr/bin/python3 /u/openral_hal_fix/lib/openral_human_estop/forwarder_node.py", False),
@@ -395,7 +400,9 @@ def test_a_start_ends_nothing_beside_a_driver_that_stays(
             _stop_leftover_graph(env, grace_s=0.5)
         text = str(refused.value)
         assert f"pid {members[-1].pid}: " in text and f"pid {old[0].pid}: " not in text
-        assert "nothing was stopped" in text and f"kill -INT {old[0].pid}; sleep 10" in text
+        assert "othing was stopped" in text and f"  kill -INT {old[0].pid}\n" in text
+        # The E-stop is not praised when nothing is left that serves it.
+        assert ("may still reach them" in text) is ("does not work" not in text) is bool(sources)
         assert [p.poll() for p in members] == [None] * len(members)
         members[-1].kill()
         members[-1].wait()
@@ -493,6 +500,93 @@ print("the clean-up went on:", left, file=sys.stderr)
         clean_up.stdout = None
         _, said = clean_up.communicate(b"\n", timeout=60)
         assert b"the clean-up went on: 0" in said, said.decode()
+        assert f"pid {members[1].pid}".encode() in said  # stderr is still read
         assert [p.poll() for p in members] == [None] * 2
     finally:
         _spare([*members, clean_up])
+
+
+def test_a_driver_that_comes_during_the_clean_up_is_not_told_as_within_reach(
+    tmp_path: Path,
+) -> None:
+    """The HAL has let go by then, and what hung is ended before the start is refused."""
+    from openral_cli.deploy_sim import _kill_orphan_openral_graph_processes
+
+    members = [
+        *_members(tmp_path, _KERNEL, _RUNTIME),
+        *_members(tmp_path, _VENDOR, tagged=False),
+    ]
+    env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+    try:
+        with pytest.raises(ROSConfigError, match="may not reach them"):
+            _kill_orphan_openral_graph_processes(env, before_start=True)
+        assert members[1].wait(timeout=5) == -9
+        assert [members[k].poll() for k in (0, 2)] == [None] * 2
+    finally:
+        _spare(members)
+
+
+def test_nothing_is_kept_once_the_hal_has_ended_by_itself(tmp_path: Path) -> None:
+    from openral_cli.deploy_sim import _stop_leftover_graph
+
+    (hal,) = _members(tmp_path, _HAL)
+    (vendor,) = _members(tmp_path, _VENDOR, tagged=False)
+    ending = threading.Timer(0.5, hal.kill)
+    ending.start()
+    try:
+        _stop_leftover_graph({"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}, grace_s=0.5)
+        assert vendor.poll() is None
+    finally:
+        ending.cancel()
+        _spare([hal, vendor])
+
+
+def test_a_simulated_hal_alone_is_ended_beside_any_driver(tmp_path: Path) -> None:
+    from openral_cli.deploy_sim import _stop_leftover_graph
+
+    (hal,) = _members(tmp_path, _HAL, robot="sim:arm")
+    (vendor,) = _members(tmp_path, _VENDOR, tagged=False)
+    try:
+        env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+        assert _stop_leftover_graph(env, grace_s=5.0) == 1
+        assert vendor.poll() is None
+    finally:
+        _spare([hal, vendor])
+
+
+@pytest.mark.parametrize("other", ["arm", "otherarm"])
+def test_another_users_driver_of_another_robot_holds_up_nothing(tmp_path: Path, other: str) -> None:
+    from openral_cli.deploy_sim import _kill_orphan_openral_graph_processes
+
+    if os.getuid() != 0:
+        pytest.skip("only root can start another user's process")
+    (kernel,) = _members(tmp_path, _KERNEL, robot="real:arm")
+    (driver,) = _members(tmp_path, _VENDOR, tagged=False, robot=f"real:{other}", user=65534)
+    env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+    try:
+        if other == "otherarm":
+            assert _kill_orphan_openral_graph_processes(env, before_start=True) == 1
+            return
+        with pytest.raises(ROSConfigError, match=f"pid {driver.pid} of user "):
+            _kill_orphan_openral_graph_processes(env, before_start=True)
+        assert kernel.poll() is None
+    finally:
+        _spare([kernel, driver])
+
+
+@pytest.mark.parametrize("stays", [True, False])
+def test_the_exit_code_of_a_deploy_tells_that_a_part_stayed(tmp_path: Path, stays: bool) -> None:
+    from openral_cli import deploy_sim
+
+    members = _members(tmp_path, _KERNEL)
+    if stays:
+        members += _members(tmp_path, _VENDOR, tagged=False)
+    env = {**os.environ, "ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+    try:
+        assert deploy_sim._run_launch(["true"], env, grace_s=1.0) == stays
+        if stays:
+            assert members[0].poll() is None
+        else:
+            assert members[0].wait(timeout=5) == -9
+    finally:
+        _spare(members)

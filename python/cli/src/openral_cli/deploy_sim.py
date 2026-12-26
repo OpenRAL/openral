@@ -58,6 +58,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -3348,7 +3349,7 @@ def _hold_robot(robot_id: str, serial: str | None) -> socket.socket | None:
     hold = socket.socket(socket.AF_UNIX)
     try:
         hold.bind(f"\0{mine}")
-        rows = Path("/proc/net/unix").read_text().splitlines()
+        rows = Path("/proc/net/unix").read_text(errors="replace").splitlines()
     except OSError as exc:
         hold.close()
         if exc.errno == errno.EADDRINUSE:
@@ -3622,6 +3623,15 @@ def _kill_orphan_openral_graph_processes(
         ROSConfigError: They had to stay and ``before_start`` is set: a new deploy must not
             start beside them. The check for ``/joint_states`` misses a driver that hangs.
     """
+    killed, stays = _end_graph(env)
+    if stays and before_start:
+        raise ROSConfigError(stays)
+    _say(stays)
+    return killed
+
+
+def _end_graph(env: Mapping[str, str] | None) -> tuple[int, str]:
+    """``_kill_orphan_openral_graph_processes``: how many it ended, and why the rest stays."""
     identity = _graph_identity(os.environ if env is None else env)
 
     def is_other(argv: Sequence[str]) -> bool:
@@ -3635,30 +3645,23 @@ def _kill_orphan_openral_graph_processes(
     old_sources = ours(_is_stop_source)
     others = ours(is_other)
     real = _may_be_real([*old_sources, *others])
-    if kept_for := _kept_for(identity, [*old_sources, *others], real=real):
-        if before_start:
-            raise ROSConfigError(_stay(kept_for, identity, stopped=False))
-        hals = _graph_pids(_is_driver, identity)
-        killed = _sigkill(pid for pid in others if pid not in hals)
-        _say(_stay(kept_for, identity, stopped=True))
-        return killed
-    killed = _sigkill(others)
+    # The policy first, at once. A HAL waits until it is known whether another driver stays.
+    hals = _graph_pids(_is_driver, identity)
+    killed = _sigkill(pid for pid in others if pid not in hals)
+    left = _kept_for(identity, [*old_sources, *others], real=real)
+    if left:
+        return killed, _stay(left, identity, stopped=True)
+    killed += _sigkill(pid for pid in others if pid in hals)
     if not old_sources:
-        return killed
+        return killed, ""
     give_up = time.monotonic() + _KILLED_GONE_S
-    while left := {
-        **_graph_pids(is_other, identity),
-        **_graph_pids(_is_driver, identity, or_unknown=True, any_user=real),
-    }:
+    while left := {**_graph_pids(is_other, identity), **_drivers(identity, real=real)}:
         if time.monotonic() > give_up:
             break
         time.sleep(0.02)
     sources = sorted(set(old_sources) & _graph_pids(_is_stop_source, identity).keys())
     if left and sources:
-        if before_start:
-            raise ROSConfigError(_stay(left, identity, stopped=True))
-        _say(_stay(left, identity, stopped=True))
-        return killed
+        return killed, _stay(left, identity, stopped=True)
     if sources and real:
         # Before it is done: whoever drives the robot unseen loses this E-stop now.
         outside = "" if _in_initial_pid_namespace() else "outside this container or "
@@ -3669,16 +3672,19 @@ def _kill_orphan_openral_graph_processes(
             "not reach it until the next deploy runs: use the robot's own stop.",
             style="yellow",
         )
-    return killed + _sigkill(sources)
+    return killed + _sigkill(sources), ""
 
 
 def _say(text: str, *, style: str = "red") -> None:
-    """Print ``text`` during a clean-up, which must go on when nobody can read it any more.
+    """Print ``text``, if any, in a clean-up, which must go on when nobody can read it any more.
 
     A closed terminal is an ``OSError``; of a closed pipe (``| tee``) rich makes ``SystemExit``.
+    Then stderr gets it, which may still be the terminal.
     """
-    with contextlib.suppress(OSError, SystemExit):
-        _console.print(text, style=style, markup=False)
+    for console in (_console, Console(stderr=True)) if text else ():
+        with contextlib.suppress(OSError, SystemExit):
+            console.print(text, style=style, markup=False)
+            return
 
 
 def _may_be_real(pids: Iterable[int]) -> bool:
@@ -3688,53 +3694,100 @@ def _may_be_real(pids: Iterable[int]) -> bool:
     )
 
 
+def _drivers(identity: tuple[str, str], *, real: bool) -> dict[int, str]:
+    """The drivers that may drive the robot of the graph ``identity``, its own included.
+
+    ``real``: also those of other users, except one that names another robot, or a simulation.
+    """
+    drivers = _graph_pids(_is_driver, identity, or_unknown=True)
+    if not real:
+        return drivers
+    robots = {
+        p.whose[0] for pid in _graph_pids(_is_graph_node, identity) if (p := _graph_process(pid))
+    }
+    for pid, text in _graph_pids(_is_driver, identity, or_unknown=True, any_user=True).items():
+        if pid in drivers or (process := _graph_process(pid)) is None:
+            continue
+        robot = process.whose[0]
+        if not process.sim and not (robot and robots - {""} and robot not in robots):
+            drivers[pid] = text
+    return drivers
+
+
+def _is_graph_node(argv: Sequence[str]) -> bool:
+    return _cmdline_is_openral_graph_process(" ".join(argv))
+
+
 def _kept_for(identity: tuple[str, str], ending: Iterable[int], *, real: bool) -> dict[int, str]:
     """The drivers for which an old graph stays: ending the processes ``ending`` leaves them.
 
-    Empty where ``ending`` has no HAL and no node that can stop the robot: nothing that such a
-    driver could lose. ``real``: also another user's. One that is just ending gets a moment.
+    Empty once ``ending`` has no node any more that can stop the robot, and no real robot's HAL:
+    nothing that such a driver could lose. A driver that is just ending gets a moment.
     """
     ending = set(ending)
-    if not ending & _graph_pids(lambda a: _is_driver(a) or _is_stop_source(a), identity).keys():
-        return {}
     give_up = time.monotonic() + _KILLED_GONE_S
-    while True:
-        drivers = _graph_pids(_is_driver, identity, or_unknown=True, any_user=real)
-        left = {pid: text for pid, text in drivers.items() if pid not in ending}
+    while (
+        ending
+        & _graph_pids(
+            lambda argv: _is_stop_source(argv) or (real and _is_driver(argv)), identity
+        ).keys()
+    ):
+        left = {pid: text for pid, text in _drivers(identity, real=real).items()
+                if pid not in ending}  # fmt: skip
         if not left or time.monotonic() > give_up:
             return left
         time.sleep(0.02)
+    return {}
 
 
 def _stay(left: Mapping[int, str], identity: tuple[str, str], *, stopped: bool) -> str:
-    """Why the nodes that can stop the robot stay, and what a person does about it.
+    """Why what can stop the robot stays, and what a person does about it.
 
-    ``left``: the processes that they stay for. ``stopped``: whether others were ended already.
+    ``left``: the processes that it stays for. ``stopped``: whether others were ended already.
     """
     launches = _graph_pids(lambda a: "deploy_e2e.launch.py" in " ".join(a), identity)
-    hals = _graph_pids(
-        lambda a: _is_driver(a) and _cmdline_is_openral_graph_process(" ".join(a)), identity
-    )
+    hals = _graph_pids(lambda a: _is_driver(a) and _is_graph_node(a), identity)
     sources = _graph_pids(_is_stop_source, identity)
-
-    def pids(of: Iterable[int]) -> str:
-        return " ".join(map(str, sorted(of)))
-
-    # The launch is halted first: a SIGINT that it passes on is a normal end to the kernel.
-    steps = [f"kill -STOP {pids(launches)}"] if launches else []
-    steps += [f"kill -INT {pids(hals)}", "sleep 10"] if hals else []
-    steps += [f"kill -9 {pids({*sources, *launches})}"] if sources or launches else []
-    reach = "may not reach them" if stopped else "may still work: nothing was stopped"
+    if sources:
+        reach = "may not reach them" if stopped else "may still reach them: nothing was stopped"
+        who = "the safety kernel and E-stop nodes of an old deploy stay"
+    else:
+        reach = "does not work: its nodes are gone" + ("" if stopped else ". Nothing was stopped")
+        who = "the driver of an old deploy stays"
+    rest = {*sources, *launches}
+    last = f"kill -9 {_pids(rest)}" if rest else ""
     return (
-        "the safety kernel and E-stop nodes of an old deploy stay, because these processes "
-        "are still running and may drive the robot:\n"
+        f"{who}, because these processes are still running and may drive the robot:\n"
         + "".join(f"  {text}\n" for _, text in sorted(left.items()))
-        + f"The E-stop of OpenRAL {reach}. Keep the robot's own stop at hand. Support the "
+        + f"The E-stop of OpenRAL {reach}. Use the robot's own stop. Support the "
         "robot before you end one of them, it can fall. End a driver that you started "
         "yourself, too: the deploy does not start beside it. Only if none of them is of this "
         "robot, end the old deploy instead:\n"
-        f"  {'; '.join(steps)}\n"
+        f"  {_end_by_hand(launches, hals, last)}\n"
         "Then start the deploy again."
+    )
+
+
+def _pids(pids: Iterable[int]) -> str:
+    return " ".join(map(str, sorted(pids)))
+
+
+def _end_by_hand(launches: Iterable[int], drivers: Iterable[int], last: str) -> str:
+    """What to type to end an old graph as a new deploy does (``_stop_leftover_graph``).
+
+    The safety kernel gets no SIGINT, which it records as a normal end, and the next start would
+    be free. So the launch, which would pass one on, is halted before the ``drivers`` get theirs.
+    ``last`` ends the rest, only once they are gone.
+    """
+    if not drivers:
+        return last
+    halt = f"kill -STOP {_pids(launches)}; " if launches else ""
+    ask = f"{halt}kill -INT {_pids(drivers)}"
+    if not last:
+        return ask
+    return (
+        f"{ask}\nand once `ps -o pid,stat,args -p {_pids(drivers).replace(' ', ',')}` shows them "
+        f"gone or <defunct> (if not after 15 s, use the robot's hardware stop first):\n  {last}"
     )
 
 
@@ -3796,13 +3849,32 @@ def _is_driver(argv: Sequence[str]) -> bool:
     which finishes a trajectory on its own. A driver with another name is not known here.
     """
     args, _module = _program_args(argv)
-    runs = args[1:] if args and Path(args[0]).name in _RUN_ANOTHER else args[:1]
+    # Ubuntu's valgrind goes on as valgrind.bin.
+    another = args and Path(args[0]).name.removesuffix(".bin") in _RUN_ANOTHER
     return any(
-        Path(a).parent.name.startswith("openral_hal_")
-        or ("/" not in a and a.startswith("openral_hal_"))
-        or a.endswith(_VENDOR_DRIVERS)
-        for a in runs
+        _in_hal_package(Path(a)) or a.endswith(_VENDOR_DRIVERS)
+        for a in (args[1:] if another else args[:1])
     )
+
+
+def _in_hal_package(program: Path) -> bool:
+    """Whether ``program`` is of a package ``openral_hal_*``, not only below a folder named so.
+
+    Example:
+        >>> _in_hal_package(Path("/ws/src/openral_hal_vendor/scripts/driver.py"))
+        True
+        >>> _in_hal_package(Path("/venv/bin/openral_hal_vendor"))
+        True
+        >>> _in_hal_package(Path("/ws/openral_hal_fix/lib/openral_human_estop/forwarder_node.py"))
+        False
+    """
+    hal, folder = "openral_hal_", program.parent.name
+    if program.name.startswith(hal) or folder.startswith(hal):
+        return True
+    if folder == "bin" or folder.startswith("openral_"):
+        return False
+    of_packages = ("src", "packages", "lib", "share", "install", "site-packages")
+    return any(a in of_packages and b.startswith(hal) for a, b in pairwise(program.parts[:-1]))
 
 
 def _sigkill(pids: Iterable[int]) -> int:
@@ -3884,18 +3956,32 @@ def _graph_pids(
 def _is_deploy_command(pid: int) -> bool:
     """Whether ``pid`` is an ``openral deploy``, or an ``openral`` prompt, which deploys itself."""
     try:
-        argv = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\x00")
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError:
         return False
-    # The interpreter, perhaps with -m, stands before it; options may stand between it and "deploy".
-    for i, arg in enumerate(argv[:4]):
-        path = Path(arg)
-        as_module = arg == "openral_cli" or arg.startswith("openral_cli.")
-        as_file = path.parent.name == "openral_cli" and path.name in ("main.py", "__main__.py")
-        if path.name == "openral" or as_module or as_file:
-            rest = [a for a in argv[i + 1 :] if a]
-            return not rest or "deploy" in rest
-    return False
+    return _runs_deploy(raw.decode(errors="replace").rstrip("\x00").split("\x00"))
+
+
+def _runs_deploy(argv: Sequence[str]) -> bool:
+    """``_is_deploy_command`` for a command line: by the program that runs.
+
+    Example:
+        >>> _runs_deploy(["python3", "/venv/bin/openral", "deploy", "run"])
+        True
+        >>> _runs_deploy(["vim", "openral"])  # an editor on a folder of that name
+        False
+    """
+    args, module = _program_args(argv)
+    if not args:
+        return False
+    path = Path(args[0])
+    if module:
+        ours = args[0].split(".")[0] == "openral_cli"
+    else:
+        ours = path.name == "openral" or (
+            path.parent.name == "openral_cli" and path.name in ("main.py", "__main__.py")
+        )
+    return ours and (not any(args[1:]) or "deploy" in args[1:])
 
 
 def _deploy_above(pid: int) -> str:
@@ -4055,7 +4141,7 @@ def _graph_process(pid: int) -> _GraphProcess | None:
 def _is_first(pid: int) -> bool:
     """Whether ``pid`` is process 1, of this system or of a container on it."""
     try:
-        status = Path(f"/proc/{pid}/status").read_text()
+        status = Path(f"/proc/{pid}/status").read_text(errors="replace")
     except OSError:
         return pid == 1
     inside = re.search(r"^NSpid:.*\b(\d+)$", status, re.M)  # the last is its own namespace's
@@ -4087,21 +4173,48 @@ class _RunningGraph:
         return f"process group {first.pgid} ({', '.join(said)})"
 
     @property
-    def target(self) -> str:
-        """What to ``kill`` to end the graph and nothing else; ``""`` if there is no such thing.
+    def deployed(self) -> bool:
+        """Whether a deploy started it, which puts its launch in a process group of its own.
 
-        The whole group where a deploy started it, which puts its launch in a group of its own.
-        Else the launch and the HAL alone: a script that has the tag from its shell may lead the
-        group, and start more than this graph. Never process 1, also a container's seen from
-        outside: its end ends the container before the HAL can let go. And never a group 0 or 1:
-        ``kill -INT -1`` is every process.
+        Then the whole group is the graph and can be ended. Else a script that has the tag from
+        its shell may lead the group, and start more than this graph. Never process 1, also a
+        container's seen from outside: its end ends the container before the HAL can let go. And
+        never a group 0 or 1: 1 stands for every process.
         """
         pgid = self.processes[0].pgid
         led = any(p.pid == pgid for p in self.processes) or not Path(f"/proc/{pgid}").exists()
-        deployed = led and self.alone and all(p.tagged and not p.module for p in self.processes)
-        if deployed and pgid > 1 and not _is_first(pgid):
-            return f"-{pgid}"
-        return " ".join(str(p.pid) for p in self.processes if p.robot and not _is_first(p.pid))
+        whole = led and self.alone and all(p.tagged and not p.module for p in self.processes)
+        return whole and pgid > 1 and not _is_first(pgid)
+
+    @property
+    def way_to_end(self) -> str:
+        """What to type to end the graph and nothing else; ``""`` if there is no such thing.
+
+        ``--`` before a group: without it procps' ``kill``, which ``sudo kill`` runs, takes the
+        group's first digit for the whole, so that ``-12345`` signals every process. dash's own
+        refuses the ``--`` and signals nothing, so the text names bash.
+        """
+        if not self.deployed:
+            pids = [p.pid for p in self.processes if p.robot and not _is_first(p.pid)]
+            normal = " (its safety kernel takes that for a normal end: check the robot, the next"
+            normal += " start may be free)"
+            halted = any(p.launch for p in self.processes)
+            return f"kill -INT {_pids(pids)}{normal * halted}" if pids else ""
+        pgid = self.processes[0].pgid
+        launches = [p.pid for p in self.processes if p.launch]
+        stay = {*launches, *(p.pid for p in self.processes if p.stops)}
+        others = [pid for pid in _in_group(pgid) if pid not in stay]
+        return _end_by_hand(launches, others, f"kill -9 -- -{pgid}")
+
+
+def _in_group(pgid: int) -> list[int]:
+    """Every process of the group ``pgid``."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        with contextlib.suppress(OSError, ValueError):  # gone, or no process
+            if os.getpgid(pid := int(entry.name)) == pgid:
+                found.append(pid)
+    return found
 
 
 def _by_reality(processes: list[_GraphProcess]) -> list[list[_GraphProcess]]:
@@ -4166,7 +4279,8 @@ def _running_graphs() -> tuple[list[_RunningGraph], list[_GraphProcess]]:
                     alone=one and not mixed and not any(p.hal and not p.whose[0] for p in members),
                 )
             )
-    return graphs, [p for p in unsure if p.pgid not in groups]
+    # A driver beside a graph is said too: it may drive another robot than the graph's.
+    return graphs, [p for p in unsure if p.pgid not in groups or p.hal]
 
 
 def _refuse_second_graph_of_robot(robot_id: str, serial: str | None) -> None:
@@ -4176,9 +4290,10 @@ def _refuse_second_graph_of_robot(robot_id: str, serial: str | None) -> None:
     has one set of motors, whatever domain its graph is on. There is no way to skip this.
 
     Several robots on one computer stay possible: a graph is another robot's when it has
-    another robot id or, for two of one model, when both serials are known and differ. Each
-    such graph is printed. One that does not say whose it is counts as this robot's: it has
-    neither launch nor HAL, so it is a leftover and no robot at work. Simulations are left out.
+    another robot id and not the same serial or, for two of one model, when both serials are
+    known and differ. Each such graph is printed. One that does not say whose it is counts as
+    this robot's: it has neither launch nor HAL, so it is a leftover and no robot at work.
+    Simulations are left out.
     A program that may move this robot, but that nothing ties to a deploy, is printed only.
 
     A command to end something is given only for what certainly is this robot's; for the rest
@@ -4202,7 +4317,8 @@ def _refuse_second_graph_of_robot(robot_id: str, serial: str | None) -> None:
         if graph.sim:
             continue
         other_serial = bool(graph.serial and serial and graph.serial != serial)
-        if other_serial or (graph.robot and graph.robot != robot):
+        same_serial = bool(serial and graph.serial == serial)
+        if other_serial or (graph.robot and graph.robot != robot and not same_serial):
             _console.print(
                 "[yellow]another robot's graph runs on this computer:[/yellow] "
                 + escape(
@@ -4235,8 +4351,13 @@ def _how_to_end(graph: _RunningGraph, robot: str, serial: str | None) -> str:
             f"{graph.text}: its `openral deploy` still runs ({graph.owner}). {whose}"
             f"{_SUPPORT_FIRST}, then end that one: Ctrl-C where it runs{_or_kill(pid, uid)}."
         )
-    by = "" if uid == os.getuid() or os.getuid() == 0 else f" (as {_user(uid)}, or with sudo)"
-    if not certain or not graph.target:
+    by = (
+        ""
+        if uid == os.getuid() or os.getuid() == 0
+        else f" (as {_user(uid)}, or with sudo before each kill)"
+    )
+    way = graph.way_to_end if certain else ""
+    if not way:
         pids = ",".join(str(p.pid) for p in graph.processes)
         hidden = next((p.pid for p in graph.processes if p.env is None), 0)
         see = (
@@ -4254,9 +4375,8 @@ def _how_to_end(graph: _RunningGraph, robot: str, serial: str | None) -> str:
         )
     return (
         f"{graph.text}: no `openral deploy` stops it any more. If it is this robot and not "
-        f"another of its model, {_SUPPORT_FIRST}, then: kill -INT {graph.target}{by}. Type it "
-        "now: later, or after a restart, the numbers may be another program's. If a part is "
-        "still there after 15 s, use the robot's hardware stop first, then the same with -KILL."
+        f"another of its model, {_SUPPORT_FIRST}, then type in bash{by}:\n  {way}\n"
+        "Now: later, or after a restart, the numbers may be another program's."
     )
 
 
@@ -4424,7 +4544,7 @@ def _run_launch(
     left.
 
     Returns the launch process's exit code (0 if it exited via signal
-    with no recorded returncode).
+    with no recorded returncode), or 1 for a 0 if a part of the graph had to stay.
     """
     launch_tag = uuid.uuid4().hex
     if (me := _stat(os.getpid())) is not None:  # no /proc, no sweep
@@ -4433,6 +4553,7 @@ def _run_launch(
         env = {**env, "OPENRAL_LAUNCH_TAG": launch_tag}  # _launch_guard.LAUNCH_TAG_ENV
     proc: subprocess.Popen[bytes] | None = None
     pending = False
+    stays = ""
 
     def _forward(signum: int, _frame: object) -> None:
         nonlocal pending
@@ -4476,13 +4597,14 @@ def _run_launch(
             # those harnesses reap by domain instead (``_reap_domain`` in
             # ``tools/_ceiling_probe.py``).
             if os.environ.get("OPENRAL_SKIP_ORPHAN_REAP") != "1":
-                _kill_orphan_openral_graph_processes(env)
+                _killed, stays = _end_graph(env)
+                _say(stays)
         if start_record is not None:
             with contextlib.suppress(OSError):  # then the next start asks
                 start_record.finish()
         for hold in filter(None, holds):
             hold.close()
-    return 0 if proc.returncode is None else proc.returncode
+    return proc.returncode or int(bool(stays))
 
 
 DDS_TRANSPORT_READY_MARKER: Final[str] = "dds_transport_ready:"
