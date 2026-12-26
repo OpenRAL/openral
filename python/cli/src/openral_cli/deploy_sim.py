@@ -3796,7 +3796,9 @@ def _is_policy(argv: Sequence[str]) -> bool:
 
 
 def _is_navigation(argv: Sequence[str]) -> bool:
-    return any("/nav2_" in program for program in _program_args(argv)[0][:1])
+    """Nav2, or the relay that passes on what a platform's own navigation commands."""
+    of_it = ("/nav2_", "/opennav_docking/", "/twist_to_action_relay_node")
+    return any(part in program for program in _program_args(argv)[0][:1] for part in of_it)
 
 
 def _stay(
@@ -4094,16 +4096,23 @@ def _runs_deploy(argv: Sequence[str]) -> bool:
         >>> _runs_deploy(["vim", "openral"])  # an editor on a folder of that name
         False
     """
-    args, module = _debugged_args(argv)
+    known = _debugged_args(argv)
+    # Under a wrapper that is not known here, what stands behind Python may be it, too.
+    python = Path(argv[0]).name.startswith("python") if argv else False
+    behind = [(list(argv[i:]), True) for i in range(1, 6) if python]
+    return any(_deploys(args, module) for args, module in (known, *behind))
+
+
+def _deploys(args: Sequence[str], module: bool) -> bool:
+    """Whether ``args``, a program and its arguments, is an ``openral deploy`` or a prompt."""
     if not args:
         return False
     path = Path(args[0])
-    if module:
-        ours = args[0].split(".")[0] == "openral_cli"
-    else:
-        ours = path.name == "openral" or (
-            path.parent.name == "openral_cli" and path.name in ("main.py", "__main__.py")
-        )
+    ours = (
+        path.name == "openral"
+        or (path.parent.name == "openral_cli" and path.name in ("main.py", "__main__.py"))
+        or (module and args[0].split(".")[0] == "openral_cli")
+    )
     return ours and (not any(args[1:]) or "deploy" in args[1:])
 
 

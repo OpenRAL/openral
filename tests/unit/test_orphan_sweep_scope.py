@@ -699,7 +699,8 @@ time.sleep(60)
     children = [[_VENDOR], *([other] if by == "a script" else [])]
     first = "/bin/script" if by == "a script" else "/opt/ros/jazzy/bin/ros2"
     started = subprocess.Popen(
-        [first, "-c", code, json.dumps(children), "launch", "deploy_e2e.launch.py", *launch.split()],
+        [first, "-c", code, json.dumps(children),
+         "launch", "deploy_e2e.launch.py", *launch.split()],
         executable="/usr/bin/python3", env=env, user=65534, stdout=subprocess.PIPE,
         start_new_session=True,
     )  # fmt: skip
@@ -848,11 +849,20 @@ def test_a_policy_that_ignores_the_request_is_named_and_left(
         _spare([kernel, vendor, policy])
 
 
-def test_a_refused_start_says_that_an_old_navigation_goal_goes_on(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "controller",
+    [
+        "/opt/ros/jazzy/lib/nav2_controller/controller_server",
+        # Of a platform that brings its own navigation, OpenRAL starts only this one.
+        "/ws/lib/openral_nav2_bringup/twist_to_action_relay_node.py",
+    ],
+)
+def test_a_refused_start_says_that_an_old_navigation_goal_goes_on(
+    tmp_path: Path, controller: str
+) -> None:
     """Nav2 does not stop when the policy that sent the goal is gone."""
     from openral_cli.deploy_sim import _stop_leftover_graph
 
-    controller = "/opt/ros/jazzy/lib/nav2_controller/controller_server"
     members = [
         *_members(tmp_path, _KERNEL, _RUNTIME, controller),
         *_members(tmp_path, _VENDOR, tagged=False),
