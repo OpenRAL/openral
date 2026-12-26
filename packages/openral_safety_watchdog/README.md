@@ -182,7 +182,7 @@ When they stop for 5 s (`RESULT_ONLY_SILENCE_S`, not a parameter) the deadman st
 - A repeat changes no deadline, and one that arrives after the goal's end opens nothing.
 - A pause of the deadman itself counts for at most 0.5 s: the repeats are still in its queue.
 - The announcement alone is enough: a goal that started after the last goal status counts as running,
-  because the status topic can connect later. Any later status decides.
+  because the status topic can connect later. It stays watched until a status lists it as ended.
 - The first announcement starts the count, so a runner that dies before its first repeat is covered.
   **Runner and deadman must be of one release:** an older runner never repeats, and is stopped after
   5 s of every such goal. The ERROR then says that no repeat was ever heard.

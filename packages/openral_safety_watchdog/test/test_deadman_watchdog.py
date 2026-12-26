@@ -888,25 +888,44 @@ def test_an_announced_goal_is_watched_before_its_status_arrives(
         harness.close()
 
 
+@pytest.mark.parametrize("bound_s", [50.0, 1500.0])
 @pytest.mark.parametrize("status_first", [True, False])
 def test_the_announcement_of_a_goal_long_over_opens_nothing(
-    ros_context: None, silence_s: float, status_first: bool
+    ros_context: None, silence_s: float, status_first: bool, bound_s: float
 ) -> None:
     """A deadman that starts beside an idle runner gets its last announcement (transient local),
     and a status that no longer lists that goal, in either order."""
-    node = _result_only_node("deadman_old_goal")
+    node = _result_only_node("deadman_old_goal", max_s=1800.0)
     harness = _ResultOnlyHarness(node, "deadman_old_goal")
     try:
         if status_first:
             harness.arm_pub.publish(_status())
             harness.idle(0.2)
-        harness.announce(1, bound_s=50.0, started_s_ago=5.0)
+        harness.announce(1, bound_s=bound_s, started_s_ago=1000.0)
         if not status_first:
             harness.arm_pub.publish(_status())
             harness.idle(0.2)
         assert not node.watches_a_running_goal()
         harness.idle(1.5 * silence_s)
         assert harness.estop == []
+    finally:
+        harness.close()
+
+
+def test_a_goal_whose_runner_was_replaced_before_its_status_came_is_stopped(
+    ros_context: None, silence_s: float
+) -> None:
+    """The new runner's server never knew goal 1, and its own goal 2 is waited for."""
+    node = _result_only_node("deadman_replaced_early")
+    harness = _ResultOnlyHarness(node, "deadman_replaced_early")
+    try:
+        harness.announce(1, bound_s=50.0)
+        harness.arm_pub.publish(_status())
+        second = harness.announce(2, bound_s=50.0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING, ids=(2,)))
+        harness.repeat(second, 1.5 * silence_s)
+        operations = [json.loads(f.evidence_json)["operation"] for f in harness.failures]
+        assert operations == ["result_only_runner_silent"]
     finally:
         harness.close()
 
