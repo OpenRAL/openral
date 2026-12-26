@@ -29,6 +29,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import io
+import math
 import os
 import secrets
 import signal
@@ -85,20 +86,73 @@ def _reap_spawned_children() -> None:
     """
     groups = [group for child in _spawned_children if (group := _owned_group(child)) is not None]
     _spawned_children.clear()
-    groups = [group for group in groups if _group_runs(group)]
+    _tell_to_end([group for group in groups if _group_runs(group)])
+
+
+def _tell_to_end(groups: list[int]) -> None:
+    """SIGTERM to each process group, and SIGKILL later from a shell that outlives us.
+
+    The shell starts first and names the groups in its arguments: ``being_ended`` finds them
+    there, so that no other run adopts a sidecar that has only seconds left.
+    """
     if not groups:
         return
-    for group in groups:
-        with contextlib.suppress(OSError):
-            os.killpg(group, signal.SIGTERM)
+    wait_s = str(max(1, math.ceil(_TERM_WAIT_S)))
     with contextlib.suppress(OSError):
         subprocess.Popen(
-            ["/bin/sh", "-c", _KILL_LATER, "sh", str(int(_TERM_WAIT_S)), *map(str, groups)],
+            ["/bin/sh", "-c", _KILL_LATER, _KILLER, wait_s, *map(str, groups)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
+    for group in groups:
+        with contextlib.suppress(OSError):
+            os.killpg(group, signal.SIGTERM)
+
+
+def being_ended(port: int) -> bool:
+    """Whether a run on this machine is ending the sidecar that listens on ``port``."""
+    from openral_sim._sidecar_common import listening_socket, socket_owners
+
+    server = listening_socket(port)
+    if server is None:
+        return False
+    ending: set[int] = set()
+    for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
+        with contextlib.suppress(OSError):  # it ended meanwhile
+            words = cmdline.read_bytes().decode(errors="replace").split("\0")
+            if words[3:4] == [_KILLER]:
+                ending.update(int(word) for word in words[5:] if word)
+    if not ending:
+        return False
+    for owner in socket_owners(server):
+        with contextlib.suppress(OSError):
+            if os.getpgid(owner) in ending:
+                return True
+    return False
+
+
+def wait_while_ended(host: str, port: int, *, name: str) -> None:
+    """Wait until a sidecar that another run is ending has left ``port``.
+
+    One that ignores SIGTERM still answers for up to 15 s. A run that adopted it lost it in the
+    middle of its work.
+
+    Raises:
+        ROSConfigError: It is still there, although it was sent SIGKILL.
+    """
+    if host not in ("127.0.0.1", "localhost") or not being_ended(port):
+        return
+    _log.info("sidecar_waiting_for_the_old_one_to_end", sidecar=name, port=port)
+    deadline = time.monotonic() + _TERM_WAIT_S + 10.0
+    while being_ended(port):
+        if time.monotonic() > deadline:
+            raise ROSConfigError(
+                f"the {name} sidecar on port {port} was told to end by the run that started it, "
+                "and has not. `ss -ltnp` names its process."
+            )
+        time.sleep(0.2)
 
 
 def _install_exit_reaper() -> None:
@@ -138,6 +192,9 @@ def _deregister_spawned_child(child: subprocess.Popen[bytes]) -> None:
 
 #: How long a launcher and its children have to end on SIGTERM before SIGKILL.
 _TERM_WAIT_S = 15.0
+
+#: The name (``$0``) of the shell that runs ``_KILL_LATER``.
+_KILLER = "openral-sidecar-killer"
 
 #: ``sh -c`` script: SIGKILL to the groups that still exist after ``$1`` seconds.
 _KILL_LATER = """
@@ -193,11 +250,14 @@ def end_process_group(*children: subprocess.Popen[bytes]) -> None:
     share one wait of 15 s.
     """
     groups = [group for child in children if (group := _owned_group(child)) is not None]
-    for signum, wait_s in ((signal.SIGTERM, _TERM_WAIT_S), (signal.SIGKILL, 5.0)):
+    for wait_s in (_TERM_WAIT_S, 5.0):
         groups = [group for group in groups if _group_runs(group)]
-        for group in groups:
-            with contextlib.suppress(OSError):
-                os.killpg(group, signum)
+        if wait_s == _TERM_WAIT_S:
+            _tell_to_end(groups)
+        else:
+            for group in groups:
+                with contextlib.suppress(OSError):
+                    os.killpg(group, signal.SIGKILL)
         deadline = time.monotonic() + wait_s
         while time.monotonic() < deadline and any(_group_runs(group) for group in groups):
             for child in children:
@@ -325,6 +385,8 @@ class SidecarClient:
     #: This client's robot in a sidecar serving several (openral-pro#99), sent as every
     #: request's ``robot`` field; ``""`` (every sidecar before #99) sends none.
     robot: str = ""
+    #: How to pick another port for this sidecar, for the message that refuses another one.
+    hint: str = ""
     _ctx: Any = None
     _socket: Any = None
     _child: subprocess.Popen[bytes] | None = field(default=None)
@@ -346,6 +408,7 @@ class SidecarClient:
         self._instance = None
         self._init_socket()
         endpoint = f"tcp://{self.host}:{self.port}"
+        wait_while_ended(self.host, self.port, name=self.name)
         # Another run's sidecar on this port raises here. It may be in the middle of that
         # run's work, so it is never ended: only a child of this client is.
         if self._try_ping():
@@ -493,6 +556,7 @@ class SidecarClient:
             endpoint=f"tcp://{self.host}:{self.port}",
             instance=self._instance,
             child=self._child_instance,
+            hint=self.hint,
         )
         self._checked = True
         # A sidecar-side endpoint exception (GPU fault, IK error, …) is a RUNTIME

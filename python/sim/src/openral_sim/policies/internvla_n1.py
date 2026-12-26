@@ -275,6 +275,7 @@ def _build_internvla_n1(env_cfg: SimEnvironment) -> _InternVLAN1Adapter:
         boot_timeout_s=_DEFAULT_BOOT_TIMEOUT_S,
         launch_argv=launch_argv,
         auto_spawn=auto_spawn,
+        hint=f"Set {_PORT_ENV}.",
         expected_identity={
             "family": "internvla_n1",
             "model": repo,

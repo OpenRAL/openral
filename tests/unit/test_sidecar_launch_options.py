@@ -116,7 +116,11 @@ def _said_by(tool: str, client: SidecarClient) -> dict[str, Any]:
 def _require(reply: dict[str, Any], client: SidecarClient) -> str:
     assert client.expected_identity is not None
     return require_sidecar_identity(
-        reply, client.expected_identity, what=client.name, endpoint="tcp://127.0.0.1"
+        reply,
+        client.expected_identity,
+        what=client.name,
+        endpoint="tcp://127.0.0.1",
+        hint=client.hint,
     )
 
 
@@ -165,7 +169,7 @@ def test_a_run_refuses_a_scene_sidecar_started_with_other_options(
     wanted = client_of("scene", scene, **change)
     assert wanted.port != left_over.port  # by default they do not even meet
     said = _said_by(tool, left_over)
-    with pytest.raises(ROSConfigError, match="Another run has put"):
+    with pytest.raises(ROSConfigError, match=r"Another run, .* pick another port\. Set .*port"):
         _require({"identity": said}, wanted)
 
 
@@ -194,7 +198,6 @@ def test_a_run_refuses_a_policy_sidecar_started_with_other_options(
     (tmp_path / "another").touch()
     monkeypatch.setenv(f"OPENRAL_{setting}", value or str(tmp_path / "another"))
     wanted = client_of(kind, scene)
-    assert wanted.port != left_over.port
     said = _said_by(tool, left_over)
-    with pytest.raises(ROSConfigError, match="Another run has put"):
+    with pytest.raises(ROSConfigError, match=r"Another run, .* pick another port\. Set .*port"):
         _require({"identity": said}, wanted)

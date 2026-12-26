@@ -717,6 +717,7 @@ def _build_robotwin_scene(env_cfg: SimEnvironment) -> _RoboTwinSimSidecar:
         boot_timeout_s=boot_timeout_s,
         launch_argv=launch_argv,
         auto_spawn=auto_spawn,
+        hint="Set scene.backend_options.port.",
         # Reject (loudly) an already-running sidecar on this port that serves a
         # different scene, instead of silently adopting its wrong task.
         expected_identity={"env": "robotwin", "task": task_name, **options},

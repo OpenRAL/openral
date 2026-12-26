@@ -452,6 +452,7 @@ def _build_behavior_scene(env_cfg: SimEnvironment) -> _BehaviorSidecar:
         boot_timeout_s=_opt_float(opts.get("boot_timeout_s"), _DEFAULT_BOOT_TIMEOUT_S),
         launch_argv=launch_argv,
         auto_spawn=auto_spawn,
+        hint=f"Set {_PORT_ENV} or scene.backend_options.port.",
         expected_identity={
             "scene": "behavior",
             "task": task,

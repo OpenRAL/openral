@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -197,11 +198,12 @@ def test_bf16_override_maps_to_the_sidecars_unquantized_mode(
     [("127.0.0.1", True), ("localhost", True), ("192.0.2.7", True), ("127.0.0.1", False)],
 )
 def test_the_client_asks_for_the_checkpoint_folder_on_this_host(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, named: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, named: bool, events_of: Any
 ) -> None:
     """Two checkpoints of one task were taken for each other on a port that was set by hand."""
     from openral_sim._quantization import QUANTIZATION_DTYPE_ENV
 
+    events = events_of("openral_sim.policies.behavior_groot._log")
     asked: dict[str, object] = {}
 
     class _StubClient:
@@ -227,6 +229,9 @@ def test_the_client_asks_for_the_checkpoint_folder_on_this_host(
     # Another host has folders of its own, and an operator's sidecar may be in a container.
     here = None if host.startswith("192") or not named else str(tmp_path / "real")
     assert asked.get("checkpoint") == here
+    assert [event["event"] for event in events] == (
+        [] if here else ["behavior_groot.checkpoint_unverified"]
+    )
 
 
 def test_required_signatures_refuse_before_the_sidecar_loads(

@@ -34,6 +34,7 @@ def require_sidecar_identity(
     endpoint: str,
     instance: str | None = None,
     child: str | None = None,
+    hint: str = "",
 ) -> str:
     """Refuse a reply whose ``identity`` is not the expected one; take ``identity`` out of it.
 
@@ -45,6 +46,8 @@ def require_sidecar_identity(
         endpoint: Its address for the error message.
         instance: The process that was asked; ``None`` before the first answer.
         child: The ``instance`` of the process the client started itself, for the message.
+
+        hint: Sentences for the message on how to pick another port, or not to need one.
 
     Returns:
         The ``instance`` that replied, for the next request.
@@ -60,12 +63,13 @@ def require_sidecar_identity(
         >>> reply
         {'action': [0.1]}
     """
+    hint = f" {hint}" if hint else ""
     identity = reply.pop("identity", None) if isinstance(reply, dict) else None
     if not isinstance(identity, dict) or not isinstance(identity.get("instance"), str):
         raise ROSConfigError(
             f"the {what} sidecar at {endpoint} does not say what it loaded, or which process it "
             "is: it is older than this client, or another program. Stop it (`ss -ltnp` names "
-            "its process), so that this run can start its own, or pick another port."
+            f"its process), so that this run can start its own, or pick another port.{hint}"
         )
     wrong = {
         key: identity.get(key) for key, value in expected.items() if identity.get(key) != value
@@ -81,8 +85,9 @@ def require_sidecar_identity(
                 "something else than it was asked for."
             )
         raise ROSConfigError(
-            f"{serves}Another run has put its sidecar on this port: stop that one (`ss -ltnp` "
-            "names its process), or pick another port."
+            f"{serves}Another run, or an earlier one of yours that was killed, has put its sidecar "
+            "on this port: stop that one (`ss -ltnp` names its process), or pick another port."
+            f"{hint}"
         )
     answered: str = identity["instance"]
     if instance not in (None, answered):

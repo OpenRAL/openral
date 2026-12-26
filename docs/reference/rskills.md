@@ -71,7 +71,9 @@ not is refused.
 A run that was killed can leave its sidecar on the port, and OpenRAL ends only sidecars it
 started itself. The next run with other weights is refused; the error names the port. The next
 run with the same weights uses the sidecar and leaves it running, so it keeps its GPU memory
-until you stop it. `ss -ltnp` shows the process in both cases.
+until you stop it. `ss -ltnp` shows the process in both cases. A sidecar that the run which
+started it is ending is not used: the next run waits until it is gone, 15 s at most, and starts
+its own.
 
 With `HF_HUB_OFFLINE=1` the cache is used as it is, without a check that it is complete. Load
 or install the skill online once before the robot goes offline.

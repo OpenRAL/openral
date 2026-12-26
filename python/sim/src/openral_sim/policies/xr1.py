@@ -460,6 +460,7 @@ def _build_xr1(env_cfg: SimEnvironment) -> _XR1Adapter:
         ),
         launch_argv=launch_argv,
         auto_spawn=auto_spawn,
+        hint="Set vla.extra.port.",
         expected_identity={
             "model": model_id,
             "profile": profile,

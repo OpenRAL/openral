@@ -657,6 +657,7 @@ class _Gr00tFamilySidecarAdapter:
         # user with a `uv add` hint.
         from openral_sim._deps import ensure_backend_deps
         from openral_sim._sidecar_common import socket_owners
+        from openral_sim.sidecar import wait_while_ended
 
         ensure_backend_deps("rldx_client")
         try:
@@ -670,6 +671,7 @@ class _Gr00tFamilySidecarAdapter:
         self._init_socket()
         endpoint = f"tcp://{self.host}:{self.port}"
         _log.info("rldx_sidecar_connecting", endpoint=endpoint)
+        wait_while_ended(self.host, self.port, name=self.family)
         # Try the existing-server path first. If anyone is already
         # serving on the port we reuse them — operator manual boots and
         # cross-process sharing keep working.

@@ -29,7 +29,7 @@ from typing import Any
 import pytest
 from openral_core import RobotDescription, VLASpec
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
-from openral_sim.sidecar import SidecarClient
+from openral_sim.sidecar import SidecarClient, being_ended
 
 pytest.importorskip("zmq", reason="sidecar tests require the `sidecar-wire` group")
 pytest.importorskip("msgpack", reason="sidecar tests require the `sidecar-wire` group")
@@ -98,9 +98,9 @@ def first_run() -> Iterator[SimpleNamespace]:
 
 
 @contextmanager
-def _run(port: int) -> Iterator[SimpleNamespace]:
+def _run(port: int, script: str = _FIRST_RUN) -> Iterator[SimpleNamespace]:
     run = subprocess.Popen(
-        [sys.executable, "-c", _FIRST_RUN, str(port)],
+        [sys.executable, "-c", script, str(port)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
@@ -200,6 +200,38 @@ def _client(port: int, *, launch: str = _SIDECAR, boot_timeout_s: float = 60.0) 
         auto_spawn=True,
         expected_identity=dict(_BRANCH),
     )
+
+
+#: The first run with a sidecar that ignores SIGTERM and is killed after 4 s, not 15.
+_DEAF_SIDECAR = f"import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN)\n{_SIDECAR}"
+_FIRST_RUN_DEAF = _FIRST_RUN.replace(repr(_SIDECAR), repr(_DEAF_SIDECAR)).replace(
+    "\nport = int(", "\nfrom openral_sim import sidecar\nsidecar._TERM_WAIT_S = 4.0\nport = int("
+)
+
+
+@pytest.mark.parametrize("family", ["ours", "rldx"])
+def test_a_run_does_not_adopt_a_sidecar_that_is_being_ended(
+    family: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It still answered, and was killed in the middle of the second run's work."""
+    port = _free_port()
+    with _run(port, _FIRST_RUN_DEAF) as first:
+        first.process.terminate()
+        first.process.wait(timeout=3)
+        os.kill(first.sidecar, 0)  # it outlives its run
+        assert being_ended(port)
+        if family == "rldx":
+            with pytest.raises(ROSConfigError, match="auto_spawn is disabled"):
+                _rldx(port, "org/one", auto_spawn=False)
+        else:
+            second = _client(port)
+            try:
+                second.connect()
+                assert second._is_own_child()
+                assert "action" in second.call("get_action", {"observation": {"takes_s": 5.0}})
+            finally:
+                second.close()
+        assert not being_ended(port)
 
 
 def _kill(client: SidecarClient) -> None:

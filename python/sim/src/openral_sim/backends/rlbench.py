@@ -379,6 +379,7 @@ def _build_rlbench_scene(env_cfg: SimEnvironment) -> _RLBenchSidecar:
         boot_timeout_s=_DEFAULT_BOOT_TIMEOUT_S,
         launch_argv=launch_argv,
         auto_spawn=auto_spawn,
+        hint="Set scene.backend_options.port.",
         expected_identity={
             "task": env_cfg.task.id,
             "layout": "rlbench",

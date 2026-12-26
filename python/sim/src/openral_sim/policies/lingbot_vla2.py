@@ -446,6 +446,7 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
         boot_timeout_s=_DEFAULT_BOOT_TIMEOUT_S,
         launch_argv=launch_argv,
         auto_spawn=auto_spawn,
+        hint=f"Set {env_prefix}_PORT or vla.extra.port.",
         expected_identity={
             "model": opened.removeprefix("hf://"),
             "robo_name": robo_name,
