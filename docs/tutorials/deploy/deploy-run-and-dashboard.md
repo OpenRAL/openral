@@ -396,6 +396,7 @@ Then export
 | Refused with a ROS scope message | The graph must stay on this host; see "The graph stays on this host". |
 | `runtime.object_tracking` ... sim-only | Set it to `off` for `deploy run`. |
 | Robot idles after launch | No goal yet; pass `--initial-task` or use `openral prompt`. |
+| "the safety kernel and E-stop nodes of an old deploy stay" | A robot driver still runs that the start does not end, such as a vendor's `ros2_control_node` or ALOHA's `xs_sdk`. Nothing was stopped if the message says so, and the old E-stop may still work. Support the robot, end the driver, then start again. |
 | The robot is stopped right after launch | The last run ended stopped, its safety kernel or the computer crashed or lost power, or this is the first start here. `SafetyStatus.detail` says which. Check the robot, then `openral estop reset --robot <id>`. |
 | Every goal fails with "the safety kernel has not been heard" (or "was last heard ... ago") | The safety kernel is not up yet, or it died; a real robot runs no skill without it. `ros2 lifecycle get /openral_safety_kernel` must say `active`; otherwise start the deploy again. |
 | "I will not move until you tell me to" after launch | This start was not typed by a person after a clean run; answer `continue`. |

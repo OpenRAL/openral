@@ -71,9 +71,11 @@ _KERNEL = "/ws/install/lib/openral_safety_kernel/safety_kernel_node"
 _SLEEP = shutil.which("sleep") or "/bin/sleep"
 
 
-def _members(tmp_path: Path, *exes: str, tagged: bool = True) -> list[subprocess.Popen[bytes]]:
+def _members(
+    tmp_path: Path, *exes: str, tagged: bool = True, robot: str = "", user: int | None = None
+) -> list[subprocess.Popen[bytes]]:
     """Real processes with the command lines that ROS gives such programs."""
-    env = {**os.environ, "ROS_DOMAIN_ID": _DOMAIN}
+    env = {**os.environ, "ROS_DOMAIN_ID": _DOMAIN, "OPENRAL_DEPLOY_ROBOT": robot}
     env.pop(_ROOT, None)
     if tagged:
         env[_ROOT] = str(tmp_path)
@@ -85,7 +87,7 @@ def _members(tmp_path: Path, *exes: str, tagged: bool = True) -> list[subprocess
             path.write_text("import time; time.sleep(60)")
             found.append(subprocess.Popen([sys.executable, str(path), "--ros-args"], env=env))
         else:
-            found.append(subprocess.Popen([str(path), "60"], executable=_SLEEP, env=env))
+            found.append(subprocess.Popen([str(path), "60"], executable=_SLEEP, env=env, user=user))
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline and not all(
         e.encode() in Path(f"/proc/{p.pid}/cmdline").read_bytes()
@@ -240,6 +242,12 @@ def test_a_program_that_only_names_a_drivers_file_does_not_hold_up_the_start(
         ("/opt/ros/jazzy/lib/ur_robot_driver/ur_ros2_control_node", True),
         ("./ros2_control_node", True),
         ("/ws/lib/openral_hal_vendor/driver", True),
+        ("/opt/interbotix/lib/interbotix_xs_sdk/xs_sdk --ros-args", True),
+        ("python3 -m debugpy --listen 5678 /ws/lib/openral_hal_node/lifecycle_node.py", True),
+        ("valgrind --tool=memcheck /opt/ros/jazzy/lib/controller_manager/ros2_control_node", True),
+        ("/u/openral_hal_fix/install/lib/openral_safety_kernel/safety_kernel_node", False),
+        ("/usr/bin/python3 /u/openral_hal_fix/lib/openral_human_estop/forwarder_node.py", False),
+        ("python3 -m debugpy packages/openral_human_estop/forwarder_node.py", False),
         ("python -m pytest packages/openral_hal_node/test", False),
         ("vim packages/openral_hal_node/openral_hal_node/lifecycle_node.py", False),
         ("python3 -c pass /ws/lib/openral_hal_node/lifecycle_node.py", False),
@@ -358,3 +366,133 @@ def test_a_process_that_shows_no_environment_is_of_an_unknown_graph() -> None:
     finally:
         bare.kill()
         bare.wait()
+
+
+_VENDOR = "/opt/ros/jazzy/lib/controller_manager/ros2_control_node"
+_RUNTIME = "/ws/install/lib/openral_rskill_ros/runtime_node"
+
+
+def _spare(members: list[subprocess.Popen[bytes]]) -> None:
+    for p in members:
+        p.kill()
+        p.wait()
+
+
+@pytest.mark.parametrize("sources", [(_KERNEL, _DEADMAN), ()], ids=["whole graph", "hal alone"])
+@pytest.mark.parametrize("tagged", [True, False], ids=["of the deploy", "by hand"])
+def test_a_start_ends_nothing_beside_a_driver_that_stays(
+    tmp_path: Path, sources: tuple[str, ...], tagged: bool
+) -> None:
+    """The HAL is what makes a ros2_control robot stop. It was ended first, and the driver that
+    was found after that kept the arms powered, out of reach of the E-stop."""
+    from openral_cli.deploy_sim import _stop_leftover_graph
+
+    old = _members(tmp_path, _HAL, _RUNTIME, *sources)
+    members = [*old, *_members(tmp_path, _VENDOR, tagged=tagged)]
+    env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+    try:
+        with pytest.raises(ROSConfigError) as refused:
+            _stop_leftover_graph(env, grace_s=0.5)
+        text = str(refused.value)
+        assert f"pid {members[-1].pid}: " in text and f"pid {old[0].pid}: " not in text
+        assert "nothing was stopped" in text and f"kill -INT {old[0].pid}; sleep 10" in text
+        assert [p.poll() for p in members] == [None] * len(members)
+        members[-1].kill()
+        members[-1].wait()
+        assert _stop_leftover_graph(env, grace_s=5.0) == len(old)
+        assert all(p.wait(timeout=5) for p in old)
+    finally:
+        _spare(members)
+
+
+def test_the_end_of_a_deploy_keeps_the_hal_beside_a_driver_that_stays(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from openral_cli.deploy_sim import _kill_orphan_openral_graph_processes
+
+    members = [
+        *_members(tmp_path, _HAL, _KERNEL, _RUNTIME),
+        *_members(tmp_path, _VENDOR, tagged=False),
+    ]
+    try:
+        env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+        assert _kill_orphan_openral_graph_processes(env) == 1
+        assert members[2].wait(timeout=5) == -9
+        assert [members[k].poll() for k in (0, 1, 3)] == [None] * 3
+        assert f"pid {members[3].pid}: " in capsys.readouterr().out
+    finally:
+        _spare(members)
+
+
+@pytest.mark.parametrize("robot", ["real:arm", "sim:arm"])
+def test_another_users_driver_counts_for_a_real_robot(tmp_path: Path, robot: str) -> None:
+    """A driver runs as root, or as a service's user. It was passed over without a word."""
+    from openral_cli.deploy_sim import _kill_orphan_openral_graph_processes
+
+    if os.getuid() != 0:
+        pytest.skip("only root can start another user's process")
+    members = [
+        *_members(tmp_path, _KERNEL, robot=robot),
+        *_members(tmp_path, _VENDOR, tagged=False, user=65534),
+    ]
+    kernel, driver = members
+    env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+    try:
+        if robot == "sim:arm":
+            assert _kill_orphan_openral_graph_processes(env, before_start=True) == 1
+            return
+        with pytest.raises(ROSConfigError, match=f"pid {driver.pid} of user "):
+            _kill_orphan_openral_graph_processes(env, before_start=True)
+        assert kernel.poll() is None
+    finally:
+        _spare(members)
+
+
+@pytest.mark.parametrize("robot", ["real:arm", "", "sim:arm"])
+@pytest.mark.parametrize("container", [True, False])
+def test_a_real_robots_kernel_is_never_ended_without_a_word(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    robot: str,
+    container: bool,
+) -> None:
+    """A driver on the host, seen from a container, or with an unknown name cannot be found."""
+    from openral_cli import deploy_sim
+
+    monkeypatch.setattr(deploy_sim, "_in_initial_pid_namespace", lambda: not container)
+    (kernel,) = _members(tmp_path, _KERNEL, robot=robot)
+    try:
+        env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+        assert deploy_sim._kill_orphan_openral_graph_processes(env, before_start=True) == 1
+        out = " ".join(capsys.readouterr().out.split())
+        assert (f"(pid {kernel.pid}): no driver" in out) == (robot != "sim:arm")
+        assert ("outside this container" in out) == (container and robot != "sim:arm")
+    finally:
+        _spare([kernel])
+
+
+def test_a_closed_pipe_does_not_end_the_clean_up(tmp_path: Path) -> None:
+    """``| tee`` and Ctrl+C: rich makes ``SystemExit`` of it, and the end was not recorded."""
+    members = [*_members(tmp_path, _KERNEL), *_members(tmp_path, _HAL, tagged=False)]
+    env = {**os.environ, "ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+    code = """
+import sys
+from openral_cli.deploy_sim import _kill_orphan_openral_graph_processes
+sys.stdin.readline()  # until nobody reads the output
+left = _kill_orphan_openral_graph_processes()
+print("the clean-up went on:", left, file=sys.stderr)
+"""
+    clean_up = subprocess.Popen(
+        [sys.executable, "-c", code],
+        env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )  # fmt: skip
+    try:
+        assert clean_up.stdout is not None
+        clean_up.stdout.close()
+        clean_up.stdout = None
+        _, said = clean_up.communicate(b"\n", timeout=60)
+        assert b"the clean-up went on: 0" in said, said.decode()
+        assert [p.poll() for p in members] == [None] * 2
+    finally:
+        _spare([*members, clean_up])

@@ -3554,8 +3554,8 @@ def _graph_identity(env: Mapping[str, str]) -> tuple[str, str]:
     return _ros_domain(env), root
 
 
-def _proc_identity(entry: Path) -> tuple[str, str | None] | None:
-    """``(ROS_DOMAIN_ID, checkout tag)`` from ``/proc/<pid>/environ``; ``None`` if unreadable.
+def _read_environ(entry: Path) -> dict[str, str] | None:
+    """The environment ``/proc/<pid>`` started with; ``None`` if unreadable.
 
     For a moment after a program started, Linux shows its command line and an empty environment
     (1 of 200 looks, measured). Looked at once, it would pass for another graph's. One that
@@ -3569,8 +3569,13 @@ def _proc_identity(entry: Path) -> tuple[str, str | None] | None:
             time.sleep(0.001)
     except (FileNotFoundError, PermissionError, ProcessLookupError):
         return None
-    env = dict(kv.split("=", 1) for kv in raw.decode(errors="replace").split("\x00") if "=" in kv)
-    return _ros_domain(env), env.get(GRAPH_ROOT_ENV)
+    return dict(kv.split("=", 1) for kv in raw.decode(errors="replace").split("\x00") if "=" in kv)
+
+
+def _proc_identity(entry: Path) -> tuple[str, str | None] | None:
+    """``(ROS_DOMAIN_ID, checkout tag)`` of ``/proc/<pid>``; ``None`` if unreadable."""
+    env = _read_environ(entry)
+    return None if env is None else (_ros_domain(env), env.get(GRAPH_ROOT_ENV))
 
 
 def _is_stop_source(argv: Sequence[str]) -> bool:
@@ -3609,7 +3614,9 @@ def _kill_orphan_openral_graph_processes(
 
     The safety kernel and the other nodes that can stop the robot (``_STOP_SOURCE_NEEDLES``) go
     last, once everything else is gone. While anything else of this graph is still there, or a
-    robot driver that is not known to be of another graph, they stay.
+    robot driver that is not known to be of another graph, they stay. Beside such a driver
+    (``_kept_for``) the graph's HAL stays too: on a ros2_control robot it is the HAL that makes a
+    stop of an E-stop message.
 
     Raises:
         ROSConfigError: They had to stay and ``before_start`` is set: a new deploy must not
@@ -3626,36 +3633,109 @@ def _kill_orphan_openral_graph_processes(
 
     # Only the ones there now: a deploy that starts meanwhile keeps its own.
     old_sources = ours(_is_stop_source)
-    killed = _sigkill(ours(is_other))
+    others = ours(is_other)
+    real = _may_be_real([*old_sources, *others])
+    if kept_for := _kept_for(identity, [*old_sources, *others], real=real):
+        if before_start:
+            raise ROSConfigError(_stay(kept_for, identity, stopped=False))
+        hals = _graph_pids(_is_driver, identity)
+        killed = _sigkill(pid for pid in others if pid not in hals)
+        _say(_stay(kept_for, identity, stopped=True))
+        return killed
+    killed = _sigkill(others)
     if not old_sources:
         return killed
     give_up = time.monotonic() + _KILLED_GONE_S
     while left := {
         **_graph_pids(is_other, identity),
-        **_graph_pids(_is_driver, identity, or_unknown=True),
+        **_graph_pids(_is_driver, identity, or_unknown=True, any_user=real),
     }:
         if time.monotonic() > give_up:
             break
         time.sleep(0.02)
     sources = sorted(set(old_sources) & _graph_pids(_is_stop_source, identity).keys())
     if left and sources:
-        stay = (
-            "the safety kernel and E-stop nodes of an old deploy stay, because these processes "
-            "are still running and may drive the robot:\n"
-            + "".join(f"  {text}\n" for _, text in sorted(left.items()))
-            + "The E-stop of OpenRAL may not reach them: use the robot's own stop. Support the "
-            "robot before you end one of them, it can fall. End a driver that you started "
-            "yourself, too: the deploy does not start beside it. Only if none of them is of this "
-            "robot, end the old kernel and E-stop nodes instead:\n"
-            f"  kill -9 {' '.join(map(str, sources))}\n"
-            "Then start the deploy again."
-        )
         if before_start:
-            raise ROSConfigError(stay)
-        with contextlib.suppress(OSError):  # a closed terminal must not end the clean-up
-            _console.print(stay, style="red", markup=False)
+            raise ROSConfigError(_stay(left, identity, stopped=True))
+        _say(_stay(left, identity, stopped=True))
         return killed
+    if sources and real:
+        # Before it is done: whoever drives the robot unseen loses this E-stop now.
+        outside = "" if _in_initial_pid_namespace() else "outside this container or "
+        _say(
+            "ending the safety kernel and E-stop nodes of an old deploy "
+            f"(pid {', '.join(map(str, sources))}): no driver of the robot was found running. If "
+            f"one runs {outside}under a name that OpenRAL does not know, OpenRAL's E-stop does "
+            "not reach it until the next deploy runs: use the robot's own stop.",
+            style="yellow",
+        )
     return killed + _sigkill(sources)
+
+
+def _say(text: str, *, style: str = "red") -> None:
+    """Print ``text`` during a clean-up, which must go on when nobody can read it any more.
+
+    A closed terminal is an ``OSError``; of a closed pipe (``| tee``) rich makes ``SystemExit``.
+    """
+    with contextlib.suppress(OSError, SystemExit):
+        _console.print(text, style=style, markup=False)
+
+
+def _may_be_real(pids: Iterable[int]) -> bool:
+    """Whether one of the graph processes ``pids`` does not say that it is a simulation's."""
+    return any(
+        not (_environ(pid) or {}).get(DEPLOY_ROBOT_ENV, "").startswith("sim:") for pid in pids
+    )
+
+
+def _kept_for(identity: tuple[str, str], ending: Iterable[int], *, real: bool) -> dict[int, str]:
+    """The drivers for which an old graph stays: ending the processes ``ending`` leaves them.
+
+    Empty where ``ending`` has no HAL and no node that can stop the robot: nothing that such a
+    driver could lose. ``real``: also another user's. One that is just ending gets a moment.
+    """
+    ending = set(ending)
+    if not ending & _graph_pids(lambda a: _is_driver(a) or _is_stop_source(a), identity).keys():
+        return {}
+    give_up = time.monotonic() + _KILLED_GONE_S
+    while True:
+        drivers = _graph_pids(_is_driver, identity, or_unknown=True, any_user=real)
+        left = {pid: text for pid, text in drivers.items() if pid not in ending}
+        if not left or time.monotonic() > give_up:
+            return left
+        time.sleep(0.02)
+
+
+def _stay(left: Mapping[int, str], identity: tuple[str, str], *, stopped: bool) -> str:
+    """Why the nodes that can stop the robot stay, and what a person does about it.
+
+    ``left``: the processes that they stay for. ``stopped``: whether others were ended already.
+    """
+    launches = _graph_pids(lambda a: "deploy_e2e.launch.py" in " ".join(a), identity)
+    hals = _graph_pids(
+        lambda a: _is_driver(a) and _cmdline_is_openral_graph_process(" ".join(a)), identity
+    )
+    sources = _graph_pids(_is_stop_source, identity)
+
+    def pids(of: Iterable[int]) -> str:
+        return " ".join(map(str, sorted(of)))
+
+    # The launch is halted first: a SIGINT that it passes on is a normal end to the kernel.
+    steps = [f"kill -STOP {pids(launches)}"] if launches else []
+    steps += [f"kill -INT {pids(hals)}", "sleep 10"] if hals else []
+    steps += [f"kill -9 {pids({*sources, *launches})}"] if sources or launches else []
+    reach = "may not reach them" if stopped else "may still work: nothing was stopped"
+    return (
+        "the safety kernel and E-stop nodes of an old deploy stay, because these processes "
+        "are still running and may drive the robot:\n"
+        + "".join(f"  {text}\n" for _, text in sorted(left.items()))
+        + f"The E-stop of OpenRAL {reach}. Keep the robot's own stop at hand. Support the "
+        "robot before you end one of them, it can fall. End a driver that you started "
+        "yourself, too: the deploy does not start beside it. Only if none of them is of this "
+        "robot, end the old deploy instead:\n"
+        f"  {'; '.join(steps)}\n"
+        "Then start the deploy again."
+    )
 
 
 def _program_args(argv: Sequence[str]) -> tuple[list[str], bool]:
@@ -3702,14 +3782,27 @@ def _program(argv: Sequence[str]) -> str:
     return "".join(_program_args(argv)[0][:1])
 
 
+#: Vendors' drivers that go on by themselves: of ros2_control (``ur_ros2_control_node``, too) and
+#: of ALOHA's arms. The end of a program's name.
+_VENDOR_DRIVERS: Final = ("ros2_control_node", "xs_sdk")
+#: Programs that run another one in their own process: their arguments name it.
+_RUN_ANOTHER: Final = frozenset({"debugpy", "pdb", "cProfile", "valgrind"})
+
+
 def _is_driver(argv: Sequence[str]) -> bool:
     """Whether ``argv`` runs a robot's driver, not only names its file as an editor does.
 
-    That is an OpenRAL one, or a vendor's ros2_control node (``ur_ros2_control_node``, too),
-    which finishes a trajectory on its own.
+    That is a program or module of a package ``openral_hal_*``, or one of ``_VENDOR_DRIVERS``,
+    which finishes a trajectory on its own. A driver with another name is not known here.
     """
-    program = _program(argv)
-    return "/openral_hal_" in f"/{program}" or program.endswith("ros2_control_node")
+    args, _module = _program_args(argv)
+    runs = args[1:] if args and Path(args[0]).name in _RUN_ANOTHER else args[:1]
+    return any(
+        Path(a).parent.name.startswith("openral_hal_")
+        or ("/" not in a and a.startswith("openral_hal_"))
+        or a.endswith(_VENDOR_DRIVERS)
+        for a in runs
+    )
 
 
 def _sigkill(pids: Iterable[int]) -> int:
@@ -3737,14 +3830,18 @@ def _cmdline(entry: Path) -> tuple[Path, bytes]:
 
 
 def _graph_pids(
-    matches: Callable[[Sequence[str]], bool], identity: tuple[str, str], *, or_unknown: bool = False
+    matches: Callable[[Sequence[str]], bool],
+    identity: tuple[str, str],
+    *,
+    or_unknown: bool = False,
+    any_user: bool = False,
 ) -> dict[int, str]:
     """This user's running processes of the graph ``identity`` whose arguments ``matches``.
 
     Each pid comes with a text for the operator.
 
     ``or_unknown``: also one on the same ROS domain that no deploy tagged (a driver started by
-    hand), and one whose environment cannot be read.
+    hand), and one whose environment cannot be read. ``any_user``: also other users'.
     """
     proc_root = Path("/proc")
     if not proc_root.is_dir():
@@ -3764,7 +3861,7 @@ def _graph_pids(
             st = entry.stat()
         except (FileNotFoundError, PermissionError):
             continue
-        if st.st_uid != me:
+        if st.st_uid != me and not any_user:
             continue  # other users' processes are not ours to kill
         try:
             alive, raw = _cmdline(entry)
@@ -3779,7 +3876,8 @@ def _graph_pids(
             continue  # another graph's (domain or checkout), or untagged
         command = _printable(" ".join(argv)[:600])
         unknown = " (its ROS domain cannot be read)" if found_identity is None else ""
-        found[pid] = f"pid {pid}{unknown}: {command}"
+        user = "" if st.st_uid == me else f" of user {_user(st.st_uid)}"
+        found[pid] = f"pid {pid}{user}{unknown}: {command}"
     return found
 
 
@@ -3820,8 +3918,7 @@ def _live_owner(entry: Path) -> str:
     """The other live deploy that started ``/proc/<pid>``, or ``""``."""
     try:
         alive, _raw = _cmdline(entry)
-        pairs = (alive / "environ").read_bytes().decode(errors="replace").split("\x00")
-        owner = dict(kv.split("=", 1) for kv in pairs if "=" in kv).get(DEPLOY_OWNER_ENV, "")
+        owner = (_read_environ(alive) or {}).get(DEPLOY_OWNER_ENV, "")
         # In another container the owner's pid means nothing here; its graph ends with it.
         if os.readlink(alive / "ns/pid") != os.readlink("/proc/self/ns/pid"):
             return f"in another container, with pid {entry.name} here in its graph"
@@ -3890,11 +3987,9 @@ def _user(uid: int) -> str:
 def _environ(pid: int) -> dict[str, str] | None:
     """The environment ``pid`` was started with; ``None`` where it cannot be read."""
     try:
-        alive, _raw = _cmdline(Path(f"/proc/{pid}"))
-        raw = (alive / "environ").read_bytes().decode(errors="replace")
+        return _read_environ(_cmdline(Path(f"/proc/{pid}"))[0])
     except OSError:
         return None
-    return dict(kv.split("=", 1) for kv in raw.split("\x00") if "=" in kv)
 
 
 def _attrs(env: Mapping[str, str] | None) -> dict[str, str]:
@@ -4179,7 +4274,8 @@ def _stop_leftover_graph(env: Mapping[str, str], *, grace_s: float = 12.0) -> in
 
     Raises:
         ROSConfigError: Another deploy runs this graph, or a driver is still there. Nothing may
-            start beside it.
+            start beside it. One that this does not end is looked for first: then nothing was
+            stopped.
     """
     identity = _graph_identity(env)
     leftover = _graph_pids(lambda a: _cmdline_is_openral_graph_process(" ".join(a)), identity)
@@ -4188,6 +4284,9 @@ def _stop_leftover_graph(env: Mapping[str, str], *, grace_s: float = 12.0) -> in
             f"another `openral deploy` already runs this robot's graph ({owner}). "
             f"{_way_out(int(owner[4:]) if owner.startswith('pid ') else 0)}"
         )
+    # Before anything is ended: beside a driver that stays, the old graph may be what stops it.
+    if kept_for := _kept_for(identity, leftover, real=_may_be_real(leftover)):
+        raise ROSConfigError(_stay(kept_for, identity, stopped=False))
     launches = _graph_pids(lambda a: "deploy_e2e.launch.py" in " ".join(a), identity)
     sources = _graph_pids(_is_stop_source, identity)
     asked = {
