@@ -24,6 +24,7 @@
 #include <openral_msgs/msg/occupancy_voxels.hpp>
 #include <rclcpp/rclcpp.hpp>
 
+#include "own_graph.hpp"
 #include "peer_voxels.hpp"
 
 namespace bridge = openral_octomap_bridge;
@@ -31,11 +32,17 @@ using namespace std::chrono_literals;
 
 namespace {
 
-// A domain for the peer that is not this process's own.
-std::size_t peer_domain() {
+// The two graphs of this test, on this machine alone: OFF would also part the peer from the
+// producer's reader of it. Neither is the domain of the shell, which may be a robot's.
+struct Domains {
+  std::size_t own;
+  std::size_t peer;
+};
+
+Domains own_domains() {
   const char* env = std::getenv("ROS_DOMAIN_ID");
-  const long own = env != nullptr ? std::strtol(env, nullptr, 10) : 0;
-  return own == 77 ? 78U : 77U;
+  const long shell = env != nullptr ? std::strtol(env, nullptr, 10) : 0;
+  return {shell == 78 ? 79U : 78U, shell == 77 ? 79U : 77U};
 }
 
 geometry_msgs::msg::TransformStamped identity(const std::string& child) {
@@ -62,8 +69,9 @@ bool occupied(const openral_msgs::msg::OccupancyVoxels& g, double x, double y, d
 }  // namespace
 
 TEST(PeerVoxelsNode, APeerWithAPhantomJointVelocityStaysInEveryPublishedGrid) {
-  rclcpp::init(0, nullptr);
-  const std::size_t domain = peer_domain();
+  const auto [own_domain, domain] = own_domains();
+  setenv("ROS_DOMAIN_ID", std::to_string(own_domain).c_str(), 1);
+  init_own_graph("LOCALHOST");
 
   // The peer's graph, on its own domain: a static base pose and joint states at 5 Hz, so
   // a sample is up to 0.2 s old when the producer's 20 Hz timer reads it. The joint

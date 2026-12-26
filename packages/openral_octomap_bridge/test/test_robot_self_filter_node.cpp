@@ -32,6 +32,7 @@
 #include <openral_msgs/msg/world_state_stamped.hpp>
 #include <rclcpp/rclcpp.hpp>
 
+#include "own_graph.hpp"
 #include "robot_self_filter.hpp"
 
 using namespace std::chrono_literals;
@@ -66,7 +67,7 @@ sensor_msgs::msg::PointCloud2 make_cloud(const std::vector<std::array<float, 3>>
 
 class SelfFilterNode : public ::testing::Test {
 protected:
-  static void SetUpTestSuite() { rclcpp::init(0, nullptr); }
+  static void SetUpTestSuite() { init_own_graph(); }
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 
   void SetUp() override {

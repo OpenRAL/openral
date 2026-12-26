@@ -38,6 +38,7 @@
 
 #include "octomap_voxel_bridge.hpp"
 #include "openral_octomap_bridge/octree_to_grid.hpp"
+#include "own_graph.hpp"
 
 namespace bridge = openral_octomap_bridge;
 using namespace std::chrono_literals;
@@ -166,7 +167,7 @@ TEST(BridgeRateBudget, ARayCastMapCostsASmallFractionOfThePublishPeriod) {
 }
 
 TEST(BridgeRateBudget, TheDeployGridReachesAReliableSubscriberAtTheTimerRate) {
-  rclcpp::init(0, nullptr);
+  init_own_graph();
   {
     const std::string octomap_topic = "/test_rate_octomap";
     const std::string voxel_topic = "/test_rate_world_voxels";

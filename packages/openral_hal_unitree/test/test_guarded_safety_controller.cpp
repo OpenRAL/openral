@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <string>
@@ -111,7 +112,11 @@ TEST(RuntimeSetRefusal, RefusesTheJointLimits) {
 
 class GuardedSafetyControllerTest : public ::testing::Test {
 protected:
-  static void SetUpTestSuite() { rclcpp::init(0, nullptr); }
+  static void SetUpTestSuite() {
+    // No other process sees these nodes: ctest runs in a shell that a robot may run in.
+    setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "OFF", 1);
+    rclcpp::init(0, nullptr);
+  }
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 
   CallbackReturn init_and_configure(double max_blend_ratio_speed,
