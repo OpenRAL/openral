@@ -80,6 +80,7 @@ _SLOW_NODE_S: Final = 3.5  # the same in a ROS node: ``ros2 launch`` sends SIGTE
 _SHARED_S: Final = 10.0  # for the queues of an exporter that goes on, and that may keep filling
 _RETRY_S: Final = 0.5  # between two attempts at exit
 _HEAD_START_S: Final = 0.1  # of one signal before the next
+_FOREVER_MS: Final = 24 * 3600 * 1000
 _LAST_WORDS_S: Final = 0.3  # for the threads of a signal that was given up
 
 
@@ -160,6 +161,7 @@ class _Retries(threading.Event):
         self.ending = threading.Event()
         self._refused = False
         self._accepted_at = 0.0
+        self._refused_at: float | None = None  # first, since the last batch that was accepted
         self.lost = False
         self._waited = False
         self._exporter: Any = None  # reason: see `watch`
@@ -189,7 +191,7 @@ class _Retries(threading.Event):
             finally:  # OTel 1.39 raises
                 self._refused = False
                 if accepted:
-                    self._accepted_at = time.monotonic()
+                    self._accepted_at, self._refused_at = time.monotonic(), None
                 elif self.ending.is_set():
                     self.lost = True
 
@@ -199,6 +201,8 @@ class _Retries(threading.Event):
     def wait(self, timeout: float | None = None) -> bool:
         """The exporter's sleep after a failed attempt."""
         self._refused = self._waited = True
+        if self._refused_at is None:
+            self._refused_at = time.monotonic()
         if self.ending.is_set():
             if self.given_up:
                 return True
@@ -234,14 +238,15 @@ class _Retries(threading.Event):
 
     def begin(self) -> None:
         """Count the time without an accepted batch from now."""
-        self._refused, self._accepted_at = False, time.monotonic()
+        self._refused, self._refused_at, self._accepted_at = False, None, time.monotonic()
 
     @property
     def given_up(self) -> bool:
         """Whether the exit has waited long enough for this collector."""
         slow_s = _SLOW_NODE_S if "--ros-args" in sys.argv else _SLOW_S
-        limit_s = _GONE_S if self._refused else slow_s
-        return time.monotonic() - self._accepted_at > limit_s
+        now, refused_at = time.monotonic(), self._refused_at
+        gone = self._refused and refused_at is not None and now - refused_at > _GONE_S
+        return gone or now - self._accepted_at > slow_s
 
 
 @dataclass
@@ -756,7 +761,9 @@ def _flush(pipelines: list[_Pipeline], *, threaded: bool = True) -> None:
             part, retries = pipeline.parts[signal]
             retries.end()
             thread = threading.Thread(
-                target=_shut_down_part, args=(part, signal, pipeline.endpoint), daemon=True
+                target=_shut_down_part,
+                args=(part, signal, pipeline.endpoint, threaded),
+                daemon=True,
             )
             running.append((thread, retries, signal, pipeline.endpoint))
             if not threaded:
@@ -797,8 +804,17 @@ def _stderr() -> Any:  # reason: structlog's own type for a wrapped logger
     )
 
 
-def _shut_down_part(part: Any, signal: str, endpoint: str) -> None:  # reason: see `_Pipeline`
+def _shut_down_part(
+    part: Any,  # reason: see `_Pipeline`
+    signal: str,
+    endpoint: str,
+    threaded: bool,
+) -> None:
     try:
+        # A batch processor drops what is left after 30 s; when to give up is decided in `_flush`.
+        batches = getattr(part, "_batch_processor", None)
+        if batches is not None and threaded:
+            batches.shutdown(timeout_millis=_FOREVER_MS)
         part.shutdown()
     except Exception:  # reason: said here, and the others still hold telemetry
         _stderr().error(

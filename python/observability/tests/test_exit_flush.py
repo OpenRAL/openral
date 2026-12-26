@@ -102,6 +102,7 @@ class _Collector(ThreadingHTTPServer):
     def __init__(self, answers_after_s: float, refuses: Callable[[str], bool]) -> None:
         super().__init__(("127.0.0.1", 0), _Handler)
         self.answers_after_s, self.refuses = answers_after_s, refuses
+        self.refuses_slowly = False
         self.released = threading.Event()
         self.batches: list[tuple[str, bytes]] = []
         self.tokens: set[str | None] = set()
@@ -133,7 +134,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.server.tokens.add(self.headers["Authorization"])
         body = self.rfile.read(int(self.headers["Content-Length"]))
         refused = self.server.refuses(self.path)
-        if not refused:
+        if not refused or self.server.refuses_slowly:
             self.server.released.wait(self.server.answers_after_s)
         try:
             self.send_response(503 if refused else 200)
@@ -276,6 +277,26 @@ def test_a_second_interrupt_does_not_cut_the_flush() -> None:
     assert collector.signals == _ALL, said
     assert collector.spans == {f"span {i}": 1 for i in range(_SPANS)}
     assert "KeyboardInterrupt" in said, said  # not swallowed
+
+
+def test_a_collector_that_refuses_slowly_is_tried_again() -> None:
+    seen = Counter[str]()
+
+    def once(path: str) -> bool:
+        seen[path] += 1
+        return seen[path] == 1
+
+    with _collector(answers_after_s=1.7, refuses=once) as collector:
+        collector.refuses_slowly = True
+        _, said = _run(collector.url, spans=5)
+    assert collector.spans == {f"span {i}": 1 for i in range(5)}, said
+
+
+def test_a_flush_of_more_than_30_s_loses_nothing() -> None:
+    """The processors dropped the rest then, and nobody said so."""
+    with _collector(answers_after_s=8.0) as collector:
+        _, said = _run(collector.url, spans=2500)
+    assert collector.spans == {f"span {i}": 1 for i in range(2500)}, said
 
 
 def test_a_third_interrupt_ends_the_flush() -> None:
@@ -514,8 +535,11 @@ def test_an_ended_collector_is_named_until_nothing_goes_there(unused_tcp_port: i
 from openral_observability import _sdk, system_metrics
 configure_observability(service_name="exit-flush", endpoint={!r})
 part, _ = _sdk._pipelines[-1].parts["traces"]
-end = part.shutdown
-part.shutdown = lambda: (print("while ending:", sorted(_sdk.endpoints()), flush=True), end())
+end = part._batch_processor.shutdown
+def says():
+    sys.stdout.write(f"while ending: {{sorted(_sdk.endpoints())}}\\n")
+    end()
+part._batch_processor.shutdown = lambda timeout_millis: says()
 shutdown_observability()
 print("after:", sorted(_sdk.endpoints()), "sampler:", system_metrics._thread is not None)
 """
