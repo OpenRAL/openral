@@ -195,8 +195,8 @@ def decode_recordable_images(
     the ``record_frame`` contract, so a DEPTH16 or mono frame in the same world state
     (the OpenArm bench's ``head_zed``) is dropped rather than rejected per frame, which
     would stop the episode. Frames are capture resolution: the aggregator holds the
-    reader's native frame, never the sensor leg's downscaled ROS topic. The one image
-    path for ``DatasetRecorderBridge`` and ``DeployRunner``'s attached recorder.
+    reader's native frame, never the sensor leg's downscaled ROS topic. The image
+    path of ``DatasetRecorderBridge``.
 
     Example:
         >>> from openral_core.schemas import FrameEncoding, SensorFrame

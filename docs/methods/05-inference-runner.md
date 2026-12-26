@@ -2,10 +2,9 @@
 
 > Part of the OpenRAL [public-symbol inventory](../METHODS.md). Hand-curated; `(LNN)` markers are refreshed by `tools/refresh_methods_linenos.py`.
 
-The hardware-side counterpart to `openral_sim` — closes
-`WorldState → Skill.step → SafetyClient.check → HAL.send_action` at the runner
-tick rate. `DeployScene` is the deploy/workcell YAML used by the ROS deploy
-graph; `openral_runner` remains the library executor behind runtime nodes.
+The runner contract, sensor readers and the ROS action sink. No code here drives a
+motor: actions go to the C++ safety kernel through `ROSPublishingHAL`. `DeployScene` is the deploy/workcell YAML used by the ROS deploy
+graph; `openral_runner` is the library behind its runtime nodes.
 
 ### `python/runner/src/openral_runner/clock.py`
 _High-precision cadence helpers for the inference runner._
@@ -60,7 +59,7 @@ _Bus-attached LeRobot/rosbag recorder for the deploy graph (mirrors `WorldCloudB
 
 - `decode_inline_frame(frame: SensorFrame) -> np.ndarray | None` (L110) — Decode one aggregator `SensorFrame` with inline `data` into an `HxWxC` array whose **dtype comes from `frame.encoding`** (`DEPTH16` → uint16 millimetres; `BGR8` / `RGB8` / `MONO8` / `RAW` → uint8; `JPEG` / `PNG` decoded with Pillow to RGB, or mono when `channels == 1`). `None` silently for topic/handle delivery (`data is None`); `None` plus a `runner.frame_skipped` warning (sensor, encoding, reason) for anything it cannot decode — inline bytes on a device-handle encoding (CUDA_*), a corrupt or wrongly-sized compressed image, a raw payload whose byte count is off. Wrapped by `decode_policy_image`, which is what `decode_recordable_images` — keeping only `(H, W, 3) uint8` frames, the contract of `DatasetRecorder.record_frame` — and the runner's `_decode_image_frames` (raises `ROSPerceptionStale` when the skipped sensor feeds a required policy slot) both call. Reading everything as uint8 aborted the first real-hardware OpenArm dispatch (lab Orin, 2026-09-22): the ZED depth sensor's `16UC1` 1280x720 frame is two bytes per pixel and `reshape(720, 1280, 1)` raised `ValueError: cannot reshape array of size 1843200`.
 - `decode_policy_image(frame: SensorFrame) -> np.ndarray | None` (L154) — `decode_inline_frame` with a `BGR8` frame reversed to RGB (contiguous: torch rejects negative strides); every other encoding, and `None`, passes through. The one decoder the skill runner's `_decode_image_frames` and `decode_recordable_images` share, so the bag holds the frame the policy saw: OpenCV readers and the ZED's `bgra8` stream deliver `BGR8`, and the recorder used to write the raw bytes untagged while `openral dataset from-bag` read them back as RGB — every real-camera dataset came out channel-swapped.
-- `decode_recordable_images(image_frames, sensor_to_slot) -> dict[str, np.ndarray]` (L187) — `WorldState.image_frames` → `RolloutRecorder.record_frame` images: each frame through `decode_policy_image`, keyed by VLA slot (`sensor_name_to_slot`, unmapped sensors keep their name), keeping only `(H, W, 3) uint8` so a depth/mono frame beside them is dropped rather than rejected per frame. Capture resolution (the aggregator's native frame, never the sensor leg's downscaled topic). The one image path for `DatasetRecorderBridge` and `DeployRunner`'s attached recorder.
+- `decode_recordable_images(image_frames, sensor_to_slot) -> dict[str, np.ndarray]` (L187) — `WorldState.image_frames` → `RolloutRecorder.record_frame` images: each frame through `decode_policy_image`, keyed by VLA slot (`sensor_name_to_slot`, unmapped sensors keep their name), keeping only `(H, W, 3) uint8` so a depth/mono frame beside them is dropped rather than rejected per frame. Capture resolution (the aggregator's native frame, never the sensor leg's downscaled topic). The image path of `DatasetRecorderBridge`.
 
 - module constant `_PHASE_START = 0` (L68) — `Episode.phase` enum value; mirrors `packages/msgs/msg/Episode.msg`.
 - module constant `_PHASE_END = 1` (L69) — `Episode.phase` enum value; mirrors `packages/msgs/msg/Episode.msg`.
@@ -423,14 +422,14 @@ _Runtime glue that wires a ``kind: detector`` rSkill to a live camera pipeline �
   - `stop() -> None` (L348) — disconnects signal + detaches branch + calls `detector.close()` if present; idempotent.
 
 ### `python/runner/src/openral_runner/__init__.py`
-_Public surface of the inference runner. Imports are PEP 562 lazy: heavy symbols (`InferenceRunnerBase`, `factory.*`, `DeployRunner`, `safety.*`) are resolved on first attribute access so importing any subpackage does not eagerly drag in torch or trigger downstream glib conflicts._
+_Public surface of the inference runner. Imports are PEP 562 lazy: heavy symbols (`InferenceRunnerBase`, `factory.*`, `ROSPublishingHAL`) are resolved on first attribute access so importing any subpackage does not eagerly drag in torch or trigger downstream glib conflicts._
 
 - light eager imports: `precise_sleep`, `sleep_until`, `InferenceRunner` (Protocol), `SensorReader` (Protocol).
-- `_LAZY_ATTRS: dict[str, tuple[str, str]]` — `attr → (module, name)` map driving the `__getattr__` resolver. (L72)
-- `__getattr__(name) -> Any` — Resolves heavy symbols on first access (torch / glib-sensitive deferral). (L87)
+- `_LAZY_ATTRS: dict[str, tuple[str, str]]` — `attr → (module, name)` map driving the `__getattr__` resolver. (L63)
+- `__getattr__(name) -> Any` — Resolves heavy symbols on first access (torch / glib-sensitive deferral). (L75)
 
 ### `python/runner/src/openral_runner/factory.py`
-_Library deploy runner used by runtime nodes; the public deploy CLI now shells the ROS graph from a `DeployScene`._
+_Builds skills and sensor readers from config for the runtime nodes._
 
 - `SKILL_REGISTRY: dict[str, Callable[[dict[str, object]], rSkillBase]]` — `vla.id` → skill factory. Today: `hello`, `gpu_passthrough`. (L98)
 - `SENSOR_BACKEND_REGISTRY: dict[str, Callable[[SensorReaderConfig], SensorReader]]` — `backend` id → reader factory. Today: `opencv_thread`, `ros2_image`, `gstreamer`, `galaxea_a1_camera_bridge`. (`ros2_image` was in the `SensorReaderBackend` enum but absent here, so selecting it raised `unknown sensor reader backend`.) (L387)
@@ -446,45 +445,21 @@ _Library deploy runner used by runtime nodes; the public deploy CLI now shells t
   preserves config order and shares one A1 paired-camera session across both
   views. Other backends still dispatch through `SENSOR_BACKEND_REGISTRY`.
 
-### `python/runner/src/openral_runner/deploy_runner.py`
-_``DeployRunner`` — concrete `InferenceRunnerBase` subclass composing HAL + Skill + WorldStateAggregator + SensorReaders + SafetyClient._
-
-- module constant `_THUMBNAIL_HZ = 25.0` (L72) — fixed cadence for the dashboard JPEG thumbnail emission.
-- `class DeployRunner(InferenceRunnerBase)` — Closes the `WorldState → Skill → safety → HAL` loop on real hardware / digital twins. It is the safety-supervisor boundary: catches `ROSSafetyViolation` from the `SafetyClient`, records it on the `TickResult`, and withholds `HAL.send_action` rather than re-raising — withholding is today's mitigation. (L77)
-  - `__init__(*, hal, skill, aggregator, sensor_readers=(), safety_client=None, recorder=None, **base_kwargs)` — Caller must pre-`configure()`+`activate()` the skill; runner manages HAL + reader open/close. Defaults `safety_client` to `NullSafetyClient`. Dashboard JPEG thumbnails are emitted at a private fixed cadence. Optional `recorder` is a `openral_dataset.RolloutRecorder`; when set, `episode_start` / `episode_end` drive its lifecycle and every tick fans out via `record_frame` with the snapshot's camera frames (`decode_recordable_images`; it wrote 1x1 zero placeholders until #354). (L120)
-  - `episode_start(task_string: str) -> int` — Open a new episode on the attached recorder; returns the new `episode_idx` (or `-1` when no recorder is attached). Raises `RuntimeError` if called twice without `episode_end`. (L194)
-  - `episode_end(*, success: bool) -> None` — Close the current recorder episode with the success flag. No-op when no recorder is attached. Raises `RuntimeError` if called without `episode_start`. (L222)
-  - `activate() -> None` — `super().activate()` + `hal.connect()` + open every `SensorReader`. (L248)
-  - `deactivate() -> None` — Close every `SensorReader` (best-effort; logs + continues), `hal.disconnect()`, `super().deactivate()`. (L267)
-  - `_tick_impl(tick_idx) -> TickResult` — Five-phase tick: sensors → world_state → inference → safety → hal, each phase timed onto the `TickResult`/OTel span. Catches `ROSPerceptionStale` per reader and `ROSSafetyViolation` at the supervisor boundary, recording each rather than letting it crash the tick. (L372)
-  - `_tracer` [@property] — Per-call `trace.get_tracer("openral")` (never cached at `__init__`, would bind to the provider live at construction time). (L239)
-  - `_hal_adapter_label` — Lower-cased class name of the HAL adapter, used as the closed-set `openral.hal.adapter` value on spans + metrics. (L178)
-
-### `python/runner/src/openral_runner/safety.py`
-_``SafetyClient`` stub — Python-side seam for the future C++ safety kernel._
-
-- `class SafetyClient(Protocol)` — `@runtime_checkable` Protocol. `check_action(action)` returns `None` to allow or raises `ROSSafetyViolation` to reject; the inference runner catches it only at its supervisor boundary, never silently. (L44)
-  - attr `envelope: SafetyEnvelope` — the envelope checked against.
-  - `check_action(action: Action) -> None` (L60)
-- `class NullSafetyClient` — no-op stub that always allows. Every call opens a `safety.check` OTel span at `severity="info"` carrying `control_mode`, `horizon`, `envelope_max_ee_speed_m_s`, `envelope_max_force_n`. Used by digital-twin runs and pre-hardware tests so traces show the seam is wired before the C++ kernel arrives. (L76)
-  - `__init__(envelope: SafetyEnvelope | None = None)` — defaults to a stock `SafetyEnvelope`. (L101)
-  - `check_action(action: Action) -> None` (L105)
-
 ### `python/runner/src/openral_runner/base.py`
 _Shared base for inference runners. Subclasses override `_tick_impl`._
 
-- module constant `_DEADLINE_LOG_PERIOD_S = 5.0` (L44) — minimum spacing between consecutive deadline-miss WARN log lines (rate-limit period consumed by `_deadline_log_due`).
-- `_percentile(samples: list[float], q: float) -> float` — Linear-interpolation percentile (`0.0` for empty list). Used by `_build_run_result`. (L47)
-- `class InferenceRunnerBase(ABC)` — Owns the rate-limited loop, `rskill.tick` OTel parent span, `RunResult` aggregation, deadline-overrun policy. (L65)
-  - `__init__(*, rate_hz=30.0, deadline_overrun_policy=WARN, runner_name="inference_runner", latency_budget_ms=None, save_dir=None)` — Reject `rate_hz <= 0`. (L101)
-  - `activate() -> None` — Reset tick counter; mark active. (L128)
-  - `deactivate() -> None` — Stop ticking; idempotent. (L133)
-  - `_tick_impl(tick_idx: int) -> TickResult` [@abstractmethod] — Subclass hook; the base wraps it in a `rskill.tick` span. (L140)
-  - `episode_start(task_string: str) -> int` — Optional explicit episode boundary; default raises `NotImplementedError`. `DeployRunner` overrides to drive the recorder; `SimRunner` overrides as a no-op (sim derives episode boundaries from `env.step` flags). (L177)
-  - `episode_end(*, success: bool) -> None` — Optional explicit episode boundary; default raises `NotImplementedError`. See `episode_start`. (L202)
-  - `_should_terminate() -> bool` — Subclass early-exit hook (default False) consulted after each tick inside `run()`. `SimRunner` overrides to stop once `n_episodes` complete. (L154)
-  - `tick() -> TickResult` — Span-wrapped single-tick entry; attaches per-stage timings as `skill.{tick_ms, inference_ms, sensors_ms, world_state_ms, safety_ms, hal_ms, action_applied, safety_violations}` attributes plus sim-only `skill.{step_idx, episode_idx, reward, terminated, truncated}` when set, plus `openral.tick.idx`. Records `openral.tick.duration` / `openral.inference.duration` histograms (label: `skill.id`) and increments `openral.safety.violations{check_name="runtime", severity="violation"}` for each violation on the tick. (L221)
-  - `run(max_ticks: int | None = None) -> RunResult` — Rate-limited loop using `sleep_until`. Applies `DeadlineOverrunPolicy` (`warn` / `drop` / `raise`). Records `latency_budget_ms` violations and increments `openral.tick.budget_violations` per violation. Honors `_should_terminate()` after each tick. (L308)
-  - `_on_deadline_overrun(result: TickResult) -> None` — Apply policy: structlog warn / drop / raise `ROSDeadlineMissed`. Always increments `openral.tick.deadline_misses` and emits `openral.event.deadline_missed` on the current parent span; on `RAISE`, also calls `record_exception` + `set_status(ERROR)` on the parent span before re-raising. The `WARN` / `DROP` **log lines** are rate-limited via `_deadline_log_due`; the metric and the span event are not. (L393)
+- module constant `_DEADLINE_LOG_PERIOD_S = 5.0` (L42) — minimum spacing between consecutive deadline-miss WARN log lines (rate-limit period consumed by `_deadline_log_due`).
+- `_percentile(samples: list[float], q: float) -> float` — Linear-interpolation percentile (`0.0` for empty list). Used by `_build_run_result`. (L45)
+- `class InferenceRunnerBase(ABC)` — Owns the rate-limited loop, `rskill.tick` OTel parent span, `RunResult` aggregation, deadline-overrun policy. (L63)
+  - `__init__(*, rate_hz=30.0, deadline_overrun_policy=WARN, runner_name="inference_runner", latency_budget_ms=None, save_dir=None)` — Reject `rate_hz <= 0`. (L99)
+  - `activate() -> None` — Reset tick counter; mark active. (L126)
+  - `deactivate() -> None` — Stop ticking; idempotent. (L131)
+  - `_tick_impl(tick_idx: int) -> TickResult` [@abstractmethod] — Subclass hook; the base wraps it in a `rskill.tick` span. (L138)
+  - `episode_start(task_string: str) -> int` — Optional explicit episode boundary; default raises `NotImplementedError`. `SimRunner` overrides as a no-op (sim derives episode boundaries from `env.step` flags). (L175)
+  - `episode_end(*, success: bool) -> None` — Optional explicit episode boundary; default raises `NotImplementedError`. See `episode_start`. (L200)
+  - `_should_terminate() -> bool` — Subclass early-exit hook (default False) consulted after each tick inside `run()`. `SimRunner` overrides to stop once `n_episodes` complete. (L152)
+  - `tick() -> TickResult` — Span-wrapped single-tick entry; attaches per-stage timings as `skill.{tick_ms, inference_ms, sensors_ms, world_state_ms, safety_ms, hal_ms, action_applied, safety_violations}` attributes plus sim-only `skill.{step_idx, episode_idx, reward, terminated, truncated}` when set, plus `openral.tick.idx`. Records `openral.tick.duration` / `openral.inference.duration` histograms (label: `skill.id`) and increments `openral.safety.violations{check_name="runtime", severity="violation"}` for each violation on the tick. (L219)
+  - `run(max_ticks: int | None = None) -> RunResult` — Rate-limited loop using `sleep_until`. Applies `DeadlineOverrunPolicy` (`warn` / `drop` / `raise`). Records `latency_budget_ms` violations and increments `openral.tick.budget_violations` per violation. Honors `_should_terminate()` after each tick. (L305)
+  - `_on_deadline_overrun(result: TickResult) -> None` — Apply policy: structlog warn / drop / raise `ROSDeadlineMissed`. Always increments `openral.tick.deadline_misses` and emits `openral.event.deadline_missed` on the current parent span; on `RAISE`, also calls `record_exception` + `set_status(ERROR)` on the parent span before re-raising. The `WARN` / `DROP` **log lines** are rate-limited via `_deadline_log_due`; the metric and the span event are not. (L390)
   - `_deadline_log_due(tick_ms: float) -> tuple[bool, int, float]` — Rate-limits the deadline-miss WARN log to one line per `_DEADLINE_LOG_PERIOD_S` (5 s) per runner, since a genuinely slow host misses every tick and would otherwise flood the dashboard Event Log. No miss is lost — suppressed counts and the window's `worst_tick_ms` fold into the next logged line, and `openral.tick.deadline_misses` still counts every miss regardless.
-  - `_build_run_result(results, *, budget_violations, trace_id) -> RunResult` — Aggregate per-tick records into `RunResult` (mean / p99). (L454)
+  - `_build_run_result(results, *, budget_violations, trace_id) -> RunResult` — Aggregate per-tick records into `RunResult` (mean / p99). (L451)

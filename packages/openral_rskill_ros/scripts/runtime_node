@@ -92,7 +92,6 @@ def _prewarm_vla_imports() -> None:
 def _main() -> int:  # noqa: PLR0911, PLR0912, PLR0915  # reason: linear bootstrap entry point — splitting obscures the launch contract
     try:
         import rclpy
-        from rclpy.executors import MultiThreadedExecutor
         from rclpy.parameter import Parameter
     except ImportError as exc:
         print(
@@ -102,6 +101,7 @@ def _main() -> int:  # noqa: PLR0911, PLR0912, PLR0915  # reason: linear bootstr
         return 1
 
     from openral_observability import configure_observability
+    from openral_observability.rclpy_spin import multi_threaded_executor
     from openral_observability.system_metrics import start_system_metrics_collector
     from openral_rskill_ros.compose import (
         compose_runtime,
@@ -381,7 +381,7 @@ def _main() -> int:  # noqa: PLR0911, PLR0912, PLR0915  # reason: linear bootstr
             rclpy.try_shutdown()
             return 6
 
-    executor = MultiThreadedExecutor(num_threads=4)
+    executor = multi_threaded_executor(4)
     # World state spins on the C++ events executor (see
     # ``start_world_state_executor``); only the skill runner stays on the
     # Python multi-threaded one, whose reentrant group the action server needs.

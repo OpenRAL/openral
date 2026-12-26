@@ -295,10 +295,10 @@ test-sim:
     uv run pytest tests/sim/ -m sim -v -p no:launch_testing -p no:launch_ros
 
 # HAL digital-twin sweep — every shipping HAL exercised both in isolation
-# (tests/sim/test_<robot>_hal_mujoco.py) and end-to-end through the
-# production HardwareRunner (tests/sim/test_all_hals_via_runner.py).
-# This is the "are the HAL contracts honoured by every robot, and does
-# the inference-runner wiring work for each" sweep — the strongest
+# (tests/sim/test_<robot>_hal_mujoco.py) and in a closed read -> skill ->
+# send loop (tests/sim/test_all_hals_closed_loop.py).
+# This is the "are the HAL contracts honoured by every robot, and do they fit
+# the world state and skill contracts" sweep — the strongest
 # pre-hardware signal we ship.
 #
 # PYTEST_DISABLE_PLUGIN_AUTOLOAD=1: when ROS 2 Jazzy is sourced the
@@ -309,7 +309,7 @@ test-sim:
 hal-twin-sweep:
     PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 uv run pytest \
         tests/sim/ -m sim \
-        -k "hal_mujoco or all_hals_via_runner" \
+        -k "hal_mujoco or all_hals_closed_loop" \
         -v --no-header
 
 # ROS 2-gated integration tests (requires: source /opt/ros/jazzy/setup.bash)

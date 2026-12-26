@@ -1609,9 +1609,9 @@ class TelemetryStore:
             # `warn` while latched (:461), `violation` on a drop (:583, :748);
             # the Python passthrough supervisor matches it. A pass from a real
             # kernel proves not-latched (`fault_latch_` gates it, returning
-            # `estop_latched` early). The null client is excluded (emits
-            # "info" unconditionally, runner/safety.py) so it can't be
-            # mistaken for evidence of a clear.
+            # `estop_latched` early). A "null" kernel is excluded: older OpenRAL
+            # versions emitted it from a check that always passed, so it is no
+            # evidence of a clear.
             # Spans arrive in batches, seconds late: a pass whose check began before the
             # newest stop never clears it.
             began_unix = ts_unix - duration_ms / 1000.0
@@ -1913,8 +1913,8 @@ _IDENTITY_KEYS: frozenset[str] = frozenset(
         "rskill.id",
         "rskill.role",
         # Safety kernel label rides on `safety.check` spans as
-        # `safety.kernel` (semconv.SAFETY_KERNEL); the C++ kernel will emit
-        # "cpp", the Python NullSafetyClient emits "null".
+        # `safety.kernel` (semconv.SAFETY_KERNEL); the C++ kernel emits
+        # "cpp", the Python passthrough node "passthrough".
         "safety.kernel",
         "inference.engine",
         "inference.device",

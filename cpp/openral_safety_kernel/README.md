@@ -87,6 +87,9 @@ transition-gated on `(latched, drop_reason)` and observability only; it changes 
 | jog step admitted (every admission; `detail` is `jog step <n>[ id=<step_id>] admitted: <joint> <delta> rad`; `step_id` is the step's `JogStep.step_id` when it is a token of up to 64 `[A-Za-z0-9_-]`) | `false` | `DROP_JOG_ACTIVE` |
 | jog session left idle | `true` | `DROP_JOG_IDLE` |
 
+While a jog session is open, every status is `DROP_JOG_ACTIVE`, `DROP_JOG_REFUSED` or latched: a
+step whose input is missing publishes only its refusal, which names the input.
+
 Values `101` and `104` are reserved and never reused (retired by ADR-0109; they still appear in
 old bags). Rules that make the durable value trustworthy:
 

@@ -147,8 +147,7 @@ SENSORS_WIDTH: Final[str] = "openral.sensors.width"
 SENSORS_HEIGHT: Final[str] = "openral.sensors.height"
 SENSORS_CHANNELS: Final[str] = "openral.sensors.channels"
 SENSORS_ENCODING: Final[str] = "openral.sensors.encoding"
-# Throttled thumbnail (DeployRunner private 25 Hz cadence per
-# camera): a base64-encoded JPEG capped at 640x480 / q90 so the dashboard
+# Throttled thumbnail (per camera): a base64-encoded JPEG capped at 640x480 / q90 so the dashboard
 # can show "what is the robot seeing" without competing with Foxglove's
 # image pipeline.
 SENSORS_THUMBNAIL_JPEG_B64: Final[str] = "openral.sensors.thumbnail_jpeg_b64"
@@ -295,10 +294,10 @@ SPAN_PHYSICS_STEP: Final[str] = "physics.step"
 
 # ── Span-event names ───────────────────────────────────────────────────────
 #
-# Four of these are DECLARED BUT NEVER EMITTED — nothing in python/,
+# Five of these are DECLARED BUT NEVER EMITTED — nothing in python/,
 # packages/ or cpp/ adds them to a span: EVENT_ACTION_DROPPED,
-# EVENT_CHUNK_PREFETCH_HIT, EVENT_CHUNK_PREFETCH_MISS
-# and EVENT_EPISODE_CLOSED. They are annotated individually below and
+# EVENT_CHUNK_PREFETCH_HIT, EVENT_CHUNK_PREFETCH_MISS,
+# EVENT_EPISODE_CLOSED and EVENT_SENSOR_STALE. They are annotated individually below and
 # tabulated in `docs/reference/telemetry.md`. They are kept rather than
 # deleted because each records an intended contract, and because
 # `dashboard/store.py` already consumes two of them — but a name that
@@ -313,6 +312,8 @@ EVENT_ESTOP_REQUESTED: Final[str] = "openral.event.estop_requested"
 # The OTLP log record carrying the robot manifest (ADR-0129 Interface A; JSON body).
 # Emitted by `producer.emit_robot_manifest`; the dashboard caches the latest one.
 EVENT_ROBOT_MANIFEST: Final[str] = "openral.robot.manifest"
+# NOT EMITTED. The deploy graph reports a stale component as
+# EVENT_STALENESS_LATCHED and per-frame age on the ``sensors.read_latest`` span.
 EVENT_SENSOR_STALE: Final[str] = "openral.event.sensor_stale"
 EVENT_STALENESS_LATCHED: Final[str] = "openral.event.staleness_latched"
 EVENT_ERROR_LATCHED: Final[str] = "openral.event.error_latched"
@@ -409,6 +410,7 @@ RUN_MODE_BENCHMARK: Final[str] = "benchmark"
 
 # ── Safety kernel enum (closed set for safety.kernel — see SAFETY_KERNEL) ──
 
+# Emitted by older OpenRAL versions only (a check that always passed).
 SAFETY_KERNEL_NULL: Final[str] = "null"
 SAFETY_KERNEL_CPP: Final[str] = "cpp"
 

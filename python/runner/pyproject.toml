@@ -8,12 +8,12 @@ license = { text = "Apache-2.0" }
 dependencies = [
     # x-release-please-start-version
     "openral-core==0.4.0",            # reason: TickResult / RunResult / SensorFrame schemas
-    "openral-dataset==0.4.0", # reason: recording a deploy run to a dataset
-    "openral-hal==0.4.0",             # reason: HardwareRunner depends on the HAL Protocol
-    "openral-observability==0.4.0",   # reason: rskill_span / safety_span wired into HardwareRunner ticks
-    "openral-rskill==0.4.0",           # reason: HardwareRunner accepts a Skill and calls Skill.step
+    "openral-dataset==0.4.0",         # reason: recording a deploy run to a dataset
+    "openral-hal==0.4.0",             # reason: ROSPublishingHAL satisfies the HAL Protocol
+    "openral-observability==0.4.0",   # reason: rskill_span / safety_span wired into runner ticks
+    "openral-rskill==0.4.0",           # reason: skill factories build on rSkillBase
     "openral-sensors==0.4.0",         # reason: GStreamer ROS tee builds CameraInfo via openral_sensors.ros_publisher
-    "openral-world-state==0.4.0",     # reason: WorldStateAggregator is the runner's WorldState producer
+    "openral-world-state==0.4.0",     # reason: WorldStateAggregator feeds the dataset recorder bridge
     # x-release-please-end
     "msgpack>=1.1",            # reason: native A1 Runtime local service framing
     "structlog>=24.1",             # reason: structured logging per CLAUDE.md §2
