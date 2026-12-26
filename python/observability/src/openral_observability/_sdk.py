@@ -477,6 +477,10 @@ def _env_headers(wanted: bool) -> Iterator[None]:
 
 def _add_reader(provider: Any, reader: Any) -> None:  # reason: the SDK's private parts
     """``MeterProvider.add_metric_reader``, which older OpenTelemetry versions do not have."""
+    # No version puts it on the list that the provider's own `force_flush` goes through.
+    for owner, name in ((provider, "_metric_readers"), (provider._sdk_config, "metric_readers")):
+        if hasattr(owner, name):
+            setattr(owner, name, (*getattr(owner, name), reader))
     if hasattr(provider, "add_metric_reader"):
         provider.add_metric_reader(reader)
         return

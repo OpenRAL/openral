@@ -324,6 +324,13 @@ metrics.get_meter("m").create_counter("last.count").add(1)
     assert after_s > 33.0, said  # the node read the answer: 18 s and 19 s
 
 
+def test_the_global_meter_provider_can_be_flushed() -> None:
+    then = "metrics.get_meter_provider().force_flush(); import os; os._exit(0)"
+    with _collector() as collector:
+        _run(collector.url, spans=5, then=then)
+    assert "metrics" in collector.signals
+
+
 def test_a_third_interrupt_ends_the_flush() -> None:
     with _collector(answers_after_s=2.5) as collector:
         after_s, said = _run(collector.url, interrupt_after_s=0.7, interrupts=2)
