@@ -304,7 +304,8 @@ end_effectors:
     kind: "parallel_gripper"
     parent_link: "panda_link7"
     actuated: true
-    grasp_force_n: 80.0
+    # not a setting, never did anything (the datasheet field is max_grip_force_n).
+    # grasp_force_n: 80.0
 
 capabilities:
   # RoboCasa's holonomic base reads as `wheeled` in the closed-set
@@ -325,7 +326,8 @@ capabilities:
   # lidar_2d sensor is intentionally dropped (see sensors below).
   has_lidar: false
   has_vision_slam: true
-  has_humanoid_balance: false
+  # not a setting, never did anything.
+  # has_humanoid_balance: false
   # Per the Nav2 generic mobile-base properties convention — body_twist for the holonomic base (cmd_vel from Nav2),
   # joint_position for the seven-DoF Franka arm. The dual declaration
   # is how mobile-manipulator embodiments advertise both surfaces in
@@ -1906,4 +1908,4 @@ sdk_kind: "open"
 hal:
   sim: "openral_hal.panda_mobile:PandaMobileHAL"
   real: null
-schema_version: "0.2"
+schema_version: "0.3"

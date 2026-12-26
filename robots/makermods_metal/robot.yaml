@@ -326,7 +326,7 @@ action_spec:
   representation: "joint_positions"
   control_freq_hz: 30.0
 
-schema_version: "0.2"
+schema_version: "0.3"
 
 # Provenance: the collision_geometry block below was first generated (from the
 # derived makermods MJCF) with
