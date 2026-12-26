@@ -221,6 +221,39 @@ def test_the_harness_trusts_a_zero_metre_pair_only_once_it_is_attested() -> None
     assert validation_matrix.probe_is_collidability_filtered(snapshot) is True
 
 
+def test_a_pair_solved_past_the_budget_is_given_up_and_listed() -> None:
+    """One pair of overlapping mesh hulls took 18 s on a loaded CPU, and a person's reset waited
+    in the queue behind this record. The budget ends the solve that is running, too."""
+    import numpy as np
+
+    def points(n: int, seed: int) -> str:
+        p = np.random.default_rng(seed).normal(size=(n, 3))
+        p *= 0.1 / np.linalg.norm(p, axis=1)[:, None]
+        return " ".join(f"{v:.6f}" for v in p.ravel())
+
+    model = mujoco.MjModel.from_xml_string(
+        f"""<mujoco><asset><mesh name="a" vertex="{points(420, 1)}"/>
+        <mesh name="b" vertex="{points(300, 2)}"/></asset><worldbody>
+        <body name="robot0_base"><geom type="mesh" mesh="a"/></body>
+        <body name="counter_main" pos="0.15 0 0"><geom type="mesh" mesh="b"/></body>
+        </worldbody></mujoco>"""
+    )
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    snapshot = estop_ground_truth_snapshot(
+        model,
+        data,
+        robot_body_ids=_robot_bodies(model),
+        base_frame_body="robot0_base",
+        solve_budget_s=0.05,
+    )
+    pairs = snapshot["nearest_robot_world_pairs"]
+    assert isinstance(pairs, list) and len(pairs) == 1, "still listed"
+    # "solve-skipped" when a loaded CPU had spent the budget before the solve began.
+    assert pairs[0]["distance_method"] in {"gjk-overlap", "solve-skipped"}
+    assert not pairs[0]["distance_certified"]
+
+
 def test_a_spent_solve_budget_reports_the_skipped_pairs_not_silence() -> None:
     """Past the snapshot's time budget a near pair is flagged unsolved, never dropped.
 

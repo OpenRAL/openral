@@ -155,7 +155,7 @@ for kind, name in json.loads(sys.argv[1]):
         result[kind + " " + name] = True
     except Exception:  # rclpy raises RCLError when the access-control plugin refuses
         result[kind + " " + name] = False
-print("SROS2_PROBE_RESULT " + json.dumps(result), flush=True)
+sys.stdout.write("SROS2_PROBE_RESULT " + json.dumps(result) + "\\n"); sys.stdout.flush()
 """
 
 _TRAFFIC_PROBE = """
@@ -176,7 +176,7 @@ while time.monotonic() < deadline:
     if role == "pub":
         pub.publish(ActionChunk())
     rclpy.spin_once(node, timeout_sec=0.1)
-print("SROS2_PROBE_RESULT", count[0], flush=True)
+sys.stdout.write(f"SROS2_PROBE_RESULT {count[0]}\\n"); sys.stdout.flush()
 """
 
 
@@ -236,8 +236,9 @@ def secured_env(
 #: its own thread, so under load a log line can follow the result (docker-build run
 #: 43402624616 parsed "[DATA_READER Error] Problem creating associated Reader"), or open
 #: the very line the result lands on: run 44997629639 printed a log line's timestamp,
-#: then the result, then the rest of that log line on the next. The probe's flushed
-#: print is one write, so the payload runs intact from the tag to its line's end.
+#: then the result, then the rest of that log line on the next. The probe therefore
+#: writes tag, payload and newline in one write. print() makes it two under
+#: PYTHONUNBUFFERED=1, which our images set, and a log line got between them (run 51689793365).
 _RESULT = "SROS2_PROBE_RESULT "
 
 

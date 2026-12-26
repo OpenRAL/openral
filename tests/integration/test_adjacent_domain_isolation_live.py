@@ -64,7 +64,7 @@ import sys, time, rclpy
 from rclpy.executors import ExternalShutdownException
 rclpy.init()
 node = rclpy.create_node(sys.argv[1])
-print("up", flush=True)
+sys.stdout.write("up\\n"); sys.stdout.flush()  # one write, also with PYTHONUNBUFFERED=1
 deadline = time.monotonic() + 180.0
 try:
     while time.monotonic() < deadline:

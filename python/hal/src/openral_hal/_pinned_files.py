@@ -3,7 +3,7 @@
 The pinned-git-SHA + per-file SHA-256 download used to live privately in
 ``_g1_walking``; the Unitree H2 description (``_unitree_h2_assets``) needs the
 same fail-closed fetch, so ONE copy lives here. A raw file URL at a pinned
-commit is fetched into a per-process temporary file next to its destination,
+commit is fetched into a temporary file of its own next to its destination,
 hashed, and atomically renamed into place only when the digest matches — the
 cache path is either absent or a verified file, never partial or unverified.
 
@@ -24,6 +24,7 @@ import ssl
 import time
 import urllib.error
 import urllib.request
+import uuid
 from typing import TYPE_CHECKING
 
 import structlog
@@ -39,10 +40,11 @@ log = structlog.get_logger(__name__)
 _MAX_ATTEMPTS = 4
 _FIRST_PAUSE_S = 1.0  # doubled for each further retry, plus up to half of it at random
 _MAX_RETRY_AFTER_S = 30.0  # the longest pause a server's Retry-After can ask for
-_SOCKET_TIMEOUT_S = 60.0
+_SOCKET_TIMEOUT_S = 60.0  # to connect, and the longest a transfer may stand still
 _TRANSIENT_HTTP = frozenset({429, 500, 502, 503, 504})
 # A refused connection or an unknown host is not here: that is an offline machine, and a
-# caller that can do without the file should learn it at once.
+# caller that can do without the file should learn it at once. Nor is a connection that is
+# never made (``_is_transient``): behind a firewall every attempt would wait in full.
 _TRANSIENT_ERRORS = (
     TimeoutError,
     ConnectionResetError,  # also http.client.RemoteDisconnected
@@ -76,19 +78,24 @@ def fetch_pinned_file(
     *,
     what: str,
     user_agent: str = "OpenRAL-pinned-assets",
-    time_limit_s: float = 300.0,
 ) -> None:
     """Download ``url`` to ``destination`` unless a verified copy is already cached.
 
     A cached file whose digest matches is reused without network access. A
-    fresh download lands in ``.<name>.<pid>.tmp`` beside the destination and is
+    fresh download lands in ``.<name>.<uuid>.tmp`` beside the destination and is
     ``os.replace``-d into place only after its SHA-256 matches — concurrent
     fetchers race benignly (each rename installs identical verified bytes).
 
-    HTTP 429, 500, 502, 503 and 504, a timeout and a cut connection are tried again, up to
-    4 attempts in all, after growing pauses (or the server's ``Retry-After``, up to 30 s).
-    Each retry logs ``pinned_files.download_retry``. Nothing else is tried again: not
-    another HTTP error, not an unreachable host, not a wrong digest.
+    HTTP 429, 500, 502, 503 and 504, a server that goes silent for 60 s and a cut
+    connection are tried again, up to 4 attempts in all, after growing pauses (or the
+    server's ``Retry-After``, up to 30 s). Each retry logs ``pinned_files.download_retry``.
+    Nothing else is tried again: not another HTTP error, not a host that cannot be reached,
+    not a wrong digest.
+
+    There is no limit for the whole file: a slow download may take as long as it needs. Only
+    60 s without a single byte end an attempt, so a server that sends a byte now and then, in
+    the headers, the chunk sizes or the body, can hold the download until the caller ends it.
+    The pinned hosts are trusted not to.
 
     Args:
         url: Raw-file URL at a pinned commit (never a branch).
@@ -96,8 +103,6 @@ def fetch_pinned_file(
         destination: Final cache path; parent directories are created.
         what: Human label for error messages (e.g. ``"Unitree H2 asset 'x.stl'"``).
         user_agent: HTTP ``User-Agent`` header.
-        time_limit_s: Limit for the whole file, all attempts and pauses together. It is
-            checked between reads, and one read waits at most 60 s.
 
     Raises:
         ROSConfigError: The download fails (the message says after how many attempts),
@@ -105,45 +110,41 @@ def fetch_pinned_file(
     """
     if destination.is_file() and sha256_file(destination) == expected_sha256:
         return
-    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
+    temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
     request = urllib.request.Request(url, headers={"User-Agent": user_agent})
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise ROSConfigError(f"Cannot create the cache directory for {what}: {exc}") from exc
-    _download(request, temporary, what=what, deadline=time.monotonic() + time_limit_s)
-    actual_sha256 = sha256_file(temporary)
-    if actual_sha256 != expected_sha256:
-        _discard_temporary(temporary)
-        raise ROSConfigError(
-            f"{what} failed SHA-256 verification: expected {expected_sha256}, got {actual_sha256}."
-        )
     try:
-        os.replace(temporary, destination)
-    except OSError as exc:
+        _download(request, temporary, what=what)
+        actual_sha256 = sha256_file(temporary)
+        if actual_sha256 != expected_sha256:
+            raise ROSConfigError(
+                f"{what} failed SHA-256 verification: expected {expected_sha256}, "
+                f"got {actual_sha256}."
+            )
+        try:
+            os.replace(temporary, destination)
+        except OSError as exc:
+            raise ROSConfigError(f"Cannot install verified {what} into the cache: {exc}") from exc
+    finally:  # Ctrl+C too
         _discard_temporary(temporary)
-        raise ROSConfigError(f"Cannot install verified {what} into the cache: {exc}") from exc
 
 
-def _download(
-    request: urllib.request.Request, temporary: Path, *, what: str, deadline: float
-) -> None:
+def _download(request: urllib.request.Request, temporary: Path, *, what: str) -> None:
     """Download into ``temporary``, trying a transient failure again; else ``ROSConfigError``."""
     for attempt in range(1, _MAX_ATTEMPTS + 1):
         try:
-            _download_once(request, temporary, deadline)
+            _download_once(request, temporary)
             return
         except (OSError, http.client.HTTPException) as exc:
-            pause_s = _pause_s(exc, attempt)
-            out_of_time = time.monotonic() + pause_s >= deadline
-            if attempt == _MAX_ATTEMPTS or not _is_transient(exc) or out_of_time:
-                _discard_temporary(temporary)
+            if attempt == _MAX_ATTEMPTS or not _is_transient(exc):
                 tried = "1 attempt" if attempt == 1 else f"{attempt} attempts"
-                if _is_transient(exc) and out_of_time:
-                    tried += " (no time left for another)"
                 raise ROSConfigError(
                     f"Could not download pinned {what} after {tried}: {exc}"
                 ) from exc
+            pause_s = _pause_s(exc, attempt)
             log.warning(
                 "pinned_files.download_retry",
                 file=what,
@@ -156,20 +157,15 @@ def _download(
             time.sleep(pause_s)
 
 
-def _download_once(request: urllib.request.Request, temporary: Path, deadline: float) -> None:
-    timeout_s = max(0.001, min(_SOCKET_TIMEOUT_S, deadline - time.monotonic()))
+def _download_once(request: urllib.request.Request, temporary: Path) -> None:
     with (
-        urllib.request.urlopen(request, timeout=timeout_s) as response,
+        urllib.request.urlopen(request, timeout=_SOCKET_TIMEOUT_S) as response,
         temporary.open("wb") as output,
     ):
         received = 0
         try:
-            # read1 returns what one read of the socket brought, so a trickling server
-            # cannot hold the loop past the deadline.
-            while chunk := response.read1(1024 * 1024):
+            while chunk := response.read1(1024 * 1024):  # as it arrives
                 received += output.write(chunk)
-                if time.monotonic() > deadline:
-                    raise TimeoutError(f"time limit reached after {received} bytes")
         except http.client.IncompleteRead as exc:
             raise ConnectionAbortedError(f"connection cut after {received} bytes") from exc
         # http.client ends a cut body like a complete one; only the length tells.
@@ -182,9 +178,11 @@ def _is_transient(exc: BaseException) -> bool:
     """Whether the same request may well succeed a moment later."""
     if isinstance(exc, urllib.error.HTTPError):
         return exc.code in _TRANSIENT_HTTP
-    # urllib wraps what fails before the answer (connect, TLS, sending) in a URLError.
-    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-    return isinstance(reason, _TRANSIENT_ERRORS)
+    # urllib wraps what fails before the request is out (connect, TLS, sending) in a URLError.
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        return isinstance(reason, _TRANSIENT_ERRORS) and not isinstance(reason, TimeoutError)
+    return isinstance(exc, _TRANSIENT_ERRORS)
 
 
 def _pause_s(exc: BaseException, attempt: int) -> float:
@@ -207,12 +205,12 @@ def _pause_s(exc: BaseException, attempt: int) -> float:
 
 
 def _discard_temporary(temporary: Path) -> None:
-    """Best-effort removal of a partial download; never masks the caller's typed error.
+    """Best-effort removal of a partial download; never masks the caller's error.
 
-    Runs while a ``ROSConfigError`` is about to be raised. If the cache directory
+    Runs however the fetch ends; after a success the file is gone already. If the cache directory
     turned read-only, ``unlink`` itself fails: that is logged (the stray
-    ``.<name>.<pid>.tmp`` is harmless — it is never read as a verified file) and
-    the caller still raises its own typed error.
+    ``.<name>.<uuid>.tmp`` is harmless — it is never read as a verified file) and
+    the caller still raises its own error.
     """
     try:
         temporary.unlink(missing_ok=True)

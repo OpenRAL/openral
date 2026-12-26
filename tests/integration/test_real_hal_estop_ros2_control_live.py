@@ -287,7 +287,8 @@ class _Harness:
         self._chunk_pub.publish(chunk)
 
     def estop(self) -> None:
-        """Publish ``/openral/estop``."""
+        """Publish ``/openral/estop``, once the HAL listens to it."""
+        assert self.wait(lambda: self._estop_pub.get_subscription_count() > 0, 10.0)
         self._estop_pub.publish(self._empty())
 
     def estop_cleared(self) -> None:
@@ -368,8 +369,14 @@ def test_estop_reaches_and_stops_the_downstream_controller(
         # A nontrivial trajectory, and proof it is being executed: the mock echoes commands
         # into state, so the controller reaching the target means it accepted the chunk.
         moving = [0.25 + 0.03 * i for i in range(len(joints))]
-        h.publish_chunk(moving)
-        assert h.wait(lambda: _reached(h, joints, moving), 10.0), (
+
+        def arrives() -> bool:
+            # A rSkill sends chunk after chunk; the HAL's first can find no controller connected
+            # yet (Fast DDS: its publisher had no subscriber), and is then lost.
+            h.publish_chunk(moving)
+            return h.wait(lambda: _reached(h, joints, moving), 2.0)
+
+        assert any(arrives() for _ in range(5)), (
             f"the chunk never reached the controller: {h.positions(joints)}"
         )
 

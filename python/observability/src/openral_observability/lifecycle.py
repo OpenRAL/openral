@@ -29,6 +29,10 @@ The reasoner's lifecycle dispatch and ``tools/lifecycle_autostart.py`` send the 
 too, but launch_ros ``ChangeState`` events and a hand-typed ``ros2 service call`` send an
 id alone, so the guard lives on the server side, once per node, whoever the client is.
 
+``install_parameter_guard`` fixes a node's parameters once it was configured, as the C++
+safety kernel does: ``on_configure`` reads them again after a cleanup, so a peer that may
+set one could otherwise switch a gate off in two steps.
+
 Imports ``rclpy`` lazily (inside the wrapper) so the module stays
 import-safe on pure-Python hosts, matching
 ``openral_observability.diagnostics``.
@@ -48,7 +52,11 @@ from opentelemetry.trace import Status, StatusCode
 if TYPE_CHECKING:
     from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
-__all__ = ["log_lifecycle_errors", "refuse_unavailable_transitions"]
+__all__ = [
+    "install_parameter_guard",
+    "log_lifecycle_errors",
+    "refuse_unavailable_transitions",
+]
 
 _Node = TypeVar("_Node", bound="LifecycleNode")
 
@@ -170,3 +178,41 @@ def refuse_unavailable_transitions(node: LifecycleNode) -> None:
         return serve(req, resp)
 
     service.callback = _guarded
+
+
+def install_parameter_guard(node: LifecycleNode, locked: Callable[[], bool]) -> None:
+    """Refuse changes to ``node``'s existing parameters while ``locked()`` is true.
+
+    Call once in ``__init__``, and let ``locked`` turn true at the start of the first
+    ``on_configure`` and stay true: a cleanup or a failed configure opens nothing. Launch
+    values arrive at declaration and are unaffected. A batch of parameters that are all
+    undeclared is a declaration, which relaxes none, so it passes.
+
+    Args:
+        node: The node whose parameters to guard.
+        locked: Whether the node's parameters are fixed now.
+
+    Example:
+        >>> from rclpy.lifecycle import LifecycleNode
+        >>> from openral_observability import install_parameter_guard
+        >>> class MyNode(LifecycleNode):
+        ...     def __init__(self):
+        ...         super().__init__("my_node")
+        ...         self._parameters_fixed = False  # True on the first line of on_configure
+        ...         install_parameter_guard(self, lambda: self._parameters_fixed)
+    """
+    from rcl_interfaces.msg import SetParametersResult
+
+    def _guard(params: list[Any]) -> Any:
+        if not locked() or not any(node.has_parameter(p.name) for p in params):
+            return SetParametersResult(successful=True)
+        names = ", ".join(p.name for p in params)
+        logger: Any = node.get_logger()
+        logger.warning(f"param_change_refused params=[{names}]")
+        return SetParametersResult(
+            successful=False,
+            reason=f"{node.get_name()} parameters are fixed after configure; "
+            "relaunch with new values instead",
+        )
+
+    node.add_on_set_parameters_callback(_guard)

@@ -37,9 +37,13 @@ budget is explicit (``_OPEN_RETRIES`` port opens, ``_TORQUE_RETRIES`` tries per
 servo) and logged (CLAUDE.md §1.4). The watcher never writes anything but
 ``Torque_Enable=0``.
 
-Known ceiling: a kill of the whole cgroup (``systemd stop`` with
-``KillMode=control-group``, a container stop) takes the watcher down with the
-HAL. That path is the hardware E-stop's, not this watcher's.
+Nobody may be reading the log by then: its stderr is the HAL's, usually a pipe to a
+``ros2 launch`` that is gone or hangs. So it cuts first and logs after, for at most
+``_REPORT_LIMIT_S``, and a log line that cannot be written is lost.
+
+Known ceiling: a SIGKILL of the whole cgroup (a ``systemd stop`` that timed out, a
+container stop) takes the watcher down with the HAL. That path is the hardware
+E-stop's, not this watcher's.
 
 Example:
     >>> from openral_hal.feetech_torque_watcher import FeetechTorqueWatcher
@@ -56,6 +60,7 @@ import select
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Sequence
 
@@ -82,6 +87,8 @@ _PARENT_POLL_S = 0.1
 _EOF_NAME_S = 0.2
 # How long the escalation waits for the SIGKILLed HAL to die and release the port.
 _KILL_WAIT_S = 2.0
+# How long the watcher tries to write its log lines, after the cut.
+_REPORT_LIMIT_S = 0.5
 _STOP_BYTE = b"q"
 _CUT_BYTE = b"c"
 _ARMED_LINE = b"armed\n"
@@ -174,22 +181,36 @@ def _wait_for_trigger(parent_pid: int) -> str:
             return "parent_died"
 
 
-def _kill_parent(parent_pid: int, reason: str) -> bool:
+def _kill_parent(parent_pid: int, reason: str, said: list[dict[str, object]]) -> bool:
     """SIGKILL a HAL that must not keep the servo port; True once it is gone.
 
-    ``reason`` is logged: the HAL dropped the pipe, or it asked for a cut and the port
-    would not open because it still holds it.
+    ``reason`` is added to ``said``, to be logged after the cut: the HAL dropped the pipe,
+    or it asked for a cut and the port would not open because it still holds it.
     """
     if os.getppid() != parent_pid:  # already dead and reparented: the port is free
         return True
-    log.critical(
-        "hal.torque_watcher.killing_hal",
-        parent_pid=parent_pid,
-        reason=reason,
+    said.append(
+        {"event": "hal.torque_watcher.killing_hal", "parent_pid": parent_pid, "reason": reason}
     )
     with contextlib.suppress(ProcessLookupError):
         os.kill(parent_pid, signal.SIGKILL)
     return _reparented_within(parent_pid, _KILL_WAIT_S)
+
+
+def _report(said: Sequence[dict[str, object]]) -> None:
+    """Log ``said`` if that is possible, for at most ``_REPORT_LIMIT_S``.
+
+    A thread, because a write to a full pipe that nobody reads never returns.
+    """
+
+    def write() -> None:
+        with contextlib.suppress(OSError, ValueError):
+            for line in said:
+                log.critical(**line)
+
+    writer = threading.Thread(target=write, daemon=True)
+    writer.start()
+    writer.join(_REPORT_LIMIT_S)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -200,56 +221,91 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--ids", required=True, help="comma-separated servo ids")
     parser.add_argument("--parent-pid", type=int, required=True)
     args = parser.parse_args(argv)
+    # Descriptors 1 and 2 stay taken for good, or the servo port could get one of them and
+    # then receive log text.
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    if sys.stderr is None:  # the HAL's stderr is closed
+        os.dup2(devnull, 2)
     # Own process: route its log lines to the HAL's inherited stderr (stdout
     # carries only the armed handshake and is closed after it).
-    structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=sys.stderr))
+    log_file = sys.stderr or open(devnull, "w", closefd=False)  # noqa: SIM115  # reason: stays open
+    structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=log_file))
     ids = [int(i) for i in args.ids.split(",")]
-    # Only the HAL decides when the watcher goes: stray terminal signals must
-    # not disarm it (it already runs in its own session).
-    for sig in (signal.SIGINT, signal.SIGHUP):
+    # Only the HAL decides when the watcher goes: a stray signal must not disarm it (it
+    # already runs in its own session), nor the SIGTERM a service manager sends to both.
+    for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM, signal.SIGQUIT):
         signal.signal(sig, signal.SIG_IGN)
     import scservo_sdk  # noqa: F401, PLC0415  # reason: pay the import before arming
 
-    os.write(sys.stdout.buffer.fileno(), _ARMED_LINE)
-    os.close(sys.stdout.buffer.fileno())
+    stdout = sys.stdout.buffer.fileno()
+    os.write(stdout, _ARMED_LINE)
+    os.dup2(devnull, stdout)
     trigger = _wait_for_trigger(args.parent_pid)
     if trigger == "clean_stop":
-        log.info("hal.torque_watcher.clean_exit", port=args.port, parent_pid=args.parent_pid)
+        _report(
+            [
+                {
+                    "event": "hal.torque_watcher.clean_exit",
+                    "port": args.port,
+                    "parent_pid": args.parent_pid,
+                }
+            ]
+        )
         return 0
+    # Nothing is logged before the cut: the write could fail or never return.
+    said: list[dict[str, object]] = [
+        {
+            "event": "hal.torque_watcher.triggered",
+            "trigger": trigger,
+            "port": args.port,
+            "servo_ids": ids,
+            "parent_pid": args.parent_pid,
+        }
+    ]
+    code = _cut(args.port, ids, args.baudrate, args.parent_pid, trigger, said)
+    _report(said)
+    return code
+
+
+def _cut(
+    port: str,
+    ids: Sequence[int],
+    baudrate: int,
+    parent_pid: int,
+    trigger: str,
+    said: list[dict[str, object]],
+) -> int:
+    """Cut torque after ``trigger``; returns the exit code and adds the outcome to ``said``."""
     t0 = time.monotonic()
-    log.critical(
-        "hal.torque_watcher.triggered",
-        trigger=trigger,
-        port=args.port,
-        servo_ids=ids,
-        parent_pid=args.parent_pid,
-    )
     # The kernel frees the tty on the dead HAL's last close; a USB-ACM teardown can lag
     # the death, so the open after a kill gets the whole wait budget.
     after_kill = int(_KILL_WAIT_S / _OPEN_RETRY_S)
+    unavailable = "hal.torque_watcher.port_unavailable"
     try:
         if trigger == "pipe_closed":
             # Before the cut, so nothing it still writes lands after it. The cut is tried
             # even if the kill was not confirmed in time.
-            _kill_parent(args.parent_pid, "dropped the pipe without a stop byte")
-            states = cut_torque(args.port, ids, args.baudrate, open_retries=after_kill)
+            _kill_parent(parent_pid, "dropped the pipe without a stop byte", said)
+            states = cut_torque(port, ids, baudrate, open_retries=after_kill)
         else:
-            states = cut_torque(args.port, ids, args.baudrate)
+            states = cut_torque(port, ids, baudrate)
     except OSError as exc:
-        if trigger != "cut_requested" or not _kill_parent(args.parent_pid, str(exc)):
-            log.critical("hal.torque_watcher.port_unavailable", port=args.port, error=str(exc))
+        if trigger != "cut_requested" or not _kill_parent(parent_pid, str(exc), said):
+            said.append({"event": unavailable, "port": port, "error": str(exc)})
             return 2
         try:
-            states = cut_torque(args.port, ids, args.baudrate, open_retries=after_kill)
+            states = cut_torque(port, ids, baudrate, open_retries=after_kill)
         except OSError as exc2:
-            log.critical("hal.torque_watcher.port_unavailable", port=args.port, error=str(exc2))
+            said.append({"event": unavailable, "port": port, "error": str(exc2)})
             return 2
     ok = all(s == "torque_off" for s in states.values())
-    log.critical(
-        "hal.torque_watcher.torque_off" if ok else "hal.torque_watcher.torque_off_unproven",
-        port=args.port,
-        states={str(k): v for k, v in states.items()},
-        elapsed_ms=round((time.monotonic() - t0) * 1000.0, 1),
+    said.append(
+        {
+            "event": "hal.torque_watcher." + ("torque_off" if ok else "torque_off_unproven"),
+            "port": port,
+            "states": {str(k): v for k, v in states.items()},
+            "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
+        }
     )
     return 0 if ok else 1
 
@@ -338,4 +394,5 @@ class FeetechTorqueWatcher:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Not ``sys.exit``: flushing a stderr that nobody reads could wait for ever.
+    os._exit(main())

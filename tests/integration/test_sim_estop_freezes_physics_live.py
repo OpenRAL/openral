@@ -93,7 +93,7 @@ def test_estop_freezes_sim_physics_and_estop_cleared_resumes_it() -> None:
         start = sim_ns()
         assert _wait_until(lambda: sim_ns() > start + 50_000_000), "idle stepper never ran"
 
-        assert _wait_until(lambda: helper.count_subscribers("/openral/estop") > 0)
+        assert _wait_until(lambda: estop_pub.get_subscription_count() > 0)
         estop_pub.publish(Empty())
         assert _wait_until(lambda: bool(node._estopped)), "the node never latched"
         time.sleep(0.3)  # an idle tick already dequeued may still land
@@ -103,7 +103,7 @@ def test_estop_freezes_sim_physics_and_estop_cleared_resumes_it() -> None:
         # Not torn down: the frozen twin still answers reads.
         assert len(hal.read_state().position) == len(hal.description.joints)
 
-        assert _wait_until(lambda: helper.count_subscribers("/openral/estop_cleared") > 0)
+        assert _wait_until(lambda: cleared_pub.get_subscription_count() > 0)
         # The kernel's release covers every stop the node holds (ADR-0140).
         cleared_pub.publish(EstopCleared(stop_epoch=node._stop_gate.floor))
         assert _wait_until(lambda: not node._estopped), "estop_cleared never cleared the latch"

@@ -26,6 +26,8 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 from openral_core import RobotDescription
+from openral_core.exceptions import ROSConfigError
+from openral_rskill.loader import intree_repo_root
 from openral_world_state import WorldStateAggregator
 
 if TYPE_CHECKING:
@@ -414,17 +416,26 @@ def compose_so100_runtime(
 ) -> ComposedRuntime:
     """SO-100 convenience wrapper around ``compose_runtime``.
 
-    Resolves the in-tree ``robots/so100_follower/robot.yaml`` relative
-    to this module so callers (tests, scripts) do not need to thread a
-    repo-root path through. Production launches use
+    Resolves ``robots/so100_follower/robot.yaml`` in the checkout that in-tree rSkills resolve
+    from (``openral_rskill.loader.intree_repo_root``, so ``$OPENRAL_REPO_ROOT`` counts) and not
+    relative to this module, which a colcon install copies out of the source tree. Callers
+    (tests, scripts) do not need to thread a repo-root path through. Production launches use
     ``compose_runtime`` directly via the ``runtime_node`` entry
     point with a ROS-parameter-supplied ``robot_yaml``.
 
     Args:
         skill_resolver: Optional skill resolver override (see
             ``compose_runtime``).
+
+    Raises:
+        ROSConfigError: There is no checkout to take the manifest from.
     """
-    repo_root = pathlib.Path(__file__).resolve().parents[3]
+    repo_root = intree_repo_root()
+    if repo_root is None:
+        raise ROSConfigError(
+            "compose_so100_runtime: no OpenRAL checkout to take robots/so100_follower/robot.yaml "
+            "from; set OPENRAL_REPO_ROOT, or call compose_runtime with the manifest's path"
+        )
     return compose_runtime(
         repo_root / "robots" / "so100_follower" / "robot.yaml",
         skill_resolver=skill_resolver,

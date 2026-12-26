@@ -187,7 +187,7 @@ def test_late_goal_response_cannot_replace_a_new_dispatch() -> None:
             palette=ToolPalette(execute_rskill_ids=frozenset({old_id, new_id})),
             tick_hz=2.0,
         )
-        reasoner.set_parameters([Parameter("dispatch_watchdog_s", value=0.5)])
+        reasoner.set_parameters([Parameter("dispatch_watchdog_s", value=2.0)])
         reasoner.trigger_configure()
         reasoner.trigger_activate()
 
@@ -195,7 +195,8 @@ def test_late_goal_response_cannot_replace_a_new_dispatch() -> None:
         server_group = ReentrantCallbackGroup()
 
         def _goal(request: Any) -> GoalResponse:
-            time.sleep(1.2 if request.rskill_id == old_id else 2.0)
+            # The old answer comes after its watchdog (2 s), the new one within its own.
+            time.sleep(2.6 if request.rskill_id == old_id else 1.4)
             return GoalResponse.ACCEPT
 
         def _execute(goal_handle: Any) -> Any:
@@ -237,9 +238,8 @@ def test_late_goal_response_cannot_replace_a_new_dispatch() -> None:
 
         old_call = ExecuteRskillTool(rskill_id=old_id, prompt="old", deadline_s=0.0)
         reasoner._dispatch_execute_rskill(old_call, traceparent=None)
-        assert _spin_until(executor, lambda: not reasoner._rskill_inflight, 3.0)
+        assert _spin_until(executor, lambda: not reasoner._rskill_inflight, 4.0)
 
-        reasoner.set_parameters([Parameter("dispatch_watchdog_s", value=5.0)])
         new_call = ExecuteRskillTool(rskill_id=new_id, prompt="new", deadline_s=0.0)
         reasoner._dispatch_execute_rskill(new_call, traceparent=None)
         new_generation = reasoner._active_dispatch_generation

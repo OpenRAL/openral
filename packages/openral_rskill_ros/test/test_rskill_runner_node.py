@@ -26,17 +26,25 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
+import yaml
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+if TYPE_CHECKING:
+    from rclpy.executors import Executor
+    from rclpy.publisher import Publisher
 
 _ROS2_AVAILABLE = bool(os.environ.get("ROS_DISTRO"))
 
@@ -44,6 +52,41 @@ pytestmark = pytest.mark.skipif(
     not _ROS2_AVAILABLE,
     reason="ROS_DISTRO not set — these tests require a sourced ROS 2 installation.",
 )
+
+
+@pytest.mark.parametrize("checkout", [True, False], ids=["checkout", "no-checkout"])
+def test_an_installed_copy_composes_from_the_checkouts_manifest(
+    tmp_path: Path, checkout: bool
+) -> None:
+    """A colcon install copies the package out of the source tree, so nothing may be looked up
+    relative to it: the SO-100 manifest comes from the checkout, or the error says that there
+    is none (then the rSkill loader is a copy as well)."""
+    site = tmp_path / "install/lib/python3.12/site-packages"
+    shutil.copytree(
+        _REPO / "packages/openral_rskill_ros/openral_rskill_ros", site / "openral_rskill_ros"
+    )
+    if not checkout:
+        shutil.copytree(_REPO / "python/rskill/src/openral_rskill", site / "openral_rskill")
+    code = (
+        "import openral_rskill_ros.compose as compose, rclpy\n"
+        "from openral_core.exceptions import ROSConfigError\n"
+        "print(compose.__file__)\n"
+        "rclpy.init()\n"
+        "try: print('composed', compose.compose_so100_runtime().description.name)\n"
+        "except ROSConfigError as exc: print('refused', exc)\n"
+        "rclpy.shutdown()\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "OPENRAL_REPO_ROOT"}
+    env["PYTHONPATH"] = os.pathsep.join([str(site), env.get("PYTHONPATH", "")])
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120, check=False,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert str(site) in done.stdout, done.stderr
+    assert ("composed so100_follower" if checkout else "OPENRAL_REPO_ROOT") in done.stdout, (
+        done.stdout + done.stderr
+    )
 
 
 # ── Test fixtures ───────────────────────────────────────────────────────────
@@ -159,10 +202,20 @@ def _compose_harness(
     rclpy.init()
     runtime = compose_so100_runtime(skill_resolver=resolver or _local_skill_resolver)
     # The runner has no staleness window of its own (issue #303): production
-    # declares it in deploy_e2e.launch.py; this harness plays the launch's role.
-    parameters = {"joint_state_staleness_limit_s": 0.5, **(runner_parameters or {})}
+    # declares it in deploy_e2e.launch.py; this harness plays the launch's role. A ``None``
+    # leaves the parameter unset. A sim: the pass-through is no kernel for a real robot.
+    parameters = {
+        "hal_mode": "sim",
+        "joint_state_staleness_limit_s": 0.5,
+        "base_motion_refusal": "",
+        **(runner_parameters or {}),
+    }
     runtime.skill_runner_node.set_parameters(
-        [rclpy.parameter.Parameter(name, value=value) for name, value in parameters.items()]
+        [
+            rclpy.parameter.Parameter(name, value=value)
+            for name, value in parameters.items()
+            if value is not None
+        ]
     )
     safety = SafetyPassthroughNode(node_name="openral_safety_test")
     safety.set_parameters(
@@ -236,6 +289,14 @@ def _spin_for(executor: Any, duration_s: float) -> None:
     """Spin ``executor`` for ``duration_s`` seconds."""
     deadline = time.monotonic() + duration_s
     while time.monotonic() < deadline:
+        executor.spin_once(timeout_sec=0.02)
+
+
+def _until_heard(executor: Executor, estop_pub: Publisher) -> None:
+    """Spin until the runner and the safety node both listen to ``estop_pub``."""
+    deadline = time.monotonic() + 5.0
+    while estop_pub.get_subscription_count() < 2:
+        assert time.monotonic() < deadline, "nobody listens to /openral/estop"
         executor.spin_once(timeout_sec=0.02)
 
 
@@ -810,7 +871,7 @@ def test_execute_skill_estop_aborts_goal() -> None:
     from rclpy.qos import QoSProfile, QoSReliabilityPolicy
     from std_msgs.msg import Empty
 
-    with _compose_harness() as (executor, runtime, _safety, _observed):
+    with _compose_harness() as (executor, runtime, _safety, observed):
         client = ActionClient(
             runtime.skill_runner_node,
             ExecuteRskill,
@@ -818,6 +879,16 @@ def test_execute_skill_estop_aborts_goal() -> None:
         )
         _spin_for(executor, 0.3)
         assert client.wait_for_server(timeout_sec=2.0)
+
+        # Heard before the goal starts: finding the listeners must not use up its deadline.
+        helper = rclpy.create_node("openral_skill_runner_estop_test")
+        executor.add_node(helper)
+        estop_qos = QoSProfile(
+            reliability=QoSReliabilityPolicy.RELIABLE,
+            depth=10,
+        )
+        estop_pub = helper.create_publisher(Empty, "/openral/estop", estop_qos)
+        _until_heard(executor, estop_pub)
 
         # Long deadline so the estop arrives well before completion.
         goal = ExecuteRskill.Goal()
@@ -834,15 +905,11 @@ def test_execute_skill_estop_aborts_goal() -> None:
         goal_handle = send_future.result()
         assert goal_handle is not None and goal_handle.accepted
 
-        # Helper node publishes the estop after a brief delay.
-        helper = rclpy.create_node("openral_skill_runner_estop_test")
-        executor.add_node(helper)
-        estop_qos = QoSProfile(
-            reliability=QoSReliabilityPolicy.RELIABLE,
-            depth=10,
-        )
-        estop_pub = helper.create_publisher(Empty, "/openral/estop", estop_qos)
-        _spin_for(executor, 0.3)
+        # The skill must be running: an e-stop before its first step ends the goal just the same.
+        deadline = time.monotonic() + 3.0
+        while not observed["candidate"] and time.monotonic() < deadline:
+            executor.spin_once(timeout_sec=0.02)
+        assert observed["candidate"], "the skill never ran a step"
         estop_pub.publish(Empty())
 
         result_future = goal_handle.get_result_async()
@@ -1282,6 +1349,7 @@ def test_a_collision_stop_keeps_its_evidence_when_the_report_arrives_after_the_l
         estop_pub = helper.create_publisher(Empty, "/openral/estop", reliable)
         client = ActionClient(runner, ExecuteRskill, "/openral/execute_rskill")
         _spin_for(executor, 0.3)
+        _until_heard(executor, estop_pub)
         assert client.wait_for_server(timeout_sec=2.0)
         handle = _send_goal(client, executor, prompt="late report", deadline_s=10.0)
         _spin_for(executor, 0.4)
@@ -1403,7 +1471,8 @@ def test_safety_loss_aborts_ungrouped_dispatch_instead_of_the_deadline() -> None
     # The safety layer is named, and named as the CAUSE.
     assert reason.startswith("safety_estop:"), reason
     assert "/openral/safety_status:stale" in reason, reason
-    assert "inference tick" in reason, reason
+    # Noticed before the next tick is sent, or, when the HAL is slow, while this one is applied.
+    assert "inference tick" in reason or "waiting for action tick" in reason, reason
     # The budget is emphatically not the story any more.
     assert "deadline_exceeded" not in reason, reason
     assert result_msg.result.failure_kind == ExecuteRskill.Result.FAILURE_SAFETY_ESTOP, (
@@ -1438,6 +1507,7 @@ def test_a_stop_or_its_release_forgets_the_last_command(event: str) -> None:
     from types import SimpleNamespace
 
     from openral_core import Action, ControlMode
+    from openral_msgs.msg import SafetyStatus
 
     parameters = {"hold_unnamed_joints": True}
     with _compose_harness(runner_parameters=parameters) as (_executor, runtime, _safety, _seen):
@@ -1453,7 +1523,7 @@ def test_a_stop_or_its_release_forgets_the_last_command(event: str) -> None:
         elif event == "released":
             node._on_estop_cleared(SimpleNamespace(stop_epoch=node._stop_gate.floor))
         else:
-            node._on_safety_status(SimpleNamespace(latched=True, stop_epoch=0, drop_reason=0))
+            node._on_safety_status(SafetyStatus(latched=True))
         assert not held._commanded
 
 
@@ -1469,7 +1539,14 @@ def test_safety_loss_aborts_the_starting_pose_move() -> None:
     def _resolver(*_args: Any, **_kwargs: Any) -> Any:
         return _make_starting_pose_skill()
 
-    with _compose_harness(resolver=_resolver) as (executor, runtime, safety, _observed):
+    # On "real" the runner refuses this goal earlier (test_runner_needs_kernel_live.py);
+    # in simulation the preamble's own check is the one that must hold.
+    with _compose_harness(resolver=_resolver, runner_parameters={"hal_mode": "sim"}) as (
+        executor,
+        runtime,
+        safety,
+        _observed,
+    ):
         client = ActionClient(runtime.skill_runner_node, ExecuteRskill, "/openral/execute_rskill")
         _spin_for(executor, 0.5)
         assert client.wait_for_server(timeout_sec=2.0)
@@ -1504,7 +1581,6 @@ def test_the_starting_pose_wait_tells_a_missed_pose_from_no_measurement() -> Non
     import threading
     from types import SimpleNamespace
 
-    import rclpy
     from openral_core import ControllerEvidence
     from openral_core.exceptions import ROSPerceptionStale, ROSRuntimeError
     from openral_core.schemas import JointState
@@ -1517,9 +1593,13 @@ def test_the_starting_pose_wait_tells_a_missed_pose_from_no_measurement() -> Non
     assert skill.manifest.starting_pose == [0.0] * 6
     goal = SimpleNamespace(is_cancel_requested=False)  # the wait reads only this flag
 
-    with _compose_harness() as (executor, runtime, _safety, _observed):
+    with _compose_harness(runner_parameters={"action_applied_timeout_s": 0.3}) as (
+        executor,
+        runtime,
+        _safety,
+        _observed,
+    ):
         runner = runtime.skill_runner_node
-        runner.set_parameters([rclpy.parameter.Parameter("action_applied_timeout_s", value=0.3)])
         names = [joint.name for joint in runtime.description.joints]
         _spin_for(executor, 0.5)  # a fresh safety status for _raise_if_safety_aborted
 
@@ -2644,6 +2724,58 @@ def _nav2_goal(deadline_s: float) -> Any:
     goal.goal_params_json = _nav2_goal_params(2.0)
     goal.deadline_s = deadline_s
     return goal
+
+
+_ROUTE_REFUSED = "robot 'openamrobot_v2': its navigation would drive the real base"
+
+
+@pytest.mark.parametrize(
+    ("parameters", "opened_later", "reason"),
+    [
+        ({"base_motion_refusal": _ROUTE_REFUSED}, False, _ROUTE_REFUSED),
+        # Nothing said that the twist is routed: a runner started without the deploy launch.
+        ({"hal_mode": "real", "base_motion_refusal": None}, False, "base_motion_refusal"),
+        # `ros2 param set` on the active node opens nothing.
+        ({"hal_mode": "real", "base_motion_refusal": None}, True, "base_motion_refusal"),
+        ({"base_motion_refusal": _ROUTE_REFUSED}, True, _ROUTE_REFUSED),
+    ],
+    ids=["refused", "never_set", "never_set_opened_later", "refused_opened_later"],
+)
+def test_a_navigation_goal_the_kernel_would_not_see_is_refused(
+    tmp_path: Path, parameters: dict[str, str], opened_later: bool, reason: str
+) -> None:
+    """On a real base whose twist skips the kernel, the goal ends before the skill is built."""
+    from openral_msgs.action import ExecuteRskill
+    from openral_rskill_ros.rskill_runner_node import ManifestSkillResolver
+    from rclpy.parameter import Parameter
+
+    raw = yaml.safe_load(_NAV2_MANIFEST.read_text())
+    raw["embodiment_tags"] = ["so100_follower"]
+    (tmp_path / "nav2").mkdir()
+    (tmp_path / "nav2" / "rskill.yaml").write_text(yaml.safe_dump(raw))
+    # Without a node it cannot build a wrapped skill: past the check, the goal ends as another kind.
+    resolver = ManifestSkillResolver(search_paths=[tmp_path], hub_fallback=False)
+
+    with _compose_harness(resolver=resolver, runner_parameters=parameters) as (
+        executor,
+        runtime,
+        _s,
+        _o,
+    ):
+        rig = _EstopRig(executor, runtime)
+        runner = runtime.skill_runner_node
+        runner._needs_kernel = False  # this harness has none; see test_runner_needs_kernel_live
+        if opened_later:
+            runner.set_parameters([Parameter("base_motion_refusal", value="")])
+            runner.set_parameters([Parameter("hal_mode", value="sim")])
+        try:
+            result = rig.result(rig.send(_nav2_goal(60.0)), 15.0)
+        finally:
+            rig.close()
+
+    assert not result.success
+    assert result.failure_kind == ExecuteRskill.Result.FAILURE_CAPABILITY_MISMATCH
+    assert reason in result.failure_reason
 
 
 @pytest.mark.parametrize("accept_cancel", [True, False], ids=["cancelled", "cancel_rejected"])

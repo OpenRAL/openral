@@ -1094,9 +1094,9 @@ class AlohaHAL(HALBase):
         Raises:
             ROSEStopRequested: Always.
         """
-        log.critical("hal.estop", robot=self.description.name, arms=self._arm_namespaces)
         self._connected = False
         report = self._cut_torque()
+        log.critical("hal.estop", robot=self.description.name, arms=self._arm_namespaces)
         self._last_stop_report = report
         verdict = "acknowledged" if report.stopped else "NOT acknowledged"
         raise ROSEStopRequested(

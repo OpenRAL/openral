@@ -25,10 +25,16 @@ from typing import Any
 
 import pytest
 
-pytestmark = pytest.mark.skipif(
-    not os.getenv("OPENRAL_TEST_ROS_LIVE"),
-    reason="live rclpy node: set OPENRAL_TEST_ROS_LIVE=1 and source install/setup.bash",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        not os.getenv("OPENRAL_TEST_ROS_LIVE"),
+        reason="live rclpy node: set OPENRAL_TEST_ROS_LIVE=1 and source install/setup.bash",
+    ),
+    # A domain of this file's own, on this host only: another test's kernel must not speak here.
+    # Never the range alone: Cyclone holds one discovery range per domain and process, so with a
+    # participant of an earlier test still in the domain, "error creating node" is all one gets.
+    pytest.mark.usefixtures("ros_domain"),
+]
 
 _SKILL = "openral/skill-test-hold"
 _EPOCH = 1_765_000_000_000_000
@@ -56,7 +62,7 @@ def node() -> Iterator[Any]:
         reasoner.trigger_activate()
         reasoner._renderer.set_mission(MissionState.from_prompt("pick the cube. then wave"))
         reasoner._on_safety_status(
-            SafetyStatus(drop_reason=SafetyStatus.DROP_NONE, stop_epoch=_EPOCH)
+            SafetyStatus(drop_reason=SafetyStatus.DROP_NONE, stop_epoch=_EPOCH, never_stopped=True)
         )
         yield reasoner
         reasoner.destroy_node()
@@ -401,7 +407,9 @@ def start(tmp_path: Path) -> Iterator[Any]:
     record = tmp_path / "robot.start"
     nodes: list[Any] = []
 
-    def _start(word: str | None, *, hal_mode: str = "real", keep_record: bool = False) -> Any:
+    def _start(
+        word: str | None, *, hal_mode: str | None = "real", keep_record: bool = False
+    ) -> Any:
         if word is not None:
             record.write_text(word)
         node = ReasonerNode(
@@ -415,7 +423,7 @@ def start(tmp_path: Path) -> Iterator[Any]:
             "start_record_file": str(record) if word or keep_record else "",
         }
         for name, value in params.items():
-            if node.has_parameter(name):
+            if value is not None and node.has_parameter(name):
                 node.set_parameters([Parameter(name, Parameter.Type.STRING, value)])
         node.trigger_configure()
         node.trigger_activate()
@@ -663,6 +671,18 @@ def test_a_sim_starts_on_its_prompt_as_before(start: Any) -> None:
     assert not node._renderer.operator_hold.held
 
 
+@pytest.mark.parametrize("hal_mode", [None, "", "Sim"])
+def test_a_reasoner_that_is_not_told_it_is_a_sim_takes_the_robot_for_real(
+    start: Any, hal_mode: str | None
+) -> None:
+    """``ros2 run openral_reasoner_ros reasoner_node`` beside a real robot."""
+    node = start(None, hal_mode=hal_mode)
+    _started(node)
+    assert _asked_first(node)
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 1)  # not `never_stopped`
+    assert node._renderer.operator_hold.held
+
+
 class _Kernel:
     """The kernel's status topic, spoken by the test: a real publisher in a context of its own."""
 
@@ -684,6 +704,12 @@ class _Kernel:
         code = getattr(SafetyStatus, drop)
         self._pub.publish(SafetyStatus(latched=latched, drop_reason=code, stop_epoch=epoch))
 
+    def arrived(self) -> None:
+        """Wait until every reader has what was said."""
+        from rclpy.duration import Duration
+
+        assert self._pub.wait_for_all_acked(Duration(seconds=10)), "a status is still on its way"
+
     def heard_by(self, reasoner: Any) -> None:
         """Wait until ``reasoner``'s subscription has this publisher."""
         until = time.monotonic() + 10.0
@@ -702,17 +728,30 @@ class _Kernel:
 
 
 @pytest.fixture
-def kernel(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Kernel]:
+def kernel() -> Iterator[_Kernel]:
     pytest.importorskip("openral_msgs.msg")
-    # Another test's kernel on this host must not speak for this one.
-    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
     kernel = _Kernel()
     yield kernel
     kernel.leave()
 
 
-def _later(delay_s: float, act: Callable[[], None]) -> None:
-    threading.Timer(delay_s, act).start()
+#: Does something after so many seconds.
+_Later = Callable[[float, Callable[[], None]], None]
+
+
+@pytest.fixture
+def later(kernel: _Kernel) -> Iterator[_Later]:
+    """Do something with the ``kernel`` after a delay, unless the test has ended by then."""
+    timers: list[threading.Timer] = []
+
+    def _later(delay_s: float, act: Callable[[], None]) -> None:
+        timers.append(threading.Timer(delay_s, act))
+        timers[-1].start()
+
+    yield _later
+    for timer in timers:
+        timer.cancel()
+        timer.join()  # it may be in the middle of it
 
 
 @pytest.mark.parametrize(
@@ -724,38 +763,38 @@ def _later(delay_s: float, act: Callable[[], None]) -> None:
     ],
 )
 def test_the_record_says_ended_only_on_a_robot_that_is_not_stopped(
-    kernel: _Kernel, start: Any, latched: bool, drop: str, word: str
+    kernel: _Kernel, later: _Later, start: Any, latched: bool, drop: str, word: str
 ) -> None:
     node = start("running")
     kernel.heard_by(node)
-    _later(0.2, lambda: kernel.say(latched=latched, drop=drop))
+    later(0.2, lambda: kernel.say(latched=latched, drop=drop))
     node.note_clean_end()
     assert node.record.read_text().strip() == word
 
 
 def test_a_kernel_that_leaves_in_good_order_has_said_its_last_word(
-    kernel: _Kernel, start: Any
+    kernel: _Kernel, later: _Later, start: Any
 ) -> None:
     """Ctrl-C ends both at once: the free kernel's last status is all there will be."""
     node = start("running")
     kernel.heard_by(node)
     kernel.say()
-    _later(0.2, kernel.leave)
+    later(0.2, kernel.leave)
     node.note_clean_end()
     assert node.record.read_text().strip() == "ended"
 
 
 @pytest.mark.parametrize("stopped_after_s", [None, 0.8])
 def test_silence_after_the_request_is_no_proof_of_a_clean_end(
-    kernel: _Kernel, start: Any, stopped_after_s: float | None
+    kernel: _Kernel, later: _Later, start: Any, stopped_after_s: float | None
 ) -> None:
     """The kernel was free when last heard; a stop since then is late, or never arrives."""
     node = start("running")
     kernel.heard_by(node)
     kernel.say()
-    time.sleep(0.2)
+    kernel.arrived()
     if stopped_after_s:
-        _later(stopped_after_s, lambda: kernel.say(latched=True, epoch=_EPOCH + 1))
+        later(stopped_after_s, lambda: kernel.say(latched=True, epoch=_EPOCH + 1))
     node.note_clean_end()
     assert node.record.read_text().strip() == "running"
 
@@ -769,6 +808,7 @@ def press() -> Iterator[Callable[..., None]]:
     A real E-STOP is repeated for that reason; this one is sent once.
     """
     import rclpy
+    from rclpy.duration import Duration
     from rclpy.qos import QoSProfile
     from std_msgs.msg import Empty
 
@@ -786,6 +826,7 @@ def press() -> Iterator[Callable[..., None]]:
             time.sleep(0.02)
         if send:
             pub.publish(Empty())
+            assert pub.wait_for_all_acked(Duration(seconds=10)), "the stop is still on its way"
 
     yield _press
     node.destroy_node()
@@ -805,7 +846,7 @@ def test_a_stop_an_ending_kernel_never_read_is_no_clean_end(
         _spin_until(node, lambda: node._estop_heard_at_s is not None)
         node._estop_heard_at_s -= 60.0
     kernel.say()
-    time.sleep(0.2)
+    kernel.arrived()
     kernel.leave()
     if when == "just before":
         press()
@@ -816,7 +857,6 @@ def test_a_stop_an_ending_kernel_never_read_is_no_clean_end(
     if when == "after the record":
         assert node.record.read_text().strip() == "ended"
         press()
-        time.sleep(0.2)
     node.destroy_node()
     assert node.record.read_text().strip() == ("ended" if when == "long before" else "running")
 
@@ -829,7 +869,7 @@ def test_no_kernel_heard_is_no_clean_end(start: Any) -> None:
 
 @pytest.mark.parametrize("doing", ["a skill runs", "stopped and reset, nobody answered"])
 def test_an_end_in_the_middle_of_something_is_not_clean(
-    kernel: _Kernel, start: Any, doing: str
+    kernel: _Kernel, later: _Later, start: Any, doing: str
 ) -> None:
     node = start("running")
     kernel.heard_by(node)
@@ -837,7 +877,7 @@ def test_an_end_in_the_middle_of_something_is_not_clean(
         node._rskill_inflight = True
     else:
         _stop_and_reset(node)
-    _later(0.2, lambda: kernel.say(epoch=_EPOCH + 1))
+    later(0.2, lambda: kernel.say(epoch=_EPOCH + 1))
     node.note_clean_end()
     assert node.record.read_text().strip() == "running"
 
@@ -854,6 +894,7 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
     pytest.importorskip("openral_msgs.msg")
     from lifecycle_msgs.srv import ChangeState
     from openral_msgs.msg import SafetyStatus
+    from rclpy.duration import Duration
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.qos import DurabilityPolicy, QoSProfile
 
@@ -864,6 +905,9 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
     record = tmp_path / "robot.start"
     record.write_text("running")
     log = tmp_path / "reasoner.log"
+    # Before the process: a failure here would leave it running for good.
+    rclpy.init()
+    kernel = rclpy.create_node("test_kernel")
     reasoner = subprocess.Popen(
         [
             sys.executable,
@@ -878,8 +922,6 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
         stdout=log.open("w"),
         stderr=subprocess.STDOUT,
     )
-    rclpy.init()
-    kernel = rclpy.create_node("test_kernel")
     try:
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         status = kernel.create_publisher(SafetyStatus, topic, qos)
@@ -904,6 +946,7 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
         for _ in range(3):
             _say(latched, _EPOCH)
             time.sleep(0.3)
+        assert status.wait_for_all_acked(Duration(seconds=30)), "the reasoner has every status"
         if then_stopped:  # the stop is sent, but not handled, when the request arrives
             reasoner.send_signal(signal.SIGSTOP)
             _say(True, _EPOCH + 1)
@@ -924,12 +967,8 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
         rclpy.shutdown()
 
 
-@pytest.mark.skipif(
-    not (Path(__file__).parents[2] / "cpp/openral_safety_kernel/src/stop_record.cpp").exists(),
-    reason="this safety kernel keeps no stop record",
-)
 def test_the_go_check_reads_what_the_real_kernel_writes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ros_domain: int
 ) -> None:
     """A kernel that starts latched never meets a go; one that ended reset and clean may."""
     import rclpy
@@ -938,14 +977,12 @@ def test_the_go_check_reads_what_the_real_kernel_writes(
 
     from tests.sim.safety._kernel_subprocess import (
         activate_kernel_node,
-        isolated_domain_id,
         start_kernel,
         terminate_kernel,
     )
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    monkeypatch.setenv("ROS_DOMAIN_ID", str(isolated_domain_id()))
-    record = tmp_path / "openral" / "safety" / "ur5e-unit-7.stop"
+    record = tmp_path / "openral" / "safety" / "ur5e@unit-7.stop"
     params = {
         "n_dof": 1,
         "joint_position_min": [-0.5],
@@ -960,7 +997,7 @@ def test_the_go_check_reads_what_the_real_kernel_writes(
     try:
         for reset in (False, True):  # a first start comes up latched, and so does the next
             name = f"kernel_{uuid.uuid4().hex[:8]}"
-            kernel = start_kernel(params, name)
+            kernel = start_kernel(params, name, ros_domain)
             try:
                 assert activate_kernel_node(name, helper)
                 assert kernel_ended_stopped("ur5e", "unit-7"), "running: a crash now is a stop"

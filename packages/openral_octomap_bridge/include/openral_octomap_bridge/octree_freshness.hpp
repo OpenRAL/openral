@@ -37,4 +37,14 @@ inline bool octree_is_fresh(double age_s, double max_age_s) {
          age_s <= max_age_s;
 }
 
+/// Hard cap on `max_map_transform_age_s` and `max_odom_transform_age_s`: a base moving at
+/// 1 m/s puts the declared geometry, or the map, 2 m from where it stands by then.
+inline constexpr double kMaxMapTransformAgeS = 2.0;
+
+/// Is `max_age_s` a usable `max_map_transform_age_s` or `max_odom_transform_age_s`? In
+/// (0, kMaxMapTransformAgeS]; NaN and infinity are not.
+inline bool valid_max_map_transform_age(double max_age_s) {
+  return max_age_s > 0.0 && max_age_s <= kMaxMapTransformAgeS;
+}
+
 }  // namespace openral_octomap_bridge

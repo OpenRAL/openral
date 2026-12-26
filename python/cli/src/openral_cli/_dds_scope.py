@@ -242,11 +242,16 @@ def confine_real_scope(env: MutableMapping[str, str], *, robot_id: str) -> None:
 def _probe_source() -> str:
     """The probe body, run in a subprocess under the launch environment."""
     return f"""
-import json, time
+import json, sys, time
+def say(result):
+    # One write, newline included: print() makes it two under PYTHONUNBUFFERED=1, as our images
+    # set it, and a DDS log line then lands between them.
+    sys.stdout.write({_PROBE_RESULT!r} + json.dumps(result) + "\\n")
+    sys.stdout.flush()
 try:
     import rclpy
 except ImportError:
-    print({_PROBE_RESULT!r} + json.dumps({{"no_ros": True}}), flush=True)
+    say({{"no_ros": True}})
     raise SystemExit(0)
 rclpy.init(args=None)
 node = rclpy.create_node({_PROBE_NODE_NAME!r})
@@ -263,7 +268,7 @@ names = [
     if name != {_PROBE_NODE_NAME!r}
 ]
 result = {{"joint_state_publishers": publishers, "nodes": sorted(names)}}
-print({_PROBE_RESULT!r} + json.dumps(result), flush=True)
+say(result)
 node.destroy_node()
 rclpy.shutdown()
 """
@@ -295,7 +300,7 @@ def _scan_graph(env: dict[str, str]) -> dict[str, list[object]] | str | None:
         return None
     if completed.returncode != 0:
         return None
-    # One flushed print is one write, so the payload runs intact to its line's end.
+    # The probe writes tag, payload and newline at once, so its line ends with the payload.
     results = [
         line.partition(_PROBE_RESULT)[2]
         for line in completed.stdout.splitlines()

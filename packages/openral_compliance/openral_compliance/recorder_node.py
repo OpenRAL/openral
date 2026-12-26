@@ -24,7 +24,8 @@ Turns what the graph already publishes into ``openral_core.ComplianceRecord``s:
 Only an ACTIVE node records. Records go to the on-robot log (#469) and out as OTLP log
 records (``ComplianceEmitter``). The recorder is not on the actuation path; the one thing it
 publishes is a stop: when a record cannot be written to the log it publishes
-``/openral/estop`` and a ``FailureTrigger(KIND_CONTROLLER, SEVERITY_ABORT)`` — a machine that
+``/openral/estop``, until the kernel confirms it (``StopRepeater``), and a
+``FailureTrigger(KIND_CONTROLLER, SEVERITY_ABORT)`` — a machine that
 cannot keep its safety evidence does not move (#468, hazard-log entry). It warns while the
 log's filesystem is under ``DISK_WARN_FREE_FRACTION`` free.
 """
@@ -53,15 +54,20 @@ from openral_core import (
     SoftwareInventoryRecord,
 )
 from openral_core.ros_log_dir import writable_ros_log_dir
+from openral_core.ros_signals import (
+    hangup_as_terminate,
+    let_callbacks_finish,
+    spin_until_signal,
+)
 from openral_msgs.msg import FailureTrigger, OperatorAction, SafetyStatus
 from openral_observability import configure_observability
 from openral_observability.compliance import ComplianceEmitter, software_inventory
 from openral_observability.compliance_log import ComplianceLog
 from openral_observability.failure_bus import FailureSource, topic_for
+from openral_safety_watchdog.stop_repeater import StopRepeater, finish_stop
 from pydantic import TypeAdapter, ValidationError
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
-from std_msgs.msg import Empty
 
 __all__ = [
     "DISK_WARN_FREE_FRACTION",
@@ -179,7 +185,7 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
         self._emitter: ComplianceEmitter | None = None
         self._log: ComplianceLog | None = None
         self._subs: list[Any] = []
-        self._estop_pub: Any = None
+        self._stop: StopRepeater | None = None
         self._failure_pub: Any = None
         self._disk_timer: Any = None
         self._active = False
@@ -247,7 +253,7 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
             )
         )
         # The one thing the recorder publishes: a stop when it cannot keep the evidence.
-        self._estop_pub = self.create_publisher(Empty, "/openral/estop", estop_qos)
+        self._stop = self._stop or StopRepeater(self)
         self._failure_pub = self.create_publisher(
             FailureTrigger, topic_for(FailureSource.SAFETY), bus_qos
         )
@@ -282,10 +288,11 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
         for sub in self._subs:
             self.destroy_subscription(sub)
         self._subs = []
-        for pub in (self._estop_pub, self._failure_pub):
-            if pub is not None:
-                self.destroy_publisher(pub)
-        self._estop_pub = self._failure_pub = None
+        if self._stop is not None:
+            self._stop = self._stop.after_cleanup()
+        if self._failure_pub is not None:
+            self.destroy_publisher(self._failure_pub)
+            self._failure_pub = None
         if self._disk_timer is not None:
             self.destroy_timer(self._disk_timer)
             self._disk_timer = None
@@ -346,15 +353,21 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
     def _stop_for_lost_evidence(self, detail: str, state: str = "log_write_failed") -> None:
         """Latch the machine: one that cannot keep its safety evidence does not move.
 
-        Publishes ``/openral/estop`` (every latch holder — kernel, HALs, runner — subscribes)
-        and a ``FailureTrigger(KIND_CONTROLLER, SEVERITY_ABORT)`` saying why. Once per
-        failure episode: the recorder hears its own trigger, fails to log that too, and must
-        not loop. A reset while the log still fails is itself unloggable, so it latches again.
+        Sends ``/openral/estop`` (every latch holder — kernel, HALs, runner — subscribes)
+        until the kernel confirms it, and a ``FailureTrigger(KIND_CONTROLLER, SEVERITY_ABORT)``
+        saying why. Once per failure episode: the recorder hears its own trigger, fails to log
+        that too, and must not loop. A reset while the log still fails is itself unloggable, so
+        it latches again.
         """
-        if self._log_failure_stopped or self._estop_pub is None or self._failure_pub is None:
+        if self._log_failure_stopped or self._stop is None or self._failure_pub is None:
             return
         self._log_failure_stopped = True
-        self._estop_pub.publish(Empty())
+        try:
+            self._stop.stop()
+        except Exception:  # a signal can have closed ROS under us: this line alone has the reason
+            self.get_logger().error(f"compliance.estop_publish_failed ({state}): {detail[:200]}")
+            raise
+        self.get_logger().error(f"compliance.estop_published ({state}): {detail[:200]}")
         trigger = FailureTrigger()
         trigger.header.stamp = self.get_clock().now().to_msg()
         trigger.kind = FailureTrigger.KIND_CONTROLLER
@@ -363,7 +376,6 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
             controller_name=self.get_name(), state=state, detail=detail[:200]
         ).model_dump_json()
         self._failure_pub.publish(trigger)
-        self.get_logger().error(f"compliance.estop_published ({state}): {detail[:200]}")
 
     def _check_disk(self) -> None:
         """Warn while the log's filesystem is below ``DISK_WARN_FREE_FRACTION`` free."""
@@ -561,20 +573,38 @@ def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_compliance recorder_node.py``."""
     configure_observability(service_name="openral.compliance")
     os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
-    rclpy.init(args=args)
-    try:
-        node = ComplianceRecorderNode()
+    hangup_as_terminate()  # a closed terminal: finish the stop, as after SIGTERM
+    # A signal must not cut off the callback that sends a stop, nor a second one the finisher.
+    with let_callbacks_finish() as rclpy_handles_signals:
+        rclpy.init(args=args)
+        rclpy_handles_signals()
         try:
-            rclpy.spin(node)
-        except (KeyboardInterrupt, ExternalShutdownException):
-            pass  # context already shut down by the SIGINT handler
+            node = ComplianceRecorderNode()
+            try:
+                spin_until_signal(node)
+            except (KeyboardInterrupt, ExternalShutdownException):
+                pass  # context already shut down by the SIGINT handler
+            finally:
+                try:
+                    # First: a broken disk may hold up what follows. No last look: nobody presses
+                    # this source, it stops by itself, in a callback that has run to its end (but
+                    # for a write that hung for 10 s until a second signal cut it off).
+                    finish_stop(node._stop, args)
+                finally:
+                    # A signal has closed ROS: a disk that fails only at the records below can stop
+                    # nothing any more, and must not claim to. The recorder is ending with the
+                    # robot, and the next start stops it while the disk takes no record. After a
+                    # crash ROS is open, and the stop still goes out: repeated, because one copy
+                    # right before the end was lost on Fast DDS.
+                    if not rclpy.ok():
+                        node._stop = None
+                    # rclpy destroys a lifecycle node without its shutdown transition, so the
+                    # session's end (and a stop still waiting for its cause) is recorded here.
+                    node.close_session()
+                    finish_stop(node._stop, args)
+                    node.destroy_node()
         finally:
-            # rclpy destroys a lifecycle node without its shutdown transition, so the
-            # session's end (and a stop still waiting for its cause) is recorded here.
-            node.close_session()
-            node.destroy_node()
-    finally:
-        rclpy.try_shutdown()  # idempotent — no-op if already shut down
+            rclpy.try_shutdown()  # idempotent — no-op if already shut down
     return 0
 
 

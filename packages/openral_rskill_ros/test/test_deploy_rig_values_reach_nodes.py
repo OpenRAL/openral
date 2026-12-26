@@ -139,3 +139,15 @@ def test_the_self_filter_padding_reaches_the_filter(
     ctx, entities = _compose(_scene(franka_with_depth, runtime), "real")
     params = _params(ctx, entities, "openral_octomap_bridge", "robot_self_filter")
     assert params["padding_m"] == expected
+
+
+@pytest.mark.parametrize("hal_mode", ["real", "sim"])
+def test_the_runner_and_the_kernel_both_know_the_hal_mode(
+    franka_with_depth: Path, hal_mode: str
+) -> None:
+    """The runner refuses goals without a kernel on "real" only, so every graph has one."""
+    runtime = f"  octomap_cloud_topic: {_POINTS}\n  enable_octomap_kernel_check: false\n"
+    ctx, entities = _compose(_scene(franka_with_depth, runtime), hal_mode)
+    runner = _params(ctx, entities, "openral_rskill_ros", "runtime_node")
+    kernel = _params(ctx, entities, "openral_safety_kernel", "safety_kernel_node")
+    assert (runner["hal_mode"], kernel["hal_mode"]) == (hal_mode, hal_mode)

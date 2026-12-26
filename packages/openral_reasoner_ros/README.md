@@ -36,7 +36,7 @@ Tier A (`/openral/failure/safety`) preempts at `severity >= SEVERITY_WARN`; tier
 
 The reasoner never publishes `openral_msgs/ActionChunk`; actuation lives behind the action server and the safety kernel.
 
-**ROS parameters**
+**ROS parameters** (fixed from the first configure on; relaunch to change one)
 
 | Parameter | Default | Meaning |
 |---|---|---|
@@ -421,7 +421,7 @@ source install/setup.bash
 export OPENRAL_REASONER_MODEL=claude-opus-4-8
 export OPENRAL_REASONER_API_KEY=sk-ant-...
 
-ros2 run openral_reasoner_ros reasoner_node
+ros2 run openral_reasoner_ros reasoner_node   # simulation: --ros-args -p hal_mode:=sim
 ros2 lifecycle set /openral_reasoner configure
 ros2 lifecycle set /openral_reasoner activate
 ```

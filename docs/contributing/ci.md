@@ -13,7 +13,7 @@ What runs on a pull request, what blocks the merge, and how the slow suites (hea
 | `heavy-lanes` | merge-queue entries (deferred on the PR head), manual | One job per opt-in dependency group (LIBERO, RoboCasa, GR00T, ...). |
 | `docker-build` | push to `master` (path-filtered), manual | Builds `openral:x86`, runs the live-ROS suite in it, pushes to GHCR. |
 | `pages` | push to `master` | Deploys MkDocs to docs.openral.com. |
-| `cache-warm` | `master` when `uv.lock`, `robots/**` or the test setup changes | Refills the uv and robot-asset caches that PR runs restore. |
+| `cache-warm` | `master` when `uv.lock`, `robots/**`, the robot asset pins in `openral_hal` or the test setup changes | Refills the uv and robot-asset caches that PR runs restore. An asset cache with a file missing is not saved; the log says which. The action names the reference schemes it covers. |
 | `reasoner-models` | `master` when `REASONER_MODELS` changes | Exports the curated model list for the website. |
 | `wheel-install` | PRs that change `python/*/src/`, a `python/*/pyproject.toml`, `scripts/install.sh` or the check itself, daily, on dispatch, and before `release-pypi` publishes | Builds the wheels, installs `openral-cli` from them without `uv.lock`, then runs `openral doctor` and imports both OTLP exporters, lerobot's policies and every module of the wheels. Except before a release, a second job runs the published one-line installer. Neither job is a required check: a broken release must not block its fix. |
 | `dependency-audit` | weekly, manual | `pip-audit` over the versions in `uv.lock`. Never blocks a merge; a red run means a locked version has a published advisory. |
@@ -88,6 +88,8 @@ To add a live-ROS test:
 `tests/unit/test_ros_live_targets.py` fails if any ROS-gated test file outside `tests/hil/` is in neither list. A file the image cannot run goes in that test's `NOT_IN_THE_LIVE_SUITE` with the reason.
 
 A skip in CI fails the shard unless `[ros_live_gaps]` or `[capability_gaps]` in [`tools/test_selection.toml`](https://github.com/OpenRAL/openral/blob/master/tools/test_selection.toml) declares it (except `ros`: the image has ROS). Each shard ends with what it skipped and why. Local runs are not judged; set `OPENRAL_LIVE_REPORT=1` to get the same check.
+
+`rclpy.shutdown()` does not end a node's DDS participant; `destroy_node()` does. After each test file the root `conftest.py` destroys the nodes that the file has shut down, so they cannot reach the next file in the process, and fails the file for a node that still runs (`leaves ROS nodes running in this process`). Destroy that node in the test's teardown.
 
 If a run prints `DDS threads still alive at session end`, a test leaked an rclpy node or context. Fix that test's teardown; the repo-root `conftest.py` already shuts rclpy down at session end.
 

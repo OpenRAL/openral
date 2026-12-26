@@ -9,9 +9,14 @@
 
 #include "openral_safety_kernel/lifecycle_kernel.hpp"
 
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
+
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -19,6 +24,7 @@
 #include <rclcpp/rclcpp.hpp>
 
 #include "provider_test_prefix.hpp"
+#include "recorder_log.hpp"
 
 namespace osk = openral_safety_kernel;
 
@@ -98,6 +104,40 @@ TEST_F(ExemptionProviderKernelTest, LoadsARealPluginInSimWithAValidMask) {
   EXPECT_EQ(node->on_cleanup(inactive), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
   EXPECT_FALSE(node->exemption_provider_loaded()) << "cleanup unloads the provider";
   EXPECT_EQ(node->exemption_provider_status(), "none");
+}
+
+// A kernel that dies while it cleans up has not ended cleanly: its stop record still says so when
+// the provider goes, and says "clear" only after that.
+TEST_F(ExemptionProviderKernelTest, TheStopRecordSaysClearOnlyAfterTheCleanup) {
+  static std::string path;
+  static std::string at_unload;
+  const auto read = [] {
+    std::ifstream in(path, std::ios::binary);
+    return std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+  };
+  path = ::testing::TempDir() + "provider_stop_record_" + std::to_string(::getpid());
+  std::string error;
+  {
+    osk::StopRecord last;
+    ASSERT_TRUE(last.open(path, error)) << error;
+    ASSERT_TRUE(last.mark_clear());
+  }
+  const std::string clear = read();
+  auto opts = options(cls("TolerateEveryPair"), "sim", {"link1"});
+  opts.append_parameter_override("stop_record_file", path);
+  auto node = configured("osk_prov_stop_record", opts);
+  ASSERT_TRUE(node->exemption_provider_loaded());
+  ASSERT_FALSE(node->fault_latched());
+  osk_test_recorder()->at_unload = [] {
+    std::ifstream in(path, std::ios::binary);
+    at_unload.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+  node->on_cleanup(
+      rclcpp_lifecycle::State(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "inactive"));
+  osk_test_recorder()->at_unload = nullptr;
+  EXPECT_NE(at_unload.find(" running"), std::string::npos) << at_unload;
+  EXPECT_EQ(read(), clear);
+  std::filesystem::remove(path);
 }
 
 TEST_F(ExemptionProviderKernelTest, OffSimIsRefusedWhateverTheProvider) {

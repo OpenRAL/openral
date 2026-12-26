@@ -91,12 +91,11 @@ def test_default_goal_is_stay_in_place_identity() -> None:
 
 
 def test_readme_documents_result_only_mode_and_safety_caveat() -> None:
-    """The README (required packaging, CLAUDE.md §3 rSkill packaging) states the exact
-    safety implication the manifest's own comments describe: Nav2 bypasses
-    the OpenRAL safety supervisor for velocity commands."""
-    readme = (_SKILL_DIR / "README.md").read_text(encoding="utf-8")
+    """The README says when the kernel checks Nav2's velocity: on a real robot, not in sim."""
+    readme = " ".join((_SKILL_DIR / "README.md").read_text(encoding="utf-8").split())
     assert "Result-only mode" in readme
-    assert "the OpenRAL safety supervisor does NOT" in readme
+    assert "OpenRAL's safety kernel, or the skill is refused" in readme
+    assert "In simulation the kernel does NOT see Nav2's velocity commands" in readme
     assert "navigate_to_pose" in readme
 
 

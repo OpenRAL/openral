@@ -199,7 +199,24 @@ class _Graph:
         msg.latched = latched
         msg.drop_reason = drop_reason
         self.status.publish(msg)
-        self.executor.spin_once(timeout_sec=0.2)
+        for _ in range(4):  # the repeated stop's timer can take a turn of its own
+            self.executor.spin_once(timeout_sec=0.1)
+
+    def start_kernel(self, estops: list[Any]) -> None:
+        """From now on report every stop heard, as the kernel does: latched, with its count."""
+
+        def report() -> None:
+            self.status.publish(
+                SafetyStatus(
+                    latched=len(estops) > before,
+                    drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP,
+                    stop_epoch=100 + len(estops),
+                )
+            )
+
+        before = len(estops)
+        report()
+        self.reports = self.helper.create_timer(0.1, report)
 
     def publish_failure(self, kind: int, evidence_json: str = "") -> None:
         msg = FailureTrigger()
@@ -271,7 +288,8 @@ def test_replayed_latch_and_inactive_node_record_nothing(ros_context: None) -> N
         assert g.node.trigger_configure() == TransitionCallbackReturn.SUCCESS
         g.executor.spin_once(timeout_sec=0.3)
         g.publish_failure(FailureTrigger.KIND_COLLISION)
-        g.executor.spin_once(timeout_sec=0.3)
+        # One spin runs one callback, and the replayed status has two readers here.
+        _spin_until(g.executor, lambda: False, timeout_s=0.5)
         assert _records() == []  # INACTIVE: no session, no records
         assert g.node.trigger_activate() == TransitionCallbackReturn.SUCCESS
         g.executor.spin_once(timeout_sec=0.3)
@@ -452,6 +470,13 @@ def test_dashboard_actions_are_override_interventions(ros_context: None) -> None
         g.close()
 
 
+def _quiet(g: _Graph, estops: list[Any]) -> bool:
+    """Whether no further stop arrives for well over the repeat period."""
+    g.executor.spin_once(timeout_sec=0.05)
+    heard = len(estops)
+    return not _spin_until(g.executor, lambda: len(estops) > heard, timeout_s=0.8)
+
+
 def test_a_log_it_cannot_write_stops_the_machine_once(
     ros_context: None, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -476,10 +501,13 @@ def test_a_log_it_cannot_write_stops_the_machine_once(
             os.chmod(path, 0o500 if path.is_dir() else 0o400)
         g.publish_failure(FailureTrigger.KIND_WORKSPACE)
         g.publish_failure(FailureTrigger.KIND_WORKSPACE)
-        assert _spin_until(g.executor, lambda: len(estops) >= 1)
-        for _ in range(10):
-            g.executor.spin_once(timeout_sec=0.05)
-        assert len(estops) == 1  # its own trigger also fails to log, and does not re-stop
+        # Repeated until the kernel has it, which is not running yet.
+        assert _spin_until(g.executor, lambda: len(estops) >= 3)
+        g.start_kernel(estops)
+        assert _spin_until(
+            g.executor, lambda: g.node._stop is not None and not g.node._stop.pending
+        )
+        assert _quiet(g, estops)  # its own trigger also fails to log, and does not re-stop
         ours = [t for t in triggers if t.kind == FailureTrigger.KIND_CONTROLLER]
         assert len(ours) == 1
         evidence = ControllerEvidence.model_validate_json(ours[0].evidence_json)
@@ -487,11 +515,11 @@ def test_a_log_it_cannot_write_stops_the_machine_once(
 
         # The operator resets while the disk is still full: the reset cannot be recorded, so
         # the machine stops again (no evidence, no motion).
-        g.publish_status(latched=False)
-        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        before = len(estops)
+        g.reports.cancel()
         g.publish_status(latched=False)
         assert _spin_until(
-            g.executor, lambda: len(estops) >= 2, timeout_s=STOP_EXPLAIN_WINDOW_S + 2.0
+            g.executor, lambda: len(estops) > before, timeout_s=STOP_EXPLAIN_WINDOW_S + 2.0
         )
     finally:
         for path in [tmp_path, *tmp_path.rglob("*")]:
@@ -519,7 +547,14 @@ def test_deactivating_the_recorder_on_hardware_stops_the_machine(ros_context: No
         def ours() -> list[Any]:
             return [t for t in triggers if t.kind == FailureTrigger.KIND_CONTROLLER]
 
-        assert _spin_until(g.executor, lambda: len(estops) == 1 and len(ours()) == 1)
+        # Inactive, it goes on sending the stop until the kernel, started late, has it.
+        assert _spin_until(g.executor, lambda: len(estops) >= 3 and len(ours()) == 1)
+        g.start_kernel(estops)
+        assert _spin_until(
+            g.executor, lambda: g.node._stop is not None and not g.node._stop.pending
+        )
+        assert _quiet(g, estops)
+        assert len(ours()) == 1
         assert ControllerEvidence.model_validate_json(ours()[0].evidence_json).state == "inactive"
     finally:
         g.close()
@@ -550,7 +585,7 @@ def test_a_vanished_log_filesystem_stops_the_machine(
         def ours() -> list[Any]:
             return [t for t in triggers if t.kind == FailureTrigger.KIND_CONTROLLER]
 
-        assert _spin_until(g.executor, lambda: len(estops) == 1 and len(ours()) == 1)
+        assert _spin_until(g.executor, lambda: len(estops) >= 1 and len(ours()) == 1)
         evidence = ControllerEvidence.model_validate_json(ours()[0].evidence_json)
         assert evidence.state == "log_unavailable"
     finally:
