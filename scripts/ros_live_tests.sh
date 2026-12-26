@@ -106,6 +106,8 @@ TARGETS=(
     tests/integration/test_silent_kernel_live.py
     # A signal ends the HAL process of a base: the platform still gets the zero twist.
     tests/integration/test_platform_base_exit_live.py
+    # The same on an SO-100: the disconnect finishes, or the torque watcher cuts the torque.
+    tests/integration/test_hal_exit_live.py
     # Defense-in-depth E-stop, on a real three-process graph: the in-band
     # safety node is SIGKILLed mid chunk-stream and /openral/estop still fires,
     # from a different process, with the structured KIND_TIMEOUT trigger. Needs
