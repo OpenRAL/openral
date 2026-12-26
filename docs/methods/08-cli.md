@@ -212,10 +212,10 @@ The manifest-derived front-matter is emitted uniformly so every published repo, 
 ### `python/cli/src/openral_cli/_cyclone.py`
 _The Cyclone DDS settings of every `openral` command and deploy graph ([`docs/reference/real-robot-middleware.md`](../reference/real-robot-middleware.md))._
 
-- `CYCLONEDDS_URI_ENV: Final[str] = "CYCLONEDDS_URI"` (L28) — The env var Cyclone DDS reads its configuration from. Defined in `openral_cli._cyclone`.
-- `CYCLONE_CONFIG: Final[str]` (L33) — Inline Cyclone config: 99 programs per computer instead of 32 (`MaxAutoParticipantIndex` 99), each announcing itself every second instead of every 8 s (`SPDPInterval`). Defined in `openral_cli._cyclone`.
-- `apply_cyclone_config(env: MutableMapping[str, str]) -> str` (L41) — On Cyclone, sets `CYCLONE_CONFIG` in `env` unless the operator set a non-empty `CYCLONEDDS_URI`; returns whose config is used (`"openral"` / `"operator"` / `"n/a"`). Called for every command by the CLI root callback, and by `_apply_rmw_default`, which names it on the `dds_transport_ready:` line. Defined in `openral_cli._cyclone`.
-- `missing_cyclone_settings(env: Mapping[str, str]) -> list[str]` (L73) — The settings of `CYCLONE_CONFIG` that the operator's own `CYCLONEDDS_URI` (inline or files) does not make. Defined in `openral_cli._cyclone`.
+- `CYCLONEDDS_URI_ENV: Final[str] = "CYCLONEDDS_URI"` (L30) — The env var Cyclone DDS reads its configuration from. Defined in `openral_cli._cyclone`.
+- `CYCLONE_CONFIG: Final[str]` (L35) — Inline Cyclone config: 99 programs per computer instead of 32 (`MaxAutoParticipantIndex` 99), each announcing itself every second instead of every 8 s (`SPDPInterval`). Defined in `openral_cli._cyclone`.
+- `apply_cyclone_config(env: MutableMapping[str, str]) -> str` (L46) — On Cyclone, sets `CYCLONE_CONFIG` in `env` unless the operator set a non-empty `CYCLONEDDS_URI`; returns whose config is used (`"openral"` / `"operator"` / `"n/a"`). Called for every command by the CLI root callback, and by `_apply_rmw_default`, which names it on the `dds_transport_ready:` line. Defined in `openral_cli._cyclone`.
+- `missing_cyclone_settings(env: Mapping[str, str]) -> list[str]` (L78) — The settings of `CYCLONE_CONFIG` that the operator's own `CYCLONEDDS_URI` (inline or files) does not make. Defined in `openral_cli._cyclone`.
 
 ### `python/cli/src/openral_cli/deploy_sim.py`
 _`openral deploy sim` — boot the full ROS graph against a digital-twin HAL via `ros2 launch openral_rskill_ros deploy_e2e.launch.py` (one generic launch, no `--rskill`)._

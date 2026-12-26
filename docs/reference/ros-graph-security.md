@@ -87,7 +87,7 @@ This is about a stop pressed **after** the link is back. During the cut use the 
 hardware stop. A software stop pressed then can be lost, because a program repeats it for a few
 seconds only: press it again until it is confirmed.
 
-- Your own `CYCLONEDDS_URI` is left as it is; add both settings from
+- Your own `CYCLONEDDS_URI` is left as it is; add the settings from
   [Middleware on a real robot](real-robot-middleware.md) to it. The `dds_transport_ready:` line
   says whose config is used (`cyclonedds_uri=openral` or `operator`).
 - The same variable raises Cyclone's limit from 32 to 99 programs per computer.

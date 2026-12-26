@@ -23,6 +23,7 @@ import sys
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
+from pathlib import Path
 
 import pytest
 
@@ -49,6 +50,17 @@ _NODE = """
 import time, rclpy
 rclpy.init(); node = rclpy.create_node("openral_announcing"); print("up", flush=True)
 time.sleep(60)
+"""
+_BUFFERS = """
+import os, socket, rclpy
+rclpy.init(); node = rclpy.create_node("openral_buffers")
+for fd in os.listdir("/proc/self/fd"):
+    try:
+        s = socket.socket(fileno=os.dup(int(fd)))
+    except OSError:
+        continue
+    if s.type == socket.SOCK_DGRAM and s.family == socket.AF_INET:
+        print(s.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF))
 """
 #: Past the extra announcements at start-up.
 _SETTLE_S = 3.0
@@ -177,6 +189,22 @@ def _forty_nodes_fit(env: dict[str, str]) -> None:
     _apply_rmw_default(env)
     with _nodes(env, 40) as with_setting:
         assert with_setting == 40
+
+
+def test_a_deploy_node_takes_the_receive_buffer_the_computer_allows() -> None:
+    """Cyclone asked for 1 MiB whatever the operator had allowed, and lost large clouds."""
+    allowed = int(Path("/proc/sys/net/core/rmem_max").read_text())
+    if allowed <= 2 * 1024 * 1024:
+        pytest.skip(f"net.core.rmem_max is {allowed}: this computer allows Cyclone no more")
+    env = {**os.environ, "RMW_IMPLEMENTATION": "rmw_cyclonedds_cpp"}
+    env |= {"ROS_DOMAIN_ID": str(isolated_domain_id()), CYCLONEDDS_URI_ENV: ""}
+    _apply_rmw_default(env)
+    sizes = subprocess.run(
+        [sys.executable, "-c", _BUFFERS], env=env, capture_output=True, text=True, timeout=60
+    )
+    # The kernel reports twice what it was asked for.
+    want = 2 * min(allowed, 4 * 1024 * 1024)
+    assert sizes.stdout.split() and set(sizes.stdout.split()) == {str(want)}, sizes
 
 
 def test_a_deploy_node_on_cyclone_announces_itself_every_second() -> None:

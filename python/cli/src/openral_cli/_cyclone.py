@@ -6,6 +6,8 @@ Cyclone's own defaults do not fit a robot (``docs/reference/real-robot-middlewar
   "error creating node: error not set", ``openral estop reset`` included.
 * A program announces itself every 8 s. After a break of more than 10 s an E-STOP is then heard
   up to 7 s late.
+* It asks for a receive buffer of 1 MiB, also where ``net.core.rmem_max`` allows more. Large depth
+  clouds overflow it.
 
 No heavy imports here: every command applies this before it does anything else.
 """
@@ -33,7 +35,10 @@ CYCLONEDDS_URI_ENV: Final[str] = "CYCLONEDDS_URI"
 CYCLONE_CONFIG: Final[str] = (
     "<CycloneDDS><Domain><Discovery>"
     "<MaxAutoParticipantIndex>99</MaxAutoParticipantIndex><SPDPInterval>1s</SPDPInterval>"
-    "</Discovery></Domain></CycloneDDS>"
+    "</Discovery>"
+    # ``max`` alone: a computer that allows less gives what it has, and the program still starts.
+    '<Internal><SocketReceiveBufferSize max="4MB"/></Internal>'
+    "</Domain></CycloneDDS>"
 )
 _NEEDED: Final[tuple[str, ...]] = ("MaxAutoParticipantIndex", "SPDPInterval")
 
