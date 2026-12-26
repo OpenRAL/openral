@@ -40,6 +40,7 @@ import importlib.metadata
 import importlib.util
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -66,6 +67,7 @@ from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRu
 from openral_core.gpu import detect_gpu_vram_gb
 from pydantic import ValidationError
 from rich.console import Console
+from rich.markup import escape
 
 from openral_cli._cyclone import (
     CYCLONEDDS_URI_ENV,
@@ -2917,7 +2919,7 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
         try:
             _reap_orphans_with_log(invocation.hal_mode, invocation.robot_id)
         except ROSConfigError as exc:
-            _console.print(f"[red]refusing to launch:[/red] {exc}")
+            _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
             raise typer.Exit(code=1) from exc
 
         _preflight_palette_deps(
@@ -3337,35 +3339,73 @@ def _kill_orphan_openral_graph_processes(
     """
     identity = _graph_identity(os.environ if env is None else env)
 
-    def is_source(cmdline: str) -> bool:
-        return any(n in cmdline for n in _STOP_SOURCE_NEEDLES)
+    def is_source(argv: Sequence[str]) -> bool:
+        return any(n in " ".join(argv) for n in _STOP_SOURCE_NEEDLES)
 
-    def is_other(cmdline: str) -> bool:
-        return _cmdline_is_openral_graph_process(cmdline) and not is_source(cmdline)
-
-    def is_driver(cmdline: str) -> bool:
-        return any(n in cmdline for n in _DRIVER_NEEDLES)
+    def is_other(argv: Sequence[str]) -> bool:
+        return _cmdline_is_openral_graph_process(" ".join(argv)) and not is_source(argv)
 
     killed = _sigkill(_graph_pids(is_other, identity))
+    if not _graph_pids(is_source, identity):
+        return killed
     give_up = time.monotonic() + _KILLED_GONE_S
-    while left := sorted(
-        {*_graph_pids(is_other, identity), *_graph_pids(is_driver, identity, or_unknown=True)}
-    ):
+    while left := {
+        **_graph_pids(is_other, identity),
+        **_graph_pids(_is_driver, identity, or_unknown=True),
+    }:
         if time.monotonic() > give_up:
             break
         time.sleep(0.02)
     sources = _graph_pids(is_source, identity)
     if left and sources:
         stay = (
-            f"the safety kernel and E-stop nodes of the old deploy (pids {sources}) stay: "
-            f"the processes {left} are still running and may drive the robot. Check the robot, "
-            "end those processes, then start the deploy again."
+            "the safety kernel and E-stop nodes of an old deploy stay, because these processes "
+            "are still running and may drive the robot:\n"
+            + "".join(f"  {text}\n" for _, text in sorted(left.items()))
+            + "The E-stop of OpenRAL may not reach them: use the robot's own stop. Support the "
+            "robot before you end one of them, it can fall. If one is a driver that you started "
+            "yourself and want to keep, and the robot stands still, end the old kernel and "
+            f"E-stop nodes instead: kill -9 {' '.join(map(str, sorted(sources)))}\n"
+            "Then start the deploy again."
         )
         if before_start:
             raise ROSConfigError(stay)
-        _console.print(f"[red]{stay}[/red]")
+        with contextlib.suppress(OSError):  # a closed terminal must not end the clean-up
+            _console.print(stay, style="red", markup=False)
         return killed
     return killed + _sigkill(sources)
+
+
+def _program(argv: Sequence[str]) -> str:
+    """The program that ``argv`` runs: a path, or a module's name after ``python -m``.
+
+    Nothing for ``python -c``, whose words are no program.
+
+    Example:
+        >>> _program(["/usr/bin/python3", "-u", "/x/node.py", "--ros-args"])
+        '/x/node.py'
+        >>> _program(["python3", "-X", "dev", "-um", "pytest", "/x/node.py"])
+        'pytest'
+        >>> _program(["vim", "/x/node.py"])
+        'vim'
+        >>> _program(["python3", "-c", "print()", "/x/node.py"])
+        ''
+    """
+    args = list(argv)
+    if not args or not re.fullmatch(r"python[\d.]*", Path(args[0]).name):
+        return args[0] if args else ""
+    at = 1
+    while at < len(args) and args[at].startswith("-"):
+        if given := re.fullmatch(r"-[bBdEiIOPqsSuvx]*([cm])(.*)", args[at], re.DOTALL):
+            return "" if given[1] == "c" else (given[2] or "".join(args[at + 1 : at + 2]))
+        at += 2 if args[at] in ("-W", "-X") else 1
+    return "".join(args[at : at + 1])
+
+
+def _is_driver(argv: Sequence[str]) -> bool:
+    """Whether ``argv`` runs a robot's driver, not only names its file as an editor does."""
+    program = _program(argv)
+    return program.startswith("openral_hal_") or any(n in program for n in _DRIVER_NEEDLES)
 
 
 def _sigkill(pids: Iterable[int]) -> int:
@@ -3378,9 +3418,11 @@ def _sigkill(pids: Iterable[int]) -> int:
 
 
 def _graph_pids(
-    matches: Callable[[str], bool], identity: tuple[str, str], *, or_unknown: bool = False
-) -> list[int]:
-    """This user's running processes of the graph ``identity`` whose command line ``matches``.
+    matches: Callable[[Sequence[str]], bool], identity: tuple[str, str], *, or_unknown: bool = False
+) -> dict[int, str]:
+    """This user's running processes of the graph ``identity`` whose arguments ``matches``.
+
+    Each pid comes with a text for the operator.
 
     ``or_unknown``: also one on the same ROS domain that no deploy tagged (a driver started by
     hand), and one whose environment cannot be read.
@@ -3390,9 +3432,9 @@ def _graph_pids(
         # No procfs (macOS dev hosts) — nothing to sweep. Deployment
         # targets are Linux; on Darwin the reap is a no-op rather than a
         # FileNotFoundError crash inside _run_launch.
-        return []
+        return {}
     me = os.getuid()
-    found: list[int] = []
+    found: dict[int, str] = {}
     for entry in proc_root.iterdir():
         if not entry.name.isdigit():
             continue
@@ -3406,23 +3448,19 @@ def _graph_pids(
         if st.st_uid != me:
             continue  # other users' processes are not ours to kill
         try:
-            cmdline = (
-                (entry / "cmdline")
-                .read_bytes()
-                .replace(b"\x00", b" ")
-                .decode(
-                    errors="replace",
-                )
-            )
+            raw = (entry / "cmdline").read_bytes()
         except OSError:
             continue
-        if not matches(cmdline):  # a dead process nobody waited for has none
+        argv = raw.decode(errors="replace").rstrip("\x00").split("\x00")
+        if not matches(argv):  # a dead process nobody waited for has none
             continue
         found_identity = _proc_identity(entry)
         is_unknown = found_identity is None or found_identity == (identity[0], None)
         if found_identity != identity and not (or_unknown and is_unknown):
             continue  # another graph's (domain or checkout), or untagged
-        found.append(pid)
+        command = "".join(c if c.isprintable() else "?" for c in " ".join(argv)[:160])
+        unknown = " (its ROS domain cannot be read)" if found_identity is None else ""
+        found[pid] = f"pid {pid}{unknown}: {command}"
     return found
 
 
@@ -4962,7 +5000,7 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
     try:
         _reap_orphans_with_log()
     except ROSConfigError as exc:
-        _console.print(f"[red]refusing to launch:[/red] {exc}")
+        _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     # Probe the in-tree rSkill registry against this robot's

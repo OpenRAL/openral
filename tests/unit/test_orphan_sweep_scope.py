@@ -10,7 +10,9 @@ fake graph members differing only in domain and checkout.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -18,6 +20,7 @@ from pathlib import Path
 
 import pytest
 from openral_core.exceptions import ROSConfigError
+from rich.console import Console
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the sweep reads /proc")
 
@@ -57,21 +60,31 @@ def test_the_sweep_spares_other_domains_and_other_checkouts(tmp_path: Path) -> N
 
 
 _ROOT = "OPENRAL_DEPLOY_GRAPH_ROOT"
+_HAL = "/ws/install/lib/openral_hal_node/lifecycle_node.py"
 _DEADMAN = "/ws/install/lib/openral_safety_watchdog/deadman_watchdog_node.py"
 _KERNEL = "/ws/install/lib/openral_safety_kernel/safety_kernel_node"
+_SLEEP = shutil.which("sleep") or "/bin/sleep"
 
 
-def _members(root: str | None, *cmdlines: str) -> list[subprocess.Popen[bytes]]:
+def _members(tmp_path: Path, *exes: str, tagged: bool = True) -> list[subprocess.Popen[bytes]]:
+    """Real processes with the command lines that ROS gives such programs."""
     env = {**os.environ, "ROS_DOMAIN_ID": "91"}
     env.pop(_ROOT, None)
-    if root is not None:
-        env[_ROOT] = root
-    code = "import time; time.sleep(60)"
-    found = [subprocess.Popen([sys.executable, "-c", code, c], env=env) for c in cmdlines]
+    if tagged:
+        env[_ROOT] = str(tmp_path)
+    found = []
+    for exe in exes:
+        path = Path(f"{tmp_path}{exe}")
+        if path.suffix == ".py":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("import time; time.sleep(60)")
+            found.append(subprocess.Popen([sys.executable, str(path), "--ros-args"], env=env))
+        else:
+            found.append(subprocess.Popen([str(path), "60"], executable=_SLEEP, env=env))
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline and not all(
-        c.encode() in Path(f"/proc/{p.pid}/cmdline").read_bytes()
-        for p, c in zip(found, cmdlines, strict=True)
+        e.encode() in Path(f"/proc/{p.pid}/cmdline").read_bytes()
+        for p, e in zip(found, exes, strict=True)
     ):
         time.sleep(0.01)
     return found
@@ -99,7 +112,7 @@ def test_the_sweep_ends_the_stop_sources_after_the_robots_driver(
         "/ws/install/lib/openral_safety_watchdog/hardware_estop_node.py",
         "/ws/install/lib/openral_human_estop/forwarder_node.py",
     ]
-    members = _members(str(tmp_path), *sources, hal_exe)  # the sources have the lower pids
+    members = _members(tmp_path, *sources, hal_exe)  # the sources have the lower pids
     hal = members[-1]
     order: list[tuple[int, bool]] = []
     real_kill = os.kill
@@ -132,19 +145,26 @@ def test_the_sweep_ends_the_stop_sources_after_the_robots_driver(
 def test_the_sweep_leaves_the_kernel_and_the_deadman_while_a_driver_is_still_there(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], driver_exe: str, by_hand: bool
 ) -> None:
-    """One this sweep does not know, or may not end: only these nodes can still stop it."""
+    """One this sweep does not know, or may not end. The operator reads what it is, and that
+    ending it can drop the robot."""
     from openral_cli.deploy_sim import _kill_orphan_openral_graph_processes
 
-    root = None if by_hand else str(tmp_path)
-    members = [*_members(str(tmp_path), _KERNEL, _DEADMAN), *_members(root, driver_exe)]
+    members = [
+        *_members(tmp_path, _KERNEL, _DEADMAN),
+        *_members(tmp_path, driver_exe, tagged=not by_hand),
+    ]
     kernel, deadman, driver = members
     env = {"ROS_DOMAIN_ID": "91", _ROOT: str(tmp_path)}
     try:
         assert _kill_orphan_openral_graph_processes(env) == 0
         assert [p.poll() for p in members] == [None] * 3
         assert str(driver.pid) in capsys.readouterr().out
-        with pytest.raises(ROSConfigError, match=str(driver.pid)):  # no new deploy beside them
+        with pytest.raises(ROSConfigError) as refused:  # no new deploy beside them
             _kill_orphan_openral_graph_processes(env, before_start=True)
+        text = str(refused.value)
+        assert f"pid {driver.pid}: " in text and driver_exe in text
+        assert "Support the robot before you end one of them, it can fall" in text
+        assert f"kill -9 {' '.join(map(str, sorted((kernel.pid, deadman.pid))))}\n" in text
         assert [p.poll() for p in members] == [None] * 3
         driver.kill()
         driver.wait()
@@ -154,3 +174,70 @@ def test_the_sweep_leaves_the_kernel_and_the_deadman_while_a_driver_is_still_the
         for p in members:
             p.kill()
             p.wait()
+
+
+def test_a_closed_terminal_does_not_end_the_clean_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ssh session is gone, and the kernel has to stay: the text has nowhere to go."""
+    from openral_cli import deploy_sim
+
+    members = [*_members(tmp_path, _KERNEL), *_members(tmp_path, _HAL, tagged=False)]
+    master, slave = os.openpty()
+    os.close(master)
+    env = {"ROS_DOMAIN_ID": "91", _ROOT: str(tmp_path)}
+    try:
+        with os.fdopen(slave, "w", buffering=1, closefd=True) as gone:
+            with pytest.raises(OSError):
+                os.write(slave, b"x")
+            monkeypatch.setattr(deploy_sim, "_console", Console(file=gone))
+            assert deploy_sim._kill_orphan_openral_graph_processes(env) == 0
+            with contextlib.suppress(OSError):  # what the console could not write
+                gone.close()
+        assert [p.poll() for p in members] == [None] * 2
+    finally:
+        for p in members:
+            p.kill()
+            p.wait()
+
+
+def test_a_program_that_only_names_a_drivers_file_does_not_hold_up_the_start(
+    tmp_path: Path,
+) -> None:
+    from openral_cli.deploy_sim import _kill_orphan_openral_graph_processes
+
+    log = tmp_path / "packages/openral_hal_node/stdout.log"
+    log.parent.mkdir(parents=True)
+    log.touch()
+    (kernel,) = _members(tmp_path, _KERNEL)
+    env = {**os.environ, "ROS_DOMAIN_ID": "91"}
+    env.pop(_ROOT, None)
+    tail = subprocess.Popen(["tail", "-f", str(log)], env=env)
+    try:
+        sweep = {"ROS_DOMAIN_ID": "91", _ROOT: str(tmp_path)}
+        assert _kill_orphan_openral_graph_processes(sweep, before_start=True) == 1
+        assert kernel.wait(timeout=5) == -9
+        assert tail.poll() is None
+    finally:
+        for p in (kernel, tail):
+            p.kill()
+            p.wait()
+
+
+@pytest.mark.parametrize(
+    ("command", "driver"),
+    [
+        ("/usr/bin/python3 -u /ws/lib/openral_hal_node/lifecycle_node.py --ros-args", True),
+        ("python3 -m openral_hal_node.lifecycle_node", True),
+        ("/opt/ros/jazzy/lib/controller_manager/ros2_control_node --ros-args", True),
+        ("/ws/lib/openral_hal_vendor/driver", True),
+        ("python -m pytest packages/openral_hal_node/test", False),
+        ("vim packages/openral_hal_node/openral_hal_node/lifecycle_node.py", False),
+        ("python3 -c pass /ws/lib/openral_hal_node/lifecycle_node.py", False),
+        ("", False),
+    ],
+)
+def test_a_driver_is_told_by_the_program_that_runs(command: str, driver: bool) -> None:
+    from openral_cli.deploy_sim import _is_driver
+
+    assert _is_driver(command.split(" ")) is driver
