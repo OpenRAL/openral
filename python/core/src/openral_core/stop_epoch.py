@@ -40,6 +40,7 @@ __all__ = [
     "KernelStatus",
     "StopAcknowledgement",
     "StopEpochGate",
+    "UnansweredReset",
 ]
 
 #: The ``header.frame_id`` in every ``SafetyStatus`` of the Python ``SafetyPassthroughNode``; the
@@ -148,6 +149,9 @@ class StopEpochGate:
 #: is a second's worth further is another kernel's, or the same one's after a new configure.
 _RESTARTED = 1_000_000
 
+#: ``SafetyStatus.DROP_JOG_ACTIVE`` and ``DROP_JOG_REFUSED``: someone holds an open jog session.
+_JOG_OPEN: Final[frozenset[int]] = frozenset({112, 113})
+
 
 class KernelStatus(NamedTuple):
     """The part of a ``/openral/safety_status`` that acknowledges an E-STOP."""
@@ -155,6 +159,7 @@ class KernelStatus(NamedTuple):
     received: int  # how many statuses came so far, this one included
     latched: bool
     stop_epoch: int
+    drop_reason: int = 255  # ``SafetyStatus.DROP_NONE``
 
     def acknowledges_after(self, before: KernelStatus) -> bool:
         """Whether this status shows a stop the kernel counted since ``before``.
@@ -172,6 +177,63 @@ class KernelStatus(NamedTuple):
         return (
             self.received > before.received and self.latched and self.stop_epoch > before.stop_epoch
         )
+
+
+class UnansweredReset:
+    """What a reset did whose answer never came: released, still stopped, or unknown.
+
+    A kernel can grant the reset while its answer is lost: DDS drops an answer to a client that
+    the kernel's side has not connected to yet. Silence therefore never means "still stopped". Only
+    a status that comes after the time ran out says anything; a live kernel sends one a second.
+
+    One such status that says "released" is enough. "Still stopped" needs a second one: a kernel
+    that was held up first sends the status that was due, and handles the waiting reset after it.
+    A status whose count is not that of the kernel that was asked says nothing: a restarted kernel
+    never got the reset, and starts unstopped in simulation. Neither does one from an open jog
+    session: it is unstopped because somebody started to jog from the stop, not because of the
+    reset. Take unknown for released: the robot may move.
+
+    Example:
+        >>> reset = UnansweredReset(KernelStatus(4, True, 101), KernelStatus(19, True, 101))
+        >>> reset.by(KernelStatus(19, True, 101), 0.1) is None  # nothing new yet
+        True
+        >>> reset.by(KernelStatus(20, True, 101), 0.2) is None  # maybe from before the reset
+        True
+        >>> reset.by(KernelStatus(21, False, 101), 0.3)
+        True
+    """
+
+    #: How long to wait for the statuses that tell, in seconds: they come one a second, but a
+    #: kernel that was held up may send the second right behind the first, which does not count.
+    WAIT_S: Final[float] = 4.0
+    #: A kernel handles a waiting reset well within this time after its first status.
+    _HANDLED_S: Final[float] = 0.5
+
+    def __init__(self, asked: KernelStatus, timed_out: KernelStatus) -> None:
+        """Start from the newest status at the request, and that when the time ran out."""
+        self._asked = asked
+        self._received = timed_out.received
+        self._stopped_since_s: float | None = None
+
+    def by(self, status: KernelStatus, now_s: float) -> bool | None:
+        """``True`` released, ``False`` still stopped, ``None`` not known yet.
+
+        Args:
+            status: The newest status now.
+            now_s: The time now on a steady clock, in seconds.
+        """
+        if status.received <= self._received:
+            return None
+        self._received = status.received
+        if not 0 <= status.stop_epoch - self._asked.stop_epoch < _RESTARTED:
+            return None
+        if status.drop_reason in _JOG_OPEN:
+            return None
+        if not status.latched:
+            return True
+        if self._stopped_since_s is None:
+            self._stopped_since_s = now_s
+        return False if now_s - self._stopped_since_s >= self._HANDLED_S else None
 
 
 class StopAcknowledgement:
