@@ -152,7 +152,7 @@ attributes and are stripped by the store so they cannot fragment a series.
 | `openral.failure.count` | Counter | — | `observability/compliance.py` (compliance recorder) | per `FailureTrigger`; labels `component` (bus source), `kind`, `severity` |
 | `openral.sim.episode.count` | Counter | — | `sim/sim_runner.py` | per episode |
 | `openral.sim.episode.success` | Counter | — | `sim/sim_runner.py` | per successful episode |
-| `openral.world_state.components_stale` | UpDownCounter | — | `world_state/aggregator.py` | 30 Hz |
+| `openral.world_state.components_stale` | Gauge | — | `world_state/aggregator.py` | 30 Hz |
 | `openral.system.cpu.utilization_pct` | Gauge | % | `system_metrics.py` | 1 Hz |
 | `openral.system.ram.used_mb` / `.total_mb` | Gauge | MBy | `system_metrics.py` | 1 Hz |
 | `openral.system.gpu.memory_used_mb` / `.total_mb` | Gauge | MBy | `system_metrics.py` | 1 Hz |

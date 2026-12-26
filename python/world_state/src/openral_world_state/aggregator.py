@@ -773,10 +773,7 @@ class WorldStateAggregator:
                 },
             )
 
-        # Up-down counter mirrors the current stale-set size.
-        delta = components_stale - len(self._prev_stale_components)
-        if delta != 0:
-            ral_metrics.get_world_state_components_stale().add(delta)
+        ral_metrics.get_world_state_components_stale().set(components_stale)
 
         # Transition-only events: stale on this tick that wasn't stale last
         # tick, error latched this tick that wasn't latched last tick.

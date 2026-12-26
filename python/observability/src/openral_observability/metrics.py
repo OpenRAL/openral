@@ -26,7 +26,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, TypeVar
 
 from opentelemetry import metrics
-from opentelemetry.metrics import Counter, Histogram, Meter, UpDownCounter
+from opentelemetry.metrics import Counter, Histogram, Meter
 from opentelemetry.metrics import _Gauge as Gauge  # the API's own name for it
 
 from openral_observability import semconv
@@ -303,14 +303,14 @@ def get_observability_export_failures() -> Counter:
     )
 
 
-# ── UpDownCounters ─────────────────────────────────────────────────────────
+# ── Gauges ─────────────────────────────────────────────────────────────────
 
 
-def get_world_state_components_stale() -> UpDownCounter:
+def get_world_state_components_stale() -> Gauge:
     """``openral.world_state.components_stale`` — current count of stale components."""
     return _cached(
         semconv.METRIC_WORLD_STATE_COMPONENTS_STALE,
-        lambda meter, name: meter.create_up_down_counter(
+        lambda meter, name: meter.create_gauge(
             name=name,
             description="Number of world-state components currently latched stale.",
         ),

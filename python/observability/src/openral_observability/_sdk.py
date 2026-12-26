@@ -28,7 +28,7 @@ import contextlib
 import os
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal, get_args
 from urllib.parse import urlsplit
@@ -42,7 +42,7 @@ from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
 from opentelemetry.sdk.trace.sampling import (
     ALWAYS_ON,
@@ -223,8 +223,12 @@ class _Retries(threading.Event):
 
     def end(self) -> None:
         """The exit begins: retry now, and soon after every refusal."""
-        self._refused, self._accepted_at = False, time.monotonic()
+        self.begin()
         self.ending.set()
+
+    def begin(self) -> None:
+        """Count the time without an accepted batch from now."""
+        self._refused, self._accepted_at = False, time.monotonic()
 
     @property
     def given_up(self) -> bool:
@@ -235,14 +239,38 @@ class _Retries(threading.Event):
 
 @dataclass(frozen=True)
 class _Flushed:
-    """An earlier call's part, which goes on after this shutdown."""
+    """An earlier call's part and its retries, which go on after this shutdown."""
 
     part: Any  # reason: as in `_Pipeline`
-    retries: _Retries
+    retries: Any  # reason: `_Retries`; the earliest call's part is never a `_Flushed`
+    lost: bool = False  # not at an end that the part survives
+
+    def end(self) -> None:
+        if not self.retries.ending.is_set():
+            self.retries.begin()
+
+    @property
+    def given_up(self) -> bool:
+        return bool(self.retries.given_up)
 
     def shutdown(self) -> None:
         if not self.retries.ending.is_set():  # else its own shutdown flushes it
             self.part.force_flush()
+
+
+class _SpanProcessor(BatchSpanProcessor):
+    """Without the spans that began before their collector was added.
+
+    What they hold (camera images, a model's words) was allowed for the collectors of that time.
+    """
+
+    def __init__(self, exporter: SpanExporter, schedule_delay_millis: float) -> None:
+        super().__init__(exporter, schedule_delay_millis=schedule_delay_millis)
+        self._since_ns = time.time_ns()
+
+    def on_end(self, span: ReadableSpan) -> None:
+        if (span.start_time or 0) >= self._since_ns:
+            super().on_end(span)
 
 
 @dataclass(frozen=True)
@@ -253,7 +281,7 @@ class _Pipeline:
     endpoint: str
     protocol: str
     #: By signal: the processor or reader, and its exporter's retries.
-    parts: dict[str, tuple[Any, _Retries]]  # reason: three types without a common base
+    parts: Mapping[str, tuple[Any, _Retries | _Flushed]]  # reason: no common base
 
     def is_at(self, endpoint: str, protocol: str) -> bool:
         """Whether this is the same collector; ``localhost`` and ``127.0.0.1`` are one."""
@@ -292,8 +320,9 @@ def configure_observability(
 
     OpenTelemetry keeps the first global providers for good. So a later call adds its collector
     to them (``--dashboard`` beside a collector of one's own), with the first call's
-    ``service_name`` and ``sample_ratio``, and without ``OTEL_EXPORTER_OTLP_HEADERS``: a token
-    in there is for the first collector. ``shutdown_observability`` ends the latest call's.
+    ``service_name`` and ``sample_ratio``. ``OTEL_EXPORTER_OTLP_HEADERS`` can hold a token: a
+    later call uses it only without ``endpoint``, or for the first call's collector.
+    ``shutdown_observability`` ends the latest call's.
 
     Returns:
         ``True`` if exporters were installed; ``False`` if no endpoint was
@@ -344,18 +373,19 @@ def configure_observability(
             _env_headers_for = _place(resolved)
 
         served = next((p for p in _pipelines if p.is_at(resolved, protocol)), None)
-        parts: dict[str, tuple[Any, _Retries]]  # reason: as in `_Pipeline`
+        parts: dict[str, tuple[Any, _Retries | _Flushed]]  # reason: as in `_Pipeline`
         if served is not None:  # it has everything; the later call's shutdown only flushes
-            parts = {name: (_Flushed(*part), _Retries()) for name, part in served.parts.items()}
+            flushed = {name: _Flushed(*part) for name, part in served.parts.items()}
+            parts = {name: (part, part) for name, part in flushed.items()}
         else:
             options: dict[str, Any] = {"insecure": True} if protocol == "grpc" else {}
             retries = {name: _Retries() for name in _SIGNALS}
-            with _env_headers(_place(resolved) == _env_headers_for):
+            with _env_headers(endpoint is None or _place(resolved) == _env_headers_for):
                 span_exporter, metric_exporter, log_exporter = (
                     retries[name].watch(cls(**exporter_kwargs(resolved, name, protocol), **options))
                     for name, cls in zip(_SIGNALS, _load_exporters(protocol), strict=True)
                 )
-            span_processor = BatchSpanProcessor(
+            span_processor = _SpanProcessor(
                 _FailureCountingSpanExporter(span_exporter),
                 schedule_delay_millis=_resolve_span_schedule_delay_ms(),
             )

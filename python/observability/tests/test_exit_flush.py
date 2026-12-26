@@ -22,6 +22,7 @@ from pathlib import Path
 
 import grpc
 import pytest
+from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceRequest,
     ExportTraceServiceResponse,
@@ -248,6 +249,8 @@ def test_a_grpc_collector_that_is_back_just_after_the_exit_began_gets_everything
     tmp_path: Path, unused_tcp_port: int
 ) -> None:
     """gRPC refuses by itself for up to minutes after a failed connection."""
+    if not hasattr(OTLPSpanExporter, "_initialize_channel_and_stub"):
+        pytest.skip("this OpenTelemetry version (1.39) cannot give an exporter a new channel")
     ends, got = tmp_path / "ends", Counter[str]()
 
     class Traces(TraceServiceServicer):
@@ -297,7 +300,9 @@ root.end()
 def test_a_dashboard_beside_another_collector_gets_the_workload_too() -> None:
     """OTel keeps the first global providers: an attached dashboard stayed empty."""
     then = """
+root = trace.get_tracer("t").start_span("allowed for the first one")
 configure_observability(service_name="exit-flush", endpoint={!r})
+root.end()
 trace.get_tracer("t").start_span("work").end()
 structlog.get_logger("x").warning("work.log")
 metrics.get_meter("m").create_counter("last.count").add(1)
@@ -312,6 +317,7 @@ trace.get_tracer("t").start_span("later").end()
             OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer%20s3cret",
         )
     before = {f"span {i}": 1 for i in range(5)}
+    before["allowed for the first one"] = 1
     assert collector.spans == {**before, "work": 1, "later": 1}, said
     assert dashboard.spans == {"work": 1}
     assert dashboard.signals == _ALL
@@ -353,6 +359,34 @@ import os; os._exit(0)  # the dashboard ends here: what comes later is lost
         _run(f"http://localhost:{collector.server_port}/", spans=5, then=then)
     assert collector.spans == {**{f"span {i}": 1 for i in range(5)}, "work": 1}
     assert sum(b"work.count" in body for _, body in collector.batches) == 1
+
+
+def test_a_slow_dashboard_under_two_names_gets_everything() -> None:
+    then = """
+configure_observability(service_name="x", endpoint=sys.argv[1].replace("localhost", "127.0.0.1"))
+shutdown_observability()
+import os; os._exit(0)
+"""
+    with _collector(answers_after_s=2.0) as collector:
+        _, said = _run(f"http://localhost:{collector.server_port}", then=then)
+    assert collector.spans == {f"span {i}": 1 for i in range(_SPANS)}
+    assert "observability.flush_abandoned" not in said
+
+
+def test_the_environments_token_goes_with_the_environments_endpoint() -> None:
+    then = """
+configure_observability(service_name="exit-flush")
+trace.get_tracer("t").start_span("work").end()
+"""
+    with _collector() as local, _collector() as hosted:
+        _run(
+            local.url,
+            then=then,
+            OTEL_EXPORTER_OTLP_ENDPOINT=hosted.url,
+            OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer%20s3cret",
+        )
+    assert hosted.spans == {"work": 1}
+    assert hosted.tokens == {"Bearer s3cret"}
 
 
 def test_an_ended_collector_is_named_until_nothing_goes_there(unused_tcp_port: int) -> None:
