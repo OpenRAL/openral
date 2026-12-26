@@ -126,6 +126,22 @@ class TestUnknownDriverSettings:
         with pytest.raises(ROSConfigError, match="did you mean `left_can_interface`"):
             refuse_unknown_hal_defaults(robot)
 
+    def test_a_real_driver_that_cannot_load_here_does_not_stop_the_simulation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Its vendor library is missing (``OSError``), and `deploy sim` never runs it."""
+        (tmp_path / "openral_broken_driver.py").write_text(
+            'import ctypes\nctypes.CDLL("libopenral_no_such_vendor.so")\n', encoding="utf-8"
+        )
+        monkeypatch.syspath_prepend(str(tmp_path))
+        robot = _load("so101_follower")
+        robot.hal.real = "openral_broken_driver:Hal"
+        assert robot.hal.parameters.defaults
+        refuse_unknown_hal_defaults(robot)
+        # The mode that does run it names the driver and the reason.
+        with pytest.raises(ROSConfigError, match=r"openral_broken_driver.*OSError.*no_such_vendor"):
+            build_hal(robot, mode="real")
+
     def test_a_hal_without_a_readable_signature_is_not_checked(self) -> None:
         with pytest.raises(ValueError, match="no signature"):
             inspect.signature(dict)

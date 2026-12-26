@@ -131,8 +131,9 @@ def import_code_ref(ref: str, *, setting: str) -> object:
     ``__module__``), so a foreign callable re-exported by an OpenRAL module is refused.
 
     Raises:
-        ROSConfigError: The reference is refused, its module is not importable,
-            the attribute is absent, or it is defined outside ``openral_*``.
+        ROSConfigError: The reference is refused, its module is not importable, whatever
+            its import raises (a missing vendor library is an ``OSError``), the attribute
+            is absent, or it is defined outside ``openral_*``.
 
     Example:
         >>> import_code_ref("openral_core.code_refs:check_code_ref", setting="x").__name__
@@ -142,9 +143,10 @@ def import_code_ref(ref: str, *, setting: str) -> object:
     module_path, _, attr = ref.partition(":")
     try:
         module = importlib.import_module(module_path)
-    except ImportError as exc:  # absent, or an import inside it failing
+    except Exception as exc:  # reason: absent, or whatever its import runs into (a vendor library)
         raise ROSConfigError(
-            f"{setting} = {ref!r}: module {module_path!r} is not importable ({exc})."
+            f"{setting} = {ref!r}: module {module_path!r} is not importable "
+            f"({type(exc).__name__}: {exc})."
         ) from exc
     try:
         obj: object = getattr(module, attr)
