@@ -317,3 +317,44 @@ def test_the_sweep_spares_the_kernel_of_a_deploy_that_starts_meanwhile(tmp_path:
         for p in (old, driver, *started):
             p.kill()
             p.wait()
+
+
+def test_a_program_that_just_started_is_not_taken_for_another_graphs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linux shows its command line a moment before its environment."""
+    from openral_cli import deploy_sim
+
+    (kernel,) = _members(tmp_path, _KERNEL)
+    environ = Path(f"/proc/{kernel.pid}/environ")
+    looks: list[bytes] = []
+    read = Path.read_bytes
+
+    def early(path: Path) -> bytes:
+        if path != environ:
+            return read(path)
+        looks.append(b"" if len(looks) < 3 else read(path))
+        return looks[-1]
+
+    monkeypatch.setattr(Path, "read_bytes", early)
+    try:
+        env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+        assert deploy_sim._kill_orphan_openral_graph_processes(env, before_start=True) == 1
+        assert kernel.wait(timeout=5) == -9
+    finally:
+        kernel.kill()
+        kernel.wait()
+
+
+def test_a_process_that_shows_no_environment_is_of_an_unknown_graph() -> None:
+    """Not of domain 0, untagged: the sweep waits for a driver whose graph it cannot tell.
+
+    Not named like a driver here, or the sweep of another test run would wait for it."""
+    from openral_cli.deploy_sim import _proc_identity
+
+    bare = subprocess.Popen([_SLEEP, "60"], env={})
+    try:
+        assert _proc_identity(Path(f"/proc/{bare.pid}")) is None
+    finally:
+        bare.kill()
+        bare.wait()
