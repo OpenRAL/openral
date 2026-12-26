@@ -417,14 +417,18 @@ def test_a_start_ends_nothing_beside_a_driver_that_stays(
             _stop_leftover_graph(env, grace_s=0.5)
         text = str(refused.value)
         assert f"pid {members[-1].pid}: " in text and f"pid {old[0].pid}: " not in text
-        assert "may still move the robot" in text  # the old policy runs on, too
-        assert "othing was stopped" in text and f"  kill -INT {old[0].pid}\n" in text
+        # What commands the robot is ended, and nothing on which a stop may depend.
+        assert old[1].wait(timeout=5) == -2
+        assert f"policy of the old deploy (pid {old[1].pid}) was ended" in text
+        assert "hold a pose under power" in text and "Then start the deploy again" in text
+        assert "nothing else was stopped" in text and f"  kill -INT {old[0].pid}\n" in text
         # The E-stop is not praised when nothing is left that serves it.
         assert ("may still reach them" in text) is ("does not work" not in text) is bool(sources)
-        assert [p.poll() for p in members] == [None] * len(members)
+        rest = [p for p in members if p is not old[1]]
+        assert [p.poll() for p in rest] == [None] * len(rest)
         members[-1].kill()
         members[-1].wait()
-        assert _stop_leftover_graph(env, grace_s=5.0) == len(old)
+        assert _stop_leftover_graph(env, grace_s=5.0) == len(old) - 1
         assert all(p.wait(timeout=5) for p in old)
     finally:
         _spare(members)
@@ -793,3 +797,34 @@ print(_is_driver([sys.argv[1]]))
         [sys.executable, "-c", code, program], capture_output=True, text=True, check=False
     )
     assert done.stdout.strip() == "True", done.stderr
+
+
+def test_a_policy_that_ignores_the_request_is_named_and_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openral_cli import deploy_sim
+
+    monkeypatch.setattr(deploy_sim, "_POLICY_ENDS_S", 0.5)
+    kernel, vendor = (
+        *_members(tmp_path, _KERNEL),
+        *_members(tmp_path, _VENDOR, tagged=False),
+    )
+    deaf = (
+        "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN);"
+        "print(flush=True); time.sleep(60)"
+    )
+    env = {"ROS_DOMAIN_ID": _DOMAIN, _ROOT: str(tmp_path)}
+    policy = subprocess.Popen(
+        [_RUNTIME, "-c", deaf], executable="/usr/bin/python3", env={**os.environ, **env},
+        stdout=subprocess.PIPE,
+    )  # fmt: skip
+    assert policy.stdout is not None and policy.stdout.readline()
+    try:
+        with pytest.raises(ROSConfigError) as refused:
+            deploy_sim._stop_leftover_graph(env, grace_s=0.5)
+        text = str(refused.value)
+        assert f"(pid {policy.pid}) got SIGINT and still runs: it may still move" in text
+        assert "was ended" not in text
+        assert [p.poll() for p in (kernel, vendor, policy)] == [None] * 3
+    finally:
+        _spare([kernel, vendor, policy])

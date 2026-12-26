@@ -3510,6 +3510,10 @@ _STOP_SOURCE_NEEDLES: tuple[str, ...] = (
     "openral_safety_watchdog/hardware_estop_node.py",
     "openral_human_estop/forwarder_node.py",
 )
+#: The node that runs the policy, in this version and in older ones.
+_POLICY_NODES: Final = ("openral_rskill_ros/runtime_node", "openral_rskill_ros/rskill_runner_node")
+#: How long the policy of an old deploy may take to end before a refused start reports it.
+_POLICY_ENDS_S: Final[float] = 10.0
 #: How long a killed process may take to be gone.
 _KILLED_GONE_S: Final[float] = 2.0
 #: How long a process that just started may show no environment yet.
@@ -3777,26 +3781,51 @@ def _kept_for(
     return {}
 
 
-def _stay(left: Mapping[int, str], identity: tuple[str, str], *, stopped: bool) -> str:
+def _is_policy(argv: Sequence[str]) -> bool:
+    return any(program.endswith(_POLICY_NODES) for program in _debugged_args(argv)[0][:1])
+
+
+def _stay(
+    left: Mapping[int, str],
+    identity: tuple[str, str],
+    *,
+    stopped: bool,
+    policy: Mapping[int, int] | None = None,
+) -> str:
     """Why what can stop the robot stays, and what a person does about it.
 
     ``left``: the processes that it stays for. ``stopped``: whether others were ended already.
+    ``policy``: the policy nodes that alone were asked to end, with their start times.
     """
+    policy = policy or {}
+    going = [pid for pid, start in policy.items() if _same(pid, start)]
+    nothing = "nothing else was stopped" if policy else "nothing was stopped"
+    ended = ""
+    if going:
+        ended = (
+            f"The policy of the old deploy (pid {_pids(going)}) got SIGINT and still runs: it may "
+            "still move the robot.\n"
+        )
+    elif policy:
+        ended = (
+            f"The policy of the old deploy (pid {_pids(policy)}) was ended. The robot may still "
+            "hold a pose under power.\n"
+        )
     launches = _graph_pids(lambda a: "deploy_e2e.launch.py" in " ".join(a), identity)
     hals = _graph_pids(lambda a: _is_driver(a) and _is_graph_node(a), identity)
     sources = _graph_pids(_is_stop_source, identity)
     if sources:
         reach = "may not reach them" if stopped or not hals else "may still reach them"
-        reach += "" if stopped else ": nothing was stopped"
+        reach += "" if stopped else f": {nothing}"
         who = "the safety kernel and E-stop nodes of an old deploy stay"
     else:
-        reach = "does not work: its nodes are gone" + ("" if stopped else ". Nothing was stopped")
+        reach = "does not work: its nodes are gone" + ("" if stopped else f"; {nothing}")
         who = "the driver of an old deploy stays"
     last = f"kill -9 {_pids({*sources, *launches, *hals})}"
     return (
         f"{who}, because these processes are still running and may drive the robot:\n"
         + "".join(f"  {text}\n" for _, text in sorted(left.items()))
-        + ("" if stopped else "A skill of the old deploy may still move the robot, too.\n")
+        + ended
         + f"The E-stop of OpenRAL {reach}. Use the robot's own stop. Support the "
         "robot before you end one of them, it can fall. End a driver that you started "
         "yourself, too: the deploy does not start beside it. Only if none of them is of this "
@@ -4455,10 +4484,28 @@ def _how_to_end(graph: _RunningGraph, robot: str, serial: str | None) -> str:
     )
 
 
+def _signal(pids: Iterable[int], signum: signal.Signals) -> None:
+    for pid in pids:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signum)
+
+
+def _wait_gone(asked: Mapping[int, int], limit_s: float) -> None:
+    """Wait until the processes ``asked`` (pid and start time) are gone, up to ``limit_s``."""
+    give_up = time.monotonic() + limit_s
+    while time.monotonic() < give_up and any(_same(p, start) for p, start in asked.items()):
+        time.sleep(0.1)
+
+
 def _stop_leftover_graph(env: Mapping[str, str], *, grace_s: float = 12.0) -> int:
     """End what a crashed deploy left of this graph, before a new one starts; return the count.
 
     A graph whose ``openral deploy`` still runs is no leftover: it is left alone and refused.
+
+    The policy gets SIGINT at once, so that nothing commands the robot any more. Then it is seen
+    whether a driver stays that this does not end. Beside one, all else of the graph goes on:
+    the kernel, the HAL and the E-stop nodes, on which a stop of that driver may depend. The
+    launch does not end with the policy.
 
     The robot's driver and the rest get SIGINT and ``grace_s`` to let go of the robot, then
     ``_kill_orphan_openral_graph_processes`` ends what is left, the nodes that can stop the
@@ -4469,8 +4516,7 @@ def _stop_leftover_graph(env: Mapping[str, str], *, grace_s: float = 12.0) -> in
 
     Raises:
         ROSConfigError: Another deploy runs this graph, or a driver is still there. Nothing may
-            start beside it. One that this does not end is looked for first: then nothing was
-            stopped.
+            start beside it.
     """
     identity = _graph_identity(env)
     leftover = _graph_pids(lambda a: _cmdline_is_openral_graph_process(" ".join(a)), identity)
@@ -4479,10 +4525,18 @@ def _stop_leftover_graph(env: Mapping[str, str], *, grace_s: float = 12.0) -> in
             f"another `openral deploy` already runs this robot's graph ({owner}). "
             f"{_way_out(int(owner[4:]) if owner.startswith('pid ') else 0)}"
         )
-    # Before anything is ended: beside a driver that stays, the old graph may be what stops it.
     robots = _robots(identity)
-    if kept_for := _kept_for(identity, leftover, robots, real=_may_be_real(leftover)):
-        raise ROSConfigError(_stay(kept_for, identity, stopped=False))
+    real = _may_be_real(leftover)
+    policy = {
+        pid: stat[1]
+        for pid in _graph_pids(_is_policy, identity)
+        if (stat := _stat(pid)) is not None
+    }
+    _signal(policy, signal.SIGINT)
+    # Before more is ended: beside a driver that stays, the old graph may be what stops it.
+    if kept_for := _kept_for(identity, leftover, robots, real=real):
+        _wait_gone(policy, _POLICY_ENDS_S)
+        raise ROSConfigError(_stay(kept_for, identity, stopped=False, policy=policy))
     launches = _graph_pids(lambda a: "deploy_e2e.launch.py" in " ".join(a), identity)
     sources = _graph_pids(_is_stop_source, identity)
     asked = {
@@ -4490,13 +4544,10 @@ def _stop_leftover_graph(env: Mapping[str, str], *, grace_s: float = 12.0) -> in
         for pid in leftover
         if pid not in launches and pid not in sources and (stat := _stat(pid)) is not None
     }
-    for pids, signum in ((launches, signal.SIGSTOP), (asked, signal.SIGINT)):
-        for pid in pids:
-            with contextlib.suppress(OSError):
-                os.kill(pid, signum)
-    give_up = time.monotonic() + grace_s
-    while time.monotonic() < give_up and any(_same(p, start) for p, start in asked.items()):
-        time.sleep(0.1)
+    _signal(launches, signal.SIGSTOP)
+    _signal([pid for pid in asked if pid not in policy], signal.SIGINT)
+    asked |= policy
+    _wait_gone(asked, grace_s)
     ended = sum(not _same(pid, start) for pid, start in asked.items())
     return ended + _kill_orphan_openral_graph_processes(env, before_start=True, robots=robots)
 
