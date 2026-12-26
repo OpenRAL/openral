@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from openral_observability.dashboard import TelemetryStore, create_app
 from openral_observability.dashboard import app as app_mod
+from openral_observability.dashboard import store as store_mod
 from openral_observability.dashboard.app import mission_view
 from openral_observability.dashboard.remote_auth import Principal
 from starlette.requests import Request
@@ -209,8 +210,6 @@ def test_an_old_stop_count_is_never_shown_after_a_newer_stop(seen: str) -> None:
         store.note_stop()
     view = mission_view(store.snapshot())
     assert (view["stopped"], view["stop_epoch"]) == (False, None)
-    _kernel_says(store, 101)
-    assert mission_view(store.snapshot())["stop_epoch"] == 101
 
 
 def _count(store: TelemetryStore) -> int | None:
@@ -218,32 +217,35 @@ def _count(store: TelemetryStore) -> int | None:
     return count
 
 
-def test_a_status_from_before_the_stop_does_not_bring_the_old_count_back() -> None:
+def test_no_count_is_given_until_every_status_from_before_the_stop_is_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DDS does not order the stop and the status: which count has the stop can't be told."""
+    monkeypatch.setattr(store_mod, "_STATUS_BEHIND_STOP_S", 0.3)
     store = TelemetryStore()
     _kernel_says(store, 100)
-    store.note_stop()
-    _kernel_says(store, 100)  # sent before the kernel had the stop
-    store.note_stop()  # a repeat of it
-    _kernel_says(store, 100)
+    store.note_stop()  # stop A
+    _kernel_says(store, 100)  # sent before the kernel had it
     assert _count(store) is None
     _kernel_says(store, 101)
-    assert _count(store) == 101
-    _kernel_says(store, 101)
-    assert _count(store) == 101
-    store.note_stop()
-    _kernel_says(store, 7)  # another kernel, its clock behind
-    assert _count(store) == 7
+    store.note_stop()  # stop B, right after
+    _kernel_says(store, 101)  # sent before the kernel had B
+    assert _count(store) is None
+    time.sleep(0.35)
+    assert _count(store) is None  # nothing new from the kernel
+    _kernel_says(store, 102)
+    assert _count(store) == 102
 
 
-def test_a_stop_heard_after_the_status_that_counts_it_leaves_the_count_known() -> None:
-    """DDS does not order the two topics: the kernel's own latch reaches the dashboard twice."""
+def test_a_count_that_had_the_stop_already_is_given_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dashboard started during a stop: the first status counts it, then the stop is heard."""
+    monkeypatch.setattr(store_mod, "_STATUS_BEHIND_STOP_S", 0.3)
     store = TelemetryStore()
-    _kernel_says(store, 100)
     _kernel_says(store, 101)
     store.note_stop()
     _kernel_says(store, 101)
-    assert _count(store) == 101
-    store.set_estopped(True)  # the press that this was, confirmed
+    assert _count(store) is None
+    time.sleep(0.35)
     _kernel_says(store, 101)
     assert _count(store) == 101
 
