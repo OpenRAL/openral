@@ -91,7 +91,8 @@ def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Pat
 
     ``mode`` picks the answer to ``action send_goal`` / ``service call``: ``accepted``,
     ``rejected``, ``slow`` (no answer for 5 s), ``reset_ok``, ``slow_ok`` (``reset_ok`` after
-    1 s), ``reset_nothing`` (accepted, but nothing was stopped), ``reset_cooldown``, ``no_robot`` (``/openral/estop`` has subscribers, but neither the
+    1 s), ``reset_nothing`` (accepted, but nothing was stopped), ``reset_cooldown``,
+    ``no_robot`` (``/openral/estop`` has subscribers, but neither the
     kernel nor a HAL among them) or ``hal_only`` (a HAL, no kernel). Each call is logged before
     it answers, so a test can wait for one to be pending.
     """
