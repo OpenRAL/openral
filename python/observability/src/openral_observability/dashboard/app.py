@@ -1798,9 +1798,7 @@ async def _run_action(  # noqa: PLR0911, PLR0912  # reason: one branch per actio
     client_ip = request.client.host if request.client else ""
     if action.kind == "estop":
         # Counted before it is sent: a release awaited across this press is refused.
-        app_state.store.note_stop(publish=False)
-        # Told after the stop went out: this runs once ``_send_estop`` waits for the kernel.
-        asyncio.get_running_loop().call_soon(app_state.store.publish)
+        app_state.store.note_stop()
         resp = await _send_estop(app_state.estop, app_state.robot_hal, app_state.store)
         if resp.status_code == http.HTTPStatus.OK:
             # The kernel latched (or at least received it, without a status feed); it stops
@@ -1873,8 +1871,8 @@ def mission_view(snapshot: dict[str, Any]) -> dict[str, Any]:
         >>> v = mission_view({"topics": {"safety_status": {"latched": True}}})
         >>> v["mission"], v["stopped"], v["latched"], v["estopped"], v["latch_detail"]
         (None, True, True, False, None)
-        >>> "world_pose" in v, v["stop_epoch"]
-        (False, None)
+        >>> "world_pose" in v
+        False
     """
     topics = snapshot.get("topics") or {}
     reasoner = topics.get("reasoner") or {}
@@ -1898,8 +1896,6 @@ def mission_view(snapshot: dict[str, Any]) -> dict[str, Any]:
         isinstance(v, dict) and v.get("estopped") for v in (topics.get("hal_estop") or {}).values()
     )
     latched = status.get("latched") is True
-    status_age_s = (snapshot.get("now_unix") or 0.0) - (status.get("ts_unix") or 0.0)
-    kernel_heard = bool(status) and abs(status_age_s) <= _KERNEL_STATUS_STALE_S
     view: dict[str, Any] = {
         "mission": mission,
         "reasoner": {
@@ -1921,11 +1917,6 @@ def mission_view(snapshot: dict[str, Any]) -> dict[str, Any]:
         # link, other, depth_m}``, so a person can judge a reset. ``None`` while not latched,
         # or when no kernel stop came with the latch (an operator E-STOP).
         "latch_detail": status.get("latch_detail") if latched else None,
-        # The kernel's count of stops (``SafetyStatus.stop_epoch``). The same number before and
-        # after a gap in watching: no stop between, and no restart of the kernel, which seeds it
-        # from the clock. From the same status as ``latched``. ``None``: no fresh status, not yet
-        # two of them since the start or 2 s after a stop, or a publisher that does not count.
-        "stop_epoch": (status.get("stop_epoch") or None) if kernel_heard else None,
     }
     # A robot of a scene with several robots (openral-pro#99): where its map sits in the
     # scene's shared ``world``, ``{x, y, yaw, frame: "world"}``. Absent for one robot.
@@ -2619,8 +2610,6 @@ def create_app(  # noqa: PLR0915  # reason: flat FastAPI route-registration tabl
     return app
 
 
-# The kernel repeats its status at 1 Hz; older than this, its stop count is not known.
-_KERNEL_STATUS_STALE_S: float = 3.0
 # An SSE stream sends something at least this often, so proxies keep it open.
 _SSE_KEEPALIVE_S = 15.0
 
@@ -2637,25 +2626,19 @@ async def _sse_stream(
     waiting for the next ingest, then every delta from the store's subscription
     queue, with a ``: keepalive`` comment every 15 s. ``images=False`` drops the
     camera thumbnails. With ``view`` (``mission_view``) each frame is that view of
-    the snapshot at the time of sending, sent only when it differs from the last one sent;
-    when nothing is ingested it is looked at again as soon as the kernel's status is too old
-    (``_KERNEL_STATUS_STALE_S``), and before each keepalive. On the remote listener the stream
-    ends at the token's ``exp``: the client reconnects with a fresh token.
+    the snapshot, sent only when it differs from the last one sent. On the remote
+    listener the stream ends at the token's ``exp``: the client reconnects with a
+    fresh token.
     """
     store: TelemetryStore = request.app.state.store
     deadline: float | None = request.state.principal.exp
     last: bytes | None = None
-    fresh_until: float | None = None  # when the kernel status in the last view gets too old
 
     def frame(payload: dict[str, Any]) -> bytes:
-        nonlocal last, fresh_until
+        nonlocal last
         if view is None:
             return _sse_frame(payload if images else _without_images(payload))
-        status = payload["topics"].get("safety_status") or {}
-        now = time.time()  # not the payload's: it may have waited in the queue for a slow client
-        until = (status.get("ts_unix") or 0.0) + _KERNEL_STATUS_STALE_S
-        fresh_until = until if until >= now else None
-        data = _sse_frame(view({**payload, "now_unix": now}))
+        data = _sse_frame(view(payload))
         if data == last:
             return b""  # unchanged: nothing to send
         last = data
@@ -2675,19 +2658,14 @@ async def _sse_stream(
                 if deadline - time.time() <= 0:
                     return
                 wait_s = min(wait_s, deadline - time.time())
-            if fresh_until is not None:
-                wait_s = min(wait_s, max(0.0, fresh_until - time.time()) + 0.01)
             try:
                 payload = await asyncio.wait_for(queue.get(), timeout=wait_s)
             except TimeoutError:
                 if deadline is not None and deadline - time.time() <= 0:
                     return
-                # A view may change with time alone: a kernel that fell silent.
-                payload = store.snapshot()
-                if view is None:
-                    yield b": keepalive\n\n"
-                    sent_at = time.monotonic()
-                    continue
+                yield b": keepalive\n\n"
+                sent_at = time.monotonic()
+                continue
             if data := frame(payload):
                 yield data
                 sent_at = time.monotonic()

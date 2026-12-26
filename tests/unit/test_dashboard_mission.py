@@ -5,17 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from openral_observability.dashboard import TelemetryStore, create_app
-from openral_observability.dashboard import app as app_mod
-from openral_observability.dashboard import store as store_mod
 from openral_observability.dashboard.app import mission_view
-from openral_observability.dashboard.remote_auth import Principal
-from starlette.requests import Request
-from starlette.types import Message
 
 from tests.unit.fakes.fake_openral_issuer import FakeIssuer
 from tests.unit.test_dashboard_remote import _auth, _remote, _store_with_manifest, _verifier
@@ -158,6 +153,8 @@ async def test_a_busy_unchanged_stream_still_sends_keepalives(
     issuer: FakeIssuer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Telemetry that doesn't change the view must not starve the keepalive."""
+    from openral_observability.dashboard import app as app_mod
+
     monkeypatch.setattr(app_mod, "_SSE_KEEPALIVE_S", 0.3)
     store = TelemetryStore()
     app = create_app(store, verifier=_verifier(issuer, tmp_path))
@@ -176,189 +173,3 @@ async def test_a_busy_unchanged_stream_still_sends_keepalives(
         await task
     assert resp.text.count(": keepalive") >= 3
     assert resp.text.count("data: ") == 1
-
-
-@pytest.fixture(autouse=True)
-def _short_waits(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(store_mod, "_KERNEL_HANDLED_S", 0.05)
-
-
-def _status(store: TelemetryStore, stop_epoch: int) -> None:
-    store.set_safety_status(
-        latched=False, drop_reason=255, drop_reason_label="drop_none", detail="", rskill_id="",
-        trace_id="", stamp_unix=0.0, stop_epoch=stop_epoch,
-    )  # fmt: skip
-
-
-def _kernel_says(store: TelemetryStore, stop_epoch: int) -> None:
-    """A live kernel: it repeats its status, also while a stopped simulation's clock stands."""
-    _status(store, stop_epoch)
-    time.sleep(0.06)
-    _status(store, stop_epoch)
-
-
-def test_the_last_status_of_a_kernel_that_hangs_is_no_count() -> None:
-    """The topic is durable, so a dashboard that starts gets it as if it were new."""
-    store = TelemetryStore()
-    _status(store, 100)
-    assert mission_view(store.snapshot())["stop_epoch"] is None
-    _status(store, 100)  # right behind: a kernel that was held up, a stop may wait in its queue
-    assert mission_view(store.snapshot())["stop_epoch"] is None
-    time.sleep(0.06)
-    _status(store, 100)
-    assert mission_view(store.snapshot())["stop_epoch"] == 100
-
-
-def test_the_stop_count_is_the_kernels_or_unknown() -> None:
-    """A program that lost sight of the robot must not read "not stopped" out of silence."""
-    store = TelemetryStore()
-    assert mission_view(store.snapshot())["stop_epoch"] is None  # no kernel heard
-    _kernel_says(store, 1_765_000_000_000_007)
-    snapshot = store.snapshot()
-    assert mission_view(snapshot)["stop_epoch"] == 1_765_000_000_000_007
-    snapshot["now_unix"] += 4.0  # the kernel fell silent
-    assert mission_view(snapshot)["stop_epoch"] is None
-    _kernel_says(store, 0)  # a publisher that does not count
-    assert mission_view(store.snapshot())["stop_epoch"] is None
-
-
-@pytest.mark.parametrize("seen", ["pressed here", "heard on /openral/estop"])
-def test_an_old_stop_count_is_never_shown_after_a_newer_stop(seen: str) -> None:
-    """Released before the kernel's next status: "not stopped, count 100" would hide the stop."""
-    store = TelemetryStore()
-    _kernel_says(store, 100)
-    if seen == "pressed here":
-        store.set_estopped(True)
-        assert store.clear_estopped_if(store.estop_generation)
-    else:
-        store.note_stop()
-    view = mission_view(store.snapshot())
-    assert (view["stopped"], view["stop_epoch"]) == (False, None)
-
-
-def _count(store: TelemetryStore) -> int | None:
-    count: int | None = mission_view(store.snapshot())["stop_epoch"]
-    return count
-
-
-def test_no_count_is_given_until_every_status_from_before_the_stop_is_in(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """DDS does not order the stop and the status: which count has the stop can't be told."""
-    monkeypatch.setattr(store_mod, "_STATUS_BEHIND_STOP_S", 0.3)
-    store = TelemetryStore()
-    _kernel_says(store, 100)
-    store.note_stop()  # stop A
-    _kernel_says(store, 100)  # sent before the kernel had it
-    assert _count(store) is None
-    _kernel_says(store, 101)
-    store.note_stop()  # stop B, right after
-    _kernel_says(store, 101)  # sent before the kernel had B
-    assert _count(store) is None
-    time.sleep(0.35)
-    assert _count(store) is None  # nothing new from the kernel
-    _status(store, 101)  # a kernel that was held up: B is still in its queue
-    _status(store, 101)
-    assert _count(store) is None
-    time.sleep(0.06)
-    _status(store, 102)
-    assert _count(store) == 102
-
-
-def test_a_count_that_had_the_stop_already_is_given_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A dashboard started during a stop: the first status counts it, then the stop is heard."""
-    monkeypatch.setattr(store_mod, "_STATUS_BEHIND_STOP_S", 0.3)
-    store = TelemetryStore()
-    _kernel_says(store, 101)
-    store.note_stop()
-    _kernel_says(store, 101)
-    assert _count(store) is None
-    time.sleep(0.35)
-    _kernel_says(store, 101)
-    assert _count(store) == 101
-
-
-@pytest.mark.asyncio
-async def test_the_mission_stream_follows_the_stop_count_and_a_silent_kernel(
-    issuer: FakeIssuer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(app_mod, "_SSE_KEEPALIVE_S", 0.3)
-    monkeypatch.setattr(app_mod, "_KERNEL_STATUS_STALE_S", 1.0)
-    store = TelemetryStore()
-    app = create_app(store, verifier=_verifier(issuer, tmp_path))
-    now = int(time.time())
-    token = issuer.mint(iat=now, exp=now + 4)
-
-    async def kernel() -> None:
-        await _subscribed(store)
-        for count in (100, 100, 101):  # stopped and reset between two statuses
-            _kernel_says(store, count)
-            await asyncio.sleep(0.2)
-
-    async with _remote(app) as client:
-        task = asyncio.create_task(kernel())
-        resp = await client.get("/api/mission/stream", headers=_auth(token))
-        await task
-    frames = [json.loads(f[6:]) for f in resp.text.split("\n\n") if f.startswith("data: ")]
-    assert [f["stop_epoch"] for f in frames] == [None, 100, 101, None]
-
-
-def _opened(store: TelemetryStore) -> AsyncGenerator[bytes, None]:
-    """The mission stream itself, so that a test decides when the client reads."""
-
-    async def connected() -> Message:
-        await asyncio.sleep(60)
-        return {"type": "http.disconnect"}
-
-    principal = Principal(mode="local", role="operator")
-    scope = {"type": "http", "app": create_app(store), "state": {"principal": principal}}
-    stream = app_mod._sse_stream(Request(scope, connected), view=mission_view)
-    assert isinstance(stream, AsyncGenerator)
-    return stream
-
-
-async def _next_count(stream: AsyncGenerator[bytes, None]) -> int | None:
-    count: int | None = json.loads((await anext(stream))[6:])["stop_epoch"]
-    return count
-
-
-@pytest.mark.asyncio
-async def test_the_mission_stream_tells_of_a_stop_at_once() -> None:
-    store = TelemetryStore()
-    _kernel_says(store, 100)
-    stream = _opened(store)
-    assert await _next_count(stream) == 100
-    store.note_stop()
-    async with asyncio.timeout(1):
-        assert await _next_count(stream) is None
-    await stream.aclose()
-
-
-@pytest.mark.asyncio
-async def test_the_mission_stream_drops_the_count_when_the_kernel_falls_silent(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """At the limit a poll has too, not at the next keepalive (15 s)."""
-    monkeypatch.setattr(app_mod, "_KERNEL_STATUS_STALE_S", 0.5)
-    store = TelemetryStore()
-    _kernel_says(store, 100)
-    stream = _opened(store)
-    assert await _next_count(stream) == 100
-    async with asyncio.timeout(2):
-        assert await _next_count(stream) is None
-    await stream.aclose()
-
-
-@pytest.mark.asyncio
-async def test_a_slow_reader_is_not_told_an_old_count_as_a_fresh_one(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(app_mod, "_KERNEL_STATUS_STALE_S", 0.5)
-    store = TelemetryStore()
-    stream = _opened(store)
-    assert await _next_count(stream) is None
-    _kernel_says(store, 100)  # waits in the stream's queue ...
-    await asyncio.sleep(0.8)  # ... until the client reads on
-    store.set_estopped(True)  # something to tell
-    assert await _next_count(stream) is None
-    await stream.aclose()
