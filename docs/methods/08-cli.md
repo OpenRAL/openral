@@ -368,7 +368,7 @@ _`openral robot convert`: updates an old robot.yaml, deploy scene or rskill.yaml
 - `class ConvertError(ROSConfigError)` (L39) — The file needs a decision only its author can make (misspelled setting, two staleness limits, flow-style block); nothing was changed.
 - `class Converted` (L44) — `text`, `changes` (one sentence each; empty = current), `remaining` (why the result still does not load or run; empty = it does).
 - `convert_text(text, *, path=None) -> Converted` (L160) — Convert one file's text. Comments out `RETIRED_SAFETY_FIELDS` and `SHIPPED_IGNORED_KEYS`, writes the new value for a `SHIPPED_REPLACED_VALUES` one, stops with `ConvertError` on any other unknown key (robot: every block; scene: `safety` and `sensors`; rSkill: `envelope`), moves a `"0.1"` robot's staleness limit, stamps a robot's `schema_version`; comments out a skill's `envelope` without a limit and reports one with a limit in `remaining`.
-- `convert_file(path, *, write) -> tuple[Converted, str]` (L355) — Same for a file, plus the unified diff; with `write` it copies the original to `<path>.bak` first and refuses when that exists.
+- `convert_file(path, *, write) -> tuple[Converted, str]` (L374) — Same for a file, plus the unified diff; with `write` it copies the original to `<path>.bak` first and refuses when that exists.
 
 ### `python/cli/src/openral_cli/robot.py`
 _`openral robot vendor-urdf <id>`: expand an upstream xacro to a flat, committed URDF so end users need no xacro tooling at runtime. Defers `robot_descriptions`/`xacrodoc`/`yourdfpy` inside the command so `openral --help` stays fast. `openral robot link <code>`: enrol the robot with openral.com (ADR-0129)._

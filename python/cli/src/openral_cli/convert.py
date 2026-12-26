@@ -216,13 +216,32 @@ def convert_text(text: str, *, path: Path | None = None) -> Converted:
         result = safe_load(done.text)
     except yaml.YAMLError as exc:
         raise ConvertError(f"cannot edit this layout safely; edit it by hand: {exc}") from exc
-    if result != expected:
+    if not _same(result, expected, set()):
         raise ConvertError("cannot edit this layout safely; edit it by hand.")
     done.remaining = _load_errors(kind, expected, path)[0]
     if kind == "rskill" and expected.get(block):
         refused = f"envelope ({', '.join(expected[block])}): {_ENVELOPE_REFUSED}"
         done.remaining = "\n".join(filter(None, [done.remaining, refused]))
     return done
+
+
+def _same(left: object, right: object, seen: set[tuple[int, int]]) -> bool:
+    """``left == right`` for loaded YAML, with every pair of lists or mappings compared once.
+
+    Aliases share their value. ``==`` follows each of them again, so a small file with nested
+    ones takes for ever.
+    """
+    if not isinstance(left, (dict, list)) or type(left) is not type(right):
+        return left == right
+    if (id(left), id(right)) in seen:
+        return True
+    seen.add((id(left), id(right)))
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(_same(left[k], right[k], seen) for k in left)
+    assert isinstance(left, list) and isinstance(right, list)
+    return len(left) == len(right) and all(
+        _same(one, other, seen) for one, other in zip(left, right, strict=True)
+    )
 
 
 def _drop_empty_envelope(
@@ -343,7 +362,7 @@ def _load_errors(
         elif kind == "rskill":
             RSkillManifest.model_validate(data, context=context)
         else:  # the parts of a scene this command knows: any tier may be passed
-            parts = {key: data[key] for key in ("safety", "sensors") if data.get(key)}
+            parts = {key: data[key] for key in ("safety", "sensors") if key in data}
             _SceneParts.model_validate(parts, context=context)
     except ValidationError as exc:
         return str(exc), exc.errors()
@@ -359,6 +378,7 @@ def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
 
     Raises:
         ConvertError: See ``convert_text``; also when ``<path>.bak`` already exists.
+        OSError: The file cannot be read, or it or its copy cannot be written.
     """
     original = path.read_bytes()
     try:

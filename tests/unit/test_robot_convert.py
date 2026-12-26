@@ -163,3 +163,32 @@ def test_a_current_file_is_reported_as_current() -> None:
 def test_windows_line_endings_survive() -> None:
     done = convert_text(_OPENARM_01.read_text(encoding="utf-8").replace("\n", "\r\n"))
     assert "\n" not in done.text.replace("\r\n", "")
+
+
+def test_a_file_that_cannot_be_backed_up_does_not_end_the_run(tmp_path: Path) -> None:
+    stuck = tmp_path / ("r" * 247 + ".yaml")  # with ".bak" it is longer than a name may be
+    good = tmp_path / "robot.yaml"
+    for path in (stuck, good):
+        path.write_bytes(_OPENARM_01.read_bytes())
+    code, output = _run(str(stuck), str(good), "--write")
+    assert code == 2
+    assert f"{stuck}: " in output
+    assert stuck.read_bytes() == _OPENARM_01.read_bytes()
+    assert RobotDescription.from_yaml(str(good)).schema_version == "0.3"
+
+
+@pytest.mark.parametrize("block", ["sensors: null", "sensors: {}", "safety: []", "safety: false"])
+def test_an_empty_scene_block_of_the_wrong_type_is_not_current(block: str) -> None:
+    done = convert_text(f"scene: {{id: x}}\n{block}\n")
+    assert block.split(":", maxsplit=1)[0] in done.remaining
+
+
+@pytest.mark.parametrize("block", ["sensors: []", "safety: null"])
+def test_an_empty_scene_block_of_the_right_type_is_current(block: str) -> None:
+    assert not convert_text(f"scene: {{id: x}}\n{block}\n").remaining
+
+
+def test_many_nested_aliases_do_not_stall_it() -> None:
+    lists = "\n".join(f"    k{i}: &a{i} [*a{i - 1}, *a{i - 1}]" for i in range(1, 60))
+    text = f"scene: {{id: x}}\nhal:\n  defaults:\n    k0: &a0 [1]\n{lists}\n"
+    assert convert_text(text).text == text
