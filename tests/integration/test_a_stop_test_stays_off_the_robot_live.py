@@ -26,7 +26,12 @@ pytestmark = pytest.mark.skipif(
 
 _REPO = Path(__file__).resolve().parents[2]
 #: Publishes arm commands and e-stops for about 30 s.
-_STOP_TESTS = "packages/openral_safety_watchdog/test/test_deadman_watchdog.py"
+#: Not the wall_clock ones: a busy runner can miss their limits.
+_STOP_TESTS = (
+    "packages/openral_safety_watchdog/test/test_deadman_watchdog.py",
+    "-m",
+    "not wall_clock",
+)
 #: Prints every message until its stdin closes, so it cannot outlive this test.
 _ROBOT = """
 import sys, threading, rclpy
@@ -69,7 +74,7 @@ def test_a_robot_on_the_shells_domain_hears_nothing_of_our_stop_tests(ros_domain
         assert robot.stdout is not None
         assert robot.stdout.readline() == "up\n"
         tests = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", _STOP_TESTS],
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *_STOP_TESTS],
             cwd=_REPO,
             env=shell,
             capture_output=True,

@@ -78,9 +78,12 @@ never faked. In a heavy lane a skip must match a declared capability gap
 (200-230) with discovery on this host only, whatever the shell exports, so tests that publish
 e-stops or arm commands cannot reach a robot. The first lines of the output name the domain:
 `export ROS_DOMAIN_ID=<n> ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` in another terminal joins it.
+Peers, Cyclone and Fast DDS configuration files and SROS2 settings of the shell are dropped, and so
+is `RMW_IMPLEMENTATION=rmw_zenoh_cpp`, which knows no range.
 Only `--hil` keeps the shell's graph, and then pytest refuses files outside `tests/hil/`. A test
 that needs a domain nobody else in its run has uses the `ros_domain` fixture
-(`tests/integration/conftest.py`).
+(`tests/integration/conftest.py`); never pick a number yourself, a robot may be on it. C++ tests run
+without pytest: they set `ROS_AUTOMATIC_DISCOVERY_RANGE=OFF` before `rclcpp::init`.
 
 ### `tests/hil/`
 

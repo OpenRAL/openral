@@ -18,6 +18,8 @@ from typing import Any
 
 import pytest
 
+from tests.sim.safety._kernel_subprocess import isolated_domain_id
+
 _REPO = Path(__file__).resolve().parents[2]
 
 
@@ -811,7 +813,6 @@ def state_validity() -> Iterator[tuple[Any, Any, Any]]:
     """
     if importlib.util.find_spec("moveit_msgs") is None:
         pytest.skip("moveit_msgs not on PYTHONPATH; install ros-jazzy-moveit-msgs")
-    import os
 
     import rclpy
     from moveit_msgs.srv import GetStateValidity
@@ -838,7 +839,7 @@ def state_validity() -> Iterator[tuple[Any, Any, Any]]:
     )
     context = rclpy.Context()
     # A domain of this run's own: another test's move_group must not answer.
-    rclpy.init(context=context, domain_id=150 + os.getpid() % 70)
+    rclpy.init(context=context, domain_id=isolated_domain_id())
     executor = MultiThreadedExecutor(context=context)
     nodes = [rclpy.create_node(n, context=context) for n in ("fake_move_group", "runner")]
     try:

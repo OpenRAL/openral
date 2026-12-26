@@ -27,6 +27,7 @@ import sys
 import pytest
 
 from tests.integration._ros_pkg import ros_pkg_available
+from tests.sim.safety._kernel_subprocess import isolated_domain_id
 
 _LIVE_ROS = bool(os.getenv("OPENRAL_TEST_ROS_LIVE"))
 pytestmark = pytest.mark.skipif(
@@ -35,7 +36,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 #: A per-PID test domain (50–99 is reserved for tests, `RESERVED_DOMAINS`).
-_DOMAIN = str(50 + os.getpid() % 50)
+_DOMAIN = str(isolated_domain_id())
 
 #: (kind, name): "pub" = create a publisher, "cli" = a service client, "act" = an action client.
 _SURFACES: list[tuple[str, str]] = [

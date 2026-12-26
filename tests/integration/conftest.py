@@ -60,21 +60,26 @@ def _localhost_domain(domain: int) -> bool:
     return True
 
 
+def domains_to_give() -> list[int]:
+    """The domains ``ros_domain`` tries, in order, without those that the shell had exported."""
+    shell = os.environ.get("OPENRAL_TEST_SHELL_ROS_DOMAINS", "").split()  # the root conftest
+    start = os.getpid() + int(time.time())
+    domains = [100 + (start + i) % 100 for i in range(100)]
+    return sorted((d for d in domains if str(d) not in shell), key=lambda d: _GIVEN_AT.get(d, 0))
+
+
 @pytest.fixture
 def ros_domain(monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
     """A private DDS domain on localhost for this test's graph.
 
     The one given out longest ago in this run, if at all: a node that an earlier test left behind
     in this process is then not in it. It does not notice another process that uses the domain,
-    such as a second run on this computer.
+    such as a second run on this computer. It is never one that the shell had exported: a robot
+    may be on it.
     """
     monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
     monkeypatch.delenv("ROS_LOCALHOST_ONLY", raising=False)
-    start = os.getpid() + int(time.time())
-    domains = sorted(
-        (100 + (start + i) % 100 for i in range(100)), key=lambda d: _GIVEN_AT.get(d, 0)
-    )
-    domain = next(d for d in domains if _localhost_domain(d))
+    domain = next(d for d in domains_to_give() if _localhost_domain(d))
     _GIVEN_AT[domain] = max(_GIVEN_AT.values(), default=0) + 1
     monkeypatch.setenv("ROS_DOMAIN_ID", str(domain))
     yield domain
