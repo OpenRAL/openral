@@ -446,8 +446,10 @@ class TelemetryStore:
         # Whether a live ``SafetyStatusSubscriber`` feeds ``set_safety_status``.
         self.safety_status_feed = False
         self._kernel_status = KernelStatus(0, False, 0)
-        # When the newest stop was heard (monotonic): ``_forget_kernel_count``.
+        # When the newest stop was heard (monotonic), and the stamp of the first kernel status
+        # after it that is late enough: ``_kernel_count``.
         self._stop_heard_at = -math.inf
+        self._settled_stamp: float | None = None
         # #847: the safety kernel's recent jog verdicts by the sender's step id (``jog_verdict``),
         # the oldest dropped past ``_JOG_VERDICTS_KEPT``.
         self._jog_verdicts: dict[str, tuple[bool, str]] = {}
@@ -753,7 +755,7 @@ class TelemetryStore:
         published on ``/openral/estop``, and the kernel's 1 Hz status republish is not, so
         a pending release is never refused by a repeat.
 
-        The kernel's stop count is unknown for the next ``_STATUS_BEHIND_STOP_S``.
+        The kernel's stop count is unknown from here on, for a few seconds (``_kernel_count``).
 
         Args:
             publish: Push the new state to the subscribers. ``False`` for a caller that has a
@@ -766,15 +768,26 @@ class TelemetryStore:
             self.publish()
 
     def _forget_kernel_count(self) -> None:
-        """A stop that a status on its way may not count: no count for now (lock held).
-
-        DDS does not order ``/openral/estop`` and the status, so no count seen meanwhile tells
-        whether it has this stop. The first status after ``_STATUS_BEHIND_STOP_S`` does.
-        """
-        self._stop_heard_at = time.monotonic()
+        """A stop that a status on its way may not count: no count for now (lock held)."""
+        self._stop_heard_at, self._settled_stamp = time.monotonic(), None
         status = self._topics.get("safety_status")
         if status:
             status["stop_epoch"] = None
+
+    def _kernel_count(self, stop_epoch: int, stamp_unix: float) -> int | None:
+        """The kernel's stop count, once it surely has every stop heard here (lock held).
+
+        That takes two statuses, both ``_STATUS_BEHIND_STOP_S`` or more after the newest stop.
+        DDS does not order ``/openral/estop`` and the status, so an earlier one may be from before
+        the stop. The first can come from a kernel that was held up and has the stop still in its
+        queue, or be the durable last one of a kernel that hangs. The second, with a new stamp,
+        is from a kernel that went on.
+        """
+        if time.monotonic() - self._stop_heard_at < _STATUS_BEHIND_STOP_S:
+            return None
+        if self._settled_stamp is None:
+            self._settled_stamp = stamp_unix
+        return stop_epoch if stamp_unix != self._settled_stamp else None
 
     def _count_stop(self) -> None:
         """One more stop, now (lock held)."""
@@ -886,14 +899,10 @@ class TelemetryStore:
         """
         now = time.time()
         with self._lock:
-            has_every_stop = time.monotonic() - self._stop_heard_at >= _STATUS_BEHIND_STOP_S
             self._kernel_status = KernelStatus(
                 self._kernel_status.received + 1, bool(latched), int(stop_epoch), int(drop_reason)
             )
             prev = self._topics.get("safety_status") or {}
-            # The first status can be the durable last one of a kernel that hangs: a live one
-            # stamps the next.
-            alive = "stamp_unix" in prev and prev["stamp_unix"] != stamp_unix
             was_latched = prev.get("latched") is True
             if not latched:
                 since, stop = None, None
@@ -911,8 +920,7 @@ class TelemetryStore:
                 "rskill_id": str(rskill_id),
                 "trace_id": str(trace_id),
                 "stamp_unix": float(stamp_unix),
-                # ``None``: may not have the newest stop (``note_stop``, or a kernel that hangs).
-                "stop_epoch": int(stop_epoch) if has_every_stop and alive else None,
+                "stop_epoch": self._kernel_count(int(stop_epoch), float(stamp_unix)),
                 # When the dashboard received it, on the same clock the rest of
                 # the snapshot uses — the publisher's stamp can be sim-time.
                 "ts_unix": now,

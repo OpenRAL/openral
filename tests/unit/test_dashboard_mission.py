@@ -248,7 +248,9 @@ def test_no_count_is_given_until_every_status_from_before_the_stop_is_in(
     assert _count(store) is None
     time.sleep(0.35)
     assert _count(store) is None  # nothing new from the kernel
-    _kernel_says(store, 102)
+    _status(store, 101, 7.0)  # a kernel that was held up: B is still in its queue
+    assert _count(store) is None
+    _status(store, 102, 8.0)
     assert _count(store) == 102
 
 

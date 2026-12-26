@@ -1923,8 +1923,8 @@ def mission_view(snapshot: dict[str, Any]) -> dict[str, Any]:
         "latch_detail": status.get("latch_detail") if latched else None,
         # The kernel's count of stops (``SafetyStatus.stop_epoch``). The same number before and
         # after a gap in watching: no stop between, and no restart of the kernel, which seeds it
-        # from the clock. From the same status as ``latched``. ``None``: no fresh status, only
-        # one so far, a stop heard in the last 2 s, or a publisher that does not count.
+        # from the clock. From the same status as ``latched``. ``None``: no fresh status, not yet
+        # two of them since the start or 2 s after a stop, or a publisher that does not count.
         "stop_epoch": (status.get("stop_epoch") or None) if kernel_heard else None,
     }
     # A robot of a scene with several robots (openral-pro#99): where its map sits in the

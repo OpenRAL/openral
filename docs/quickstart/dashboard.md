@@ -134,8 +134,8 @@ sight of the robot compares it with the last one it saw: the same number means n
 reset or not, and the same kernel process. Any other number means it was stopped or the kernel
 restarted (a new kernel starts its count from the clock); the difference is not a number of stops.
 It comes from the same kernel status as `latched`. `null` means not known, never "not stopped": no
-kernel status in the last 3 s, only one since the dashboard started, a stop in the last 2 s (up to
-about 3 s until the next status), or a publisher that does not count.
+kernel status in the last 3 s, not yet two of them since the dashboard started, a stop in the last
+2 s (then two more statuses: up to about 4 s in all), or a publisher that does not count.
 
 `POST /api/actions/{id}` answers `200 {"ok": true}` (`202` with a `goal_id` for a skill), `400` for args that fail the action's schema, `403` for a role, listener or flag that does not allow it, `404` for an unknown action, `409` for a refused reset or goal, `503` when ROS is not available.
 

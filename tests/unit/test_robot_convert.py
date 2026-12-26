@@ -9,9 +9,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from openral_cli import convert
 from openral_cli.convert import (
-    Converted,
     ConvertError,
     convert_file,
     convert_text,
@@ -319,20 +317,27 @@ def test_when_even_the_original_cannot_be_put_back_the_message_names_the_copy(
     assert (tmp_path / "robot.yaml.bak").read_bytes() == _OPENARM_01.read_bytes()
 
 
+@pytest.mark.parametrize("by_rename", [False, True])
 def test_a_change_saved_meanwhile_is_not_overwritten(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by_rename: bool
 ) -> None:
-    path = tmp_path / "robot.yaml"
+    """Even one saved while the copy is made, in place or, as many editors do, as a new file."""
+    path, new = tmp_path / "robot.yaml", tmp_path / "new"
     path.write_bytes(_OPENARM_01.read_bytes())
+    sync = os.fsync
 
-    def saved_while_converting(text: str, *, path: Path) -> Converted:
-        path.write_bytes(b"newer")
-        return convert_text(text, path=path)
+    def saved_while_the_copy_is_made(fd: int) -> None:
+        sync(fd)
+        if by_rename:
+            new.write_bytes(_OPENARM_01.read_bytes())
+            new.replace(path)
+        else:
+            path.write_bytes(b"newer")
 
-    monkeypatch.setattr(convert, "convert_text", saved_while_converting)
+    monkeypatch.setattr(os, "fsync", saved_while_the_copy_is_made)
     with pytest.raises(ConvertError, match="changed meanwhile"):
         convert_file(path, write=True)
-    assert path.read_bytes() == b"newer"
+    assert path.read_bytes() == (_OPENARM_01.read_bytes() if by_rename else b"newer")
     assert [p.name for p in tmp_path.iterdir()] == ["robot.yaml"]
 
 

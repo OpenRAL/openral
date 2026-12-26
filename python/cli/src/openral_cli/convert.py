@@ -423,10 +423,6 @@ def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
     )
     if write and done.changes:
         with path.open("r+b", buffering=0) as file:  # raises if it may not be written to
-            if file.read() != original:
-                raise ConvertError(
-                    "the file was changed meanwhile; nothing was written, run it again."
-                )
             _write_in_place(file.fileno(), original, done.text.encode("utf-8"), path)
     return done, diff
 
@@ -438,6 +434,10 @@ def _write_in_place(fd: int, original: bytes, content: bytes, path: Path) -> Non
         _write_backup(backup, original, like=os.fstat(fd))
     except FileExistsError as exc:
         raise ConvertError(f"{backup} already exists; move it away first.") from exc
+    # Last thing before the write, by path: an editor may have put a new file there.
+    if path.read_bytes() != original or not os.path.samestat(path.stat(), os.fstat(fd)):
+        backup.unlink()
+        raise ConvertError("the file was changed meanwhile; nothing was written, run it again.")
     try:
         _overwrite(fd, content)
     except OSError as exc:
