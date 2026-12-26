@@ -509,6 +509,22 @@ def _moveit_manifest() -> RSkillManifest:
     return RSkillManifest.from_yaml(str(_REPO_ROOT / "rskills" / "rskill-moveit" / "rskill.yaml"))
 
 
+def test_the_result_deadline_leaves_moveit_its_planning_time() -> None:
+    """The wait for a plan was 10 s; a plan with the skill's own 5 s took up to 10.2 s."""
+    import json
+
+    manifest = _moveit_manifest()
+    assert manifest.ros_integration is not None
+    skill = _make_skill(manifest, description=None)
+    skill._goal_dict = json.loads(manifest.ros_integration.default_goal_json)
+    allowed = skill._goal_dict["request"]["allowed_planning_time"]
+    assert skill._result_wait_s() == allowed + 10.0
+    # The deadman is told of the same wait, or it would brake a robot that only plans.
+    assert skill.dispatch_wall_bound_s == 15.0 + skill._result_wait_s()
+    skill._goal_dict["request"]["allowed_planning_time"] = 0.0
+    assert skill._result_wait_s() == skill._result_deadline_s
+
+
 def test_a_plan_is_abandoned_not_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
     """MoveIt's move_group crashes on a cancel; a plan-only goal moves nothing and ends alone."""
     from openral_core.exceptions import ROSEStopRequested
@@ -527,6 +543,32 @@ def test_a_plan_is_abandoned_not_cancelled(monkeypatch: pytest.MonkeyPatch) -> N
     with pytest.raises(ROSEStopRequested):
         skill._send_action_goal_and_await_result()
     assert skill.unterminated_result_future is None
+
+
+@pytest.mark.parametrize(("planned_s", "timed_out"), [(5.3, True), (0.4, False)])
+def test_a_plan_that_ran_out_of_time_says_so(
+    monkeypatch: pytest.MonkeyPatch, planned_s: float, timed_out: bool
+) -> None:
+    """MoveIt answers with a bare 99999 whether it searched for 5 s or refused at once."""
+    from types import SimpleNamespace
+
+    from openral_core.exceptions import ROSRuntimeError
+    from openral_rskill import ros_action_rskill as mod
+
+    result = SimpleNamespace(error_code=SimpleNamespace(val=99999))
+    skill = _make_skill_with_fake_action(
+        _moveit_manifest(), _FakeResultWrapper(status=6, result=result)
+    )
+    skill._interface_type = type("_FakeIDL", (), {"Goal": dict})
+    monkeypatch.setattr(mod, "_set_message_fields", lambda _msg, _fields: None)
+    monkeypatch.setattr(skill, "_start_state_collision_hint", lambda: "")
+    skill._goal_dict = {"request": {"allowed_planning_time": 5.0}}
+    clock = iter([100.0, 100.0 + planned_s])
+    monkeypatch.setattr(skill, "_poll_future", lambda *_a, **_k: None)
+    monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    with pytest.raises(ROSRuntimeError, match="error_code") as err:
+        skill._send_action_goal_and_await_result()
+    assert ("planning timed out: no path found in 5 s" in str(err.value)) is timed_out
 
 
 def test_result_only_mode_raises_on_action_canceled() -> None:

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import time
 from bisect import bisect_right
 from collections.abc import Callable, Mapping, Sequence
@@ -98,6 +99,11 @@ _RESULT_DEADLINE_MULTIPLIER = 5.0
 # manifest (the schema requires one, but a defensive floor protects
 # against `per_chunk_ms == 0`).
 _MIN_RESULT_DEADLINE_S = 2.0
+
+# What MoveIt needs past the goal's own ``allowed_planning_time`` to answer: shortening and
+# timing the path it found, and the checks before and after. A 5 s plan took up to 10.2 s on
+# a loaded host, and gave up its wait at 10 s just as the plan came in.
+_PLANNING_OVERHEAD_S = 10.0
 
 # Cadence at which we poll rclpy futures while the wrapped server runs.
 # Matches the runner's bounded polling cadence.
@@ -1174,6 +1180,7 @@ class ROSActionRskill(rSkillBase):
             )
 
         result_future = goal_handle.get_result_async()
+        sent_s = time.monotonic()
         try:
             # Result-only mode (Nav2 shape): the server is moving the robot, on the
             # graph clock — a 0.09x sim lost a 300 s Nav2 budget after 28 s of sim
@@ -1181,7 +1188,7 @@ class ROSActionRskill(rSkillBase):
             # Trajectory mode (MoveIt plan / plan_only) is CPU planning: wall clock.
             self._poll_future(
                 result_future,
-                deadline_s=self._result_deadline_s,
+                deadline_s=self._result_wait_s(),
                 what="result",
                 graph_clock=self._integration.result_trajectory_field is None,
             )
@@ -1236,12 +1243,41 @@ class ROSActionRskill(rSkillBase):
                     "an unpopulated/too-small costmap, or the controller failing to make progress)"
                 )
             if self._integration.interface_type == "MoveGroup" and err_code_val == _MOVEIT_FAILURE:
-                hint += self._start_state_collision_hint()
+                planned_s = time.monotonic() - sent_s
+                hint += self._start_state_collision_hint() or self._planning_timeout_hint(planned_s)
             raise ROSRuntimeError(
                 f"ROSActionRskill({self.name!r}): wrapped server returned "
                 f"{_summarize_wrapped_outcome(label, wrapper.result, self._goal_dict)}{hint}"
             )
         return wrapper.result
+
+    def _planning_time_s(self) -> float:
+        """The planning time the MoveGroup goal allows; ``0.0`` when it names none."""
+        if self._integration.interface_type != "MoveGroup":
+            return 0.0
+        allowed = self._goal_dict.get("request", {}).get("allowed_planning_time", 0.0)
+        return float(allowed) if math.isfinite(float(allowed)) else 0.0
+
+    def _result_wait_s(self) -> float:
+        """The result deadline, never shorter than the planning time the goal itself allows."""
+        planning_s = self._planning_time_s()
+        if not planning_s > 0.0:
+            return self._result_deadline_s
+        return max(self._result_deadline_s, planning_s + _PLANNING_OVERHEAD_S)
+
+    def _planning_timeout_hint(self, planned_s: float) -> str:
+        """`` (planning timed out …)`` when MoveIt failed only after all its planning time.
+
+        MoveIt answers a search that ran out of time with the same bare ``FAILURE`` as any
+        other failed plan, and leaves ``planning_time`` at 0.
+        """
+        allowed_s = self._planning_time_s()
+        if not 0.0 < allowed_s <= planned_s:
+            return ""
+        return (
+            f" (planning timed out: no path found in {allowed_s:g} s. The robot did not move. "
+            "The goal may be out of reach or blocked)"
+        )
 
     def _start_state_collision_hint(self) -> str:
         """`` (start state in collision: error_code=-10 …)`` when MoveIt calls the start invalid.
@@ -1374,7 +1410,7 @@ class ROSActionRskill(rSkillBase):
         clock; a result-only skill's wait runs on the graph clock and is announced by its
         own execution budget instead.
         """
-        return _WAIT_FOR_SERVER_TIMEOUT_S + self._result_deadline_s
+        return _WAIT_FOR_SERVER_TIMEOUT_S + self._result_wait_s()
 
     @property
     def result_only(self) -> bool:
