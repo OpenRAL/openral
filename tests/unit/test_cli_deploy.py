@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 from openral_cli import deploy_sim as _deploy_sim
 from openral_cli.deploy_sim import LaunchInvocation
 from openral_cli.main import app
@@ -367,3 +368,33 @@ def test_a_mistake_in_a_robot_whose_geometry_is_imported_names_that_robot(tmp_pa
     )
     assert result.exit_code == 1, result.output
     assert "collision_geometry_imports.openarm.safety.max_base_linear_speed_m_s: " in result.output
+
+
+@pytest.mark.parametrize("command", ["validate", "sim"])
+def test_the_driver_that_would_run_must_load_before_the_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """`deploy validate` said ready, and the launch failed on the missing vendor library."""
+    (tmp_path / "openral_broken_driver.py").write_text(
+        'import ctypes\nctypes.CDLL("libopenral_no_such_vendor.so")\n', encoding="utf-8"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    robots = tmp_path / "robots"
+    monkeypatch.setenv("OPENRAL_ROBOTS_DIR", str(robots))
+    for robot in ("openarm", "openamrobot_v2"):
+        shutil.copytree(_REPO_ROOT / "robots" / robot, robots / robot)
+    path = robots / "openamrobot_v2" / "robot.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if command == "validate":
+        data["hal"]["parameters"]["defaults"]["parts"][0]["entry"] = "openral_broken_driver:Hal"
+    else:
+        data["hal"]["sim"] = "openral_broken_driver:Hal"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    scene = _write_deploy_scene_yaml(tmp_path, robot_id="openamrobot_v2")
+    argv = ["deploy", command, "--config", str(scene)]
+    result = CliRunner(env={"COLUMNS": "100000"}).invoke(
+        app, argv if command == "validate" else [*argv, "--dry-run"]
+    )
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1, result.output
+    assert "libopenral_no_such_vendor.so" in result.output

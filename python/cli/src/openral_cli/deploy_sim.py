@@ -62,6 +62,7 @@ from openral_core import (
     EmbodimentKind,
     commercial_deployment_from_env,
 )
+from openral_core.code_refs import import_code_ref
 from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRuntimeError
 from openral_core.gpu import detect_gpu_vram_gb
 from rich.console import Console
@@ -1667,8 +1668,11 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     from openral_hal.resolver import refuse_unknown_hal_defaults, refuse_unsupported_real_hal
 
     refuse_unknown_hal_defaults(description)
+    # The driver this mode runs must load here, not first when the HAL node is configured.
     if hal_mode == "real":
         refuse_unsupported_real_hal(description)
+    elif hal.bare_twin_sim and description.hal.sim is not None:
+        import_code_ref(description.hal.sim, setting="hal.sim")
 
     # SLAM is ON BY DEFAULT for any robot that can localise/map: a lidar
     # (slam_toolbox) or camera-based visual SLAM (cuVSLAM+nvblox, for

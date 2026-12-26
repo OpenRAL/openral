@@ -234,16 +234,27 @@ def hal_joint_states_topic(
     return f"/{hal_node_name}/joint_states" if ros_control_hal(description, mode=mode) else None
 
 
+def _part_entries(description: RobotDescription) -> list[str]:
+    """The drivers of a composed robot's parts; empty for any other robot."""
+    parts = description.hal.parameters.defaults.get("parts")
+    return [
+        str(p["entry"])
+        for p in (parts if isinstance(parts, list) else [])
+        if isinstance(p, dict) and "entry" in p
+    ]
+
+
 def refuse_unsupported_real_hal(description: RobotDescription) -> None:
     """Refuse the real HAL of a robot whose real HAL is written but not supported.
 
-    Reads ``HALBase.real_unsupported`` on the ``hal.real`` class without constructing it. A
+    Reads ``HALBase.real_unsupported`` on the ``hal.real`` class, and on the class of each part
+    of a composed robot, without constructing it. So each one must load here. A
     subclass inherits the refusal: one you validated on your own arm is accepted once it sets
     ``real_unsupported = None`` and the manifest's ``hal.real`` names it.
 
     Raises:
-        ROSCapabilityMismatch: The ``hal.real`` class declares itself unsupported.
-        ROSConfigError: ``hal.real`` is a malformed or unimportable entrypoint.
+        ROSCapabilityMismatch: One of these classes declares itself unsupported.
+        ROSConfigError: ``hal.real`` or a part is a malformed or unimportable entrypoint.
 
     Example:
         >>> from openral_core import RobotDescription
@@ -251,13 +262,15 @@ def refuse_unsupported_real_hal(description: RobotDescription) -> None:
     """
     if description.hal.real is None:
         return
-    cls = _import_object(description.hal.real, setting="hal.real")
-    reason = getattr(cls, "real_unsupported", None)
-    if reason:
-        raise ROSCapabilityMismatch(
-            f"robot {description.name!r} is supported in simulation only: {reason}. Run it "
-            "with `openral deploy sim`, or `openral sim run` if it has only benchmark scenes."
-        )
+    classes = [_import_object(description.hal.real, setting="hal.real")]
+    classes += [_import_object(e, setting="hal part") for e in _part_entries(description)]
+    for cls in classes:
+        reason = getattr(cls, "real_unsupported", None)
+        if reason:
+            raise ROSCapabilityMismatch(
+                f"robot {description.name!r} is supported in simulation only: {reason}. Run it "
+                "with `openral deploy sim`, or `openral sim run` if it has only benchmark scenes."
+            )
 
 
 def _settings_of(ctor: object) -> tuple[set[str], bool]:
@@ -295,17 +308,11 @@ def refuse_unknown_hal_defaults(description: RobotDescription) -> None:
     known: set[str] = set()
     if hal.sim is None and description.sim is not None:
         known |= _settings_of(MujocoArmHAL.from_description)[0] | {"mjcf_path"}
-    parts = defaults.get("parts")
-    part_entries = [
-        str(p["entry"])
-        for p in (parts if isinstance(parts, list) else [])
-        if isinstance(p, dict) and "entry" in p
-    ]
     entries = [entry for entry in (hal.real, hal.sim) if entry is not None]
     if not defaults or not (known or entries):
         return
     unread = []
-    for entry in entries + part_entries:
+    for entry in entries + _part_entries(description):
         try:
             settings, takes_any = _settings_of(_import_object(entry))
         except ROSConfigError as exc:  # `build_hal` refuses it when it is the one to run
@@ -352,10 +359,7 @@ def hal_needs_whole_joint_rows(description: RobotDescription, *, mode: HalMode) 
     """
     if mode != "real" or description.hal.real is None:
         return False
-    entries = [description.hal.real]
-    parts = description.hal.parameters.defaults.get("parts")
-    if isinstance(parts, list):
-        entries += [str(p["entry"]) for p in parts if isinstance(p, dict) and "entry" in p]
+    entries = [description.hal.real, *_part_entries(description)]
     return any(getattr(_import_object(e), "needs_whole_joint_rows", False) for e in entries)
 
 
