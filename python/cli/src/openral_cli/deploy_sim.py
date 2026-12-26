@@ -3255,9 +3255,6 @@ _STOP_SOURCE_NEEDLES: tuple[str, ...] = (
     "openral_safety_watchdog/hardware_estop_node.py",
     "openral_human_estop/forwarder_node.py",
 )
-#: What can still move the robot, also where ``_ORPHAN_GRAPH_NEEDLES`` misses it: an OpenRAL
-#: driver, and the ros2_control node of a vendor's, which finishes a trajectory on its own.
-_DRIVER_NEEDLES: Final[tuple[str, ...]] = ("/openral_hal_", "/controller_manager/ros2_control_node")
 #: How long a killed process may take to be gone.
 _KILLED_GONE_S: Final[float] = 2.0
 
@@ -3365,7 +3362,7 @@ def _kill_orphan_openral_graph_processes(
             + "The E-stop of OpenRAL may not reach them: use the robot's own stop. Support the "
             "robot before you end one of them, it can fall. If one is a driver that you started "
             "yourself and want to keep, and the robot stands still, end the old kernel and "
-            f"E-stop nodes instead: kill -9 {' '.join(map(str, sorted(sources)))}\n"
+            f"E-stop nodes instead:\n  kill -9 {' '.join(map(str, sorted(sources)))}\n"
             "Then start the deploy again."
         )
         if before_start:
@@ -3403,9 +3400,13 @@ def _program(argv: Sequence[str]) -> str:
 
 
 def _is_driver(argv: Sequence[str]) -> bool:
-    """Whether ``argv`` runs a robot's driver, not only names its file as an editor does."""
+    """Whether ``argv`` runs a robot's driver, not only names its file as an editor does.
+
+    That is an OpenRAL one, or a vendor's ros2_control node (``ur_ros2_control_node``, too),
+    which finishes a trajectory on its own.
+    """
     program = _program(argv)
-    return program.startswith("openral_hal_") or any(n in program for n in _DRIVER_NEEDLES)
+    return "/openral_hal_" in f"/{program}" or program.endswith("ros2_control_node")
 
 
 def _sigkill(pids: Iterable[int]) -> int:

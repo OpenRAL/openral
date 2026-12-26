@@ -230,6 +230,8 @@ def test_a_program_that_only_names_a_drivers_file_does_not_hold_up_the_start(
         ("/usr/bin/python3 -u /ws/lib/openral_hal_node/lifecycle_node.py --ros-args", True),
         ("python3 -m openral_hal_node.lifecycle_node", True),
         ("/opt/ros/jazzy/lib/controller_manager/ros2_control_node --ros-args", True),
+        ("/opt/ros/jazzy/lib/ur_robot_driver/ur_ros2_control_node", True),
+        ("./ros2_control_node", True),
         ("/ws/lib/openral_hal_vendor/driver", True),
         ("python -m pytest packages/openral_hal_node/test", False),
         ("vim packages/openral_hal_node/openral_hal_node/lifecycle_node.py", False),
