@@ -43,9 +43,10 @@ import json
 import os
 import sys
 import time
-from typing import Any
+from typing import Any, Final
 
 import rclpy
+from openral_core import CONTROL_MODE_TO_UINT8, ControlMode
 from openral_core.ros_log_dir import writable_ros_log_dir
 from openral_core.ros_signals import hangup_as_terminate, let_callbacks_finish, spin_until_signal
 from rclpy.executors import ExternalShutdownException
@@ -97,6 +98,8 @@ _RESULT_ONLY_MAX_TRACKED = 16
 #: reopened window's first chunk. The next one does; the window's own bound still applies.
 _IN_FLIGHT_CHUNK_S = 0.5
 """Announcements kept at once; older ones (goals never seen live) are dropped first."""
+
+_BODY_TWIST: Final[int] = CONTROL_MODE_TO_UINT8[ControlMode.BODY_TWIST]
 
 DEFAULT_SAFETY_STATUS_TOPIC = "/openral/safety_status"
 """Latched SafetyStatus (ADR-0096) — the recovery signal that releases the
@@ -409,12 +412,17 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
 
     # -- Callbacks -----------------------------------------------------------
 
-    def _on_safe_action(self, _msg: object) -> None:
-        """Reset the deadline timer on every safe_action arrival.
+    def _on_safe_action(self, msg: Any) -> None:
+        """Reset the deadline timer on every safe_action of the runner.
+
+        The twist relay's base chunks pass through the kernel too, and go on while the runner
+        is dead: a navigation twist that no skill and no runner signed does not count.
 
         A window announced for one planning step (``ends_at_next_chunk``) ends here: the
         goal streams again, so its stream deadline applies again.
         """
+        if msg.control_mode == _BODY_TWIST and not msg.rskill_id and not msg.runner_session_id:
+            return
         now = time.monotonic_ns()
         self._last_safe_ns = now
         if now - self._opened_by_runner_ns < int(_IN_FLIGHT_CHUNK_S * 1e9):

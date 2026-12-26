@@ -120,6 +120,9 @@ only on a closed→open edge — because the status QoS is `KEEP_LAST` depth 1 a
 the no-live-goal sample between two back-to-back goals can coalesce away, so a
 second goal always gets its own first-chunk budget.
 
+Only the runner's chunks count. The twist relay (`openral_nav2_bringup`) sends a platform's or Nav2's
+base twists through the kernel as well, and those go on without the runner.
+
 A runner killed mid-goal never publishes a terminal goal status, so the window
 stays open with the chunk stream dead: exactly the case that fires. An idle
 deploy and a policy still loading before its first chunk do not fire.
