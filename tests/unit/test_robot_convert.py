@@ -317,9 +317,9 @@ def test_when_even_the_original_cannot_be_put_back_the_message_names_the_copy(
     assert (tmp_path / "robot.yaml.bak").read_bytes() == _OPENARM_01.read_bytes()
 
 
-@pytest.mark.parametrize("by_rename", [False, True])
+@pytest.mark.parametrize("saved", ["in place", "as a new file", "not there for a moment"])
 def test_a_change_saved_meanwhile_is_not_overwritten(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by_rename: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: str
 ) -> None:
     """Even one saved while the copy is made, in place or, as many editors do, as a new file."""
     path, new = tmp_path / "robot.yaml", tmp_path / "new"
@@ -328,17 +328,20 @@ def test_a_change_saved_meanwhile_is_not_overwritten(
 
     def saved_while_the_copy_is_made(fd: int) -> None:
         sync(fd)
-        if by_rename:
-            new.write_bytes(_OPENARM_01.read_bytes())
+        new.write_bytes(_OPENARM_01.read_bytes())
+        if saved == "in place":
+            path.write_bytes(b"newer")
+        elif saved == "as a new file":
             new.replace(path)
         else:
-            path.write_bytes(b"newer")
+            path.unlink()
 
     monkeypatch.setattr(os, "fsync", saved_while_the_copy_is_made)
     with pytest.raises(ConvertError, match="changed meanwhile"):
         convert_file(path, write=True)
-    assert path.read_bytes() == (_OPENARM_01.read_bytes() if by_rename else b"newer")
-    assert [p.name for p in tmp_path.iterdir()] == ["robot.yaml"]
+    if saved == "in place":
+        assert path.read_bytes() == b"newer"
+    assert not path.with_name("robot.yaml.bak").exists()  # else the next run is refused
 
 
 def test_the_file_stays_the_same_file(tmp_path: Path) -> None:

@@ -147,7 +147,7 @@ attributes and are stripped by the store so they cannot fragment a series.
 | `openral.world_state.staleness_ms` | Histogram | ms | `world_state/aggregator.py` | 30 Hz × component |
 | `openral.tick.budget_violations` | Counter | — | `runner/base.py` | on breach |
 | `openral.tick.deadline_misses` | Counter | — | `runner/base.py` | on breach — **every** miss, unlike the rate-limited log |
-| `openral.safety.violations` | Counter | — | `runner/base.py` | on violation |
+| `openral.safety.violations` | Counter | — | `runner/base.py` | when a runner's tick reports `safety_violations`. **No shipped runner does:** what the safety kernel refuses is on `openral.failure.count` (`kind`), with the compliance recorder running |
 | `openral.sensors.stale_reads` | Counter | — | — | **[not emitted](#declared-but-not-emitted)** |
 | `openral.failure.count` | Counter | — | `observability/compliance.py` (compliance recorder) | per `FailureTrigger`; labels `component` (bus source), `kind`, `severity` |
 | `openral.sim.episode.count` | Counter | — | `sim/sim_runner.py` | per episode |

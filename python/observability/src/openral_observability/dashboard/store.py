@@ -446,10 +446,10 @@ class TelemetryStore:
         # Whether a live ``SafetyStatusSubscriber`` feeds ``set_safety_status``.
         self.safety_status_feed = False
         self._kernel_status = KernelStatus(0, False, 0)
-        # When the newest stop was heard (monotonic), and the stamp of the first kernel status
-        # after it that is late enough: ``_kernel_count``.
+        # When the newest stop was heard (monotonic), and when the first kernel status after
+        # it that is late enough: ``_kernel_count``.
         self._stop_heard_at = -math.inf
-        self._settled_stamp: float | None = None
+        self._settled_at: float | None = None
         # #847: the safety kernel's recent jog verdicts by the sender's step id (``jog_verdict``),
         # the oldest dropped past ``_JOG_VERDICTS_KEPT``.
         self._jog_verdicts: dict[str, tuple[bool, str]] = {}
@@ -769,25 +769,27 @@ class TelemetryStore:
 
     def _forget_kernel_count(self) -> None:
         """A stop that a status on its way may not count: no count for now (lock held)."""
-        self._stop_heard_at, self._settled_stamp = time.monotonic(), None
+        self._stop_heard_at, self._settled_at = time.monotonic(), None
         status = self._topics.get("safety_status")
         if status:
             status["stop_epoch"] = None
 
-    def _kernel_count(self, stop_epoch: int, stamp_unix: float) -> int | None:
+    def _kernel_count(self, stop_epoch: int) -> int | None:
         """The kernel's stop count, once it surely has every stop heard here (lock held).
 
         That takes two statuses, both ``_STATUS_BEHIND_STOP_S`` or more after the newest stop.
         DDS does not order ``/openral/estop`` and the status, so an earlier one may be from before
         the stop. The first can come from a kernel that was held up and has the stop still in its
-        queue, or be the durable last one of a kernel that hangs. The second, with a new stamp,
-        is from a kernel that went on.
+        queue, or be the durable last one of a kernel that hangs. One ``_KERNEL_HANDLED_S`` later
+        is from a kernel that went on. By their arrival: a stop also stops a simulation's clock,
+        which stamps them.
         """
-        if time.monotonic() - self._stop_heard_at < _STATUS_BEHIND_STOP_S:
+        now = time.monotonic()
+        if now - self._stop_heard_at < _STATUS_BEHIND_STOP_S:
             return None
-        if self._settled_stamp is None:
-            self._settled_stamp = stamp_unix
-        return stop_epoch if stamp_unix != self._settled_stamp else None
+        if self._settled_at is None:
+            self._settled_at = now
+        return stop_epoch if now - self._settled_at >= _KERNEL_HANDLED_S else None
 
     def _count_stop(self) -> None:
         """One more stop, now (lock held)."""
@@ -920,7 +922,7 @@ class TelemetryStore:
                 "rskill_id": str(rskill_id),
                 "trace_id": str(trace_id),
                 "stamp_unix": float(stamp_unix),
-                "stop_epoch": self._kernel_count(int(stop_epoch), float(stamp_unix)),
+                "stop_epoch": self._kernel_count(int(stop_epoch)),
                 # When the dashboard received it, on the same clock the rest of
                 # the snapshot uses — the publisher's stamp can be sim-time.
                 "ts_unix": now,
@@ -2040,6 +2042,9 @@ _LATCH_EVIDENCE_WINDOW_S = 2.0
 
 # How long after a stop a kernel status from before it may still reach the dashboard.
 _STATUS_BEHIND_STOP_S = 2.0
+# A kernel that was held up has handled what waited this long after its first status; statuses come
+# one a second (``openral_core.stop_epoch.UnansweredReset``).
+_KERNEL_HANDLED_S = 0.5
 
 
 def _within_latch_window(stop_unix: float, latch_unix: float) -> bool:

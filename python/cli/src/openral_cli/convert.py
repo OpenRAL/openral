@@ -435,7 +435,11 @@ def _write_in_place(fd: int, original: bytes, content: bytes, path: Path) -> Non
     except FileExistsError as exc:
         raise ConvertError(f"{backup} already exists; move it away first.") from exc
     # Last thing before the write, by path: an editor may have put a new file there.
-    if path.read_bytes() != original or not os.path.samestat(path.stat(), os.fstat(fd)):
+    try:
+        same = path.read_bytes() == original and os.path.samestat(path.stat(), os.fstat(fd))
+    except OSError:
+        same = False
+    if not same:
         backup.unlink()
         raise ConvertError("the file was changed meanwhile; nothing was written, run it again.")
     try:

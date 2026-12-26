@@ -178,25 +178,34 @@ async def test_a_busy_unchanged_stream_still_sends_keepalives(
     assert resp.text.count("data: ") == 1
 
 
-def _status(store: TelemetryStore, stop_epoch: int, stamp_unix: float) -> None:
+@pytest.fixture(autouse=True)
+def _short_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store_mod, "_KERNEL_HANDLED_S", 0.05)
+
+
+def _status(store: TelemetryStore, stop_epoch: int) -> None:
     store.set_safety_status(
         latched=False, drop_reason=255, drop_reason_label="drop_none", detail="", rskill_id="",
-        trace_id="", stamp_unix=stamp_unix, stop_epoch=stop_epoch,
+        trace_id="", stamp_unix=0.0, stop_epoch=stop_epoch,
     )  # fmt: skip
 
 
 def _kernel_says(store: TelemetryStore, stop_epoch: int) -> None:
-    """A live kernel: it repeats its status, each with a new stamp."""
-    _status(store, stop_epoch, time.monotonic())
-    _status(store, stop_epoch, time.monotonic())
+    """A live kernel: it repeats its status, also while a stopped simulation's clock stands."""
+    _status(store, stop_epoch)
+    time.sleep(0.06)
+    _status(store, stop_epoch)
 
 
 def test_the_last_status_of_a_kernel_that_hangs_is_no_count() -> None:
     """The topic is durable, so a dashboard that starts gets it as if it were new."""
     store = TelemetryStore()
-    _status(store, 100, 5.0)
+    _status(store, 100)
     assert mission_view(store.snapshot())["stop_epoch"] is None
-    _status(store, 100, 6.0)
+    _status(store, 100)  # right behind: a kernel that was held up, a stop may wait in its queue
+    assert mission_view(store.snapshot())["stop_epoch"] is None
+    time.sleep(0.06)
+    _status(store, 100)
     assert mission_view(store.snapshot())["stop_epoch"] == 100
 
 
@@ -248,9 +257,11 @@ def test_no_count_is_given_until_every_status_from_before_the_stop_is_in(
     assert _count(store) is None
     time.sleep(0.35)
     assert _count(store) is None  # nothing new from the kernel
-    _status(store, 101, 7.0)  # a kernel that was held up: B is still in its queue
+    _status(store, 101)  # a kernel that was held up: B is still in its queue
+    _status(store, 101)
     assert _count(store) is None
-    _status(store, 102, 8.0)
+    time.sleep(0.06)
+    _status(store, 102)
     assert _count(store) == 102
 
 
