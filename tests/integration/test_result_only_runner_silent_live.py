@@ -72,10 +72,9 @@ def make():
     node.set_parameters([
         Parameter("arm_status_topic", value="/openral/execute_rskill/_action/status")])
     node.trigger_configure(); node.trigger_activate()
-    watches = node.create_publisher(Empty, "/deadman_heard_a_repeat",
+    watches = node.create_publisher(Empty, "/deadman_heard_the_goal",
         QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-    node.create_timer(0.1, lambda: any(silent_s is not None for _, silent_s
-        in node._repeats.values()) and watches.publish(Empty()))
+    node.create_timer(0.1, lambda: node._repeats and watches.publish(Empty()))
     return node
 source.DeadmanWatchdogNode = make
 raise SystemExit(source.main())
@@ -103,7 +102,7 @@ node.create_subscription(FailureTrigger, "/openral/failure/safety",
     lambda m: operations.append(json.loads(m.evidence_json).get("operation")), 10)
 node.create_subscription(ResultOnlyGoal, "/openral/result_only_goal", repeats.append, latest)
 node.create_subscription(Empty, "/kernel_heard_by_runner", heard.append, latest)
-node.create_subscription(Empty, "/deadman_heard_a_repeat", watched.append, latest)
+node.create_subscription(Empty, "/deadman_heard_the_goal", watched.append, latest)
 nav2 = held_navigate_to_pose_server(node, driving, hold_s=300.0)
 client = ActionClient(node, ExecuteRskill, "/openral/execute_rskill")
 change = node.create_client(ChangeState, "/openral_safety_kernel/change_state")
@@ -137,8 +136,7 @@ try:
     assert until(lambda: latched and not latched[-1] and heard, 60.0), (latched, heard)
     handle = drive()
     # A deadman that is not connected to the runner yet cannot notice its end.
-    assert until(lambda: driving and len(repeats) >= 4 and watched, 60.0), (
-        driving, len(repeats), watched)
+    assert until(lambda: driving and watched, 60.0), (driving, watched)
     result = handle.get_result_async()
     if happens == "goes on":
         until(lambda: False, 8.0)

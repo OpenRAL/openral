@@ -181,8 +181,9 @@ When they stop for 5 s (`RESULT_ONLY_SILENCE_S`, not a parameter) the deadman st
 
 - A repeat changes no deadline, and one that arrives after the goal's end opens nothing.
 - A pause of the deadman itself counts for at most 0.5 s: the repeats are still in its queue.
-- An announcement that was never repeated (an older runner) keeps only its bound. The runner sends
-  the first repeat with the wrapped goal, so this leaves no gap with a current one.
+- The first announcement starts the count, so a runner that dies before its first repeat is covered.
+  **Runner and deadman must be of one release:** an older runner never repeats, and is stopped after
+  5 s of every such goal. The ERROR then says that no repeat was ever heard.
 - After an operator's reset the deadman stops again as long as the silent runner's goal is open:
   Nav2 may still drive to it. Restart the whole deploy, not only the runner: the action server of a
   new runner lists only its own goals, and the deadman goes on watching the open goal missing there.
@@ -191,9 +192,10 @@ When they stop for 5 s (`RESULT_ONLY_SILENCE_S`, not a parameter) the deadman st
   stop cuts the torque drops), and a person has to reset it.
 - **Not covered:** a runner that goes on repeating but would not cancel Nav2 when it should. If only
   its ROS callbacks hang, an operator's cancel is not heard while the repeats go on; a stop still
-  works, and the goal's own bound still ends it. A deadman that is itself restarted after the runner
-  died hears the announcement once, as from an older runner, and keeps only the bound. A planning
-  step (`ends_at_next_chunk`) is not repeated; the robot stands still during it.
+  works, and the goal's own bound still ends it. A runner that dies or hangs before the deadman is connected
+  to it (the first seconds after a start), and a deadman that is itself restarted after the runner
+  died: the deadman never hears of the goal. A planning step (`ends_at_next_chunk`) is not repeated;
+  the robot stands still during it.
 
 The node also **subscribes** `/openral/estop`: an estop from any other source
 latches its internal `_triggered` flag so it never storms the topic behind the

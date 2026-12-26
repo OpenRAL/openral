@@ -32,10 +32,10 @@ goal-accept wait and the cancel of the wrapped goal), counted from the goal's an
 ``wall_start`` and never longer than ``result_only_max_s`` (ADR-0127 Decision 5), whether
 or not a chunk was seen (a starting-pose move publishes some first). Before, every such
 goal longer than ``first_chunk_deadline_s`` was braked. The runner repeats the announcement
-while it waits for the wrapped goal; when it dies or hangs, the window fires after
-``RESULT_ONLY_SILENCE_S``, and at that bound whatever the runner says. A goal
-queued behind it gets a fresh first-chunk window when the result-only goal ends (the
-runner executes one goal at a time).
+while it waits for the wrapped goal; when it dies or hangs, the window fires
+``RESULT_ONLY_SILENCE_S`` after the last one it sent, the first announcement included, and at
+that bound whatever the runner says. A goal queued behind it gets a fresh first-chunk window
+when the result-only goal ends (the runner executes one goal at a time).
 
 A signal that ends this node while a goal runs (Ctrl+C, SIGTERM, a closed terminal) sends the
 stop as well, and so does a deactivate or shutdown transition: nobody would watch the goal any
@@ -48,6 +48,7 @@ import json
 import os
 import sys
 import time
+from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
@@ -99,11 +100,16 @@ DEFAULT_RESULT_ONLY_MAX_S = 1800.0
 
 RESULT_ONLY_SILENCE_S = 5.0
 """A result-only goal is stopped when its runner, which repeats the announcement every 0.5 s while
-it waits for the wrapped goal, has been silent this long: it died or hangs, and Nav2 drives on."""
+it waits for the wrapped goal, has been silent this long: it died or hangs, and Nav2 drives on. The
+first announcement starts the count, so a runner that never repeats is stopped too."""
 
 _RUNNER_GONE = (
     ": the runner that would cancel this goal died or hangs, and Nav2 may still drive to it. A "
     "reset does not hold: restart the whole deploy, not only the runner."
+)
+_NEVER_REPEATED = (
+    " The deadman heard only the first announcement of the goal, no repeat: the runner died or "
+    "hung at once, or it is older than this deadman and does not repeat. Both must be of one release."
 )
 
 _OWN_GAP_S = 0.5
@@ -117,6 +123,17 @@ _RESULT_ONLY_MAX_TRACKED = 16
 #: reopened window's first chunk. The next one does; the window's own bound still applies.
 _IN_FLIGHT_CHUNK_S = 0.5
 """Announcements kept at once; older ones (goals never seen live) are dropped first."""
+
+
+@dataclass
+class _Announced:
+    """A result-only goal's last announcement, and how its runner has repeated it."""
+
+    msg: Any
+    silent_s: float | None
+    """Seconds since the runner last sent it; ``None`` for a planning step, which has no repeats."""
+    repeated: bool = False
+
 
 DEFAULT_SAFETY_STATUS_TOPIC = "/openral/safety_status"
 """Latched SafetyStatus (ADR-0096) — the recovery signal that releases the
@@ -234,9 +251,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._timer: Any = None
         # goal uuid -> (rskill_id, start ns, deadline ns), monotonic, of result-only goals.
         self._result_only: dict[bytes, tuple[str, int, int]] = {}
-        # goal uuid -> (its last announcement, seconds without a repeat of it; ``None`` until the
-        # first repeat: a runner from before the repeats keeps only its bound).
-        self._repeats: dict[bytes, tuple[Any, float | None]] = {}
+        self._repeats: dict[bytes, _Announced] = {}  # by goal uuid
         self._checked_ns = 0  # monotonic time of the last deadline check
         # Announced windows that end at the goal's next chunk (``ends_at_next_chunk``).
         self._result_only_step: set[bytes] = set()
@@ -547,7 +562,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         live_ids |= {
             goal
             for goal in self._live_goal_ids - listed
-            if goal in self._repeats and self._repeats[goal][1] is not None
+            if goal in self._repeats and self._repeats[goal].silent_s is not None
         }
         result_only_ended = False
         for ended in self._live_goal_ids - live_ids:
@@ -579,15 +594,15 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         import math
 
         goal = bytes(msg.goal_uuid)
-        if goal in self._repeats and self._repeats[goal][0] == msg:
-            self._repeats[goal] = (msg, 0.0)
+        if goal in self._repeats and self._repeats[goal].msg == msg:
+            self._repeats[goal] = _Announced(msg, 0.0, repeated=True)
             return
         while len(self._repeats) >= _RESULT_ONLY_MAX_TRACKED:
             oldest = next(iter(self._repeats))
             self._result_only_step.discard(oldest)
             self._result_only.pop(oldest, None)
             self._repeats.pop(oldest)
-        self._repeats[goal] = (msg, None)
+        self._repeats[goal] = _Announced(msg, None if msg.ends_at_next_chunk else 0.0)
         bound_s = float(msg.wall_bound_s)
         start_ns = int(msg.wall_start.sec) * 1_000_000_000 + int(msg.wall_start.nanosec)
         # The runner's wall start, moved once to this node's monotonic clock.
@@ -628,10 +643,10 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         passed_s = min((now - self._checked_ns) / 1e9, _OWN_GAP_S)
         longest = 0.0
         for goal in goals:
-            announced, silent_s = self._repeats[goal]
-            if silent_s is not None:
-                self._repeats[goal] = (announced, silent_s + passed_s)
-                longest = max(longest, silent_s + passed_s)
+            announced = self._repeats[goal]
+            if announced.silent_s is not None:
+                announced.silent_s += passed_s
+                longest = max(longest, announced.silent_s)
         return longest
 
     def _latch(self) -> None:
@@ -711,11 +726,16 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
                 (self._result_only[g] for g in live), key=lambda entry: entry[2]
             )
             if silent_s > RESULT_ONLY_SILENCE_S:
+                never = any(
+                    self._repeats[g].silent_s == silent_s and not self._repeats[g].repeated
+                    for g in live
+                )
                 self._fire_estop(
                     silent_s,
                     RESULT_ONLY_SILENCE_S,
                     "result_only_runner_silent",
                     rskill_id=rskill_id,
+                    hint=_RUNNER_GONE + (_NEVER_REPEATED if never else ""),
                 )
             elif now > deadline_ns:
                 self._fire_estop(
@@ -766,7 +786,13 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         return trigger
 
     def _fire_estop(
-        self, age_s: float, deadline_s: float, operation: str, *, rskill_id: str = ""
+        self,
+        age_s: float,
+        deadline_s: float,
+        operation: str,
+        *,
+        rskill_id: str = "",
+        hint: str = "",
     ) -> None:
         """Stop, repeated until the kernel confirms it, + one FailureTrigger; latch until reset."""
         self._latch()
@@ -776,8 +802,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._stop.stop(LastPress(why, evidence), self._failure_pub)
         self.get_logger().error(
             f"safety.deadman_fired operation={operation} "
-            f"age_s={age_s:.3f} deadline_s={deadline_s:.3f}"
-            + (_RUNNER_GONE if operation == "result_only_runner_silent" else "")
+            f"age_s={age_s:.3f} deadline_s={deadline_s:.3f}{hint}"
         )
 
 

@@ -5,7 +5,8 @@
 # (ADR-0127 Decision 5); a goal never named here keeps the first-chunk window. With
 # ends_at_next_chunk the window covers one planning step and ends at the next chunk.
 # While the runner waits for the wrapped goal it repeats the message unchanged every 0.5 s;
-# once repeated, a goal whose repeats stop for 5 s is stopped by the watchdog.
+# the watchdog stops the robot when it hears none for 5 s, counted from the first message
+# (a planning step, ends_at_next_chunk, is not repeated).
 #
 # Topic: /openral/result_only_goal (RELIABLE, TRANSIENT_LOCAL, KEEP_LAST 1).
 

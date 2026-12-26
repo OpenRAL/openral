@@ -849,20 +849,56 @@ def test_a_restarted_runners_new_goal_does_not_hide_the_old_one(
         harness.close()
 
 
-def test_a_runner_that_never_repeats_keeps_only_its_bound(
-    ros_context: None, silence_s: float
+def test_a_runner_silent_since_its_first_announcement_is_stopped(
+    ros_context: None, silence_s: float, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    """A runner from before the repeats is not stopped for its silence, but still at its bound."""
+    """It died before its first repeat, or is from before the repeats: the log names both."""
     node = _result_only_node("deadman_no_repeats")
     harness = _ResultOnlyHarness(node, "deadman_no_repeats")
     try:
-        harness.announce(1, bound_s=2.0 * silence_s)
+        harness.announce(1, bound_s=50.0)
         harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
-        harness.idle(1.5 * silence_s)
-        assert harness.estop == []
+        live = time.monotonic()
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1, timeout_s=5.0)
+        assert silence_s - 0.2 < time.monotonic() - live < silence_s + 1.0
         assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
         evidence = json.loads(_timeout_failures(harness.failures)[0].evidence_json)
-        assert evidence["operation"] == "result_only_goal"
+        assert evidence["operation"] == "result_only_runner_silent"
+        assert "older than this deadman" in capfd.readouterr().err
+    finally:
+        harness.close()
+
+
+def test_a_late_first_repeat_inside_the_limit_is_no_silence(
+    ros_context: None, silence_s: float
+) -> None:
+    node = _result_only_node("deadman_late_first")
+    harness = _ResultOnlyHarness(node, "deadman_late_first")
+    try:
+        msg = harness.announce(1, bound_s=50.0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.idle(0.6 * silence_s)
+        harness.repeat(msg, 2.0 * silence_s)
+        assert harness.estop == []
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("step", [False, True], ids=["ended_before_a_repeat", "a_planning_step"])
+def test_an_announcement_without_a_repeat_that_needs_no_stop(
+    ros_context: None, silence_s: float, step: bool
+) -> None:
+    """A goal that ends at once, and a planning step: nothing repeats that one, by design."""
+    node = _result_only_node("deadman_no_repeat_due")
+    harness = _ResultOnlyHarness(node, "deadman_no_repeat_due")
+    try:
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.announce(1, bound_s=50.0, step=step)
+        harness.idle(0.4 * silence_s)
+        if not step:
+            harness.arm_pub.publish(_status(GoalStatus.STATUS_SUCCEEDED))
+        harness.idle(2.0 * silence_s)
+        assert harness.estop == []
     finally:
         harness.close()
 
