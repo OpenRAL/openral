@@ -1089,3 +1089,52 @@ for ask in (lambda: d._hold_ros_domain({"ROS_DOMAIN_ID": "94"}), lambda: d._hold
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     ).stdout
     assert out.count("Permission denied") == 2 and "another `openral deploy`" not in out
+
+
+# --- which graphs count, and as whose ---
+
+
+def test_a_vendors_driver_started_by_hand_is_not_passed_over(
+    graph: Callable[..., subprocess.Popen[bytes]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``ros2_control_node`` drives an arm too: nothing was said, and the robot started."""
+    node = graph("/lib/controller_manager/ros2_control_node", OPENRAL_DEPLOY_GRAPH_ROOT="")
+    _start()
+    out = " ".join(capsys.readouterr().out.split())
+    assert f"pid {node.pid} (ros2_control_node)" in out and "stop now" in out
+
+
+@pytest.mark.parametrize("real", ["hal", "kernel"])
+def test_a_simulation_in_the_same_group_does_not_hide_a_real_robots_graph(
+    tmp_path: Path, real: str
+) -> None:
+    """One script started both: the whole group counted as simulated, and the arm got a second
+    driver."""
+    from openral_core.exceptions import ROSConfigError
+
+    names = {"hal": "openral_hal_node/hal", "kernel": "openral_safety_kernel/safety_kernel_node"}
+    commands = []
+    for i, (name, mode) in enumerate((("hal", "sim"), (real, "real"))):
+        node = tmp_path / str(i) / "lib" / names[name]
+        node.parent.mkdir(parents=True)
+        node.write_text(_NODE)
+        commands.append(
+            ["env", "-u", "OTEL_RESOURCE_ATTRIBUTES", f"OPENRAL_DEPLOY_ROBOT={mode}:testarm",
+             "OPENRAL_UNIT_SERIAL=SN-1", sys.executable, str(node), str(tmp_path / f"up{i}")]
+        )  # fmt: skip
+    script = subprocess.Popen(
+        [sys.executable, "-c", _TWO.format(commands=commands)],
+        env={**os.environ, **_env(tmp_path)}, start_new_session=True,
+    )  # fmt: skip
+    try:
+        for i in range(2):
+            _until(tmp_path / f"up{i}")
+        with pytest.raises(ROSConfigError, match="Nothing was stopped") as refused:
+            _start()
+        said = str(refused.value)
+        (pid,) = re.findall(r"args -p (\d+)`", said)  # one process; no command for the group
+        env = Path(f"/proc/{pid}/environ").read_bytes()
+        assert b"OPENRAL_DEPLOY_ROBOT=real:testarm" in env.split(b"\0") and "kill" not in said
+    finally:
+        os.killpg(script.pid, signal.SIGKILL)
+        script.wait()

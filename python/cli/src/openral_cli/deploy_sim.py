@@ -3867,7 +3867,8 @@ def _graph_process(pid: int) -> _GraphProcess | None:
         uid, pgid = os.stat(f"/proc/{pid}").st_uid, os.getpgid(pid)
     except OSError:
         return None  # gone
-    args, module = _program_args(raw.rstrip("\x00").split("\x00"))
+    argv = raw.rstrip("\x00").split("\x00")
+    args, module = _program_args(argv)
     if not args or not args[0]:
         return None
     path = Path(args[0].replace(".", "/") + ".py" if module else args[0])
@@ -3876,8 +3877,10 @@ def _graph_process(pid: int) -> _GraphProcess | None:
         Path(a).name == "deploy_e2e.launch.py" for a in args
     )
     robot = next((m[1] for a in args if (m := _HAL_NODE_ARG.fullmatch(a))), "")
-    hal = any(p.parent.name.startswith("openral_hal_") for p in paths) or bool(
-        robot and "--ros-args" in args
+    hal = (
+        _is_driver(argv)
+        or any(p.parent.name.startswith("openral_hal_") for p in paths)
+        or bool(robot and "--ros-args" in args)
     )
     stops = any(f"{p.parent.name}/{p.name}" in _STOP_SOURCE_NEEDLES for p in paths)
     dashboard = path.name == "openral" and args[1:2] == ["dashboard"]
@@ -3930,7 +3933,7 @@ class _RunningGraph:
 
     @property
     def sim(self) -> bool:
-        return any(p.sim for p in self.processes)
+        return any(p.sim for p in self.processes)  # then all are of one (``_by_reality``)
 
     @property
     def text(self) -> str:
@@ -3957,6 +3960,20 @@ class _RunningGraph:
         if deployed and pgid > 1 and not _is_first(pgid):
             return f"-{pgid}"
         return " ".join(str(p.pid) for p in self.processes if p.robot and not _is_first(p.pid))
+
+
+def _by_reality(processes: list[_GraphProcess]) -> list[list[_GraphProcess]]:
+    """``processes`` of one robot, those of a simulation apart from those that may be real.
+
+    One script can start both. Beside a simulation, a process whose environment cannot be read,
+    or that is no driver, launch or stop node, is taken for the simulation's.
+    """
+    if not any(p.sim for p in processes):
+        return [processes]
+    real = [
+        p for p in processes if not p.sim and p.env is not None and (p.hal or p.launch or p.stops)
+    ]
+    return [part for part in ([p for p in processes if p not in real], real) if part]
 
 
 def _running_graphs() -> tuple[list[_RunningGraph], list[_GraphProcess]]:
@@ -3992,7 +4009,9 @@ def _running_graphs() -> tuple[list[_RunningGraph], list[_GraphProcess]]:
         for p, whose in zip(members, said, strict=True):
             key = ("".join(robots), "".join(serials)) if one else whose
             split.setdefault(key, []).append(p)
-        for (robot, serial), of_it in split.items():
+        parts = [(k, part) for k, of_it in split.items() for part in _by_reality(of_it)]
+        mixed = len(parts) > len(split)
+        for (robot, serial), of_it in parts:
             envs = [p.env for p in of_it if p.env is not None]
             owners = (_live_owner(Path(f"/proc/{p.pid}")) or _deploy_above(p.pid) for p in of_it)
             graphs.append(
@@ -4002,7 +4021,7 @@ def _running_graphs() -> tuple[list[_RunningGraph], list[_GraphProcess]]:
                     serial=serial,
                     domain=_printable(_ros_domain(envs[0])) if envs else "",
                     owner=next(filter(None, owners), ""),
-                    alone=one and not any(p.hal and not p.robot for p in members),
+                    alone=one and not mixed and not any(p.hal and not p.whose[0] for p in members),
                 )
             )
     return graphs, [p for p in unsure if p.pgid not in groups]
