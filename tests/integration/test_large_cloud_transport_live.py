@@ -62,7 +62,8 @@ _ROBOT_YAML = _REPO / "robots" / "openarm" / "robot.yaml"
 #: An Isaac 512x384 depth camera's cloud as measured on Spark: ~2.8 MB of xyz float32.
 _POINTS = 233_000
 _MIN_DELIVERY = 0.95
-#: A producer thread must never stall on a cloud; measured p99 ~4 ms on the laptop.
+#: A producer thread must never stall on a cloud; measured p99 ~4 ms on the laptop. The probe
+#: leaves out the time the thread waited for a CPU: up to 84 of 86 ms on a busy machine.
 _MAX_PUBLISH_MS = 50.0
 #: Three participants map the profile's segment each (resident in /dev/shm), plus slack.
 _SHM_NEEDED_BYTES = 4 * 16 * 1024 * 1024

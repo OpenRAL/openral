@@ -17,10 +17,10 @@ between processes; Fast DDS reads its XML profile once per process)::
     python tools/cloud_transport_probe.py pub --topic /probe/cloud --count 60 --hz 4
 
 ``pub`` and ``sub`` print one JSON line each. ``pub`` reports the ``publish()`` call cost (a
-producer must never block on a cloud); ``sub`` reports how many distinct clouds
-arrived and their publish-to-receive latency. Put a node between them (the
-robot self-filter) to measure a chain; a third process, ``joints``, streams the
-joint states such a node needs. ``tests/integration/test_large_cloud_transport_live.py``
+producer must never block on a cloud), without the time its thread waited for a CPU; ``sub``
+reports how many distinct clouds arrived and their publish-to-receive latency. Put a node
+between them (the robot self-filter) to measure a chain; a third process, ``joints``, streams
+the joint states such a node needs. ``tests/integration/test_large_cloud_transport_live.py``
 runs this through the real ``robot_self_filter``.
 
 Needs a sourced ROS 2 overlay. The result is RMW- and profile-specific; the
@@ -44,6 +44,15 @@ from sensor_msgs.msg import JointState, PointCloud2, PointField
 
 def _percentile(values: list[float], q: float) -> float:
     return float(np.percentile(values, q)) if values else float("nan")
+
+
+def _cpu_wait_s() -> float:
+    """How long this thread has been ready to run without a CPU; 0 where Linux does not say."""
+    try:
+        with open("/proc/thread-self/schedstat", encoding="ascii") as stat:
+            return int(stat.read().split()[1]) / 1e9
+    except (OSError, IndexError):
+        return 0.0
 
 
 def _cloud(n_points: int, frame: str) -> PointCloud2:
@@ -103,13 +112,17 @@ def run_pub(args: argparse.Namespace) -> dict[str, Any]:
     time.sleep(0.2)
     period = 1.0 / args.hz
     calls_ms: list[float] = []
+    cpu_wait_ms: list[float] = []
     next_t = time.monotonic()
     for _ in range(args.count):
         stamp = node.get_clock().now()
         msg.header.stamp = stamp.to_msg()
         t0 = time.monotonic()
+        waited = _cpu_wait_s()
         pub.publish(msg)
-        calls_ms.append((time.monotonic() - t0) * 1e3)
+        waited = _cpu_wait_s() - waited
+        calls_ms.append((time.monotonic() - t0 - waited) * 1e3)
+        cpu_wait_ms.append(waited * 1e3)
         next_t += period
         time.sleep(max(0.0, next_t - time.monotonic()))
     time.sleep(1.0)  # let a chain node finish its last cloud
@@ -124,6 +137,7 @@ def run_pub(args: argparse.Namespace) -> dict[str, Any]:
         "publish_ms_p50": _percentile(calls_ms, 50),
         "publish_ms_p99": _percentile(calls_ms, 99),
         "publish_ms_max": max(calls_ms),
+        "cpu_wait_ms_max": max(cpu_wait_ms),
     }
 
 
