@@ -1119,30 +1119,30 @@ _Single source of truth for OpenRAL OTel attribute / span / metric names. `Final
 ### `python/observability/src/openral_observability/metrics.py`
 _Cached OTel meter instruments — safe to call before `configure_observability`._
 
-- `get_meter() -> Meter` — Resolve the OpenRAL meter against the current `MeterProvider`. (L65)
-- `get_tick_duration() -> Histogram` — `openral.tick.duration`, unit `ms`. (L100)
-- `get_inference_duration() -> Histogram` — `openral.inference.duration`, unit `ms`. (L115)
-- `get_hal_read_state_duration() -> Histogram` — `openral.hal.read_state.duration`, unit `ms`. (L127)
-- `get_hal_send_action_duration() -> Histogram` — `openral.hal.send_action.duration`, unit `ms`. (L139)
-- `get_sensors_age_ms() -> Histogram` — `openral.sensors.age_ms`, unit `ms`. (L151)
-- `get_world_state_staleness_ms() -> Histogram` — `openral.world_state.staleness_ms`, unit `ms`. (L163)
-- `get_tick_budget_violations() -> Counter` — `openral.tick.budget_violations`. (L178)
-- `get_tick_deadline_misses() -> Counter` — `openral.tick.deadline_misses`. (L189)
-- `get_safety_violations() -> Counter` — `openral.safety.violations`, labels `check_name` / `severity`. (L200)
-- `get_failure_count() -> Counter` — `openral.failure.count{component, kind, severity}`, one per `FailureTrigger` the compliance recorder sees. (L214)
-- `get_hal_estop_count() -> Counter` — `openral.hal.estop.count`. (L229)
-- `get_sensors_stale_reads() -> Counter` — `openral.sensors.stale_reads`. (L250)
-- `get_sim_episode_count() -> Counter` — `openral.sim.episode.count`; sim episodes that ran to completion (terminated or truncated). (L261)
-- `get_sim_episode_success() -> Counter` — `openral.sim.episode.success`; sim episodes that hit `task.success_key` at least once. (L272)
-- `get_observability_export_failures() -> Counter` — `openral.observability.export_failures`, label `signal_kind`. (L283)
-- `get_world_state_components_stale() -> UpDownCounter` — `openral.world_state.components_stale`. (L308)
-- `get_system_gpu_memory_used_mb() -> UpDownCounter` — `openral.system.gpu.memory_used_mb`, unit `MBy`. (L322)
-- `get_system_gpu_memory_total_mb() -> UpDownCounter` — `openral.system.gpu.memory_total_mb`, unit `MBy`. (L334)
-- `get_system_gpu_util_pct() -> UpDownCounter` — `openral.system.gpu.utilization_pct`, unit `%`. (L346)
-- `get_system_cpu_util_pct() -> UpDownCounter` — `openral.system.cpu.utilization_pct`, unit `%`. (L358)
-- `get_system_ram_used_mb() -> UpDownCounter` — `openral.system.ram.used_mb`, unit `MBy`. (L370)
-- `get_system_ram_total_mb() -> UpDownCounter` — `openral.system.ram.total_mb`, unit `MBy`. (L382)
-- `record_histogram_ms(instrument, value_ms, attributes=None) -> None` — Record a millisecond value, skipping negatives and `NaN`. (L397)
+- `get_meter() -> Meter` — Resolve the OpenRAL meter against the current `MeterProvider`. (L66)
+- `get_tick_duration() -> Histogram` — `openral.tick.duration`, unit `ms`. (L101)
+- `get_inference_duration() -> Histogram` — `openral.inference.duration`, unit `ms`. (L116)
+- `get_hal_read_state_duration() -> Histogram` — `openral.hal.read_state.duration`, unit `ms`. (L128)
+- `get_hal_send_action_duration() -> Histogram` — `openral.hal.send_action.duration`, unit `ms`. (L140)
+- `get_sensors_age_ms() -> Histogram` — `openral.sensors.age_ms`, unit `ms`. (L152)
+- `get_world_state_staleness_ms() -> Histogram` — `openral.world_state.staleness_ms`, unit `ms`. (L164)
+- `get_tick_budget_violations() -> Counter` — `openral.tick.budget_violations`. (L179)
+- `get_tick_deadline_misses() -> Counter` — `openral.tick.deadline_misses`. (L190)
+- `get_safety_violations() -> Counter` — `openral.safety.violations`, labels `check_name` / `severity`. (L201)
+- `get_failure_count() -> Counter` — `openral.failure.count{component, kind, severity}`, one per `FailureTrigger` the compliance recorder sees. (L215)
+- `get_hal_estop_count() -> Counter` — `openral.hal.estop.count`. (L230)
+- `get_sensors_stale_reads() -> Counter` — `openral.sensors.stale_reads`. (L251)
+- `get_sim_episode_count() -> Counter` — `openral.sim.episode.count`; sim episodes that ran to completion (terminated or truncated). (L262)
+- `get_sim_episode_success() -> Counter` — `openral.sim.episode.success`; sim episodes that hit `task.success_key` at least once. (L273)
+- `get_observability_export_failures() -> Counter` — `openral.observability.export_failures`, label `signal_kind`. (L284)
+- `get_world_state_components_stale() -> UpDownCounter` — `openral.world_state.components_stale`. (L309)
+- `get_system_gpu_memory_used_mb() -> Gauge` — `openral.system.gpu.memory_used_mb`, unit `MBy`. (L323)
+- `get_system_gpu_memory_total_mb() -> Gauge` — `openral.system.gpu.memory_total_mb`, unit `MBy`. (L335)
+- `get_system_gpu_util_pct() -> Gauge` — `openral.system.gpu.utilization_pct`, unit `%`. (L347)
+- `get_system_cpu_util_pct() -> Gauge` — `openral.system.cpu.utilization_pct`, unit `%`. (L359)
+- `get_system_ram_used_mb() -> Gauge` — `openral.system.ram.used_mb`, unit `MBy`. (L371)
+- `get_system_ram_total_mb() -> Gauge` — `openral.system.ram.total_mb`, unit `MBy`. (L383)
+- `record_histogram_ms(instrument, value_ms, attributes=None) -> None` — Record a millisecond value, skipping negatives and `NaN`. (L398)
 
 ### `python/observability/src/openral_observability/producer.py`
 _Producer-side helpers for recording rich span attributes on OpenRAL hot-path spans. Safe to call on no-op spans; lists are truncated to `_MAX_JOINTS` / `_MAX_EE_FRAMES` and floats rounded to 3 decimals._
@@ -1169,7 +1169,7 @@ _Background sampler for the `openral.system.*` gauges; feeds the dashboard's Sys
 
 - `start_system_metrics_collector(*, interval_s=1.0) -> bool` — Start a daemon thread that samples host metrics every `interval_s` seconds. Returns `False` and a quiet no-op when neither `psutil` nor `pynvml` is importable. Idempotent; re-starts retune the interval. (L46)
 - `stop_system_metrics_collector(*, timeout_s=2.0) -> None` — Signal the collector thread to stop and join. Safe to call when not running. (L76)
-- `_nvml_query(read, what, gpu_index) -> Any | None` — Run one NVML read, returning `None` when the device does not implement it. Each GPU metric is queried independently, so an unsupported call (e.g. no discrete VRAM pool on a unified-memory SoC) cannot also drop the other metrics. Logged once per (device, query). (L146)
+- `_nvml_query(read, what, gpu_index) -> Any | None` — Run one NVML read, returning `None` when the device does not implement it. Each GPU metric is queried independently, so an unsupported call (e.g. no discrete VRAM pool on a unified-memory SoC) cannot also drop the other metrics. Logged once per (device, query). (L118)
 
 ### `python/observability/src/openral_observability/propagation.py`
 _W3C TraceContext inject / extract for cross-process trace correlation._

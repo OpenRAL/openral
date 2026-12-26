@@ -153,10 +153,10 @@ attributes and are stripped by the store so they cannot fragment a series.
 | `openral.sim.episode.count` | Counter | — | `sim/sim_runner.py` | per episode |
 | `openral.sim.episode.success` | Counter | — | `sim/sim_runner.py` | per successful episode |
 | `openral.world_state.components_stale` | UpDownCounter | — | `world_state/aggregator.py` | 30 Hz |
-| `openral.system.cpu.utilization_pct` | UpDownCounter | % | `system_metrics.py` | 1 Hz |
-| `openral.system.ram.used_mb` / `.total_mb` | UpDownCounter | MBy | `system_metrics.py` | 1 Hz |
-| `openral.system.gpu.memory_used_mb` / `.total_mb` | UpDownCounter | MBy | `system_metrics.py` | 1 Hz |
-| `openral.system.gpu.utilization_pct` | UpDownCounter | % | `system_metrics.py` | 1 Hz |
+| `openral.system.cpu.utilization_pct` | Gauge | % | `system_metrics.py` | 1 Hz |
+| `openral.system.ram.used_mb` / `.total_mb` | Gauge | MBy | `system_metrics.py` | 1 Hz |
+| `openral.system.gpu.memory_used_mb` / `.total_mb` | Gauge | MBy | `system_metrics.py` | 1 Hz |
+| `openral.system.gpu.utilization_pct` | Gauge | % | `system_metrics.py` | 1 Hz |
 | `openral.hal.estop.count` | Counter | — | `hal/lifecycle.py::_emit_estop_telemetry` | per e-stop (label `hal.adapter`) |
 | `openral.observability.export_failures` | Counter | — | `_sdk._FailureCountingSpanExporter` | per failed span-export batch (label `signal_kind=trace`) |
 
