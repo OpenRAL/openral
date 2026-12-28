@@ -2535,9 +2535,8 @@ class OpenAICompatibleToolUseClient:
                 ) from exc
             # TrustedRouter attributes usage to an app by this header; no other
             # endpoint is sent it.
-            app_header = (
-                {"X-Title": "OpenRAL"} if self._base_url == TRUSTEDROUTER_BASE_URL else None
-            )
+            is_trustedrouter = (self._base_url or "").rstrip("/") == TRUSTEDROUTER_BASE_URL
+            app_header = {"X-Title": "OpenRAL"} if is_trustedrouter else None
             self._sdk_client = OpenAI(
                 api_key=self._api_key or "local",
                 base_url=self._base_url,
