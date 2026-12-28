@@ -1519,7 +1519,7 @@ def _skill_id_to_tool_name(rskill_id: str) -> str:
     not injective (``a.b`` and ``a_b`` both slug to ``a_b``).
 
     >>> _skill_id_to_tool_name("OpenRAL/rskill-qwen35_4b-any-general")
-    'execute_rskill__OpenRAL__rskill-qwen35_4b-any-general-n_9bf15b4a'
+    'execute_rskill__OpenRAL__rskill-qwen35_4b-any-general_15610362'
     """
     slug = rskill_id.replace("/", "__").replace(".", "_")
     h = hashlib.sha1(rskill_id.encode("utf-8")).hexdigest()[:8]
