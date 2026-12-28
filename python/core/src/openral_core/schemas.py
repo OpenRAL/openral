@@ -17781,6 +17781,9 @@ DEEPSEEK_BASE_URL: str = "https://api.deepseek.com"
 # Hugging Face's OpenAI-compatible inference router (serverless / provider-routed
 # models, e.g. ``Qwen/Qwen3-8B``). Auth via an HF access token.
 HUGGINGFACE_BASE_URL: str = "https://router.huggingface.co/v1"
+# TrustedRouter's OpenAI-compatible endpoint: one key for models from many vendors,
+# with OpenRouter-style ``<vendor>/<model>`` ids.
+TRUSTEDROUTER_BASE_URL: str = "https://api.trustedrouter.com/v1"
 
 
 class ReasonerEndpointPreset(NamedTuple):
@@ -17854,6 +17857,9 @@ REASONER_ENDPOINT_PRESETS: dict[str, ReasonerEndpointPreset] = {
         wire_api="responses",
     ),
     "openrouter": ReasonerEndpointPreset(OPENROUTER_BASE_URL, "openai", True, 10.0, "required"),
+    "trustedrouter": ReasonerEndpointPreset(
+        TRUSTEDROUTER_BASE_URL, "openai", True, 10.0, "required"
+    ),
     "gemini": ReasonerEndpointPreset(GEMINI_BASE_URL, "openai", True, 10.0, "required"),
     "xai": ReasonerEndpointPreset(XAI_BASE_URL, "openai", True, 10.0, "required"),
     "deepseek": ReasonerEndpointPreset(DEEPSEEK_BASE_URL, "openai", True, 10.0, "required"),

@@ -302,7 +302,7 @@ The registry has 39 entries in two tiers:
 | Unmeasured (30) | 16 `*-openrouter` (OpenRouter key), 14 `*-cloud` (ollama.com key) | offered on declared tools + vision capability; the client logs `reasoner.model.unmeasured` and `openral doctor` warns |
 
 `OPENRAL_REASONER_ENDPOINT` also takes a named endpoint (`anthropic`, `openai`,
-`openrouter`, `gemini`, `xai`, `deepseek`, `huggingface`, `ollama`,
+`openrouter`, `trustedrouter`, `gemini`, `xai`, `deepseek`, `huggingface`, `ollama`,
 `ollama_cloud`, `vllm`) carrying its own base URL, dialect, auth and
 `tool_choice` quirk. An uncurated model id needs an explicit endpoint and dialect
 and emits a warning.

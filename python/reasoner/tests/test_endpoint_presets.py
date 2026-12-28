@@ -277,3 +277,17 @@ def test_tool_choice_env_ignored_on_a_named_endpoint_is_logged(
     assert client._tool_choice == REASONER_ENDPOINT_PRESETS["ollama"].tool_choice
     ignored = [e for e in logs if e["event"] == "reasoner.tool_choice_ignored"]
     assert ignored and "ollama" in ignored[0]["reason"]
+
+
+def test_trustedrouter_requests_name_the_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A curated model runs on TrustedRouter, and only TrustedRouter gets ``X-Title``."""
+    monkeypatch.setenv("OPENRAL_REASONER_MODEL", "gpt-5.5")
+    monkeypatch.setenv("OPENRAL_REASONER_API_KEY", "a-key")
+    titles: dict[str, str | None] = {}
+    for endpoint in ("trustedrouter", "openrouter"):
+        monkeypatch.setenv("OPENRAL_REASONER_ENDPOINT", endpoint)
+        client = build_tool_use_client_from_env()
+        assert isinstance(client, OpenAICompatibleToolUseClient)
+        assert client.model_id == "openai/gpt-5.5"
+        titles[endpoint] = client._client().default_headers.get("X-Title")
+    assert titles == {"trustedrouter": "OpenRAL", "openrouter": None}

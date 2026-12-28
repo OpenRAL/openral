@@ -50,6 +50,7 @@ from openral_core import (
     REASONER_ENDPOINT_PRESETS,
     REASONER_MANAGED_ENDPOINT,
     REASONER_MODELS,
+    TRUSTEDROUTER_BASE_URL,
     VLLM_BASE_URL,
     XAI_BASE_URL,
     ReasonerEndpointPreset,
@@ -81,6 +82,7 @@ __all__ = [
     "OPENAI_BASE_URL",
     "OPENROUTER_BASE_URL",
     "SYSTEM_PROMPT_ENV_VAR",
+    "TRUSTEDROUTER_BASE_URL",
     "VLLM_BASE_URL",
     "XAI_BASE_URL",
     "AnthropicToolUseClient",
@@ -1031,8 +1033,9 @@ def build_tool_use_client_from_env() -> ToolUseClient:
       escape hatch.
     * ``OPENRAL_REASONER_ENDPOINT`` (optional) — a named endpoint
       (``_ENDPOINT_PRESETS``: ``openai`` / ``openrouter`` / ``ollama`` / ``ollama_cloud`` /
-      ``vllm`` / ``gemini`` / ``xai`` / ``deepseek`` / ``huggingface`` / ``anthropic``), a
-      URL, the ``managed`` sentinel, or unset (the model's registry default).
+      ``vllm`` / ``gemini`` / ``xai`` / ``deepseek`` / ``huggingface`` /
+      ``trustedrouter`` / ``anthropic``), a URL, the ``managed`` sentinel, or unset
+      (the model's registry default).
       The only axis that carries local-vs-cloud, and it does so literally.
     * ``OPENRAL_REASONER_API_KEY`` (conditional) — required iff the resolved
       endpoint needs auth.
@@ -2530,10 +2533,16 @@ class OpenAICompatibleToolUseClient:
                     "OpenAICompatibleToolUseClient requires the `openai` SDK; "
                     "install with `uv add openai --package openral-reasoner`.",
                 ) from exc
+            # TrustedRouter attributes usage to an app by this header; no other
+            # endpoint is sent it.
+            app_header = (
+                {"X-Title": "OpenRAL"} if self._base_url == TRUSTEDROUTER_BASE_URL else None
+            )
             self._sdk_client = OpenAI(
                 api_key=self._api_key or "local",
                 base_url=self._base_url,
                 timeout=self._timeout_s,
+                default_headers=app_header,
             )
         return self._sdk_client
 
