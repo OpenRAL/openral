@@ -528,17 +528,18 @@ def test_a_start_that_a_later_step_refuses_keeps_no_domain(
     import typer
     from openral_cli import deploy_sim
     from openral_cli.main import app
+    from openral_core.exceptions import ROSConfigError
     from typer.testing import CliRunner
 
     def refuse(**_kw: object) -> None:
-        with pytest.raises(deploy_sim.ROSConfigError):  # it is held by now
+        with pytest.raises(ROSConfigError):  # it is held by now
             deploy_sim._hold_ros_domain({"ROS_DOMAIN_ID": _DOMAIN})
         raise typer.Exit(code=5)
 
     monkeypatch.setattr(deploy_sim, "_preflight_palette_deps", refuse)
     monkeypatch.setattr(deploy_sim, "assert_ros2_packages_discoverable", lambda *_a: None)
     monkeypatch.setattr(deploy_sim, "_preflight_scene_assets", lambda *_a: None)
-    monkeypatch.setattr(deploy_sim.shutil, "which", lambda _name: "/usr/bin/true")
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/true")
     scene = checkout / "scenes/deploy/openarm_tabletop.yaml"
     kept: object  # with its traceback, and so the frames of the refused start
     if command == "sim":
