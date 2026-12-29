@@ -3,14 +3,18 @@
 
 #include "openral_safety_kernel/otel.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 
+#include <arpa/inet.h>
 #include <opentelemetry/context/propagation/global_propagator.h>
 #include <opentelemetry/context/propagation/text_map_propagator.h>
 #include <opentelemetry/exporters/otlp/otlp_http_exporter_factory.h>
@@ -22,6 +26,8 @@
 #include <opentelemetry/trace/propagation/http_trace_context.h>
 #include <opentelemetry/trace/provider.h>
 
+#include <rclcpp/logging.hpp>
+
 namespace osk_otel = openral_safety_kernel::otel;
 namespace otel_api = opentelemetry;
 namespace otel_sdk_trace = opentelemetry::sdk::trace;
@@ -31,6 +37,7 @@ namespace otel_otlp = opentelemetry::exporter::otlp;
 namespace {
 
 constexpr const char* kEnvOtlpEndpoint = "OTEL_EXPORTER_OTLP_ENDPOINT";
+constexpr const char* kEnvOtlpTracesEndpoint = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT";
 constexpr const char* kTracerName = "openral_safety_kernel";
 
 std::mutex g_init_mutex;
@@ -57,18 +64,103 @@ public:
   std::map<std::string, std::string> headers_;
 };
 
-std::string resolve_endpoint() {
-  if (const char* env = std::getenv(kEnvOtlpEndpoint)) {
-    if (env[0] != '\0') {
-      return std::string(env);
-    }
+// The value of a variable; empty when it is not set.
+std::string env_or_empty(const char* name) {
+  const char* value = std::getenv(name);
+  return value != nullptr ? value : "";
+}
+
+// ``url`` with its scheme in lower case, the only one for which the SDK checks the collector's
+// certificate, and without ``user:password@``, which the SDK does not send as a login.
+std::string normalized(std::string url) {
+  const std::size_t separator = url.find("://");
+  const std::size_t host = separator == std::string::npos ? 0 : separator + 3;
+  std::transform(url.begin(), url.begin() + static_cast<std::ptrdiff_t>(host), url.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  const std::size_t at = url.substr(0, url.find('/', host)).rfind('@');
+  if (at != std::string::npos && at >= host) {
+    url.erase(host, at + 1 - host);
   }
-  return std::string(osk_otel::kDefaultOtlpHttpEndpoint);
+  return url;
+}
+
+// The loopback, private, link-local and unspecified addresses: ``_OWN_NETWORKS`` in otlp.py.
+bool own_ipv4(const unsigned char* a) noexcept {
+  return a[0] == 127 || a[0] == 10 || (a[0] == 172 && (a[1] & 0xF0) == 16) ||
+         (a[0] == 192 && a[1] == 168) || (a[0] == 169 && a[1] == 254) ||
+         (a[0] == 0 && a[1] == 0 && a[2] == 0 && a[3] == 0);
+}
+
+bool own_ipv6(const in6_addr& address) noexcept {
+  if (IN6_IS_ADDR_V4MAPPED(&address)) {
+    return own_ipv4(&address.s6_addr[12]);
+  }
+  return IN6_IS_ADDR_LOOPBACK(&address) || IN6_IS_ADDR_UNSPECIFIED(&address) ||
+         IN6_IS_ADDR_LINKLOCAL(&address) || (address.s6_addr[0] & 0xFE) == 0xFC;
+}
+
+bool all_of(std::string_view text, int (*is_class)(int)) noexcept {
+  return std::all_of(text.begin(), text.end(),
+                     [is_class](unsigned char c) { return is_class(c) != 0; });
 }
 
 }  // namespace
 
 namespace openral_safety_kernel::otel {
+
+bool may_carry_headers(std::string_view url) noexcept {
+  constexpr std::string_view kHttps = "https://";
+  constexpr std::string_view kHttp = "http://";
+  constexpr std::string_view kLocalhost = ".localhost";
+  if (url.substr(0, kHttps.size()) == kHttps) {
+    return true;
+  }
+  if (url.substr(0, kHttp.size()) == kHttp) {
+    url.remove_prefix(kHttp.size());
+  } else if (url.find("://") != std::string_view::npos) {
+    return false;
+  }
+  url = url.substr(0, url.find('/'));
+
+  // host[:port]; an IPv6 address is in brackets.
+  const bool ipv6 = !url.empty() && url.front() == '[';
+  const std::size_t end = ipv6 ? url.find(']') : url.find(':');
+  std::string_view host = url.substr(0, end);
+  std::string_view port = end == std::string_view::npos ? "" : url.substr(end + (ipv6 ? 1 : 0));
+  if (!port.empty() &&
+      (port.size() == 1 || port.front() != ':' || !all_of(port.substr(1), isdigit))) {
+    return false;
+  }
+  if (ipv6) {
+    host.remove_prefix(1);
+    host = host.substr(0, host.find('%'));  // the interface of a link-local address
+  }
+
+  char name[INET6_ADDRSTRLEN] = {};  // inet_pton needs the terminator; it looks no name up
+  if (host.size() < sizeof(name)) {
+    std::copy(host.begin(), host.end(), name);
+    in_addr v4{};
+    in6_addr v6{};
+    if (ipv6) {
+      return end != std::string_view::npos && inet_pton(AF_INET6, name, &v6) == 1 && own_ipv6(v6);
+    }
+    if (inet_pton(AF_INET, name, &v4) == 1) {
+      return own_ipv4(reinterpret_cast<const unsigned char*>(&v4));
+    }
+  }
+
+  // A name without a dot, or under .localhost. A number is an address too: 0x8080808 is 8.8.8.8.
+  const bool localhost = host.size() > kLocalhost.size() &&
+                         std::equal(kLocalhost.rbegin(), kLocalhost.rend(), host.rbegin(),
+                                    [](char want, unsigned char c) { return want == tolower(c); });
+  const bool is_name =
+      !host.empty() && std::all_of(host.begin(), host.end(), [localhost](unsigned char c) {
+        return isalnum(c) != 0 || c == '-' || c == '_' || (localhost && c == '.');
+      });
+  const bool hex = host.size() > 1 && host[0] == '0' && (host[1] == 'x' || host[1] == 'X') &&
+                   all_of(host.substr(2), isxdigit);
+  return is_name && !all_of(host, isdigit) && !hex;
+}
 
 bool initialize_tracing(const std::string& service_name) {
   std::lock_guard<std::mutex> lock(g_init_mutex);
@@ -76,7 +168,8 @@ bool initialize_tracing(const std::string& service_name) {
     return false;
   }
 
-  std::string base = resolve_endpoint();
+  const std::string configured = env_or_empty(kEnvOtlpEndpoint);
+  std::string base = configured.empty() ? kDefaultOtlpHttpEndpoint : configured;
   // OTel HTTP exporter wants the full /v1/traces URL — match what
   // openral_observability._sdk.py:160-164 builds.
   while (!base.empty() && base.back() == '/') {
@@ -85,7 +178,21 @@ bool initialize_tracing(const std::string& service_name) {
   const std::string traces_url = base + "/v1/traces";
 
   otel_otlp::OtlpHttpExporterOptions exporter_opts;
-  exporter_opts.url = traces_url;
+  exporter_opts.url = normalized(traces_url);
+  // The options hold the headers of the environment, such as a collector's token. They go only to
+  // the collector they are meant for, and never in clear text beyond the deployer's own network.
+  const std::string traces_endpoint = env_or_empty(kEnvOtlpTracesEndpoint);
+  const bool meant_for_it =
+      !configured.empty() && (traces_endpoint.empty() || traces_endpoint == traces_url);
+  if (!exporter_opts.http_headers.empty() &&
+      !(meant_for_it && may_carry_headers(exporter_opts.url))) {
+    exporter_opts.http_headers.clear();
+    // Without the address: it can hold a token too.
+    RCLCPP_WARN(rclcpp::get_logger(kTracerName),
+                "telemetry.headers_withheld: traces are sent without the OTLP headers. The kernel "
+                "sends them only to the collector of OTEL_EXPORTER_OTLP_ENDPOINT, and without "
+                "https:// only if that is certainly on your own network.");
+  }
   // Default OtlpHttpExporterOptions::content_type is binary protobuf,
   // which is what the dashboard's FastAPI ingress expects.
 
