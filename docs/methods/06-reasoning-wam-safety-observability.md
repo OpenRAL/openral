@@ -449,7 +449,7 @@ _C++ (Layer 5). Whether the last kernel on this robot ended stopped (`stop_recor
 ### `cpp/openral_safety_kernel/include/openral_safety_kernel/otel.hpp`
 _C++ (Layer 5). The kernel's trace exporter; the headers rule is gtested by `test_otel_headers.cpp`._
 
-- `may_carry_headers(url) -> bool` — whether OTLP headers (a token) may go there: `https://`, or certainly the deployer's own network. C++ mirror of `_may_be_plain` in `openral_observability.otlp`: change both together.
+- `may_carry_headers(url) -> bool` — whether OTLP headers (a token) may go there: `https://`, or certainly the deployer's own network. `initialize_tracing` also withholds them without `https://` when a proxy variable of libcurl is set. C++ mirror of `_may_be_plain` in `openral_observability.otlp`: change both together.
 
 ### `cpp/openral_safety_kernel/include/openral_safety_kernel/exemption_provider.hpp`
 _C++ (Layer 5). The installed exemption-provider seam (ADR-0121): the interface a private provider (OpenRAL Pro) implements to RELAX a verdict the open kernel is about to reach, inside bounds the kernel enforces (asked last, only about a tripping pair, only on a link in its mask, sim only, fail closed)._

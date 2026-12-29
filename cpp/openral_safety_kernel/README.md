@@ -777,9 +777,10 @@ One OTel `safety.check` span per candidate chunk over OTLP/HTTP (the dashboard i
 `http://localhost:4318`). The W3C `traceparent` in `ActionChunk.trace_id` is the parent context.
 The OTLP headers of the environment, such as a token, go only to the collector of
 `OTEL_EXPORTER_OTLP_ENDPOINT`: not to the default, not if `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` names
-another one, and without `https://` only on your own network. Otherwise the kernel sends the spans
-without them and logs `telemetry.headers_withheld` once per configure. A password in the endpoint
-is never sent.
+another one, and without `https://` only on your own network and only if `http_proxy`, `all_proxy`
+and `ALL_PROXY` are not set: unlike the Python processes, the kernel uses that proxy for your own
+network too. Otherwise the kernel sends the spans without them and logs `telemetry.headers_withheld`
+once per configure. A password in the endpoint is never sent.
 For an endpoint its OTel SDK cannot parse (an IPv6 address, a port that is no number from 1 to
 65535, a scheme other than `http://` or `https://`) the kernel logs `telemetry.endpoint_unusable`
 and runs without traces.

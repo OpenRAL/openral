@@ -90,9 +90,10 @@ private:
 class OtelHeadersTest : public ::testing::Test {
 protected:
   void SetUp() override {
-    for (const char* name : {"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-                             "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
-                             "http_proxy", "all_proxy", "ALL_PROXY"}) {
+    for (const char* name :
+         {"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+          "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS", "http_proxy",
+          "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"}) {
       unsetenv(name);
     }
     set("OTEL_EXPORTER_OTLP_HEADERS", "x-tenant=s3cret-a");
@@ -112,8 +113,9 @@ protected:
     return collector.request();
   }
 
-  void expect_sent(const std::string& request, bool with_headers) {
-    EXPECT_EQ(request.rfind("POST /v1/traces", 0), 0u) << request;
+  void expect_sent(const std::string& request, bool with_headers,
+                   const std::string& start = "POST /v1/traces") {
+    EXPECT_EQ(request.rfind(start, 0), 0u) << request;
     EXPECT_EQ(request.find("s3cret-a") != std::string::npos, with_headers) << request;
     EXPECT_EQ(request.find("s3cret-b") != std::string::npos, with_headers) << request;
     const std::size_t warning = log.find("telemetry.headers_withheld");
@@ -158,6 +160,27 @@ TEST_F(OtelHeadersTest, OfAnotherTracesCollectorAreNotSentHere) {
   set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:" + collector.port());
   set("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "https://otlp.example.com/v1/traces");
   expect_sent(send_a_span(collector), false);
+}
+
+// libcurl takes the proxy from the environment, also for the kernel's own network.
+TEST_F(OtelHeadersTest, AreNotShownToAProxy) {
+  for (const char* name : {"http_proxy", "all_proxy", "ALL_PROXY"}) {
+    Collector proxy;
+    set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1");
+    set(name, "http://127.0.0.1:" + proxy.port());
+    expect_sent(send_a_span(proxy), false, "POST http://127.0.0.1:1/v1/traces");
+    unsetenv(name);
+  }
+}
+
+TEST_F(OtelHeadersTest, AreHiddenFromAProxyByTls) {
+  Collector proxy;
+  set("OTEL_EXPORTER_OTLP_ENDPOINT", "https://127.0.0.1:1");
+  set("all_proxy", "http://127.0.0.1:" + proxy.port());
+  const std::string request = send_a_span(proxy);
+  EXPECT_EQ(request.rfind("CONNECT 127.0.0.1:1 ", 0), 0u) << request;
+  EXPECT_EQ(request.find("s3cret"), std::string::npos) << request;
+  EXPECT_EQ(log.find("headers_withheld"), std::string::npos) << log;
 }
 
 TEST_F(OtelHeadersTest, NoneSetMeansNoWarning) {

@@ -57,8 +57,8 @@ bool may_carry_headers(std::string_view url) noexcept;
 /// bad port), which one warning says. The kernel then runs without traces. Reads
 /// ``OTEL_EXPORTER_OTLP_ENDPOINT`` for the collector URL; falls back to
 /// :data:`kDefaultOtlpHttpEndpoint`. The OTLP headers of the environment go only to a configured
-/// collector for which :func:`may_carry_headers` holds; otherwise the spans go without them and one
-/// warning says so.
+/// collector for which :func:`may_carry_headers` holds, and without ``https://`` only if the
+/// environment names no proxy; otherwise the spans go without them and one warning says so.
 ///
 /// Safe to call from any thread; the provider is process-global so
 /// re-initialising would only confuse the BatchSpanProcessor's

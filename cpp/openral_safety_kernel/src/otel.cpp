@@ -71,6 +71,13 @@ std::string env_or_empty(const char* name) {
   return value != nullptr ? value : "";
 }
 
+// Whether libcurl may send an ``http://`` request to a proxy. It ignores HTTP_PROXY, and a no_proxy
+// that names the collector is not looked at here.
+bool has_proxy() {
+  return !(env_or_empty("http_proxy") + env_or_empty("all_proxy") + env_or_empty("ALL_PROXY"))
+              .empty();
+}
+
 // ``url`` with its scheme in lower case, the only one for which the SDK checks the collector's
 // certificate, and without ``user:password@``, which the SDK does not send as a login.
 std::string normalized(std::string url) {
@@ -225,18 +232,21 @@ bool initialize_tracing(const std::string& service_name) {
     return false;
   }
   // The options hold the headers of the environment, such as a collector's token. They go only to
-  // the collector they are meant for, and never in clear text beyond the deployer's own network.
+  // the collector they are meant for, and never in clear text beyond the deployer's own network or
+  // to a proxy: libcurl takes one from the environment for any address, also a private one.
   const std::string traces_endpoint = env_or_empty(kEnvOtlpTracesEndpoint);
   const bool meant_for_it =
       !configured.empty() && (traces_endpoint.empty() || traces_endpoint == traces_url);
   if (!exporter_opts.http_headers.empty() &&
-      !(meant_for_it && may_carry_headers(exporter_opts.url))) {
+      !(meant_for_it && may_carry_headers(exporter_opts.url) &&
+        (exporter_opts.url.rfind("https://", 0) == 0 || !has_proxy()))) {
     exporter_opts.http_headers.clear();
     // Without the address: it can hold a token too.
     RCLCPP_WARN(rclcpp::get_logger(kTracerName),
                 "telemetry.headers_withheld: traces are sent without the OTLP headers. The kernel "
                 "sends them only to the collector of OTEL_EXPORTER_OTLP_ENDPOINT, and without "
-                "https:// only if that is certainly on your own network.");
+                "https:// only if that is certainly on your own network and none of http_proxy, "
+                "all_proxy and ALL_PROXY is set.");
   }
   // Default OtlpHttpExporterOptions::content_type is binary protobuf,
   // which is what the dashboard's FastAPI ingress expects.
