@@ -274,8 +274,10 @@ def _for_another(endpoint: str, signal: _Signal, protocol: _Transport) -> str:
     """
     name = f"OTEL_EXPORTER_OTLP_{signal.upper()}_ENDPOINT"
     here = exporter_kwargs(endpoint, signal, protocol)["endpoint"]
-    other = os.environ.get(name, "") not in ("", here)
-    return name if other and _token_variables(signal, protocol) else ""
+    named = os.environ.get(name, "")
+    if named in ("", here) or not _token_variables(signal, protocol):
+        return ""
+    return "" if protocol != "grpc" and _as_sent(named) == _as_sent(here) else name
 
 
 def _in_netrc(endpoint: str) -> bool:
@@ -456,23 +458,30 @@ def _exporter(
     if _may_be_plain(url):
         # ``trust_env = False`` would also drop ``REQUESTS_CA_BUNDLE`` and ``.netrc``.
         merge = session.merge_environment_settings
-        here = _sent_to(exporter)
-        session.merge_environment_settings = lambda to, proxies, *rest: merge(
-            to, {**(proxies or {}), "no_proxy": "*"} if to.startswith(here) else proxies, *rest
-        )
+        here = _as_sent(exporter._endpoint)
+
+        def without_proxy(to: str, *rest: Any) -> Any:  # reason: requests' own settings dict
+            settings = merge(to, *rest)
+            # Neither one of the environment nor one that a provider gave its session.
+            return {**settings, "proxies": {}} if to.startswith(here) else settings
+
+        session.merge_environment_settings = without_proxy
     return exporter
 
 
-def _sent_to(exporter: Any) -> str:  # reason: OTel's own attribute
-    """The collector's URL as ``requests`` writes it."""
+def _as_sent(url: str) -> str:
+    """``url`` as ``requests`` writes it, or as it is where ``requests`` cannot use it."""
     import requests  # type: ignore[import-untyped,unused-ignore]  # reason: typed since 2.34 only
 
-    return str(requests.Request("POST", exporter._endpoint).prepare().url)
+    try:
+        return str(requests.Request("POST", url).prepare().url)
+    except ValueError:
+        return url
 
 
 def _on_answer(exporter: Any, hook: Callable[[_Response], None]) -> None:
     """Call ``hook`` with each answer of the collector, before the hooks that are there."""
-    session, here = _session_of(exporter), _sent_to(exporter)
+    session, here = _session_of(exporter), _as_sent(exporter._endpoint)
     before = session.hooks.get("response") or []
 
     def only_here(resp: Any, *_: object, **__: object) -> None:  # reason: untyped, see _Response
