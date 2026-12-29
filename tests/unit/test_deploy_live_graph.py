@@ -6,6 +6,7 @@ Real processes with the command lines and environments of a deploy's nodes.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import platform
 import re
@@ -665,6 +666,63 @@ def test_a_graph_cannot_have_any_process_ended_by_naming_it_its_deploy(
     assert "kill" not in str(refused.value)
 
 
+def test_a_leftover_below_another_robots_deploy_is_not_that_deploys(tmp_path: Path) -> None:
+    """The refusal named the other robot's deploy, and said to end it."""
+    from openral_core.exceptions import ROSConfigError
+
+    up, hal = tmp_path / "up", tmp_path / "lib/openral_hal_node/hal"
+    hal.parent.mkdir(parents=True)
+    pid = f"import os; open({str(tmp_path / 'pid')!r}, 'w').write(str(os.getpid()))"
+    hal.write_text(pid + _NODE)
+    argv = [sys.executable, str(hal), str(up), *_HAL.format(robot="testarm").split()[1:]]
+    env = {**os.environ, **_env(tmp_path), "OPENRAL_DEPLOY_OWNER": "1:0", "OPENRAL_UNIT_SERIAL": ""}
+    # Its own deploy is dead, and this one took it in, as process 1 of a container does.
+    (tmp_path / "openral").write_text(
+        f"import subprocess; subprocess.run({argv!r}, env={env!r}, start_new_session=True)"
+    )
+    other = subprocess.Popen([sys.executable, str(tmp_path / "openral"), "deploy", "run"])
+    try:
+        _until(up)
+        with pytest.raises(ROSConfigError, match="no `openral deploy` stops it any more") as said:
+            _start()
+        assert str(other.pid) not in str(said.value)
+    finally:
+        with contextlib.suppress(OSError):
+            os.kill(int((tmp_path / "pid").read_text()), signal.SIGKILL)
+        other.kill()
+        other.wait()
+
+
+def test_a_deploy_that_ended_at_a_prompt_that_lives_on_does_not_count_as_running(
+    tmp_path: Path,
+) -> None:
+    """The tag was the prompt's pid: until someone left it, no other deploy could start."""
+    from openral_cli import deploy_sim
+
+    up = tmp_path / "up"
+    node = [sys.executable, "-c", _NODE, str(up), "openral_safety_kernel/safety_kernel_node"]
+    launch = f"import subprocess; subprocess.Popen({node!r}, start_new_session=True)"
+    env = {**os.environ, **_env(tmp_path)}
+    (tmp_path / "openral").write_text(
+        "import sys; from openral_cli import deploy_sim as d; "
+        f"d._run_launch([sys.executable, '-c', {launch!r}], {env!r});"
+        "print('over', flush=True); sys.stdin.readline()"
+    )
+    prompt = subprocess.Popen(
+        [sys.executable, str(tmp_path / "openral")],
+        env={**env, "OPENRAL_SKIP_ORPHAN_REAP": "1"},  # so that a part of it stays
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )  # fmt: skip
+    try:
+        assert prompt.stdout is not None and prompt.stdout.readline() == "over\n"
+        _until(up)
+        assert deploy_sim._stop_leftover_graph(_env(tmp_path), grace_s=0.5) == 1
+        assert prompt.poll() is None
+    finally:
+        prompt.communicate("\n")
+        deploy_sim._kill_orphan_openral_graph_processes(_env(tmp_path))
+
+
 #: A deploy's check as an ordinary user, who cannot read what others run with.
 _AS_USER = "from openral_cli import deploy_sim as d; d._refuse_second_graph_of_robot('testarm', '')"
 
@@ -1291,12 +1349,22 @@ def test_two_robots_of_one_enrolment_run_side_by_side(
         ("code /home/u/openral", False),
         ("vim openral", False),
         ("sh /home/u/openral deploy", False),
+        ("python3 supervisor.py /ws/openral", False),
     ],
 )
 def test_an_editor_on_a_folder_named_openral_is_no_deploy(argv: str, deploy: bool) -> None:
     from openral_cli.deploy_sim import _runs_deploy
 
     assert _runs_deploy(argv.split()) is deploy
+
+
+def test_a_prompt_under_an_unknown_wrapper_is_one(tmp_path: Path) -> None:
+    from openral_cli.deploy_sim import _runs_deploy
+
+    program = tmp_path / "openral"
+    program.write_text("#!/usr/bin/env python3\n")
+    program.chmod(0o755)
+    assert _runs_deploy(["python3", "-m", "scalene", str(program)])
 
 
 def test_a_socket_with_an_odd_name_does_not_stop_a_start() -> None:

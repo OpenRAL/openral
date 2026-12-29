@@ -3619,8 +3619,9 @@ def _cmdline_is_openral_graph_process(cmdline: str) -> bool:
 GRAPH_ROOT_ENV: Final[str] = "OPENRAL_DEPLOY_GRAPH_ROOT"
 
 
-#: Set by ``_run_launch`` on its launch's environment: ``<pid>:<start time>`` of the CLI. While
-#: that process runs, no other deploy takes the graph for a crashed one's leftover.
+#: Set by ``_run_launch`` on its launch's environment: ``<pid>:<start time>:<launch tag>`` of the
+#: CLI. While that process runs this launch (``_holds_launch``), no other deploy takes the graph
+#: for a crashed one's leftover.
 DEPLOY_OWNER_ENV: Final[str] = "OPENRAL_DEPLOY_OWNER"
 
 
@@ -4171,11 +4172,20 @@ def _runs_deploy(argv: Sequence[str]) -> bool:
         >>> _runs_deploy(["vim", "openral"])  # an editor on a folder of that name
         False
     """
-    known = _debugged_args(argv)
-    # Under a wrapper that is not known here, what stands behind Python may be it, too.
+    if _deploys(*_debugged_args(argv)):
+        return True
+    # Under a wrapper that is not known here, what stands behind Python may be it, too. A mere
+    # argument may also be a folder of that name.
     python = Path(argv[0]).name.startswith("python") if argv else False
-    behind = [(list(argv[i:]), True) for i in range(1, 6) if python]
-    return any(_deploys(args, module) for args, module in (known, *behind))
+    return any(
+        _deploys(args, True)
+        and ("deploy" in args or Path(args[0]).name != "openral" or _is_program(args[0]))
+        for args in (argv[i:] for i in range(1, 6) if python)
+    )
+
+
+def _is_program(path: str) -> bool:
+    return Path(path).is_file() and os.access(path, os.X_OK)
 
 
 def _deploys(args: Sequence[str], module: bool) -> bool:
@@ -4217,10 +4227,27 @@ def _live_owner(entry: Path) -> str:
             return f"in another container, with pid {entry.name} here in its graph"
         if not owner:
             return _deploy_above(int(entry.name))
-        pid, start = map(int, owner.split(":"))
+        pid, start, *launch = owner.split(":")
+        runs = int(pid) != os.getpid() and _same(int(pid), int(start))
     except (OSError, ValueError):
         return ""  # gone
-    return f"pid {pid}" if pid != os.getpid() and _same(pid, start) else ""
+    return f"pid {pid}" if runs and all(_holds_launch(pid, tag) for tag in launch) else ""
+
+
+#: The abstract socket that ``_run_launch`` has while its launch runs, before the launch's tag.
+_LAUNCH_HOLD: Final = "openral-deploy-launch-"
+
+
+def _holds_launch(pid: str, tag: str) -> bool:
+    """Whether ``pid`` still runs the launch ``tag``, or it cannot be seen.
+
+    A prompt or a notebook lives on after a deploy that it ran.
+    """
+    try:
+        sockets = Path(f"/proc/{pid}/net/unix").read_text(errors="replace")
+    except OSError:
+        return True
+    return f"@{_LAUNCH_HOLD}{tag}" in sockets
 
 
 #: The robot in a command line: the launch's argument, or the HAL's own node name.
@@ -4477,7 +4504,12 @@ def _running_graphs() -> tuple[list[_RunningGraph], list[_GraphProcess]]:
         mixed = len(parts) > len(split)
         for (robot, serial), of_it in parts:
             envs = [p.env for p in of_it if p.env is not None]
-            owners = (_live_owner(Path(f"/proc/{p.pid}")) or _deploy_above(p.pid) for p in of_it)
+            # A tag says it: a tagged graph below another deploy is not that deploy's.
+            owners = (
+                _live_owner(Path(f"/proc/{p.pid}"))
+                or ("" if DEPLOY_OWNER_ENV in (p.env or {}) else _deploy_above(p.pid))
+                for p in of_it
+            )
             graphs.append(
                 _RunningGraph(
                     processes=tuple(of_it),
@@ -4817,7 +4849,13 @@ def _run_launch(
     """
     launch_tag = uuid.uuid4().hex
     if (me := _stat(os.getpid())) is not None:  # no /proc, no sweep
-        env = {**env, DEPLOY_OWNER_ENV: f"{os.getpid()}:{me[1]}"}
+        owner = f"{os.getpid()}:{me[1]}"
+        running = socket.socket(socket.AF_UNIX)
+        holds = [*holds, running]
+        with contextlib.suppress(OSError):  # then it counts as running while this process lives
+            running.bind(f"\0{_LAUNCH_HOLD}{launch_tag}")
+            owner += f":{launch_tag}"
+        env = {**env, DEPLOY_OWNER_ENV: owner}
     if orphan_guard:
         env = {**env, "OPENRAL_LAUNCH_TAG": launch_tag}  # _launch_guard.LAUNCH_TAG_ENV
     proc: subprocess.Popen[bytes] | None = None
