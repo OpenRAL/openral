@@ -2950,7 +2950,7 @@ def _prepare_launch_env(*, hal_mode: str = "sim", robot_id: str = "") -> dict[st
     env["OPENRAL_VENV_SITE"] = venv_site
     env[GRAPH_ROOT_ENV] = str(repo_root_from(Path(__file__)))
     env[DEPLOY_ROBOT_ENV] = f"{hal_mode}:{robot_id}"
-    env.update(_plugin_launch_env(env))
+    env.update(_plugin_launch_env())
     existing = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{venv_site}{os.pathsep}{existing}" if existing else venv_site
     venv_bin = os.path.dirname(sys.executable)
@@ -3141,15 +3141,17 @@ def _ask_plugin(ep: importlib.metadata.EntryPoint) -> dict[str, str]:
     return given
 
 
-def _plugin_launch_env(env: Mapping[str, str]) -> dict[str, str]:
+def _plugin_launch_env() -> dict[str, str]:
     """What the installed ``openral.launch_env`` plugins want every process of the graph to know.
 
     For a check that belongs to a deploy's start: OpenRAL Pro asks for its licence here, so
     that a robot never has to ask in the middle of a run. A plugin that fails or does not
     answer, or that returns anything but text under ``_PLUGIN_ENV_PREFIX`` names, adds nothing
-    and is named; the deploy goes on without it. So is one that returns a name the operator set
-    in ``env``, or that another plugin gave already. Only a ``ROSSafetyViolation`` from one stops
-    the start.
+    and is named; the deploy goes on without it. So is one that returns a name that another
+    plugin gave already. A name that is set in this process's environment is replaced, and the
+    text says so: a deploy started by a process that was checked itself (a notebook, another
+    deploy) inherits that answer, and each deploy is checked at its own start. Only a
+    ``ROSSafetyViolation`` from one stops the start.
     """
     added: dict[str, str] = {}
     for ep in importlib.metadata.entry_points(group=_LAUNCH_ENV_GROUP):
@@ -3166,8 +3168,8 @@ def _plugin_launch_env(env: Mapping[str, str]) -> dict[str, str]:
                 raise ROSConfigError(
                     f"refused, it may only set {_PLUGIN_ENV_PREFIX}* to text, not {wrong}"
                 )
-            if twice := sorted(name for name in given if name in env or name in added):
-                raise ROSConfigError(f"refused, already set: {', '.join(twice)}")
+            if twice := sorted(given.keys() & added.keys()):
+                raise ROSConfigError(f"refused, another plugin set: {', '.join(twice)}")
         except ROSSafetyViolation:
             raise
         # reason: a private package must not stop an open deploy, nor end it with sys.exit
@@ -3178,7 +3180,8 @@ def _plugin_launch_env(env: Mapping[str, str]) -> dict[str, str]:
             continue
         added.update(given)
         if given:
-            _console.print(escape(f"  {ep.name} sets: {', '.join(sorted(given))}"), soft_wrap=True)
+            names = (f"{n} (replaced)" if n in os.environ else n for n in sorted(given))
+            _console.print(escape(f"  {ep.name} sets: {', '.join(names)}"), soft_wrap=True)
     return added
 
 

@@ -104,22 +104,22 @@ def test_a_plugin_can_stop_a_start_for_safety(plugins: Callable[..., dict[str, s
         plugins(guard=raises)
 
 
-def test_a_name_that_is_set_already_is_not_replaced(
+def test_each_deploy_gets_its_own_answer_and_a_replaced_value_is_said(
     plugins: Callable[..., dict[str, str]],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The operator's own setting, and an earlier plugin's, were lost without a word."""
-    monkeypatch.setenv("OPENRAL_PRO_MINE", "operator")
+    """A process that has an answer of its own starts a deploy, which inherited that one."""
+    monkeypatch.setenv("OPENRAL_PRO_MINE", "of the calling process")
     env = plugins(
         first="return {'OPENRAL_PRO_RUN': '1'}",
         second="return {'OPENRAL_PRO_RUN': '2'}",
         third="return {'OPENRAL_PRO_MINE': 'plugin'}",
     )
-    assert (env["OPENRAL_PRO_RUN"], env["OPENRAL_PRO_MINE"]) == ("1", "operator")
+    assert (env["OPENRAL_PRO_RUN"], env["OPENRAL_PRO_MINE"]) == ("1", "plugin")
     out = " ".join(capsys.readouterr().out.split())
-    assert "second: refused, already set: OPENRAL_PRO_RUN" in out
-    assert "third: refused, already set: OPENRAL_PRO_MINE" in out
+    assert "second: refused, another plugin set: OPENRAL_PRO_RUN" in out
+    assert "third sets: OPENRAL_PRO_MINE (replaced)" in out
 
 
 def test_a_plugin_that_never_answers_does_not_hold_the_start(
