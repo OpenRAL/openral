@@ -828,16 +828,16 @@ _`openral prompt "do X"` CLI adapter. Publishes a one-shot `PromptStamped` onto 
 _Idempotent OTel SDK setup + flush helper._
 
 - `configure_observability(*, service_name="openral", endpoint=None, sample_ratio=None) -> bool` — Install OTLP/gRPC tracer + meter + logger providers; reads `OTEL_EXPORTER_OTLP_ENDPOINT` when `endpoint` is None; `True` if exporters were installed, `False` for the no-op path. On success also starts the system-metrics collector and registers `shutdown_observability` via `atexit`. `sample_ratio` (or `OPENRAL_OTEL_SAMPLE_RATIO`) selects the trace sampler: `None`/`1.0` → always-on, else a parent-based ratio sampler. (L135)
-- `configure_worker_observability(service_name, *, endpoint=None, sample_ratio=None) -> bool` — Cross-process bootstrap for a spawned worker: calls `configure_observability` then attaches the parent trace context from env, so a child spawned with `env={**os.environ, **traceparent_env()}` joins the parent trace. (L267)
-- `_resolve_sampler(sample_ratio) -> Sampler` — Resolve the trace sampler from arg + env, defaulting to always-on; a garbage env value also falls back to always-on rather than silently dropping every span. (L380)
-- `shutdown_observability() -> None` — Flush + shut down all three providers; idempotent and safe with no exporter installed. Stops the system-metrics collector before draining the meter so the final sample lands in the export batch. (L437)
+- `configure_worker_observability(service_name, *, endpoint=None, sample_ratio=None) -> bool` — Cross-process bootstrap for a spawned worker: calls `configure_observability` then attaches the parent trace context from env, so a child spawned with `env={**os.environ, **traceparent_env()}` joins the parent trace. (L273)
+- `_resolve_sampler(sample_ratio) -> Sampler` — Resolve the trace sampler from arg + env, defaulting to always-on; a garbage env value also falls back to always-on rather than silently dropping every span. (L386)
+- `shutdown_observability() -> None` — Flush + shut down all three providers; idempotent and safe with no exporter installed. Stops the system-metrics collector before draining the meter so the final sample lands in the export batch. (L443)
 
 ### `python/observability/src/openral_observability/otlp.py`
 _How OpenRAL talks OTLP: the transport, no proxy for a collector on one's own network, and what counts as accepted._
 
-- `otlp_protocol() -> "grpc" | "http/protobuf"` (L91) — `$OTEL_EXPORTER_OTLP_PROTOCOL`, any case; `ROSConfigError` for one OpenRAL cannot speak (`http/json`). `configure_observability` then warns and uses gRPC, so a node still starts; `openral compliance ship` exits 2.
-- `is_loopback_url(url) -> bool` (L109) — `localhost`, `*.localhost`, 127.0.0.0/8 or `::1`; a bare `host:port` works too.
-- `without_password(endpoint) -> str` (L120) — `endpoint` without `user:password@`, for a log line. `<hidden: …>` if the password cannot be told apart (an unescaped `/`, or an `@` in the path, or in the query after a port).
+- `otlp_protocol() -> "grpc" | "http/protobuf"` (L89) — `$OTEL_EXPORTER_OTLP_PROTOCOL`, any case; `ROSConfigError` for one OpenRAL cannot speak (`http/json`). `configure_observability` then warns and uses gRPC, so a node still starts; `openral compliance ship` exits 2.
+- `is_loopback_url(url) -> bool` (L107) — `localhost`, `*.localhost`, 127.0.0.0/8 or `::1`; a bare `host:port` works too.
+- `without_password(endpoint) -> str` (L118) — the scheme, host and port of `endpoint`, for a log line. `<hidden: …>` if a password cannot be told apart (an `@` in the path or query).
 - `without_user(endpoint) -> str` (L138) — `endpoint` without `user:password@`, for a collector that must not get them; the deploy launch asks it for the safety kernel.
 - `on_own_network(endpoint) -> bool` (L151) — Whether a collector is certainly the deployer's own: a loopback, private or link-local address, a dotless host name, a Unix socket. Everything else is not, also what cannot be read (gRPC's `dns:///…`, `ipv4:…`, a number as host).
 - `credential_variables() -> list[str]` (L183) — The OTLP header and credential-provider variables that are set. Whoever points a process at the dashboard takes them out.

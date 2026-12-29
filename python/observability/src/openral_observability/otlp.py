@@ -63,8 +63,6 @@ _Transport = Literal["grpc", "http/protobuf"]
 _LOG = logging.getLogger(__name__)
 _URL = re.compile(r"((?:[a-zA-Z][\w+.-]*:)?//)?([^/?#]*)(.*)", re.DOTALL)
 """The scheme, ``user:password@host:port``, and the rest: where the exporters split a URL."""
-_NO_PASSWORD = re.compile(r"(\[[^\]@]*\](:\d*)?|[^:@/?#]*)([/?#][^:@?]*)?\?[^:@]*=[^:]*")
-"""A host and a query with an ``@``: a password would follow a ``:``, and so does a port."""
 _HIDDEN = "<hidden: it may hold a password>"
 _SOCKET = re.compile(r"unix(-abstract)?:(?!//[^/?#])")
 """A Unix socket. With a host after ``//``, the exporters connect to that host."""
@@ -118,21 +116,23 @@ def is_loopback_url(url: str) -> bool:
 
 
 def without_password(endpoint: str) -> str:
-    """``endpoint`` for a log line.
+    """The scheme, host and port of ``endpoint``, for a log line.
 
-    A password with an unescaped ``/``, ``?`` or ``#`` ends the host too early, and an ``@`` in
-    a path, or in a query after a port, looks the same: all of the endpoint is hidden then.
+    Not the path and query, which may hold an API key. An ``@`` there may also belong to a
+    password with an unescaped ``/``, ``?`` or ``#``: all of the endpoint is hidden then.
 
     Example:
-        >>> without_password("http://robot:s3cret@otlp.example:4318")
+        >>> without_password("http://robot:s3cret@otlp.example:4318/v1?key=s3cret")
         'http://otlp.example:4318'
         >>> without_password("http://robot:s3/cret@otlp.example:4318")
         '<hidden: it may hold a password>'
     """
-    _, host, rest = cast("re.Match[str]", _URL.fullmatch(endpoint)).groups()
-    if "@" in rest and not _NO_PASSWORD.fullmatch((host + rest).rpartition("@")[0]):
+    scheme, host, rest = cast("re.Match[str]", _URL.fullmatch(endpoint)).groups(default="")
+    if "@" in rest:
         return _HIDDEN
-    return without_user(endpoint)
+    # ``dns:///otlp.example:4317`` has its host where a URL has its path.
+    shown = host.rpartition("@")[2] or re.split("[?#]", rest)[0]
+    return f"{scheme}{shown}"
 
 
 def without_user(endpoint: str) -> str:
@@ -302,9 +302,9 @@ def _address(endpoint: str, protocol: _Transport) -> str:
             "write / as %2F, ? as %3F, # as %23 and @ as %40"
         )
     if protocol == "grpc":
-        if shown != endpoint:
+        if without_user(endpoint) != endpoint:
             _warn_of_user(endpoint)
-        return shown
+        return without_user(endpoint)
     import requests  # type: ignore[import-untyped,unused-ignore]  # reason: typed since 2.34 only
 
     try:

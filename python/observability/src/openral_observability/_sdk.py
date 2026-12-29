@@ -199,7 +199,13 @@ def configure_observability(
             built.append(build_exporter(log_exporter_cls, resolved, "logs", protocol))
         except Exception as exc:  # reason: a credential provider may raise anything
             # A robot node starts without its telemetry then.
-            _LOG.error("observability.exporter_failed: nothing is sent to this collector: %s", exc)
+            # Only our own message is shown: another one may hold the endpoint's password.
+            reason = str(exc) if isinstance(exc, ROSConfigError) else type(exc).__name__
+            _LOG.error(
+                "observability.exporter_failed: nothing is sent to this collector: %s. "
+                "Check the OTEL_EXPORTER_OTLP_* and *_CREDENTIAL_PROVIDER variables",
+                reason,
+            )
             for exporter in built:
                 exporter.shutdown()
             if _tracer_provider is None:
