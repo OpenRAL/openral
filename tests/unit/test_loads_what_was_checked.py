@@ -29,7 +29,11 @@ from huggingface_hub import hf_hub_download, snapshot_download
 from huggingface_hub.errors import LocalEntryNotFoundError
 from openral_core import VLASpec
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
-from openral_rskill import local_snapshot_dir, quantization_gate
+from openral_rskill import (
+    local_snapshot_dir,
+    quantization_gate,
+    require_vlm_processor_files,
+)
 from openral_rskill.loader import load_rskill_manifest, rSkill
 from openral_rskill.quantization_gate import (
     _checkpoint_config,
@@ -1305,3 +1309,26 @@ def test_topreward_needs_its_vocabulary_and_its_video_settings(
         pytest.skip(str(caught.value))
     assert ("lacks" in str(caught.value)) == bool(missing)
     assert missing in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("combined", "problem"),
+    [
+        ('{"video_processor": {"size": {"shortest_edge": 4096}}}', ""),
+        ('{"video_processor": null}', "lacks video_preprocessor_config.json"),
+        ('{"video_processor": {}}', "lacks video_preprocessor_config.json"),
+        ("null", "lacks video_preprocessor_config.json"),
+        ('{"video_processor": {', "cannot read .*processor_config.json"),
+    ],
+)
+def test_a_combined_processor_file_counts_only_with_video_settings_in_it(
+    tmp_path: Path, combined: str, problem: str
+) -> None:
+    """A ``null`` passed for the settings, and a cut-off file raised a bare ``JSONDecodeError``."""
+    (tmp_path / "tokenizer.json").write_text("{}")
+    (tmp_path / "processor_config.json").write_text(combined)
+    if not problem:
+        require_vlm_processor_files(str(tmp_path), what="the judge")
+        return
+    with pytest.raises(ROSConfigError, match=f"^the judge: .*{problem}.*Download the checkpoint"):
+        require_vlm_processor_files(str(tmp_path), what="the judge")

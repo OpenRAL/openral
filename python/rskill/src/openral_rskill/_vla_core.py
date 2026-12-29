@@ -1561,7 +1561,8 @@ def require_vlm_processor_files(folder: str, *, what: str) -> None:
         what: Names the load in the error.
 
     Raises:
-        ROSConfigError: One of the two is missing.
+        ROSConfigError: One of the two is missing, or ``processor_config.json`` is needed for
+            the video settings and cannot be read.
 
     Example:
         >>> import pathlib, tempfile
@@ -1580,10 +1581,17 @@ def require_vlm_processor_files(folder: str, *, what: str) -> None:
         (root / name).is_file() for name in ("vocab.json", "merges.txt")
     ):
         missing.append("tokenizer.json (or vocab.json with merges.txt)")
-    if not (root / "video_preprocessor_config.json").is_file() and not (
-        combined.is_file() and "video_processor" in json.loads(combined.read_text())
-    ):
-        missing.append("video_preprocessor_config.json (or processor_config.json with it)")
+    if not (root / "video_preprocessor_config.json").is_file():
+        try:
+            settings = json.loads(combined.read_bytes()) if combined.is_file() else None
+        except (OSError, ValueError) as exc:
+            raise ROSConfigError(
+                f"{what}: cannot read {combined}, which should hold the video settings: {exc}. "
+                "Download the checkpoint again, or copy the file from its base model."
+            ) from exc
+        video = settings.get("video_processor") if isinstance(settings, dict) else None
+        if not (isinstance(video, dict) and video):
+            missing.append("video_preprocessor_config.json (or processor_config.json with it)")
     if missing:
         raise ROSConfigError(
             f"{what}: {folder} lacks {' and '.join(missing)}. It would load without an error and "
