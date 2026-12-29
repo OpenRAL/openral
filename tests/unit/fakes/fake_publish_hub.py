@@ -29,7 +29,8 @@ class PublishHub:
     commits: list[dict[str, bytes]] = field(default_factory=list)
     failing: bool = False  # the Hub answers 503 when asked for a file
     head: str = "0" * 40
-    pushed_after_a_read: dict[str, bytes] = field(default_factory=dict)  # by someone else, once
+    # By someone else, once: when the client's commit arrives, so all it read is older.
+    pushed_before_a_commit: dict[str, bytes] = field(default_factory=dict)
 
 
 @contextmanager
@@ -109,6 +110,9 @@ def fake_publish_hub(repo: str, hub: PublishHub) -> Iterator[PublishHub]:
                     for line in lines
                     if line["key"] == "file"
                 }
+                if hub.pushed_before_a_commit:
+                    hub.files.update(hub.pushed_before_a_commit)
+                    hub.pushed_before_a_commit, hub.head = {}, "1" * 40
                 parent = next(x["value"] for x in lines if x["key"] == "header").get("parentCommit")
                 if parent not in (None, hub.head):
                     self._send({"error": "the repo has a newer commit"}, 412)
@@ -125,9 +129,6 @@ def fake_publish_hub(repo: str, hub: PublishHub) -> Iterator[PublishHub]:
                     self._send({}, 503)
                     return
                 self._send_file(hub.files.get(path.partition("/resolve/")[2].partition("/")[2]))
-                if hub.pushed_after_a_read and self.command == "GET":
-                    hub.files.update(hub.pushed_after_a_read)
-                    hub.pushed_after_a_read, hub.head = {}, "1" * 40
             else:
                 self._send({"error": "not found"}, 404, "RepoNotFound")
 

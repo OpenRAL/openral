@@ -679,6 +679,7 @@ def _build_robotwin_scene(env_cfg: SimEnvironment) -> _RoboTwinSimSidecar:
         "obs_size": [env_cfg.scene.observation_height, env_cfg.scene.observation_width],
         "episode_length": episode_length,
         "success_key": success_key,
+        "fallback_dt_s": _FALLBACK_SIM_DT_S,
     }
     port = _opt_num(opts, "port", _scene_default_port(task_name, _ROBOTWIN_ROBOT_ID, options), int)
 

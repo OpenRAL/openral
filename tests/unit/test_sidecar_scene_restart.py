@@ -29,7 +29,8 @@ from typing import Any
 import pytest
 from openral_core import RobotDescription, VLASpec
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
-from openral_sim.sidecar import SidecarClient, being_ended
+from openral_sim._sidecar_common import listening_socket
+from openral_sim.sidecar import _KILLER, SidecarClient, being_ended, wait_while_ended
 
 pytest.importorskip("zmq", reason="sidecar tests require the `sidecar-wire` group")
 pytest.importorskip("msgpack", reason="sidecar tests require the `sidecar-wire` group")
@@ -234,6 +235,31 @@ def test_a_run_does_not_adopt_a_sidecar_that_is_being_ended(
         assert not being_ended(port)
 
 
+def test_a_run_waits_until_the_ended_sidecar_has_left_the_port() -> None:
+    """The shell that kills it is gone first; the next run then found the port still taken."""
+    listens = (
+        "import socket, time; server = socket.create_server(('127.0.0.1', 0)); "
+        "print(server.getsockname()[1], flush=True); time.sleep(4)"
+    )
+    old = subprocess.Popen(
+        [sys.executable, "-c", listens], stdout=subprocess.PIPE, text=True, start_new_session=True
+    )
+    assert old.stdout is not None
+    port = int(old.stdout.readline())
+    # Named as ``_tell_to_end`` names it, but it ends 3 s before the old one does.
+    killer = subprocess.Popen(["/bin/sh", "-c", "sleep 1; exit 0", _KILLER, "15", str(old.pid)])
+    try:
+        assert being_ended(port)
+        wait_while_ended("127.0.0.1", port, name="lingbot-v1")
+        assert killer.poll() is not None
+        assert listening_socket(port) is None
+    finally:
+        for process in (old, killer):
+            process.kill()
+            process.wait(timeout=10)
+        old.stdout.close()
+
+
 def _kill(client: SidecarClient) -> None:
     """End the client's sidecar as the kernel does when memory runs out."""
     child = client._child
@@ -355,6 +381,7 @@ _CANNOT_RESET = _SIDECAR.replace(
 )
 
 
+# reason for ``Any``: three classes without a common base; the tests also use what only RLDX's has.
 def _adapter(name: str, client: SidecarClient) -> Any:
     spec = VLASpec(id=name, weights_uri=str(_LINGBOT))
     if name == "lingbot_vla":

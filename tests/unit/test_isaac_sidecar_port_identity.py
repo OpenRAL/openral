@@ -190,7 +190,7 @@ def test_a_sidecar_that_does_not_say_what_it_loaded_is_refused(identity: object)
 
 
 def test_what_a_sidecar_leaves_out_is_not_what_was_asked_for() -> None:
-    with pytest.raises(ROSConfigError, match="'layout': None"):
+    with pytest.raises(ROSConfigError, match=r"'layout': '\(not named\)'"):
         _require({"task": _EXPECTED["task"], "instance": "a"})
 
 

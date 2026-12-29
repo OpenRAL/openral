@@ -114,7 +114,7 @@ def test_a_known_backbone_is_loaded_at_its_pinned_commit(
 
 @pytest.mark.parametrize("saved", [True, False], ids=["saved processors", "from statistics"])
 def test_the_task_is_tokenized_with_the_pinned_backbone(
-    backbone_hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: bool
+    backbone_hub: FakeHub, tmp_path: Path, saved: bool
 ) -> None:
     """The saved pipeline names the tokenizer by its repo, so it came from ``main``."""
     from lerobot.policies.factory import make_pre_post_processors
@@ -132,15 +132,21 @@ def test_the_task_is_tokenized_with_the_pinned_backbone(
     changed = manifest.processors.model_copy(
         update={"preprocessor_uri": uris[0], "postprocessor_uri": uris[1]}
     )
-    manifest = manifest.model_copy(update={"processors": changed, "dataset_uri": "hf://a/b"})
-    if not saved:  # no dataset on this Hub, and the statistics do not matter here
-        monkeypatch.setattr(smolvla, "_load_lerobot_dataset_stats", lambda _uri: {})
+    dataset = {"processors": changed, "dataset_uri": f"hf://a/b@{_MAIN}"}
+    manifest = manifest.model_copy(update=dataset)
+    # The dataset's statistics are in the client's cache: this Hub has one repo, the backbone.
+    statistics = tmp_path / "hub" / "datasets--a--b" / "snapshots" / _MAIN / "meta" / "stats.json"
+    statistics.parent.mkdir(parents=True)
+    statistics.write_text(json.dumps({"observation.state": {"mean": [0.5], "std": [2.0]}}))
     pre, _ = smolvla._resolve_smolvla_processors(
         manifest, "a/b", SimpleNamespace(config=config), make_pre_post_processors, folder
     )
     (step,) = [s for s in pre.steps if hasattr(s, "input_tokenizer")]
     assert step.input_tokenizer("a")["input_ids"] == [1]
     assert config.vlm_model_name == _BACKBONE
+    if not saved:
+        (normalizer,) = [s for s in pre.steps if hasattr(s, "stats")]
+        assert normalizer.stats["observation.state"]["mean"] == [0.5]
 
 
 @pytest.mark.parametrize("adapter", ["smolvla", "act", "pi05"])

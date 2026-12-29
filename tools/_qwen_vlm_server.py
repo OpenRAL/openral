@@ -13,10 +13,13 @@ Wire protocol (msgpack dict in/out, ZMQ REQ/REP):
                                                         "quantization": "none"|"nf4"}
     {"op": "query", "image": <png/jpeg bytes>,
      "question": "Has the robot grasped the mug?",
-     "max_side": 1024, "max_new_tokens": 256}       -> {"ok": True, "answer": <str>}
-    {"op": "shutdown"}                              -> {"ok": True}
+     "max_side": 1024, "max_new_tokens": 256,
+     "instance": <id>}                              -> {"ok": True, "answer": <str>}
+    {"op": "shutdown", "instance": <id>}            -> {"ok": True}
 
 Every reply also carries ``"identity"``: what the sidecar loaded, as in the ping.
+Its ``"instance"`` is the id of this one process: a client reads it from the ping's reply
+and sends it with every other request, else the reply is an error.
 On any exception: ``{"ok": False, "error": <str>}``.
 
 Real upstream model code, no mocks (§1.11); validated by the GPU-gated

@@ -14,11 +14,14 @@ Wire protocol (msgpack dict in, msgpack dict out, ZMQ REQ/REP):
                                                          "subfolder": <str>,
                                                          "base": <repo@sha>}
     {"op": "generate", "image": <png bytes>, "prompt": <str>,
-     "steps": 28, "guidance": 3.5, "seed": 0}         -> {"ok": True, "image": <png>,
+     "steps": 28, "guidance": 3.5, "seed": 0,
+     "instance": <id>}                                -> {"ok": True, "image": <png>,
                                                          "elapsed_s": <float>}
-    {"op": "shutdown"}                               -> {"ok": True}
+    {"op": "shutdown", "instance": <id>}             -> {"ok": True}
 
 Every reply also carries ``"identity"``: what the sidecar loaded, as in the ping.
+Its ``"instance"`` is the id of this one process: a client reads it from the ping's reply
+and sends it with every other request, else the reply is an error.
 On any exception the reply is ``{"ok": False, "error": <str>}``. The output is
 generated at the input's own size (``width``/``height`` set from the image).
 """

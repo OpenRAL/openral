@@ -72,7 +72,9 @@ def require_sidecar_identity(
             f"its process), so that this run can start its own, or pick another port.{hint}"
         )
     wrong = {
-        key: identity.get(key) for key, value in expected.items() if identity.get(key) != value
+        key: identity.get(key, "(not named)")
+        for key, value in expected.items()
+        if key not in identity or identity[key] != value
     }
     if wrong:
         serves = (

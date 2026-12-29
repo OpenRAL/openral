@@ -137,16 +137,22 @@ def wait_while_ended(host: str, port: int, *, name: str) -> None:
     """Wait until a sidecar that another run is ending has left ``port``.
 
     One that ignores SIGTERM still answers for up to 15 s. A run that adopted it lost it in the
-    middle of its work.
+    middle of its work. The shell that sends SIGKILL is gone before the kernel has closed the
+    killed process's socket, so the wait lasts until that very socket no longer listens.
 
     Raises:
         ROSConfigError: It is still there, although it was sent SIGKILL.
     """
-    if host not in ("127.0.0.1", "localhost") or not being_ended(port):
+    from openral_sim._sidecar_common import listening_socket
+
+    if host not in ("127.0.0.1", "localhost"):
+        return
+    old = listening_socket(port)
+    if old is None or not being_ended(port):
         return
     _log.info("sidecar_waiting_for_the_old_one_to_end", sidecar=name, port=port)
     deadline = time.monotonic() + _TERM_WAIT_S + 10.0
-    while being_ended(port):
+    while listening_socket(port) == old or being_ended(port):
         if time.monotonic() > deadline:
             raise ROSConfigError(
                 f"the {name} sidecar on port {port} was told to end by the run that started it, "
