@@ -312,9 +312,10 @@ def test_a_plugin_that_refuses_for_now_is_asked_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, events_of: Callable[[str], list[Any]]
 ) -> None:
     events = events_of("openral_sim.registry._log")
-    network = tmp_path / "network"
+    network, asked = tmp_path / "network", tmp_path / "asked"
     body = (
         "from pathlib import Path\n"
+        f"with open({str(asked)!r}, 'a') as f:\n    f.write('x')\n"
         "class Refused(ImportError):\n    temporary = True\n"
         f"if not Path({str(network)!r}).exists():\n    raise Refused('no network')\n"
         "POLICIES.register('zero/wam')(mock._build_zero_policy)"
@@ -324,6 +325,10 @@ def test_a_plugin_that_refuses_for_now_is_asked_again(
         with pytest.raises(ROSConfigError, match=r"'wam' did not load .*no network"):
             fresh.get("zero/wam")
     assert [e["event"] for e in events] == ["registry.plugin_unusable"]
+    assert asked.read_text() == "x"  # each question may wait for a network timeout
     network.touch()
+    with pytest.raises(ROSConfigError, match="no network"):
+        fresh.get("zero/wam")
+    monkeypatch.setattr("openral_sim.registry._ASK_AGAIN_S", 0.0)
     assert fresh.get("zero/wam") is mock._build_zero_policy
     assert fresh.plugin_error("zero/wam") is None

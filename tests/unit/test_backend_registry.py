@@ -320,8 +320,10 @@ class TestLoadProModule:
         """A robot that boots before its network got a no that lasted until a restart."""
         events = events_of(_LOG)
         name, network = f"asks_{tmp_path.name}", tmp_path / "network"
+        asked = tmp_path / "asked"
         (tmp_path / f"{name}.py").write_text(
             "from pathlib import Path\n"
+            f"with open({str(asked)!r}, 'a') as f:\n    f.write('x')\n"
             "class Refused(ImportError):\n    temporary = True\n"
             f"if not Path({str(network)!r}).exists():\n    raise Refused('no network')\n"
         )
@@ -333,5 +335,8 @@ class TestLoadProModule:
                 "installed but unusable (Refused: no network)",
             )
         assert [e["event"] for e in events] == ["pro_module.unusable"]
+        assert asked.read_text() == "x"  # each question may wait for a network timeout
         network.touch()
+        assert load_pro_module("quantization")[0] is None
+        monkeypatch.setattr("openral_rskill.backend_registry._ASK_AGAIN_S", 0.0)
         assert load_pro_module("quantization")[1] == ""
