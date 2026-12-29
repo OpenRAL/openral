@@ -317,6 +317,20 @@ def test_a_mistake_in_the_robots_file_is_one_readable_error(
         assert part in result.output
 
 
+def test_a_unit_files_sensor_that_the_robot_lacks_names_the_unit_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _so101_with(monkeypatch, tmp_path, "units/bench_laptop.yaml", "")
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("sensors:\n", "sensors:\n  - {name: tpo}\n", 1), encoding="utf-8")
+    scene = str(_REPO_ROOT / "scenes" / "deploy" / "so101_bench.yaml")
+    result = CliRunner(env={"COLUMNS": "100000"}).invoke(
+        app, ["deploy", "run", "--config", scene, "--dry-run"]
+    )
+    assert result.exit_code == 1, result.output
+    assert f"{path}: sensor overlay(s) 'tpo' name no robot-manifest sensor" in result.output
+
+
 @pytest.mark.parametrize("mode", ["run", "sim"])
 @pytest.mark.parametrize("file", ["robot.yaml", "units/bench_laptop.yaml"])
 def test_a_robots_file_that_is_not_utf_8_is_one_readable_error(
@@ -414,6 +428,13 @@ def test_a_mistake_in_a_robot_whose_geometry_is_imported_names_that_robot(tmp_pa
     )
     assert result.exit_code == 1, result.output
     assert "collision_geometry_imports.openarm.safety.max_base_linear_speed_m_s: " in result.output
+    source.write_bytes(b"\xff")
+    result = CliRunner(env={"COLUMNS": "100000"}).invoke(
+        app,
+        ["rskill", "check", "act-aloha", "--robot", str(tmp_path / "openamrobot_v2/robot.yaml")],
+    )
+    assert result.exit_code == 1, result.output
+    assert "collision_geometry_imports.openarm: its robot.yaml is not UTF-8" in result.output
     source.unlink()
     result = CliRunner(env={"COLUMNS": "100000"}).invoke(
         app,
@@ -484,5 +505,6 @@ def test_the_parts_the_scene_names_are_the_ones_checked(
     result = CliRunner(env={"COLUMNS": "100000"}).invoke(
         app, ["deploy", "validate", "--config", str(scene)]
     )
+    assert result.exit_code == int(refused), repr(result.exception)
     assert ("is supported in simulation only" in result.output) is refused, result.output
     assert ("✗ resolve:" in result.output) is refused, result.output

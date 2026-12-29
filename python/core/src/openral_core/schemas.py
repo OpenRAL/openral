@@ -3563,6 +3563,10 @@ def _resolve_collision_geometry_imports(data: dict[str, Any], path: Path) -> dic
             source = RobotDescription.from_yaml(str(path.parent.parent / imp.robot / "robot.yaml"))
         except ValidationError as exc:  # pydantic would report its keys as this file's own
             raise _errors_under(exc, "collision_geometry_imports", imp.robot) from exc
+        except UnicodeDecodeError as exc:  # it does not name its file
+            raise ValueError(
+                f"collision_geometry_imports.{imp.robot}: its robot.yaml is not UTF-8 text: {exc}"
+            ) from exc
         for src_link, link in imp.link_map.items():
             if link in targets:
                 raise ValueError(f"collision_geometry_imports map two links onto {link!r}")

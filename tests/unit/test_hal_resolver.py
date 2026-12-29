@@ -20,6 +20,7 @@ import ast
 import copy
 import inspect
 from pathlib import Path
+from typing import cast
 
 import pytest
 import structlog.testing
@@ -176,8 +177,9 @@ class TestUnknownDriverSettings:
         (tmp_path / "openral_no_load_part.py").write_text("raise OSError('gone')\n", "utf-8")
         monkeypatch.syspath_prepend(str(tmp_path))
         robot = _load("openamrobot_v2")
-        parts: list[dict[str, object]] = copy.deepcopy(robot.hal.parameters.defaults["parts"])
-        robot.hal.parameters.defaults["parts"][0]["entry"] = "openral_no_load_part:Hal"
+        own = cast("list[dict[str, object]]", robot.hal.parameters.defaults["parts"])
+        parts = copy.deepcopy(own)
+        own[0]["entry"] = "openral_no_load_part:Hal"
         with pytest.raises(ROSConfigError, match=r"defaults\.parts does not load.*no_load_part"):
             refuse_unknown_hal_defaults(robot, {"parts": parts}, mode="real")
         refuse_unknown_hal_defaults(robot, {"parts": parts}, mode="sim")
