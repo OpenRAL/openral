@@ -202,9 +202,11 @@ gap is a lost record and a new `stream_id` a restarted process.
 
 Camera thumbnails (`openral.sensors.thumbnail_jpeg_b64`) are only encoded and attached
 when the OTLP endpoint is on the deployer's own network (loopback, private or link-local
-address, or a dotless host such as `otelcol`) or the deployer set
+address, a dotless host such as `otelcol`, or a Unix socket) or the deployer set
 `OPENRAL_TELEMETRY_IMAGE_CONSENT=1` (`compliance.images_may_leave_host`); withholding
-logs `telemetry.images_withheld` once per endpoint.
+logs `telemetry.images_withheld` once per endpoint. An address that OpenRAL cannot read as one
+of these counts as public, also gRPC's own target names (`dns:///otelcol:4317`,
+`ipv4:192.168.1.20:4317`): write `http://otelcol:4317`.
 The reasoner tick's free-text `reasoner.rationale` follows the same rule with its own
 consent, `OPENRAL_TELEMETRY_TEXT_CONSENT=1` (`compliance.free_text_may_leave_host`; a
 rationale paraphrases the operator's prompt and the scene); withholding logs
@@ -396,6 +398,8 @@ modifies a commanded value, and it reports through `safety.velocity_scale` and
 |---|---|---|
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | *unset* → **full no-op** | Where traces, metrics and logs go |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | gRPC | `http/protobuf` for the in-tree dashboard. Any case. Anything else, such as `http/json`, is not supported: a node logs `observability.unsupported_protocol` and uses gRPC, `openral compliance ship` exits 2 |
+| `OTEL_EXPORTER_OTLP_INSECURE` (or `..._TRACES_INSECURE`, `_METRICS_`, `_LOGS_`) | *unset* | gRPC only, and not for `https://`, which is always TLS. `false` uses TLS, `true` does not. Unset: no TLS for `http://` and for a collector on your own network, TLS for any other address, and `telemetry.tls_assumed` says so. `openral compliance ship` uses TLS for every address without `http://`. Values: `true` or `1`, `false` or `0`; anything else counts as unset |
+| `OTEL_EXPORTER_OTLP_HEADERS` (and per signal) | *unset* | Headers for your collector, such as a token. They are not sent to the dashboard that OpenRAL starts. Without encryption, a Python process sends them, and a password in the endpoint, only to a collector on your own network, as defined under the camera thumbnails above, or at a `*.localhost` name. Elsewhere `telemetry.headers_withheld` says so. With `--no-dashboard`, the deploy launch decides the same way about the headers of the safety kernel, and withholds them if no endpoint is set. Use `https://`, or for a collector of your own its IP address or a name without a dot |
 | `HTTP_PROXY`, `HTTPS_PROXY` | *unset* | Used for a collector elsewhere. An endpoint on loopback (the robot's own dashboard) is never sent through a proxy, with or without `NO_PROXY` |
 | `OPENRAL_LOG_LEVEL` | `INFO` | Log-record floor. Names or integers; unparseable falls back to the default rather than raising. Does **not** affect span bands. |
 | `OPENRAL_OTEL_SAMPLE_RATIO` | always-on | Head-based ratio; `deploy`/`connect` set 0.1 in the CLI process |

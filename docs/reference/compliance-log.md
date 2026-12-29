@@ -162,7 +162,8 @@ free. On `deploy run` the recorder is required: a deploy whose recorder cannot s
 
 All take `--root` (default `$OPENRAL_COMPLIANCE_DIR`). `ship` reads the standard
 `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_PROTOCOL` variables, so a bearer token
-for a hosted collector goes in the headers variable.
+for a hosted collector goes in the headers variable. It is sent to a collector outside your own
+network only over `https://`; otherwise `ship` sends nothing and exits 2.
 
 A record counts as shipped only when the collector took it: over HTTP a 2xx answer to the POST
 itself that is empty or an OTLP response without rejected records, over gRPC an OK without

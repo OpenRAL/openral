@@ -7,6 +7,8 @@ must answer the same way:
 * ``exporter_kwargs``: the endpoint URL of one signal, and no proxy for a loopback collector
   (a robot behind a company proxy still reaches its own dashboard). ``open_url`` is the same
   rule for a plain HTTP GET.
+* ``on_own_network``: whether a collector is the deployer's own, or needs their consent.
+* ``build_exporter``: no token goes in clear text to a collector that may be somebody else's.
 * ``watch_answers``: what the collector answered to each export. The OpenTelemetry exporters
   look at the status alone, so a rejected record, a login page or a redirect would pass as
   delivered.
@@ -20,8 +22,10 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import functools
 import ipaddress
 import json
+import logging
 import os
 import re
 import urllib.request
@@ -39,13 +43,35 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Answer",
+    "build_exporter",
+    "clear_text_to_others",
+    "credential_variables",
     "exporter_kwargs",
+    "is_insecure",
     "is_loopback_url",
     "log_exporter",
+    "on_own_network",
     "open_url",
     "otlp_protocol",
     "watch_answers",
+    "without_password",
 ]
+
+_Signal = Literal["traces", "metrics", "logs"]
+_Transport = Literal["grpc", "http/protobuf"]
+_LOG = logging.getLogger(__name__)
+_URL = re.compile(r"((?:[a-zA-Z][\w+.-]*:)?//)?([^/?#]*)(.*)", re.DOTALL)
+"""The scheme, ``user:password@host:port``, and the rest: where the exporters split a URL."""
+_HIDDEN = "<hidden: it may hold a password>"
+_OWN_NETWORKS = [
+    ipaddress.ip_network(block)
+    for block in (
+        *("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"),
+        *("::1/128", "fc00::/7", "fe80::/10"),
+        *("0.0.0.0/32", "::/128"),  # as an address to connect to: this machine
+    )
+]
+"""Not ``is_private``: that is also true for 6to4 and Teredo, which lead to a public address."""
 
 _PROTOCOL_ENV = "OTEL_EXPORTER_OTLP_PROTOCOL"
 
@@ -84,6 +110,188 @@ def is_loopback_url(url: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def without_password(endpoint: str) -> str:
+    """The scheme, host and port of ``endpoint``, for a log line.
+
+    Not the path and query, which may hold an API key. An ``@`` there may also belong to a
+    password with an unescaped ``/``, ``?`` or ``#``: all of the endpoint is hidden then.
+
+    Example:
+        >>> without_password("http://robot:s3cret@otlp.example:4318/v1?key=s3cret")
+        'http://otlp.example:4318'
+        >>> without_password("http://robot:s3/cret@otlp.example:4318")
+        '<hidden: it may hold a password>'
+    """
+    scheme, host, rest = cast("re.Match[str]", _URL.fullmatch(endpoint)).groups(default="")
+    if "@" in rest:
+        return _HIDDEN
+    # ``dns:///otlp.example:4317`` has its host where a URL has its path.
+    shown = host.rpartition("@")[2] or re.split("[?#]", rest)[0]
+    return f"{scheme}{shown}"
+
+
+def _without_user(endpoint: str) -> str:
+    """``endpoint`` without the ``user:password@`` that an exporter would send."""
+    scheme, host, rest = cast("re.Match[str]", _URL.fullmatch(endpoint)).groups(default="")
+    return f"{scheme}{host.rpartition('@')[2]}{rest}"
+
+
+def on_own_network(endpoint: str) -> bool:
+    """Whether ``endpoint`` is certainly on this machine or the deployer's own network.
+
+    That is a loopback, private or link-local address, a host name without a dot (a compose
+    service, a LAN machine) or a Unix socket. Everything else is not, also what cannot be read:
+    gRPC has target names of its own (``dns:///otlp.example.com:4317``, ``ipv4:8.8.8.8:4317``).
+
+    Example:
+        >>> on_own_network("http://otelcol:4317"), on_own_network("dns:///otelcol:4317")
+        (True, False)
+    """
+    try:
+        url = urlsplit(endpoint if "//" in endpoint else f"//{endpoint}")
+        if endpoint.startswith(("unix:", "unix-abstract:")):
+            # With a host after ``//``, the exporters connect to that host.
+            return not urlsplit(endpoint).netloc
+        _ = url.port  # a ValueError for `ipv4:8.8.8.8:4317` and `dns:otlp`
+    except ValueError:
+        return False
+    # Any other scheme (``grpc://``) is dropped by the exporters, which connect to the host.
+    if url.scheme in ("dns", "ipv4", "ipv6", "unix", "xds"):
+        return False
+    host = url.hostname or ""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        # A number is an address too: 134744072 and 0x8080808 are 8.8.8.8.
+        return re.fullmatch(r"(?!(\d+|0x[\da-f]*)$)[\w-]+", host) is not None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return any(address in network for network in _OWN_NETWORKS)
+
+
+def credential_variables() -> list[str]:
+    """The variables of this environment that hold a collector's token, or name its provider.
+
+    They belong to the collector of ``OTEL_EXPORTER_OTLP_ENDPOINT``: whoever points a process
+    at another one takes them out.
+    """
+    return [
+        name
+        for name, value in os.environ.items()
+        if value
+        and name.startswith("OTEL_")
+        and "_OTLP_" in name
+        and name.endswith(("_HEADERS", "_CREDENTIAL_PROVIDER"))
+    ]
+
+
+def _asked_insecure(signal: _Signal) -> bool | None:
+    """What ``OTEL_EXPORTER_OTLP_INSECURE`` or the signal's own variable says, if it does."""
+    for name in (f"OTEL_EXPORTER_OTLP_{signal.upper()}_INSECURE", "OTEL_EXPORTER_OTLP_INSECURE"):
+        said = os.environ.get(name, "").strip().lower()
+        if said in ("true", "1", "false", "0"):
+            return said in ("true", "1")
+    return None
+
+
+def _may_be_plain(endpoint: str) -> bool:
+    """Whether a token may go there without TLS. ``*.localhost`` is this machine too."""
+    return on_own_network(endpoint) or is_loopback_url(endpoint)
+
+
+def is_insecure(endpoint: str, signal: _Signal) -> bool:
+    """Whether gRPC goes to ``endpoint`` without TLS.
+
+    ``https://`` is always TLS. Then ``OTEL_EXPORTER_OTLP_INSECURE`` decides (or the signal's
+    own, ``OTEL_EXPORTER_OTLP_TRACES_INSECURE``). Without it, ``http://`` and a collector on
+    the deployer's own network are not encrypted, and any other address is.
+    """
+    scheme = urlsplit(endpoint).scheme
+    asked = _asked_insecure(signal)
+    if scheme == "https":
+        return False
+    return asked if asked is not None else scheme == "http" or _may_be_plain(endpoint)
+
+
+def clear_text_to_others(endpoint: str, signal: _Signal, protocol: _Transport) -> bool:
+    """Whether what goes to ``endpoint`` is not encrypted, and may reach somebody else.
+
+    An endpoint that cannot be read counts as such.
+
+    Example:
+        >>> clear_text_to_others("http://otlp.example.com:4318", "traces", "http/protobuf")
+        True
+        >>> clear_text_to_others("HTTPS://otlp.example.com:4318", "traces", "http/protobuf")
+        False
+    """
+    try:
+        if protocol == "grpc":
+            encrypted = not is_insecure(endpoint, signal)
+        else:
+            encrypted = urlsplit(endpoint).scheme == "https"
+        return not encrypted and not _may_be_plain(endpoint)
+    except ValueError:
+        return True
+
+
+def _shows_credentials(endpoint: str, signal: _Signal, protocol: _Transport) -> bool:
+    """Whether an exporter would send a token or password in clear text to somebody else."""
+    # A provider's HTTP session may hold a token. gRPC asks its provider only with TLS.
+    kinds = ("_HEADERS",) if protocol == "grpc" else ("_HEADERS", "_CREDENTIAL_PROVIDER")
+    others = [f"_{name}_" for name in ("TRACES", "METRICS", "LOGS") if name != signal.upper()]
+    held = _without_user(endpoint) != endpoint or any(
+        name.endswith(kinds) and not any(other in name for other in (*others, "_GRPC_"))
+        for name in credential_variables()
+    )
+    return held and clear_text_to_others(endpoint, signal, protocol)
+
+
+def build_exporter(
+    cls: Callable[..., Any], endpoint: str, signal: _Signal, protocol: _Transport
+) -> Any:  # reason: six exporter types without a common base
+    """An OTLP exporter ``cls`` for ``endpoint``: with TLS where ``is_insecure`` does not say no.
+
+    It gets no token or password that it would send in clear text outside the deployer's own
+    network, and the log says so once.
+    """
+    options = exporter_kwargs(endpoint, signal, protocol)
+    if protocol == "grpc":
+        options["insecure"] = is_insecure(endpoint, signal)
+        if not options["insecure"] and _asked_insecure(signal) is None:
+            _warn_of_tls(endpoint)
+    if not _shows_credentials(endpoint, signal, protocol):
+        return cls(**options)
+    _warn_of_withheld(endpoint)
+    options["endpoint"] = _without_user(options["endpoint"])
+    # The exporters read the variables themselves, and an argument does not replace them in
+    # every OpenTelemetry version.
+    held = {name: os.environ.pop(name) for name in credential_variables()}
+    try:
+        return cls(**options)
+    finally:
+        os.environ.update(held)
+
+
+# On stderr, unlike structlog: a command's JSON is on stdout.
+@functools.lru_cache(maxsize=16)
+def _warn_of_withheld(endpoint: str) -> None:
+    _LOG.warning(
+        "telemetry.headers_withheld: %s is not known to be on your own network, and the "
+        "connection is not encrypted: no OTLP header or password is sent. Use https://.",
+        without_password(endpoint),
+    )
+
+
+@functools.lru_cache(maxsize=16)
+def _warn_of_tls(endpoint: str) -> None:
+    if urlsplit(endpoint).scheme != "https":
+        _LOG.warning(
+            "telemetry.tls_assumed: %s is not known to be on your own network, so gRPC uses TLS. "
+            "Write https:// or, for a collector without TLS, http://.",
+            without_password(endpoint),
+        )
 
 
 def open_url(request: str | urllib.request.Request, *, timeout: float) -> HTTPResponse:
@@ -144,11 +352,17 @@ def log_exporter(endpoint: str) -> LogRecordExporter:
 
     Raises:
         ROSConfigError: ``$OTEL_EXPORTER_OTLP_PROTOCOL`` names an unsupported protocol, or
-            ``endpoint`` is no URL HTTP can use.
+            ``endpoint`` is no URL HTTP can use, or a token would go there in clear text.
     """
     protocol = otlp_protocol()
     if protocol != "grpc" and urlsplit(endpoint).scheme not in ("http", "https"):
         raise ROSConfigError(f"{endpoint!r} is not an http:// or https:// URL")
+    if _shows_credentials(endpoint, "logs", protocol):  # not without it: a record is sent once
+        raise ROSConfigError(
+            f"{without_password(endpoint)!r} is not known to be on your own network, and the OTLP "
+            "headers would go there in clear text: use https://, or unset "
+            "OTEL_EXPORTER_OTLP_HEADERS"
+        )
     exporter: type[LogRecordExporter]
     if protocol == "grpc":
         from opentelemetry.exporter.otlp.proto.grpc._log_exporter import (
@@ -162,7 +376,12 @@ def log_exporter(endpoint: str) -> LogRecordExporter:
         )
 
         exporter = _HttpLog
-    return exporter(**exporter_kwargs(endpoint, "logs", protocol))
+    options = exporter_kwargs(endpoint, "logs", protocol)
+    if protocol == "grpc":
+        # Unlike the nodes: TLS also on one's own network, unless something says otherwise.
+        said = _asked_insecure("logs") is not None or urlsplit(endpoint).scheme == "http"
+        options["insecure"] = said and is_insecure(endpoint, "logs")
+    return exporter(**options)
 
 
 @dataclass(frozen=True)

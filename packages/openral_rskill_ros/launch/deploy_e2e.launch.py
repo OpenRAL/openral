@@ -3670,8 +3670,12 @@ def _build_nav2_include(
     use_sim_time: bool,
     slam_backend: str = "lidar",
     hal_mode: str = "sim",
+    base_speeds: tuple[float, float] = (math.inf, math.inf),
 ) -> object:
     """Construct the IncludeLaunchDescription for upstream Nav2.
+
+    ``base_speeds`` are the linear and angular bounds the safety kernel gets (the manifest's,
+    or lower ones from the deploy scene): Nav2 slows to them instead of being stopped by them.
 
     On a real robot (``hal_mode="real"``) Nav2's ``/cmd_vel`` always goes through the relay
     and the safety kernel.
@@ -3710,6 +3714,14 @@ def _build_nav2_include(
             # (nav2_visual.yaml); lidar robots keep the `/scan` base config.
             "slam_backend": slam_backend,
             "cmd_vel_relay": "true" if hal_mode == "real" else "false",
+            **{
+                name: str(bound) if math.isfinite(bound) else ""
+                for name, bound in zip(
+                    ("max_base_linear_speed_m_s", "max_base_angular_speed_rad_s"),
+                    base_speeds,
+                    strict=True,
+                )
+            },
         }.items(),
     )
 
@@ -4972,9 +4984,33 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # ``--no-dashboard`` left every node blocked for ~30s on connection
     # retries to a port nothing was listening on, stalling every
     # headless caller (CI runs, audit tools, batch scripts).
+    from openral_observability.otlp import (
+        clear_text_to_others,
+        credential_variables,
+        without_password,
+    )
+
+    no_credentials = dict.fromkeys(credential_variables(), "")
+    kernel_env = dict(otel_env)
     if enable_dashboard:
         otel_env["OTEL_EXPORTER_OTLP_ENDPOINT"] = f"http://127.0.0.1:{dashboard_port}"
         otel_env["OTEL_EXPORTER_OTLP_PROTOCOL"] = "http/protobuf"
+        # A token is for the collector that was set, not for the dashboard. The launch can
+        # only add variables; the exporters take an empty one for none.
+        otel_env |= no_credentials
+        kernel_env = dict(otel_env)
+    else:
+        # The kernel posts to this over HTTP, or to localhost if it is not set.
+        collector = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+        if clear_text_to_others(collector, "traces", "http/protobuf"):
+            kernel_env |= no_credentials
+            if any(name.endswith("_HEADERS") for name in no_credentials):
+                structlog.get_logger("deploy_e2e").warning(
+                    "telemetry.headers_withheld",
+                    node="openral_safety_kernel",
+                    endpoint=without_password(collector) or "not set",
+                    hint="set OTEL_EXPORTER_OTLP_ENDPOINT to an https:// address",
+                )
     reasoner_env = {**otel_env, "OPENRAL_REASONER_MODEL": reasoner_model}
     max_tokens = os.environ.get("OPENRAL_REASONER_MAX_TOKENS")
     if max_tokens or reasoner_model in {"gpt-5.5", "gpt-5.6"}:
@@ -5041,7 +5077,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         remappings=(
             [("/joint_states", runtime_joint_states_topic)] if runtime_joint_states_topic else []
         ),
-        additional_env={**otel_env, **enclave_env(KERNEL_ENCLAVE)},
+        additional_env={**kernel_env, **enclave_env(KERNEL_ENCLAVE)},
         output="screen",
     )
 
@@ -6397,6 +6433,10 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                     use_sim_time=use_sim_time,
                     slam_backend=slam_backend,
                     hal_mode=hal_mode,
+                    base_speeds=(
+                        envelope.max_base_linear_speed_m_s,
+                        envelope.max_base_angular_speed_rad_s,
+                    ),
                 ),
             )
         )

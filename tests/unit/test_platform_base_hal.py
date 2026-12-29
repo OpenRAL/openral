@@ -9,6 +9,9 @@ packages are not importable.
 from __future__ import annotations
 
 import math
+import signal
+import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -362,6 +365,120 @@ def test_a_stop_that_could_not_be_sent_is_sent_again(
         _spin(node, 0.5)  # its repeats
         assert not any(m.linear.x for m in got[1:])
     assert min(took) < 0.3, "sent again only once the hold is over"
+
+
+def test_the_last_stop_goes_on_after_a_zero_that_fails(
+    rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
+) -> None:
+    """Ctrl+C: the first zero failed, no other was sent, and the publisher was destroyed."""
+    node, hal, _, got = rig
+    works = hal._pub
+    gone = node.create_publisher(Twist, "/test_platform/cmd_vel", 1)
+    node.destroy_publisher(gone)
+    hal.send_action(_twist(0.1, 0.0, 0.0))
+    _spin_until(node, lambda: [m.linear.x for m in got] == [0.1])
+    hal._pub = gone  # publishing on it raises
+    drive, failed = hal._drive, []
+
+    def works_again_after_a_failure(vx: float, vy: float, wz: float) -> None:
+        try:
+            drive(vx, vy, wz)
+        except InvalidHandle:
+            failed.append(vx)
+            hal._pub = works
+            raise
+
+    hal._drive = works_again_after_a_failure  # type: ignore[method-assign]  # reason: observes it
+    try:
+        hal.disconnect()
+    finally:
+        hal._pub = works  # the fixture releases it
+    assert failed == [0.0]
+    _spin(node, 0.3)
+    assert len(got) > 1 and not any(m.linear.x for m in got[1:])
+
+
+def test_a_finished_estop_keeps_to_its_time_and_disconnect_repeats_it(
+    rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
+) -> None:
+    """The repeats alone took 0.25 s, whatever was left before the process is killed."""
+    node, hal, _, got = rig
+    hal.send_action(_twist(0.1, 0.0, 0.0))
+    _spin_until(node, lambda: [m.linear.x for m in got] == [0.1])
+    for timeout_s in (0.0, 0.1):
+        got.clear()
+        asked = time.monotonic()
+        with pytest.raises(ROSEStopRequested):
+            hal.finish_estop(timeout_s=timeout_s)
+        assert time.monotonic() - asked < timeout_s + 0.1
+        _spin_until(node, lambda: bool(got))
+        assert not any(m.linear.x for m in got)
+    _spin(node, 0.2)
+    got.clear()
+    asked = time.monotonic()
+    pub = hal._pub
+    hal.disconnect()  # nothing hurries it: all its zeros, one per check
+    assert pub is not None and hal._pub is None
+    assert time.monotonic() - asked >= 0.25
+    _spin_until(node, lambda: len(got) == 5)
+
+
+_PLATFORM = """
+import rclpy
+from geometry_msgs.msg import Twist
+rclpy.init()
+node = rclpy.create_node("test_platform")
+node.create_subscription(
+    Twist, "/test_platform/cmd_vel", lambda m: print(m.linear.x, flush=True), 10
+)
+rclpy.spin(node)
+"""
+
+
+def test_a_finished_estop_that_nobody_confirmed_is_left_to_disconnect(
+    rig: tuple[Any, PlatformBaseHAL, Any, list[Any]], tmp_path: Path
+) -> None:
+    """The link to the platform is down for a moment: ``disconnect`` must say it again."""
+    node, hal, _, _ = rig
+    heard = tmp_path / "heard"
+    with heard.open("w") as out:
+        platform = subprocess.Popen([sys.executable, "-c", _PLATFORM], stdout=out)
+    try:
+        _spin_until(node, lambda: hal._pub.get_subscription_count() == 2, 30.0)
+
+        def drives() -> bool:
+            hal.send_action(_twist(0.1, 0.0, 0.0))
+            return "0.1" in heard.read_text()
+
+        _spin_until(node, drives)
+        platform.send_signal(signal.SIGSTOP)
+        with pytest.raises(ROSEStopRequested):
+            hal.finish_estop(timeout_s=0.83)
+        assert hal._stop_owed
+        platform.send_signal(signal.SIGCONT)
+        hal.disconnect()
+        assert not hal._stop_owed
+        _spin_until(node, lambda: heard.read_text().split()[-5:] == ["0.0"] * 5)
+    finally:
+        platform.kill()
+        platform.wait()
+
+
+def test_a_last_stop_that_never_got_out_is_not_a_clean_disconnect(
+    rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
+) -> None:
+    """The lifecycle node's cleanup, and a ``ComposedHAL``, go by what ``disconnect`` raises."""
+    node, hal, _, _ = rig
+    works = hal._pub
+    gone = node.create_publisher(Twist, "/test_platform/cmd_vel", 1)
+    node.destroy_publisher(gone)
+    hal._pub = gone  # publishing on it raises
+    try:
+        with pytest.raises(InvalidHandle):
+            hal.disconnect()
+        assert hal._pub is None  # its endpoints are released all the same
+    finally:
+        node.destroy_publisher(works)
 
 
 def test_pauses_of_normal_driving_do_not_stop_the_base(

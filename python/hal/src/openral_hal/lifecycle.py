@@ -921,6 +921,8 @@ if _ROS2_AVAILABLE:
             self._heartbeat: Any = None
             # CLAUDE.md §1.1 — estop latch.
             self._estopped: bool = False
+            # Latched, and the HAL's own stop has not run to its end.
+            self._hal_stop_owed: bool = False
             # Set while configured but not active: a release is kept for the next activate,
             # so an inactive robot can be stopped but never re-energised.
             self._holds_releases: bool = False
@@ -1606,6 +1608,7 @@ if _ROS2_AVAILABLE:
                 self._heartbeat.destroy()
                 self._heartbeat = None
             if self._hal is not None:
+                # If it raises, the HAL stays, and with it what an e-stop needs to reach it.
                 self._hal.disconnect()
                 self._hal = None
             # The stop seams own a helper node each; release them with the HAL
@@ -1640,9 +1643,19 @@ if _ROS2_AVAILABLE:
             publisher/timer teardown: ``destroy_node`` owns that half; only the
             publisher thread ends.
 
+            An e-stop that the signal cut off, or that a ``FinishEStopHAL`` could not prove,
+            runs again first, now with the signals held: ``disconnect`` alone leaves a
+            ros2_control robot's controllers active. A ``FinishEStopHAL`` gets half the time
+            that is left before the process is killed (``_run_hal_node``), so that a controller
+            that is gone too does not keep it from ``disconnect``.
+
             SIGKILL remains uncatchable: the launch teardown escalates to it
             after its grace window, and a killed process emits no verdict.
             """
+            if self._hal_stop_owed:
+                self._hal_stop_owed = False
+                left_s = signal.getitimer(signal.ITIMER_REAL)[0] or _REAL_DISCONNECT_LIMIT_S
+                self._invoke_hal_estop(finish_within_s=left_s / 2)
             hal, self._hal = self._hal, None
             if hal is None:
                 return
@@ -2381,9 +2394,12 @@ if _ROS2_AVAILABLE:
 
         def _latch_for_stop(self) -> None:
             """Latch and stop; idempotent while latched."""
+            from openral_hal.protocol import FinishEStopHAL
+
             self._release_held = False  # granted before this stop
             if self._estopped:
                 return
+            self._hal_stop_owed = True
             self._estopped = True
             if self._tracking is not None:
                 self._tracking.clear()
@@ -2399,6 +2415,12 @@ if _ROS2_AVAILABLE:
             # is exactly the blind spot this exists to close.
             try:
                 self._invoke_hal_estop()
+                # An interrupt can come back as an error of rclpy, which the HAL reports as a
+                # stop that is not acknowledged.
+                self._hal_stop_owed = (
+                    isinstance(self._hal, FinishEStopHAL)
+                    and self._downstream_stop_fields()["downstream_stop"] == "unacknowledged"
+                )
                 self._stop_stale_motion("estop")
             finally:
                 self._discard_staged_slots("estop")
@@ -2445,16 +2467,23 @@ if _ROS2_AVAILABLE:
             except Exception as exc:  # reason: a stop path must never take the node down
                 self.get_logger().error(f"hal.stop_stale_motion failed at {boundary}: {exc}")
 
-        def _invoke_hal_estop(self) -> None:
-            """Call the vendor stop path for HALs that opt into it."""
-            from openral_hal.protocol import LifecycleEStopHAL
+        def _invoke_hal_estop(self, finish_within_s: float | None = None) -> None:
+            """Call the vendor stop path for HALs that opt into it.
+
+            With ``finish_within_s`` the process is ending: a ``FinishEStopHAL`` finishes its
+            stop within that time.
+            """
+            from openral_hal.protocol import FinishEStopHAL, LifecycleEStopHAL
 
             if self._hal is None or not isinstance(self._hal, LifecycleEStopHAL):
                 return
             from openral_core.exceptions import ROSEStopRequested
 
             try:
-                self._hal.estop()
+                if finish_within_s is not None and isinstance(self._hal, FinishEStopHAL):
+                    self._hal.finish_estop(timeout_s=finish_within_s)
+                else:
+                    self._hal.estop()
             except ROSEStopRequested as exc:
                 # The Protocol promises this exception from every estop(); whether
                 # the downstream controller actually acknowledged the stop is in
@@ -2470,7 +2499,7 @@ if _ROS2_AVAILABLE:
                     )
             except Exception as exc:  # reason: latch must survive a vendor stop-path failure
                 self.get_logger().fatal(f"hardware estop failed: {exc}")
-            except KeyboardInterrupt:  # the process is ending: the disconnect comes next
+            except KeyboardInterrupt:  # the process is ending: ``shutdown_hal`` stops again
                 self.get_logger().fatal(
                     "hardware estop NOT acknowledged downstream: a signal ended the HAL meanwhile"
                 )
@@ -2620,7 +2649,7 @@ if _ROS2_AVAILABLE:
                 except Exception as exc:  # reason: never clear local latch after reset failure
                     self.get_logger().fatal(f"hardware estop reset failed: {exc}")
                     return
-            self._estopped = False
+            self._estopped = self._hal_stop_owed = False
             if self._tracking is not None:
                 self._tracking.clear()
             self.get_logger().info("openral_hal.estop_cleared; resuming command execution.")

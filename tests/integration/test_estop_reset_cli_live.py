@@ -284,6 +284,96 @@ def test_a_reset_without_an_answer_goes_by_the_kernels_next_statuses(
         rclpy.try_shutdown()
 
 
+def test_the_operator_is_announced_right_before_the_reset() -> None:
+    """The recorder names an operator for 2 s only; asking why the robot stopped took them all.
+
+    Here no kernel says why, the slowest case.
+    """
+    rclpy = pytest.importorskip("rclpy")
+    from openral_msgs.msg import OperatorAction
+    from rclpy.executors import SingleThreadedExecutor
+    from std_srvs.srv import Trigger
+
+    announced: list[float] = []
+    asked: list[float] = []
+
+    def reset(_request: object, response: Any) -> Any:
+        asked.append(time.monotonic())
+        response.success = True
+        return response
+
+    rclpy.init()
+    kernel = rclpy.create_node("openral_estop_reset_silent_kernel")
+    kernel.create_subscription(
+        OperatorAction,
+        "/openral/operator_action",
+        lambda _msg: announced.append(time.monotonic()),
+        10,
+    )
+    kernel.create_service(Trigger, "/openral/estop_reset", reset)
+    executor = SingleThreadedExecutor()
+    executor.add_node(kernel)
+    spinner = threading.Thread(target=executor.spin, daemon=True)
+    spinner.start()
+    try:
+        done = _openral_estop_reset()
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert len(announced) == len(asked) == 1
+        assert abs(asked[0] - announced[0]) < 1.0  # two topics: either may arrive first
+    finally:
+        executor.shutdown()
+        spinner.join(timeout=5.0)
+        kernel.destroy_node()
+        rclpy.try_shutdown()
+
+
+def test_a_stop_during_the_announcement_is_the_one_the_operator_reads() -> None:
+    """With no recorder there the announcement takes 2 s; the reset releases that stop as well."""
+    rclpy = pytest.importorskip("rclpy")
+    from openral_msgs.msg import SafetyStatus
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.qos import DurabilityPolicy, QoSProfile
+    from std_srvs.srv import Trigger
+
+    def reset(_request: object, response: Any) -> Any:
+        response.success = True
+        return response
+
+    rclpy.init()
+    kernel = rclpy.create_node("openral_estop_reset_restopped_kernel")
+    status = kernel.create_publisher(
+        SafetyStatus,
+        "/openral/safety_status",
+        QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+    )
+
+    def stopped(epoch: int, detail: str) -> None:
+        status.publish(SafetyStatus(latched=True, stop_epoch=epoch, detail=detail))
+
+    def stop_again() -> None:
+        if kernel.count_publishers("/openral/operator_action"):
+            stopped(2, "the newer stop")
+            again.cancel()
+
+    kernel.create_service(Trigger, "/openral/estop_reset", reset)
+    stopped(1, "the older stop")
+    again = kernel.create_timer(0.05, stop_again)
+    executor = SingleThreadedExecutor()
+    executor.add_node(kernel)
+    spinner = threading.Thread(target=executor.spin, daemon=True)
+    spinner.start()
+    try:
+        done = _openral_estop_reset()
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert again.is_canceled()
+        assert "the newer stop" in done.stdout and "the older stop" not in done.stdout, done.stdout
+    finally:
+        executor.shutdown()
+        spinner.join(timeout=5.0)
+        kernel.destroy_node()
+        rclpy.try_shutdown()
+
+
 @pytest.mark.parametrize("restarted", [False, True], ids=["held-up", "restarted"])
 def test_a_kernel_that_has_not_seen_the_reset_yet_is_not_taken_at_its_first_word(
     restarted: bool, tmp_path: Path
