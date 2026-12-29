@@ -220,6 +220,15 @@ def test_a_node_starts_whatever_an_exporter_raises(
     assert "observability.exporter_failed" in caplog.text
 
 
+def test_an_exporter_error_does_not_show_the_password(caplog: pytest.LogCaptureFixture) -> None:
+    """The error of ``urlsplit`` for a full-width colon holds the whole address."""
+    endpoint = "https://robot:s3cret@otlp.example.com\uff1a4317"
+    assert not _sdk.configure_observability(service_name="test-shown", endpoint=endpoint)
+    assert "observability.exporter_failed" in caplog.text
+    assert "ValueError" in caplog.text
+    assert "s3cret" not in caplog.text
+
+
 def test_a_failed_second_collector_leaves_the_first_one_in_force(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -285,6 +294,8 @@ def test_only_a_provider_that_the_exporter_asks_counts_as_a_token(
         "robot:s3/cret@otlp.example:4317",
         "http://robot:s3/cret@otlp.example/?to=a@b",
         "http://robot:s3/cret?a=b@otlp.example",
+        "http://robot:12?s3=cret@otlp.example:4318",  # 12 could be a port
+        "https://otlp.example/v1?to=ops@example.com",  # no password, but it looks the same
     ],
 )
 def test_an_endpoint_whose_password_cannot_be_told_apart_is_hidden(endpoint: str) -> None:
@@ -294,13 +305,14 @@ def test_an_endpoint_whose_password_cannot_be_told_apart_is_hidden(endpoint: str
 @pytest.mark.parametrize(
     ("endpoint", "shown"),
     [
-        ("http://robot:s3@cret@otlp.example:4318/v1", "http://otlp.example:4318/v1"),
+        ("http://robot:s3@cret@otlp.example:4318/v1", "http://otlp.example:4318"),
         ("robot:s3cret@otlp.example:4317", "otlp.example:4317"),
+        ("https://otlp.example:4318?api_key=s3cret", "https://otlp.example:4318"),
+        ("dns:///otlp.example:4317?key=s3cret", "dns:///otlp.example:4317"),
         *(
             (same, same)
             for same in (
-                "https://otlp.example/v1?to=ops@example.com",
-                "http://[fd00::1]:4318?to=ops@example.com",
+                "http://[fd00::1]:4318",
                 "otelcol:4317",
                 "dns:///otlp.example:4317",
                 "http://[broken:4318",

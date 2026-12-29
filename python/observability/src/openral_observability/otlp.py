@@ -62,7 +62,6 @@ _Transport = Literal["grpc", "http/protobuf"]
 _LOG = logging.getLogger(__name__)
 _URL = re.compile(r"((?:[a-zA-Z][\w+.-]*:)?//)?([^/?#]*)(.*)", re.DOTALL)
 """The scheme, ``user:password@host:port``, and the rest: where the exporters split a URL."""
-_HOST_PORT = re.compile(r"(\[[^\]@]*\]|[^:]*)(:\d*)?")
 _HIDDEN = "<hidden: it may hold a password>"
 _OWN_NETWORKS = [
     ipaddress.ip_network(block)
@@ -114,24 +113,23 @@ def is_loopback_url(url: str) -> bool:
 
 
 def without_password(endpoint: str) -> str:
-    """``endpoint`` for a log line.
+    """The scheme, host and port of ``endpoint``, for a log line.
 
-    A password with an unescaped ``/``, ``?`` or ``#`` ends the host too early, and an ``@`` in
-    a path looks the same: all of the endpoint is hidden then. An ``@`` in a query is fine.
+    Not the path and query, which may hold an API key. An ``@`` there may also belong to a
+    password with an unescaped ``/``, ``?`` or ``#``: all of the endpoint is hidden then.
 
     Example:
-        >>> without_password("http://robot:s3cret@otlp.example:4318")
+        >>> without_password("http://robot:s3cret@otlp.example:4318/v1?key=s3cret")
         'http://otlp.example:4318'
         >>> without_password("http://robot:s3/cret@otlp.example:4318")
         '<hidden: it may hold a password>'
     """
-    _, host, rest = cast("re.Match[str]", _URL.fullmatch(endpoint)).groups()
+    scheme, host, rest = cast("re.Match[str]", _URL.fullmatch(endpoint)).groups(default="")
     if "@" in rest:
-        path, _, query = rest.partition("?")
-        in_query = "@" not in path and "=" in query.partition("@")[0]
-        if "@" in host or not in_query or not _HOST_PORT.fullmatch(host):
-            return _HIDDEN
-    return _without_user(endpoint)
+        return _HIDDEN
+    # ``dns:///otlp.example:4317`` has its host where a URL has its path.
+    shown = host.rpartition("@")[2] or re.split("[?#]", rest)[0]
+    return f"{scheme}{shown}"
 
 
 def _without_user(endpoint: str) -> str:
