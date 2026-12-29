@@ -4214,7 +4214,10 @@ def _runs_deploy(argv: Sequence[str]) -> bool:
 
 
 def _is_program(path: str) -> bool:
-    return Path(path).is_file() and os.access(path, os.X_OK)
+    try:
+        return Path(path).is_file() and os.access(path, os.X_OK)
+    except OSError:  # in another user's closed folder: it may be one
+        return True
 
 
 def _deploys(args: Sequence[str], module: bool) -> bool:
@@ -4272,11 +4275,14 @@ def _holds_launch(pid: str, tag: str) -> bool:
 
     A prompt or a notebook lives on after a deploy that it ran.
     """
+    table = Path(f"/proc/{pid}/net/unix")
     try:
-        sockets = Path(f"/proc/{pid}/net/unix").read_text(errors="replace")
+        # Twice: one reading can miss a socket while others come and go.
+        return any(
+            f"@{_LAUNCH_HOLD}{tag}" in table.read_text(errors="replace") for _look in range(2)
+        )
     except OSError:
         return True
-    return f"@{_LAUNCH_HOLD}{tag}" in sockets
 
 
 #: The robot in a command line: the launch's argument, or the HAL's own node name.

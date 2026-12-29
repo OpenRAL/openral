@@ -1402,6 +1402,9 @@ def test_a_prompt_under_an_unknown_wrapper_is_one(tmp_path: Path) -> None:
     program.write_text("#!/usr/bin/env python3\n")
     program.chmod(0o755)
     assert _runs_deploy(["python3", "-m", "scalene", str(program)])
+    # One that cannot be looked at counts, as in another user's closed folder (root may look
+    # everywhere, so here a name that no file system takes).
+    assert _runs_deploy(["python3", "supervisor.py", f"/{'x' * 300}/openral"])
 
 
 def test_a_socket_with_an_odd_name_does_not_stop_a_start() -> None:
