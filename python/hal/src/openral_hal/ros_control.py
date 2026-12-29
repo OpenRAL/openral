@@ -922,11 +922,16 @@ class RosControlHAL(HALBase):
         """``_stop_switch`` after a first try that may have taken effect; the listing decides."""
         deadline = time.monotonic() + self._stop_timeout_s
         states: dict[str, str] = {}
-        if isinstance(seam, ControllerSwapSeam):  # it can list
-            try:
-                states = seam.controller_states(timeout_s=self._stop_timeout_s / 2)
-            except Exception as exc:  # reason: without a listing the switch is still asked for
-                log.critical("hal.estop.listing_failed", error=f"{type(exc).__name__}: {exc}")
+        half_s = self._stop_timeout_s / 2
+        try:
+            if self._rearm_unconfirmed:
+                # A re-activation may still wait at the manager, and a listing overtake it. A
+                # switch does not: what is listed after its answer holds, also when it refused.
+                states = dict(seam.deactivate_controllers(names, timeout_s=half_s).states)
+            elif isinstance(seam, ControllerSwapSeam):  # it can list
+                states = seam.controller_states(timeout_s=half_s)
+        except Exception as exc:  # reason: without a listing the switch is still asked for
+            log.critical("hal.estop.listing_failed", error=f"{type(exc).__name__}: {exc}")
         # STRICT refuses a request that names a controller which is not active.
         still = tuple(n for n in names if states.get(n) == "active") if states else names
         detail = ""

@@ -9,6 +9,9 @@ packages are not importable.
 from __future__ import annotations
 
 import math
+import signal
+import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -418,6 +421,47 @@ def test_a_finished_estop_keeps_to_its_time_and_disconnect_repeats_it(
     assert pub is not None and hal._pub is None
     assert time.monotonic() - asked >= 0.25
     _spin_until(node, lambda: len(got) == 5)
+
+
+_PLATFORM = """
+import rclpy
+from geometry_msgs.msg import Twist
+rclpy.init()
+node = rclpy.create_node("test_platform")
+node.create_subscription(
+    Twist, "/test_platform/cmd_vel", lambda m: print(m.linear.x, flush=True), 10
+)
+rclpy.spin(node)
+"""
+
+
+def test_a_finished_estop_that_nobody_confirmed_is_left_to_disconnect(
+    rig: tuple[Any, PlatformBaseHAL, Any, list[Any]], tmp_path: Path
+) -> None:
+    """The link to the platform is down for a moment: ``disconnect`` must say it again."""
+    node, hal, _, _ = rig
+    heard = tmp_path / "heard"
+    with heard.open("w") as out:
+        platform = subprocess.Popen([sys.executable, "-c", _PLATFORM], stdout=out)
+    try:
+        _spin_until(node, lambda: hal._pub.get_subscription_count() == 2, 30.0)
+
+        def drives() -> bool:
+            hal.send_action(_twist(0.1, 0.0, 0.0))
+            return "0.1" in heard.read_text()
+
+        _spin_until(node, drives)
+        platform.send_signal(signal.SIGSTOP)
+        with pytest.raises(ROSEStopRequested):
+            hal.finish_estop(timeout_s=0.83)
+        assert hal._stop_owed
+        platform.send_signal(signal.SIGCONT)
+        hal.disconnect()
+        assert not hal._stop_owed
+        _spin_until(node, lambda: heard.read_text().split()[-5:] == ["0.0"] * 5)
+    finally:
+        platform.kill()
+        platform.wait()
 
 
 def test_a_last_stop_that_never_got_out_is_not_a_clean_disconnect(
