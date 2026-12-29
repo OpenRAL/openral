@@ -15,10 +15,9 @@ import importlib.util
 import socket
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Any
 
 import pytest
 from openral_core.exceptions import ROSConfigError
@@ -86,7 +85,7 @@ def _module(name: str) -> ModuleType:
 
 
 def _check(
-    serve: Callable[[int], object], field: str, work: str, end: str, loaded: dict[str, Any]
+    serve: Callable[[int], object], field: str, work: str, end: str, loaded: Mapping[str, object]
 ) -> None:
     """Asks for ``work`` and the ``end``, first of another process and then of ``serve``."""
     with socket.socket() as probe:
@@ -98,9 +97,9 @@ def _check(
     client.setsockopt(zmq.RCVTIMEO, 20_000)
     client.connect(f"tcp://127.0.0.1:{port}")
 
-    def ask(name: str, **more: object) -> dict[str, Any]:
+    def ask(name: str, **more: object) -> dict[str, object]:
         client.send(msgpack.packb({field: name, **more}, use_bin_type=True))
-        reply: dict[str, Any] = msgpack.unpackb(client.recv(), raw=False)
+        reply: dict[str, object] = msgpack.unpackb(client.recv(), raw=False)
         assert reply["identity"] == {**loaded, "instance": _INSTANCE}
         return reply
 
@@ -110,7 +109,7 @@ def _check(
             for name in (work, end):
                 assert ask(name, **meant)["error"] == "this request is for another sidecar"
         for name in (work, "nonsense"):  # it lacks what the work needs: no model is reached
-            error = ask(name, instance=_INSTANCE)["error"]
+            error = str(ask(name, instance=_INSTANCE)["error"])
             assert "another sidecar" not in error
         assert ask(end, instance=_INSTANCE)["ok"] is True
     finally:
@@ -133,13 +132,13 @@ def _check(
     ],
 )
 def test_a_sidecar_of_the_simulator(
-    name: str, server: Any, options: dict[str, Any], identity: dict[str, Any]
+    name: str, server: object, options: dict[str, object], identity: dict[str, object]
 ) -> None:
     module = _module(name)
 
     def serve(port: int) -> None:
-        if "args" in options:
-            args = argparse.Namespace(host="127.0.0.1", port=port, **options["args"])
+        if isinstance(started_with := options.get("args"), dict):
+            args = argparse.Namespace(host="127.0.0.1", port=port, **started_with)
             module._serve(server, args=args)
         else:
             module._serve(server, host="127.0.0.1", port=port, **options)

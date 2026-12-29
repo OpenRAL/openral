@@ -13,7 +13,6 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from typing import Any
 
 import pytest
 from openral_core import BenchmarkScene, SimEnvironment, VLASpec
@@ -56,12 +55,12 @@ def client_of(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[..., 
 
     monkeypatch.setattr(SidecarClient, "connect", _connect)
 
-    def _build(kind: str, scene: str, **task: Any) -> SidecarClient:
+    def _build(kind: str, scene: str, **task: object) -> SidecarClient:
         env = _scene(scene)
         for name, value in task.items():
             setattr(env.scene if hasattr(env.scene, name) else env.task, name, value)
         if kind == "scene":
-            build: Any = SCENES.get(env.scene.id)
+            build: Callable[[SimEnvironment], object] = SCENES.get(env.scene.id)
         else:
             skill = {
                 "lingbot_vla": "lingbot-vla-4b-robotwin",
@@ -97,7 +96,7 @@ def _tool(name: str) -> ModuleType:
     return module
 
 
-def _said_by(tool: str, client: SidecarClient) -> dict[str, Any]:
+def _said_by(tool: str, client: SidecarClient) -> dict[str, object]:
     """What the sidecar started with the client's command line says about itself."""
     argv = [str(word) for word in client.launch_argv]
     script = next(at for at, word in enumerate(argv) if "sidecar" in word and word.endswith(".py"))
@@ -113,7 +112,7 @@ def _said_by(tool: str, client: SidecarClient) -> dict[str, Any]:
     return {**said, "instance": "5f0c"}
 
 
-def _require(reply: dict[str, Any], client: SidecarClient) -> str:
+def _require(reply: object, client: SidecarClient) -> str:
     assert client.expected_identity is not None
     return require_sidecar_identity(
         reply,
@@ -163,7 +162,7 @@ def test_a_run_accepts_the_sidecar_that_it_starts(
     ],
 )
 def test_a_run_refuses_a_scene_sidecar_started_with_other_options(
-    tool: str, scene: str, change: dict[str, Any], client_of: Callable[..., SidecarClient]
+    tool: str, scene: str, change: dict[str, object], client_of: Callable[..., SidecarClient]
 ) -> None:
     left_over = client_of("scene", scene)
     wanted = client_of("scene", scene, **change)

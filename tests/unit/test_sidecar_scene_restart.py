@@ -381,6 +381,7 @@ _CANNOT_RESET = _SIDECAR.replace(
 )
 
 
+# reason for ``Any``: three classes without a common base; the tests also use what only RLDX's has.
 def _adapter(name: str, client: SidecarClient) -> Any:
     spec = VLASpec(id=name, weights_uri=str(_LINGBOT))
     if name == "lingbot_vla":
