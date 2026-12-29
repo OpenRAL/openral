@@ -1324,13 +1324,14 @@ def _scene_hal_defaults(
     except ROSConfigError as exc:
         if written_for is None:
             raise
-        refuse_unknown_hal_defaults(description, mode=mode)  # its own file is at fault
+        refuse_unknown_hal_defaults(description, hal, mode=mode)  # its own file or --hal
         kept: dict[str, object] = {}
         foreign = []
         # `parts` first: on a composed robot they decide which other settings are taken.
         for key in sorted(scene.keys() - hal.keys(), key=lambda k: (k != "parts", k)):
             try:
-                refuse_unknown_hal_defaults(description, {**kept, key: scene[key]}, mode=mode)
+                given = {**kept, key: scene[key], **hal}
+                refuse_unknown_hal_defaults(description, given, mode=mode)
                 kept[key] = scene[key]
             except ROSConfigError:
                 foreign.append(key)
@@ -1649,7 +1650,10 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     unit_yaml = robot_yaml.parent / "units" / f"{robot_unit}.yaml"
     with readable_load_errors(unit_yaml):
         overlays = resolve_sensor_overlays(robot_yaml, scene_unit, required=hal_mode == "real")
-        sensors = apply_sensor_overlays(description.sensors, overlays)
+        try:
+            sensors = apply_sensor_overlays(description.sensors, overlays)
+        except ROSConfigError as exc:  # it knows only the overlays, not their file
+            raise ROSConfigError(f"{unit_yaml}: {exc}") from exc
     # The launch refuses a hardware deploy whose records could not name the machine
     # (issue #467); refuse here first, before any pre-launch work.
     # A robot linked to openral.com picks up its account settings (e.g. the reasoner's API
