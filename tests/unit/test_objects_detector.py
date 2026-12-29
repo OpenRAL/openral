@@ -326,6 +326,17 @@ class TestTierSelection:
         det = make_objects_detector(onnx_path, labels=_LABELS, model_id="m", tier=tier)
         assert isinstance(det, ObjectsDetector)
 
+    def test_known_frame_memory_decides_instead_of_the_platform(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """NVMM frames that nothing reads are refused: the CPU tier's branch cannot take them."""
+        monkeypatch.setattr(objects_detector, "entry_points", lambda group: ())
+        with pytest.raises(ROSConfigError, match=r"openral-pro-trt\) is not installed"):
+            select_detector_tier(platform=Platform.TEGRA, nvmm=True)
+        monkeypatch.setattr(objects_detector, "_nvmm_tier_missing", lambda: "")
+        assert select_detector_tier(Platform.TEGRA, nvmm=False) is DetectorTier.CPU_ONNX
+        assert select_detector_tier(Platform.TEGRA, nvmm=True) is DetectorTier.NVMM_AGGREGATOR
+
     def test_a_jetson_with_the_zero_copy_tier_selects_it(
         self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -29,6 +29,7 @@ from gi.repository import Gst  # noqa: E402
 from openral_core import ObjectsMetadata  # noqa: E402
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError  # noqa: E402
 from openral_core.schemas import RSkillManifest  # noqa: E402
+from openral_runner.backends.gstreamer import objects_detector  # noqa: E402
 from openral_runner.backends.gstreamer.detector_runner import DetectorRunner  # noqa: E402
 from openral_runner.backends.gstreamer.objects_detector import DetectorTier  # noqa: E402
 from openral_runner.backends.gstreamer.pipeline import (  # noqa: E402
@@ -247,6 +248,41 @@ class TestDetectorRunnerTierDefault:
         )
 
         pipeline.set_state(Gst.State.NULL)
+
+    @pytest.mark.parametrize("platform", list(Platform))
+    def test_the_tier_reads_the_memory_of_the_tees_frames(
+        self,
+        platform: Platform,
+        onnx_path: pathlib.Path,
+        rtdetr_manifest: RSkillManifest,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The platform chose it: the CPU tier got a tee of NVMM frames, or the reverse."""
+        monkeypatch.setattr(objects_detector, "detect_platform", lambda: platform)
+        monkeypatch.setattr(objects_detector, "_nvmm_tier_missing", lambda: "")
+        tier = EntryPoint(
+            name="nvmm_aggregator",
+            value="openral_runner.backends.gstreamer.objects_detector:ObjectsDetector",
+            group="openral.detector_tiers",
+        )
+        monkeypatch.setattr(objects_detector, "entry_points", lambda group: (tier,))
+
+        def tier_for(caps: str) -> DetectorTier:
+            return DetectorRunner(
+                Gst.parse_launch(f"appsrc ! {caps} ! tee name=cam ! fakesink"),
+                rtdetr_manifest,
+                onnx_path=onnx_path,
+                sensor_id="cam0",
+                on_detection=lambda md: None,
+                tee_name="cam",
+            )._tier
+
+        nvmm = "video/x-raw(memory:NVMM),format=NV12"
+        assert tier_for("video/x-raw,format=BGR") is DetectorTier.CPU_ONNX
+        assert tier_for(nvmm) is DetectorTier.NVMM_AGGREGATOR
+        monkeypatch.setattr(objects_detector, "_nvmm_tier_missing", lambda: "not installed")
+        with pytest.raises(ROSConfigError, match="enable_nvmm: false"):
+            tier_for(nvmm)
 
 
 # ── Non-live unit test: non-square input_size handoff ────────────────────────

@@ -15,6 +15,7 @@ Tier selection
 --------------
 ``select_detector_tier`` picks a tier this installation can build: the
 zero-copy tier on a Jetson that has it installed, the CPU tier everywhere else.
+Where the memory of the frames is known (``DetectorRunner``), that decides.
 ``make_objects_detector`` dispatches the resolved tier:
 
 * ``DetectorTier.CPU_ONNX`` → ``ObjectsDetector`` (ONNXRuntime,
@@ -151,7 +152,9 @@ def _nvmm_tier_missing() -> str:
     return "not installed"
 
 
-def select_detector_tier(platform: Platform | None = None) -> DetectorTier:
+def select_detector_tier(
+    platform: Platform | None = None, *, nvmm: bool | None = None
+) -> DetectorTier:
     """Return the best detector tier that this installation can build.
 
     ``DetectorTier.NVMM_AGGREGATOR`` on a Jetson (``Platform.TEGRA``) whose
@@ -165,21 +168,37 @@ def select_detector_tier(platform: Platform | None = None) -> DetectorTier:
     Args:
         platform: Override the platform detection.  ``None`` calls
             ``detect_platform``.
+        nvmm: Whether the branch's frames are in ``memory:NVMM``, where that is
+            known. It then decides instead of the platform: each tier reads only
+            its own memory.
 
     Returns:
         The selected ``DetectorTier``.
+
+    Raises:
+        ROSConfigError: The frames are in ``memory:NVMM`` and nothing here reads them.
 
     Example:
         >>> from openral_runner.backends.gstreamer.pipeline import Platform
         >>> select_detector_tier(Platform.CPU_ONLY)
         <DetectorTier.CPU_ONNX: 'cpu_onnx'>
     """
-    resolved = platform if platform is not None else detect_platform()
-    if resolved is not Platform.TEGRA:
+    if nvmm is None:
+        resolved = platform if platform is not None else detect_platform()
+        zero_copy = resolved is Platform.TEGRA
+    else:
+        zero_copy = nvmm
+    if not zero_copy:
         return DetectorTier.CPU_ONNX
     missing = _nvmm_tier_missing()
     if not missing:
         return DetectorTier.NVMM_AGGREGATOR
+    if nvmm:
+        raise ROSConfigError(
+            "the camera's frames are in memory:NVMM, which only the zero-copy detector tier "
+            f"reads, and that (openral-pro-trt) is {missing}. Set enable_nvmm: false for this "
+            "camera to detect with the open CPU tier."
+        )
     (log.info if missing == "not installed" else log.warning)(
         "detector_tier.fallback",
         tier=DetectorTier.CPU_ONNX.value,
