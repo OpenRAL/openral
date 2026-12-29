@@ -437,6 +437,12 @@ class UnitreeHgRealHAL(RosControlHAL):
             ok=held, controllers=(*names, freeze), states=states, detail="; ".join(notes)
         )
 
+    def _finish_switch(
+        self, seam: ControllerStopSeam, names: tuple[str, ...]
+    ) -> ControllerSwitchReport:
+        """The same swap: it may be repeated, and plain deactivation would drop the robot."""
+        return self._stop_switch(seam, names)
+
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
     def disconnect(self) -> None:

@@ -34,10 +34,14 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
+import signal
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -477,3 +481,227 @@ def test_a_refused_vendor_stop_is_reported_unacknowledged_and_still_latches(
         finally:
             dashboard.close()
             h.close()
+
+
+@pytest.mark.parametrize("arrives_as", [KeyboardInterrupt, RuntimeError])
+def test_a_signal_during_the_estop_still_stops_the_controllers(
+    tmp_path: Path, arrives_as: type[BaseException]
+) -> None:
+    """Ctrl+C or SIGTERM broke off the wait for the controllers, and ``disconnect`` stops none.
+
+    ``one_interrupt_per_burst`` raises ``KeyboardInterrupt``. In the middle of a take, rclpy turns
+    it into a ``RuntimeError``, which the HAL reports as a stop that was not acknowledged.
+    """
+    hal = _real_hal("ur5e")
+    controllers = _controller_joints(hal)
+    urdf = write_generic_system_urdf(
+        tmp_path / "ur5e.urdf", name="ur5e", joints=hal.ros2_control_joint_names()
+    )
+    config = write_controller_config(tmp_path / "controllers.yaml", controllers)
+    with bring_up(tmp_path, urdf=urdf, config=config, controllers=list(controllers)):
+        h = _Harness("ur5e_signal", _manifest_for("ur5e", tmp_path))
+        try:
+            h.start()
+            seam = h.node._hal._stop_seam
+            waits = seam.deactivate_controllers
+
+            def interrupted(*_args: Any, **_kwargs: Any) -> Any:
+                seam.deactivate_controllers = waits
+                raise arrives_as
+
+            seam.deactivate_controllers = interrupted
+            with suppress(KeyboardInterrupt):
+                h.node._on_estop(h._empty())
+            assert all(h.controller_states().get(name) == "active" for name in controllers)
+            h.node.shutdown_hal()
+            states = h.controller_states()
+            assert all(states.get(name) == "inactive" for name in controllers), states
+        finally:
+            h.close()
+
+
+# It says when it looks for a service and when a request has gone out: a signal must come after.
+_HAL_PROCESS = """
+from openral_hal.lifecycle import make_lifecycle_main_from_manifest
+from rclpy.client import Client
+
+wait_for_service, call_async = Client.wait_for_service, Client.call_async
+
+def says_it_waits(self, timeout_sec=None):
+    print("looks for", self.srv_name, flush=True)
+    return wait_for_service(self, timeout_sec)
+
+def says_it_sent(self, request):
+    future = call_async(self, request)
+    print("request sent to", self.srv_name, flush=True)
+    return future
+
+Client.wait_for_service, Client.call_async = says_it_waits, says_it_sent
+make_lifecycle_main_from_manifest("openral_hal_estop_exit")()
+"""
+
+
+class _HalProcess:
+    """The production HAL node in a process of its own, which gets real signals."""
+
+    def __init__(self, tmp: Path, manifest: Path) -> None:
+        import rclpy
+        from lifecycle_msgs.msg import Transition
+        from lifecycle_msgs.srv import ChangeState
+
+        self._log = tmp / "hal.log"
+        params = ["-p", f"robot_yaml:={manifest}", "-p", "hal_mode:=real"]
+        with self._log.open("wb") as out:
+            self.process = subprocess.Popen(
+                [sys.executable, "-c", _HAL_PROCESS, "--ros-args", *params],
+                stdout=out,
+                stderr=out,
+                env={k: v for k, v in os.environ.items() if not k.startswith("OTEL_")},
+            )
+        self._rclpy = rclpy
+        rclpy.init()
+        self.node = rclpy.create_node("estop_exit_observer")
+        try:
+            change = self.node.create_client(ChangeState, "/openral_hal_estop_exit/change_state")
+            assert change.wait_for_service(120), self.said()
+            for step in (Transition.TRANSITION_CONFIGURE, Transition.TRANSITION_ACTIVATE):
+                done = change.call_async(ChangeState.Request(transition=Transition(id=step)))
+                rclpy.spin_until_future_complete(self.node, done, timeout_sec=60)
+                assert done.done() and done.result().success, self.said()
+        except BaseException:
+            self.close()
+            raise
+
+    def said(self) -> str:
+        return self._log.read_text()
+
+    def wait(self, reached: Callable[[], bool], timeout_s: float) -> bool:
+        deadline = time.monotonic() + timeout_s
+        while not reached() and time.monotonic() < deadline:
+            self._rclpy.spin_once(self.node, timeout_sec=0.01)
+        return reached()
+
+    def ended(self) -> bool:
+        return self.process.poll() is not None
+
+    def estop_cut_off(self, *, once: str = "request sent to") -> float:
+        """SIGTERM ``once`` the HAL got that far with the controllers' stop; when it was sent."""
+        from std_msgs.msg import Empty
+
+        estop = self.node.create_publisher(Empty, "/openral/estop", 10)
+        assert self.wait(lambda: estop.get_subscription_count() > 0, 10)
+        estop.publish(Empty())
+        reached = re.compile(rf"estop_received.*{once} \S*switch_controller\n", re.DOTALL)
+        assert self.wait(lambda: reached.search(self.said()) is not None, 5), self.said()
+        self.process.send_signal(signal.SIGTERM)
+        return time.monotonic()
+
+    def assert_ended_within_the_limit(self, asked: float) -> None:
+        """The last stop gave its verdict in time, and the process was not killed at the limit."""
+        verdict = "estop NOT acknowledged downstream — only the local latch"
+        assert self.wait(lambda: verdict in self.said(), 5), self.said()
+        assert time.monotonic() - asked < 4, self.said()
+        # Cyclone itself may take some seconds more to exit, after the HAL's disconnect.
+        assert self.wait(self.ended, 20), self.said()
+        assert self.process.returncode == 0, self.said()
+
+    def close(self) -> None:
+        self.process.kill()
+        self.process.wait()
+        self.node.destroy_node()
+        self._rclpy.try_shutdown()
+
+
+@contextmanager
+def _ur5e_process(tmp_path: Path) -> Iterator[tuple[_HalProcess, subprocess.Popen[bytes], Any]]:
+    from tests.integration.fakes.fake_ur_dashboard import FakeURDashboard
+
+    hal = _real_hal("ur5e")
+    controllers = _controller_joints(hal)
+    urdf = write_generic_system_urdf(
+        tmp_path / "ur5e.urdf", name="ur5e", joints=hal.ros2_control_joint_names()
+    )
+    config = write_controller_config(tmp_path / "controllers.yaml", controllers)
+    with bring_up(tmp_path, urdf=urdf, config=config, controllers=list(controllers)) as manager:
+        process = _HalProcess(tmp_path, _manifest_for("ur5e", tmp_path))
+        dashboard = FakeURDashboard()
+        try:
+            yield process, manager, dashboard
+        finally:
+            dashboard.close()
+            process.close()
+            with suppress(ProcessLookupError):
+                os.killpg(manager.pid, signal.SIGCONT)
+
+
+def test_a_stop_that_took_effect_before_the_signal_is_acknowledged(tmp_path: Path) -> None:
+    """The switch was sent already: asked again, STRICT refuses the inactive controllers."""
+    with _ur5e_process(tmp_path) as (hal, manager, dashboard):
+        os.killpg(manager.pid, signal.SIGSTOP)
+        hal.estop_cut_off()
+        os.killpg(manager.pid, signal.SIGCONT)
+        assert hal.wait(hal.ended, 10), hal.said()
+        assert hal.process.returncode == 0, hal.said()
+        assert "hardware estop completed" in hal.said(), hal.said()
+        assert "scaled_joint_trajectory_controller': 'inactive'" in hal.said(), hal.said()
+        assert dashboard.stop_calls == 1
+
+
+@pytest.mark.parametrize("ended_by", [signal.SIGINT, signal.SIGKILL])
+def test_a_controller_manager_that_ended_too_does_not_keep_the_vendor_stop(
+    tmp_path: Path, ended_by: signal.Signals
+) -> None:
+    """The deploy's own Ctrl+C ends both. The HAL waited out its whole exit limit for it.
+
+    Killed, the manager stays in the ROS graph for a while: the HAL's request goes out and is
+    never answered, and that wait must not hold the signal back either.
+    """
+    with _ur5e_process(tmp_path) as (hal, manager, dashboard):
+        os.killpg(manager.pid, ended_by)
+        manager.wait(20)
+        gone = ended_by == signal.SIGINT
+        asked = hal.estop_cut_off(once="looks for" if gone else "request sent to")
+        assert hal.wait(lambda: dashboard.stop_calls == 1, 1.5), hal.said()
+        hal.assert_ended_within_the_limit(asked)
+
+
+def test_an_arm_whose_controller_manager_is_gone_does_not_keep_the_bases_stop(
+    tmp_path: Path,
+) -> None:
+    """The arm comes first in the manifest; the base's zeros must not wait for it."""
+    from geometry_msgs.msg import Twist
+    from openral_core.schemas import CONTROL_MODE_TO_UINT8, ControlMode
+    from openral_msgs.msg import ActionChunk
+
+    data = yaml.safe_load((_REPO_ROOT / "robots/openamrobot_v2/robot.yaml").read_text())
+    arm, base, _lift = data["hal"]["parameters"]["defaults"]["parts"]
+    arm["params"]["require_can_links"] = False
+    base["params"]["cmd_vel_topic"] = "/exit_platform/twist"
+    (tmp_path / "openarm").symlink_to(_REPO_ROOT / "robots/openarm")  # the arm part's manifest
+    manifest = tmp_path / "openamrobot_v2/robot.yaml"
+    manifest.parent.mkdir()
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False))
+    hal = _HalProcess(tmp_path, manifest)  # no controller_manager at all
+    try:
+        heard: list[float] = []
+        hal.node.create_subscription(
+            Twist, "/exit_platform/twist", lambda m: heard.append(m.linear.x), 10
+        )
+        drive = hal.node.create_publisher(ActionChunk, "/openral/safe_action", 50)
+        chunk = ActionChunk(n_dof=6, horizon=1)
+        chunk.control_mode = CONTROL_MODE_TO_UINT8[ControlMode.BODY_TWIST]
+        chunk.flat = [0.1, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+        def drives() -> bool:
+            drive.publish(chunk)
+            hal.wait(lambda: False, 0.05)
+            return bool(heard) and heard[-1] == pytest.approx(0.1)
+
+        assert hal.wait(drives, 10), hal.said()
+        asked = hal.estop_cut_off(once="looks for")
+        before = len(heard)
+        assert hal.wait(lambda: heard[before:].count(0.0) >= 5, 1.5), (heard, hal.said())
+        hal.assert_ended_within_the_limit(asked)
+        assert "stop_not_delivered" not in hal.said()
+    finally:
+        hal.close()

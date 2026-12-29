@@ -14,6 +14,8 @@ this file is `tests/integration/test_real_hal_estop_ros2_control_live.py`.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import pytest
 from openral_core.exceptions import ROSConfigError, ROSEStopRequested, ROSRuntimeError
 from openral_core.schemas import (
@@ -31,6 +33,7 @@ from openral_hal.protocol import EStopRecovery, LifecycleEStopHAL, ResettableLif
 from openral_hal.ros_control import (
     ControllerStoppable,
     ControllerStopSeam,
+    ControllerSwitchReport,
     DownstreamStopReporting,
     RosControlHAL,
 )
@@ -261,3 +264,79 @@ def test_a_plain_exception_from_the_seam_is_contained_in_the_report() -> None:
     assert report.vendor_stop == "/vendor/halt"
     with pytest.raises(ROSRuntimeError):
         hal.send_action(_move(0.1))
+
+
+def test_a_finished_estop_deactivates_only_what_is_still_active() -> None:
+    """A STRICT manager refuses a request that names a controller the first try stopped."""
+    from openral_hal.openarm_real import OpenArmRealHAL
+
+    hal = OpenArmRealHAL(require_can_links=False)
+    names = hal.controller_names()
+    transport = SimTransport(n_joints=len(hal.ros2_control_joint_names()), controllers=names)
+    hal.attach_transport(transport.publish, transport.state)
+    hal.attach_controller_stop(transport)
+    hal.connect()
+    transport.deactivate_controllers(names[:1], timeout_s=1.0)
+
+    with pytest.raises(ROSEStopRequested, match="downstream stop acknowledged"):
+        hal.finish_estop(timeout_s=1.0)
+    assert transport.switch_calls[1:] == [("deactivate", tuple(names[1:]))]
+    assert all(transport.controller_state(name) == "inactive" for name in names)
+
+
+def test_a_finished_estop_of_a_manager_that_lists_nothing_is_not_acknowledged() -> None:
+    hal, transport = _wired(controllers=["some_other_controller"])
+    with pytest.raises(ROSEStopRequested, match="NOT acknowledged"):
+        hal.finish_estop(timeout_s=1.0)
+    assert transport.switch_calls == []  # nothing active by that name to ask for
+    assert hal.last_stop_report is not None and not hal.last_stop_report.stopped
+
+
+class _StalledManager(SimTransport):
+    """Its activation waits unread; it takes the switches in order, and lists in between."""
+
+    waiting: tuple[str, ...] = ()
+
+    def activate_controllers(
+        self, names: Sequence[str], *, timeout_s: float
+    ) -> ControllerSwitchReport:
+        """The request is out; a signal ends the wait for its answer."""
+        self.waiting = tuple(names)
+        raise KeyboardInterrupt
+
+    def deactivate_controllers(
+        self, names: Sequence[str], *, timeout_s: float
+    ) -> ControllerSwitchReport:
+        """STRICT, after what waits: a name that is not active refuses the request."""
+        if self.waiting:
+            super().activate_controllers(self.waiting, timeout_s=timeout_s)
+            self.waiting = ()
+        states = {n: self.controller_state(n) for n in names}
+        if any(s != "active" for s in states.values()):
+            return ControllerSwitchReport(ok=False, controllers=tuple(names), states=states)
+        return super().deactivate_controllers(names, timeout_s=timeout_s)
+
+
+@pytest.mark.parametrize("reactivated", [2, 1, 0])
+def test_a_finished_estop_does_not_trust_a_listing_from_before_the_cut_off_reset(
+    reactivated: int,
+) -> None:
+    """``inactive`` was listed while the re-activation still waited at the manager."""
+    from openral_hal.openarm_real import OpenArmRealHAL
+
+    hal = OpenArmRealHAL(require_can_links=False)
+    names = hal.controller_names()
+    transport = _StalledManager(n_joints=len(hal.ros2_control_joint_names()), controllers=names)
+    hal.attach_transport(transport.publish, transport.state)
+    hal.attach_controller_stop(transport)
+    hal.connect()
+    with pytest.raises(ROSEStopRequested):
+        hal.estop()
+    with pytest.raises(KeyboardInterrupt):
+        hal.reset_estop()
+    transport.waiting = transport.waiting[:reactivated]
+
+    with pytest.raises(ROSEStopRequested, match="downstream stop acknowledged"):
+        hal.finish_estop(timeout_s=1.0)
+    assert transport.waiting == ()
+    assert all(transport.controller_state(name) == "inactive" for name in names)

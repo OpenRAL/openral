@@ -122,6 +122,10 @@ record that the robot was not stopped. Check the robot and run
 reset before you quit, and when the safety kernel itself was killed or crashed, or the
 computer crashed or lost power. The command says why the robot was stopped.
 
+Franka, UR, Sawyer, ALOHA, Galaxea A1, Unitree and the other `ros2_control` robots do not come
+back from a stop while the deploy runs (see [After an e-stop](#after-an-e-stop)). On these, reset,
+end the deploy with Ctrl-C and start it again: that start is not stopped.
+
 **The next start is not stopped** in these cases. Check the robot before you start again:
 
 - Another part of the deploy crashed. The rest then ends in good order, the safety kernel

@@ -404,6 +404,26 @@ TEST_F(StopRecordTest, OnlyACleanUnlatchedExitComesUpUnlatched) {
 
 // The operator reads why the robot was stopped, not that the last kernel was a restart too:
 // after any number of restarts, chunks dropped in between, and a crash before the reset.
+TEST_F(StopRecordTest, AStopThatWaitsUnreadWhenTheKernelEndsIsRecorded) {
+  write_record(record_text("clear"));
+  auto node = kernel();
+  ASSERT_TRUE(up(*node));
+  ASSERT_FALSE(node->fault_latched());
+  auto button = std::make_shared<rclcpp::Node>("button");
+  auto pub = button->create_publisher<std_msgs::msg::Empty>(
+      "/openral/estop", rclcpp::QoS(rclcpp::KeepLast(10)).reliable());
+  for (int i = 0; i < 500 && pub->get_subscription_count() == 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  pub->publish(std_msgs::msg::Empty());
+  ASSERT_TRUE(pub->wait_for_all_acked(std::chrono::seconds(5)));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  rclcpp::shutdown();  // the Ctrl-C that ends spin(): nothing reads the stop any more
+  down(*node);
+  EXPECT_TRUE(node->fault_latched());
+  EXPECT_EQ(read_text(path_).rfind("openral-stop-record 1 stopped", 0), 0U) << read_text(path_);
+}
+
 TEST_F(StopRecordTest, TheFirstReasonSurvivesEveryRestartUntilTheReset) {
   auto node = kernel();
   ASSERT_TRUE(up(*node));
