@@ -33,6 +33,7 @@ from typing import Any
 
 import pytest
 from _launch_test_common import import_launch_module as _import_launch_module
+from structlog.testing import capture_logs
 
 # ── Guards ───────────────────────────────────────────────────────────────────
 
@@ -211,8 +212,12 @@ def test_a_token_for_another_collector_does_not_go_to_the_dashboard(
     ("collector", "kept"),
     [
         ("https://otlp.example.com:4318", True),
+        ("HTTPS://otlp.example.com:4318", True),
         ("http://otelcol:4318", True),
+        ("http://otel.localhost:4318", True),
         ("http://otlp.example.com:4318", False),
+        ("http://robot:hidden-pw@otlp.example.com:4318", False),
+        ("http://[broken:4318", False),
         (None, False),  # the kernel then posts to localhost
     ],
 )
@@ -224,9 +229,14 @@ def test_the_kernel_gets_no_token_it_would_send_in_clear_text(
     monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
     if collector is not None:
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", collector)
-    for pkg, env in _collect_additional_envs(enable_dashboard=False):
+    with capture_logs() as logs:
+        envs = _collect_additional_envs(enable_dashboard=False)
+    for pkg, env in envs:
         emptied = env.get("OTEL_EXPORTER_OTLP_HEADERS") == ""
         assert emptied is (pkg == "openral_safety_kernel" and not kept), pkg
+    said = [log for log in logs if log["event"] == "telemetry.headers_withheld"]
+    assert len(said) == (0 if kept else 1)
+    assert "s3cret" not in str(said) and "hidden-pw" not in str(said)
 
 
 def test_dashboard_enabled_forwards_otlp_endpoint_to_every_node() -> None:

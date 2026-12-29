@@ -192,20 +192,26 @@ def configure_observability(
 
         protocol = _protocol()
         span_exporter_cls, metric_exporter_cls, log_exporter_cls = _load_exporters(protocol)
+        built: list[Any] = []  # reason: three exporter types without a common base
         try:
-            span_exporter = build_exporter(span_exporter_cls, resolved, "traces", protocol)
-            metric_exporter = build_exporter(metric_exporter_cls, resolved, "metrics", protocol)
-            log_exporter = build_exporter(log_exporter_cls, resolved, "logs", protocol)
-        except (RuntimeError, OSError, ValueError) as exc:
-            # Such as a credential provider that is not installed. A robot node starts
-            # without its telemetry then.
-            _LOG.error("observability.exporter_failed: no telemetry is sent: %s", exc)
-            _service_name = service_name
-            _endpoint = None
+            built.append(build_exporter(span_exporter_cls, resolved, "traces", protocol))
+            built.append(build_exporter(metric_exporter_cls, resolved, "metrics", protocol))
+            built.append(build_exporter(log_exporter_cls, resolved, "logs", protocol))
+        except Exception as exc:  # reason: a credential provider may raise anything
+            # A robot node starts without its telemetry then.
+            _LOG.error("observability.exporter_failed: nothing is sent to this collector: %s", exc)
+            for exporter in built:
+                exporter.shutdown()
+            if _tracer_provider is None:
+                _service_name = service_name
+                _endpoint = None
+            # Otherwise the earlier providers still export to ``_endpoint``.
             from openral_observability.logging import apply_structlog_level_floor
 
             apply_structlog_level_floor()
             return False
+
+        span_exporter, metric_exporter, log_exporter = built
 
         sampler = _resolve_sampler(sample_ratio)
         tracer_provider = TracerProvider(resource=resource, sampler=sampler)

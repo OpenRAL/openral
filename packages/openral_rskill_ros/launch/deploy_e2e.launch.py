@@ -4972,7 +4972,11 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # ``--no-dashboard`` left every node blocked for ~30s on connection
     # retries to a port nothing was listening on, stalling every
     # headless caller (CI runs, audit tools, batch scripts).
-    from openral_observability.otlp import credential_variables, on_own_network
+    from openral_observability.otlp import (
+        clear_text_to_others,
+        credential_variables,
+        without_password,
+    )
 
     no_credentials = dict.fromkeys(credential_variables(), "")
     kernel_env = dict(otel_env)
@@ -4986,8 +4990,15 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     else:
         # The kernel posts to this over HTTP, or to localhost if it is not set.
         collector = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
-        if not collector.startswith("https://") and not (collector and on_own_network(collector)):
+        if clear_text_to_others(collector, "traces", "http/protobuf"):
             kernel_env |= no_credentials
+            if any(name.endswith("_HEADERS") for name in no_credentials):
+                structlog.get_logger("deploy_e2e").warning(
+                    "telemetry.headers_withheld",
+                    node="openral_safety_kernel",
+                    endpoint=without_password(collector) or "not set",
+                    hint="set OTEL_EXPORTER_OTLP_ENDPOINT to an https:// address",
+                )
     reasoner_env = {**otel_env, "OPENRAL_REASONER_MODEL": reasoner_model}
     max_tokens = os.environ.get("OPENRAL_REASONER_MAX_TOKENS")
     if max_tokens or reasoner_model in {"gpt-5.5", "gpt-5.6"}:
