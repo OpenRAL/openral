@@ -21,7 +21,8 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
-from openral_core.sidecar_identity import SIDECAR_INSTANCE_ENV
+from openral_core.exceptions import ROSConfigError
+from openral_core.sidecar_identity import SIDECAR_INSTANCE_ENV, require_sidecar_identity
 
 msgpack = pytest.importorskip("msgpack")
 zmq = pytest.importorskip("zmq")
@@ -60,6 +61,17 @@ _INSTANCE = "5f0c"
 @pytest.fixture(autouse=True)
 def _given_instance(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(SIDECAR_INSTANCE_ENV, _INSTANCE)  # as ``SidecarClient`` gives its child
+
+
+def test_a_reply_that_leaves_out_an_expected_key_is_refused() -> None:
+    """One without a ``revision`` passed for a client that expects none."""
+    named = {"model": "org/a", "revision": None, "instance": _INSTANCE}
+    expected = {"model": "org/a", "revision": None}
+    where = {"what": "test", "endpoint": "tcp://127.0.0.1"}
+    assert require_sidecar_identity({"identity": named}, expected, **where) == _INSTANCE
+    del named["revision"]
+    with pytest.raises(ROSConfigError, match=r"serves \{'revision': '\(not named\)'\}"):
+        require_sidecar_identity({"identity": named}, expected, **where)
 
 
 def _module(name: str) -> ModuleType:
