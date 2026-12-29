@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import grpc
+import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
 import pytest
 from openral_core.exceptions import ROSConfigError
 from openral_observability import _sdk, otlp
@@ -41,6 +41,7 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2_grpc import (
     TraceServiceServicer,
     add_TraceServiceServicer_to_server,
 )
+from opentelemetry.sdk._logs.export import LogRecordExporter
 
 _TOKEN = "Bearer s3cret"
 
@@ -72,7 +73,7 @@ def _grpc_collector() -> Iterator[tuple[int, list[str | None]]]:
             return ExportTraceServiceResponse()
 
     server = grpc.server(ThreadPoolExecutor(2))
-    add_TraceServiceServicer_to_server(Traces(), server)
+    add_TraceServiceServicer_to_server(Traces(), server)  # type: ignore[no-untyped-call]  # reason: generated code
     port = server.add_insecure_port("127.0.0.1:0")
     server.start()
     try:
@@ -114,6 +115,10 @@ def _send_a_span(endpoint: str) -> None:
     assert provider is not None
     provider.get_tracer(__name__).start_span("a-span").end()
     assert provider.force_flush()
+
+
+def _close(exporter: LogRecordExporter) -> None:
+    exporter.shutdown()  # type: ignore[no-untyped-call]  # reason: OTel leaves it unannotated
 
 
 def test_grpc_in_clear_text_to_others_has_no_token(
@@ -165,12 +170,12 @@ def test_the_compliance_log_is_not_shipped_with_a_token_in_clear_text(
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", protocol)
     with pytest.raises(ROSConfigError, match="clear text"):
         log_exporter("http://otlp.example.com:4318")
-    log_exporter("https://otlp.example.com:4318").shutdown()
-    log_exporter("http://otelcol:4318").shutdown()
+    _close(log_exporter("https://otlp.example.com:4318"))
+    _close(log_exporter("http://otelcol:4318"))
     for name in credential_variables():
         monkeypatch.setenv(name, "")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-scope-orgid=traces-only")
-    log_exporter("http://otlp.example.com:4318").shutdown()
+    _close(log_exporter("http://otlp.example.com:4318"))
 
 
 @pytest.mark.parametrize(
@@ -189,7 +194,7 @@ def test_the_compliance_log_goes_with_tls_unless_told_otherwise(
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_INSECURE", asked)
     exporter = log_exporter(endpoint)
     assert exporter._insecure is insecure  # type: ignore[attr-defined]  # reason: OTel's own
-    exporter.shutdown()
+    _close(exporter)
 
 
 def test_a_node_starts_without_the_provider_that_the_environment_names(
@@ -265,8 +270,7 @@ def test_only_a_provider_that_the_exporter_asks_counts_as_a_token(
         with pytest.raises(ROSConfigError, match="clear text"):
             log_exporter("http://otlp.example.com:4318")
     else:
-        exporter = log_exporter("http://otlp.example.com:4318")
-        exporter.shutdown()  # type: ignore[no-untyped-call]  # reason: OTel leaves it unannotated
+        _close(log_exporter("http://otlp.example.com:4318"))
 
 
 @pytest.mark.parametrize(
