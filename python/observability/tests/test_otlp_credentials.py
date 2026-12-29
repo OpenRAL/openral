@@ -1,0 +1,428 @@
+"""A collector's token goes to that collector, and never in clear text to others.
+
+Real exporters and real servers on loopback. ``dns:///127.0.0.1`` and ``http://0x7f000001``
+reach them too, but nothing in the name proves it: OpenRAL takes both for somebody else's.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
+import pytest
+from openral_core.exceptions import ROSConfigError
+from openral_observability import _sdk, otlp
+from openral_observability.compliance import images_may_leave_host
+from openral_observability.dashboard import attach
+from openral_observability.dashboard.attach import spawn_dashboard
+from openral_observability.dashboard.server import _spawn_child
+from openral_observability.otlp import (
+    clear_text_to_others,
+    credential_variables,
+    is_insecure,
+    log_exporter,
+    without_password,
+)
+from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+    ExportTraceServiceRequest,
+    ExportTraceServiceResponse,
+)
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2_grpc import (
+    TraceServiceServicer,
+    add_TraceServiceServicer_to_server,
+)
+from opentelemetry.sdk._logs.export import LogRecordExporter
+
+_TOKEN = "Bearer s3cret"
+
+
+@pytest.fixture(autouse=True)
+def with_a_token(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    otlp._warn_of_withheld.cache_clear()
+    otlp._warn_of_tls.cache_clear()
+    for name in ("_service_name", "_endpoint"):
+        monkeypatch.setattr(_sdk, name, None)
+    for name in list(os.environ):
+        if "_OTLP_" in name:
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20s3cret")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "authorization=Bearer%20s3cret")
+    yield
+    _sdk.shutdown_observability()
+
+
+@contextmanager
+def _grpc_collector() -> Iterator[tuple[int, list[str | None]]]:
+    tokens: list[str | None] = []
+
+    class Traces(TraceServiceServicer):
+        def Export(  # noqa: N802  # reason: the service's own name
+            self, request: ExportTraceServiceRequest, context: grpc.ServicerContext
+        ) -> ExportTraceServiceResponse:
+            tokens.append(dict(context.invocation_metadata()).get("authorization"))
+            return ExportTraceServiceResponse()
+
+    server = grpc.server(ThreadPoolExecutor(2))
+    add_TraceServiceServicer_to_server(Traces(), server)  # type: ignore[no-untyped-call]  # reason: generated code
+    port = server.add_insecure_port("127.0.0.1:0")
+    server.start()
+    try:
+        yield port, tokens
+    finally:
+        server.stop(None).wait()
+
+
+@contextmanager
+def _http_collector() -> Iterator[tuple[int, list[str | None]]]:
+    tokens: list[str | None] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/v1/traces":
+                tokens.append(self.headers["Authorization"])
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            return None
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield server.server_port, tokens
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def _send_a_span(endpoint: str) -> None:
+    assert _sdk.configure_observability(service_name="test-token", endpoint=endpoint)
+    provider = _sdk._tracer_provider  # the global one may be another test's
+    assert provider is not None
+    provider.get_tracer(__name__).start_span("a-span").end()
+    assert provider.force_flush()
+
+
+def _close(exporter: LogRecordExporter) -> None:
+    exporter.shutdown()  # type: ignore[no-untyped-call]  # reason: OTel leaves it unannotated
+
+
+def test_grpc_in_clear_text_to_others_has_no_token(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_INSECURE", "true")
+    with _grpc_collector() as (port, tokens):
+        _send_a_span(f"dns:///127.0.0.1:{port}")
+    assert tokens == [None]
+    assert caplog.text.count("telemetry.headers_withheld") == 1
+    assert os.environ["OTEL_EXPORTER_OTLP_HEADERS"]  # hidden from the exporters only
+
+
+def test_grpc_on_ones_own_network_keeps_the_token(caplog: pytest.LogCaptureFixture) -> None:
+    with _grpc_collector() as (port, tokens):
+        _send_a_span(f"127.0.0.1:{port}")
+    assert tokens == [_TOKEN]
+    assert "headers_withheld" not in caplog.text
+
+
+@pytest.mark.parametrize(("host", "token"), [("0x7f000001", None), ("127.0.0.1", _TOKEN)])
+def test_http_in_clear_text_to_others_has_no_token(
+    monkeypatch: pytest.MonkeyPatch, host: str, token: str | None
+) -> None:
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    with _http_collector() as (port, tokens):
+        _send_a_span(f"http://{host}:{port}")
+    assert tokens == [token]
+
+
+@pytest.mark.parametrize(("host", "token"), [("0x7f000001", None), ("127.0.0.1", "Basic cjpw")])
+def test_a_password_in_the_url_is_not_sent_in_clear_text_to_others(
+    monkeypatch: pytest.MonkeyPatch, host: str, token: str | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    for name in credential_variables():
+        monkeypatch.delenv(name)
+    with _http_collector() as (port, tokens):
+        _send_a_span(f"http://r:p@{host}:{port}")
+    assert tokens == [token]
+    assert "r:p@" not in caplog.text
+
+
+@pytest.mark.parametrize("protocol", ["grpc", "http/protobuf"])
+def test_the_compliance_log_is_not_shipped_with_a_token_in_clear_text(
+    monkeypatch: pytest.MonkeyPatch, protocol: str
+) -> None:
+    """Nor without it: a record that a collector took under another tenant is not sent again."""
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", protocol)
+    with pytest.raises(ROSConfigError, match="clear text"):
+        log_exporter("http://otlp.example.com:4318")
+    _close(log_exporter("https://otlp.example.com:4318"))
+    _close(log_exporter("http://otelcol:4318"))
+    for name in credential_variables():
+        monkeypatch.setenv(name, "")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-scope-orgid=traces-only")
+    _close(log_exporter("http://otlp.example.com:4318"))
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "asked", "insecure"),
+    [
+        ("otelcol:4317", None, False),
+        ("otelcol:4317", "1", True),
+        ("http://otelcol:4317", None, True),
+        ("http://otelcol:4317", "false", False),
+    ],
+)
+def test_the_compliance_log_goes_with_tls_unless_told_otherwise(
+    monkeypatch: pytest.MonkeyPatch, endpoint: str, asked: str | None, insecure: bool
+) -> None:
+    if asked is not None:
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_INSECURE", asked)
+    exporter = log_exporter(endpoint)
+    assert exporter._insecure is insecure  # type: ignore[attr-defined]  # reason: OTel's own
+    _close(exporter)
+
+
+def test_a_node_starts_without_the_provider_that_the_environment_names(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The exporters look for it only with TLS."""
+    monkeypatch.setenv("OTEL_PYTHON_EXPORTER_OTLP_GRPC_TRACES_CREDENTIAL_PROVIDER", "missing")
+    monkeypatch.setenv("OTEL_PYTHON_EXPORTER_OTLP_GRPC_CREDENTIAL_PROVIDER", "missing")
+    monkeypatch.setattr(_sdk, "_tracer_provider", None)
+    assert not _sdk.configure_observability(
+        service_name="test-provider", endpoint="otlp.example.com:4317"
+    )
+    assert _sdk._tracer_provider is None
+    assert "observability.exporter_failed" in caplog.text
+
+
+def test_a_node_starts_whatever_an_exporter_raises(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """OpenTelemetry's own error for this is a bare ``Exception``."""
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_COMPRESSION", "no-such-compression")
+    assert not _sdk.configure_observability(service_name="test-any", endpoint="127.0.0.1:4317")
+    assert "observability.exporter_failed" in caplog.text
+
+
+def test_an_exporter_error_does_not_show_the_password(caplog: pytest.LogCaptureFixture) -> None:
+    """The error of ``urlsplit`` for a full-width colon holds the whole address."""
+    endpoint = "https://robot:s3cret@otlp.example.com\uff1a4317"
+    assert not _sdk.configure_observability(service_name="test-shown", endpoint=endpoint)
+    assert "observability.exporter_failed" in caplog.text
+    assert "ValueError" in caplog.text
+    assert "s3cret" not in caplog.text
+
+
+def test_a_failed_second_collector_leaves_the_first_one_in_force(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first still gets the telemetry, so its address decides about images."""
+    monkeypatch.delenv("OPENRAL_TELEMETRY_IMAGE_CONSENT", raising=False)
+    first = "https://0x7f000001:1"  # not certainly local, and nobody listens
+    assert _sdk.configure_observability(service_name="test-first", endpoint=first)
+    provider = _sdk._tracer_provider
+    closed: list[OTLPSpanExporter] = []
+    shutdown = OTLPSpanExporter.shutdown
+
+    def noted(exporter: OTLPSpanExporter) -> None:
+        closed.append(exporter)
+        shutdown(exporter)
+
+    monkeypatch.setattr(OTLPSpanExporter, "shutdown", noted)
+    # The span exporter can be made, the metric exporter cannot.
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_COMPRESSION", "no-such-compression")
+    assert not _sdk.configure_observability(
+        service_name="test-second", endpoint="https://0x7f000001:2"
+    )
+    assert _sdk._tracer_provider is provider
+    assert not images_may_leave_host()
+    assert [exporter._endpoint for exporter in closed] == ["0x7f000001:2"]
+    assert _sdk.configure_observability(service_name="test-first", endpoint=first)
+    assert _sdk._tracer_provider is provider
+
+
+@pytest.mark.parametrize(
+    ("protocol", "provider", "refused"),
+    [
+        ("grpc", "OTEL_PYTHON_EXPORTER_OTLP_GRPC_CREDENTIAL_PROVIDER", False),
+        ("grpc", "OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER", False),
+        ("http/protobuf", "OTEL_PYTHON_EXPORTER_OTLP_GRPC_LOGS_CREDENTIAL_PROVIDER", False),
+        ("http/protobuf", "OTEL_PYTHON_EXPORTER_OTLP_HTTP_TRACES_CREDENTIAL_PROVIDER", False),
+        ("http/protobuf", "OTEL_PYTHON_EXPORTER_OTLP_HTTP_LOGS_CREDENTIAL_PROVIDER", True),
+        ("http/protobuf", "OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER", True),
+    ],
+)
+def test_only_a_provider_that_the_exporter_asks_counts_as_a_token(
+    monkeypatch: pytest.MonkeyPatch, protocol: str, provider: str, refused: bool
+) -> None:
+    for name in credential_variables():
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", protocol)
+    monkeypatch.setenv(provider, "somebody")
+    if refused:
+        with pytest.raises(ROSConfigError, match="clear text"):
+            log_exporter("http://otlp.example.com:4318")
+    else:
+        _close(log_exporter("http://otlp.example.com:4318"))
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://robot:s3/cret@otlp.example:4318",
+        "http://robot:/s3cret@otlp.example:4318",
+        "http://robot:12/s3cret@otlp.example:4318",  # 12 could be a port
+        "http://robot:s3?cret@otlp.example:4318",
+        "http://robot:s3#cret@otlp.example:4318",
+        "http://robot:s3@x/cret@otlp.example:4318",
+        "robot:s3/cret@otlp.example:4317",
+        "http://robot:s3/cret@otlp.example/?to=a@b",
+        "http://robot:s3/cret?a=b@otlp.example",
+        "http://robot:12?s3=cret@otlp.example:4318",  # 12 could be a port
+        "https://otlp.example/v1?to=ops@example.com",  # no password, but it looks the same
+    ],
+)
+def test_an_endpoint_whose_password_cannot_be_told_apart_is_hidden(endpoint: str) -> None:
+    assert without_password(endpoint) == otlp._HIDDEN
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "shown"),
+    [
+        ("http://robot:s3@cret@otlp.example:4318/v1", "http://otlp.example:4318"),
+        ("robot:s3cret@otlp.example:4317", "otlp.example:4317"),
+        ("https://otlp.example:4318?api_key=s3cret", "https://otlp.example:4318"),
+        ("dns:///otlp.example:4317?key=s3cret", "dns:///otlp.example:4317"),
+        *(
+            (same, same)
+            for same in (
+                "http://[fd00::1]:4318",
+                "otelcol:4317",
+                "dns:///otlp.example:4317",
+                "http://[broken:4318",
+                "",
+            )
+        ),
+    ],
+)
+def test_an_endpoint_without_its_password(endpoint: str, shown: str) -> None:
+    assert without_password(endpoint) == shown
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "clear"),
+    [
+        ("HTTPS://otlp.example.com:4318", False),
+        ("http://otel.localhost:4318", False),
+        ("http://otelcol:4318", False),
+        ("http://otlp.example.com:4318", True),
+        ("http://[broken:4318", True),
+        ("", True),
+    ],
+)
+def test_who_may_read_what_goes_over_http(endpoint: str, clear: bool) -> None:
+    """The deploy launch asks the same for the safety kernel's exporter."""
+    assert clear_text_to_others(endpoint, "traces", "http/protobuf") is clear
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "asked", "insecure"),
+    [
+        ("https://otelcol:4317", "true", False),
+        ("http://otelcol:4317", None, True),
+        ("otelcol:4317", None, True),
+        ("otelcol:4317", "", True),  # empty is unset
+        ("otelcol:4317", "false", False),
+        ("http://otelcol:4317", "false", False),
+        ("http://otlp.example.com:4317", None, True),
+        ("otlp.example.com:4317", None, False),
+        ("dns:///otlp.example.com:4317", None, False),
+        ("otlp.example.com:4317", "True", True),
+        ("http://otelcol:4317", "1", True),
+        ("grpc://10.0.0.5:4317", None, True),  # the exporters drop such a scheme
+        ("grpc://otlp.example.com:4317", None, False),
+        ("otel.localhost:4317", None, True),
+        ("http://otelcol:4317", "maybe", True),  # as if it were not set
+    ],
+)
+def test_who_decides_about_tls(
+    monkeypatch: pytest.MonkeyPatch, endpoint: str, asked: str | None, insecure: bool
+) -> None:
+    if asked is not None:
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_INSECURE", asked)
+    assert is_insecure(endpoint, "traces") is insecure
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_INSECURE", "true")
+    assert is_insecure(endpoint, "traces") is insecure  # another signal's
+    assert is_insecure(endpoint, "logs") is not endpoint.startswith("https")
+
+
+def test_a_public_collector_without_a_scheme_is_reached_with_tls(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A plain server cannot read it, so nothing arrives there."""
+    with _grpc_collector() as (port, tokens):
+        assert _sdk.configure_observability(
+            service_name="test-tls", endpoint=f"dns:///127.0.0.1:{port}"
+        )
+        assert _sdk._tracer_provider is not None
+        _sdk._tracer_provider.get_tracer(__name__).start_span("a-span").end()
+        _sdk._tracer_provider.force_flush(1_000)
+    assert tokens == []
+    assert caplog.text.count("telemetry.tls_assumed") == 1
+
+
+def test_a_child_of_the_dashboard_gets_no_token(tmp_path: Path) -> None:
+    out = tmp_path / "env.json"
+    script = f"import json, os; json.dump(dict(os.environ), open({str(out)!r}, 'w'))"
+    child = _spawn_child([sys.executable, "-c", script], host="0.0.0.0", port=4318)
+    assert child.wait(timeout=30) == 0
+    env = json.loads(out.read_text())
+    assert env["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://127.0.0.1:4318"
+    assert [name for name in env if name.endswith("_HEADERS")] == []
+
+
+def test_an_interrupted_dashboard_gives_the_token_back(
+    monkeypatch: pytest.MonkeyPatch, unused_tcp_port: int
+) -> None:
+    """The next command in the same ``openral`` session needs it."""
+    pytest.importorskip("uvicorn")
+    end = attach._shutdown_child
+
+    def interrupted(child: subprocess.Popen[bytes]) -> None:
+        end(child)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(attach, "_shutdown_child", interrupted)
+    before = dict(os.environ)
+    with (
+        pytest.raises(KeyboardInterrupt),
+        spawn_dashboard(port=unused_tcp_port, ready_timeout_s=60.0),
+    ):
+        pass
+    assert dict(os.environ) == before
+
+
+def test_an_attached_dashboard_gets_no_token(unused_tcp_port: int) -> None:
+    pytest.importorskip("uvicorn")
+    before = dict(os.environ)
+    assert len(credential_variables()) == 2
+    with spawn_dashboard(port=unused_tcp_port, ready_timeout_s=60.0) as url:
+        assert url is not None
+        assert credential_variables() == []
+    assert dict(os.environ) == before

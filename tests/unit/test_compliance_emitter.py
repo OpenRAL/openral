@@ -22,12 +22,17 @@ from openral_core import (
     resolve_unit_identity,
 )
 from openral_observability import semconv
-from openral_observability.compliance import ComplianceEmitter, images_may_leave_host
+from openral_observability.compliance import (
+    ComplianceEmitter,
+    free_text_may_leave_host,
+    images_may_leave_host,
+)
 from opentelemetry import trace
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.trace import TracerProvider
 from pydantic import TypeAdapter
+from structlog.testing import capture_logs
 
 _REPO = Path(__file__).resolve().parents[2]
 _ADAPTER: TypeAdapter[ComplianceRecord] = TypeAdapter(ComplianceRecord)
@@ -97,6 +102,59 @@ def test_images_stay_home_without_consent(monkeypatch: pytest.MonkeyPatch) -> No
     assert not images_may_leave_host("http://8.8.8.8:4317")
     monkeypatch.setenv("OPENRAL_TELEMETRY_IMAGE_CONSENT", "1")
     assert images_may_leave_host("https://ingest.example.eu")
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "own"),
+    [
+        ("unix:///run/otelcol.sock", True),
+        ("unix:/run/otelcol.sock", True),
+        ("http://[fd00::4]:4317", True),
+        ("[::1]:4317", True),
+        ("localhost", True),
+        ("dns:///otlp.example.com:4317", False),  # gRPC's own target names
+        ("dns:otlp.example.com:4317", False),
+        ("dns:otlp", False),
+        ("ipv4:8.8.8.8:4317", False),
+        ("ipv4:127.0.0.1:4317,8.8.8.8:4317", False),
+        ("ipv6:[2001:4860:4860::8888]:4317", False),
+        ("xds:///otlp", False),
+        ("unix://8.8.8.8:4317/x", False),  # the exporters connect to the host
+        ("http://134744072:4317", False),  # 8.8.8.8 as one number
+        ("http://0x8080808:4317", False),
+        ("http://[::ffff:8.8.8.8]:4317", False),
+        ("http://[2002:808:808::1]:4317", False),  # 6to4 and Teredo lead to 8.8.8.8
+        ("http://[2001:0:808:808::1]:4317", False),
+        ("http://[::ffff:10.0.0.4]:4317", True),
+        ("http://0.0.0.0:4317", True),
+        ("grpc://10.0.0.4:4317", True),  # the exporters connect to the host
+        ("grpc://otlp.example.com:4317", False),
+        ("dns://10.0.0.4/otlp.example.com:4317", False),
+        ("http://[fe80::1%25eth0]:4317", True),
+        ("http://otlp\u3002example\u3002com:4317", False),
+        ("http://[broken:4317", False),
+        ("http://", False),
+    ],
+)
+def test_a_collector_is_ones_own_only_if_that_is_certain(
+    monkeypatch: pytest.MonkeyPatch, endpoint: str, own: bool
+) -> None:
+    monkeypatch.delenv("OPENRAL_TELEMETRY_IMAGE_CONSENT", raising=False)
+    monkeypatch.delenv("OPENRAL_TELEMETRY_TEXT_CONSENT", raising=False)
+    assert images_may_leave_host(endpoint) is own
+    assert free_text_may_leave_host(endpoint) is own
+
+
+def test_a_withheld_warning_does_not_hold_the_password(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It goes out over the same connection."""
+    monkeypatch.delenv("OPENRAL_TELEMETRY_IMAGE_CONSENT", raising=False)
+    with capture_logs() as logs:
+        assert not images_may_leave_host("http://robot:s3cret@otlp.example.com:4318")
+        assert not images_may_leave_host("robot:s3cret@otlp.example.com:4317")
+    assert len(logs) == 2
+    assert "s3cret" not in str(logs)
 
 
 def test_unit_identity_from_the_unit_file_and_env(

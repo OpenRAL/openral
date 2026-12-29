@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import logging
 import os
 import threading
 from typing import Any, Literal
@@ -48,13 +49,15 @@ from opentelemetry.sdk.trace.sampling import (
 )
 
 from openral_observability import semconv
-from openral_observability.otlp import exporter_kwargs, otlp_protocol
+from openral_observability.otlp import build_exporter, otlp_protocol
 
 __all__ = [
     "configure_observability",
     "configure_worker_observability",
     "shutdown_observability",
 ]
+
+_LOG = logging.getLogger(__name__)
 
 _ENV_ENDPOINT = "OTEL_EXPORTER_OTLP_ENDPOINT"
 _ENV_METRIC_INTERVAL_MS = "OPENRAL_OTEL_METRIC_INTERVAL_MS"
@@ -157,7 +160,7 @@ def configure_observability(
 
     Returns:
         ``True`` if exporters were installed; ``False`` if no endpoint was
-        resolved (no-op mode).
+        resolved (no-op mode), or if an exporter cannot be made (logged).
     """
     global \
         _service_name, \
@@ -189,14 +192,32 @@ def configure_observability(
 
         protocol = _protocol()
         span_exporter_cls, metric_exporter_cls, log_exporter_cls = _load_exporters(protocol)
-        insecure = {"insecure": True} if protocol == "grpc" else {}
-        span_exporter = span_exporter_cls(
-            **exporter_kwargs(resolved, "traces", protocol), **insecure
-        )
-        metric_exporter = metric_exporter_cls(
-            **exporter_kwargs(resolved, "metrics", protocol), **insecure
-        )
-        log_exporter = log_exporter_cls(**exporter_kwargs(resolved, "logs", protocol), **insecure)
+        built: list[Any] = []  # reason: three exporter types without a common base
+        try:
+            built.append(build_exporter(span_exporter_cls, resolved, "traces", protocol))
+            built.append(build_exporter(metric_exporter_cls, resolved, "metrics", protocol))
+            built.append(build_exporter(log_exporter_cls, resolved, "logs", protocol))
+        except Exception as exc:  # reason: a credential provider may raise anything
+            # A robot node starts without its telemetry then.
+            # Only our own message is shown: another one may hold the endpoint's password.
+            reason = str(exc) if isinstance(exc, ROSConfigError) else type(exc).__name__
+            _LOG.error(
+                "observability.exporter_failed: nothing is sent to this collector: %s. "
+                "Check the OTEL_EXPORTER_OTLP_* and *_CREDENTIAL_PROVIDER variables",
+                reason,
+            )
+            for exporter in built:
+                exporter.shutdown()
+            if _tracer_provider is None:
+                _service_name = service_name
+                _endpoint = None
+            # Otherwise the earlier providers still export to ``_endpoint``.
+            from openral_observability.logging import apply_structlog_level_floor
+
+            apply_structlog_level_floor()
+            return False
+
+        span_exporter, metric_exporter, log_exporter = built
 
         sampler = _resolve_sampler(sample_ratio)
         tracer_provider = TracerProvider(resource=resource, sampler=sampler)
