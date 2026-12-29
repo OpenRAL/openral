@@ -257,7 +257,7 @@ export OPENRAL_REASONER_API_KEY=sk-or-...
 
 ### Cloud — TrustedRouter
 
-[TrustedRouter](https://trustedrouter.com?utm_source=openral) serves models from many
+[TrustedRouter](https://trustedrouter.com) serves models from many
 vendors with one key, under the ids in its
 [public model list](https://api.trustedrouter.com/v1/models). A curated name works when the
 list has its served model id: `gpt-5.5` does, `gpt-5.6` does not. Any other id is uncurated
