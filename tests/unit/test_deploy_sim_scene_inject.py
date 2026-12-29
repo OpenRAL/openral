@@ -16,7 +16,12 @@ import json
 from pathlib import Path
 
 import pytest
-from openral_cli.deploy_sim import LaunchInvocation, resolve_launch_invocation
+from openral_cli.deploy_sim import (
+    LaunchInvocation,
+    _scene_hal_defaults,
+    resolve_launch_invocation,
+)
+from openral_core import RobotDescription
 from openral_core.exceptions import ROSConfigError
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -73,6 +78,17 @@ def test_sim_drops_the_scene_defaults_another_robot_does_not_take(
 def test_the_scenes_own_robot_keeps_its_defaults(capsys: pytest.CaptureFixture[str]) -> None:
     assert _g1_scene_on("g1", "sim").hal_params["walking_enabled"] is True
     assert "ignoring hal.defaults" not in capsys.readouterr().out
+
+
+def test_a_scene_default_that_only_a_part_of_hal_takes_is_kept() -> None:
+    """``--hal parts=...`` names the driver, and one foreign key made the others foreign too."""
+    composed = RobotDescription.from_yaml(str(_REPO / "robots/openamrobot_v2/robot.yaml"))
+    hal: dict[str, object] = {
+        "parts": [{"entry": "openral_hal.franka_panda_real:FrankaPandaRealHAL"}]
+    }
+    scene = {"fci_ip": "192.168.1.2", "walking_enabled": True}
+    kept = _scene_hal_defaults(composed, scene, hal, hal_mode="sim", written_for="g1")
+    assert kept == {"fci_ip": "192.168.1.2"}
 
 
 @pytest.mark.parametrize("key", ["viewer_enabeld", "walking_enabled"])
