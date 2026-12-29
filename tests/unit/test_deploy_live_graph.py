@@ -279,6 +279,34 @@ def test_what_can_stop_the_robot_outlives_its_driver(tmp_path: Path) -> None:
         _end(nodes)
 
 
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_an_interrupted_clean_up_still_ends_the_old_graph_in_order(
+    tmp_path: Path, signum: signal.Signals
+) -> None:
+    """The old launch stayed halted, and nobody read what the old kernel and HAL wrote."""
+    nodes = _nodes_of(tmp_path, tmp_path, launch=_NODE, kernel=_NODE)
+    # The driver takes its time, and then writes whether the kernel still runs.
+    state = f"open('/proc/{nodes['kernel'].pid}/stat').read().split()[2]"
+    slow = _NODE.replace(
+        "def end(signum, _frame):",
+        "def end(signum, _frame):\n    open(sys.argv[1] + '.asked', 'w').close(); time.sleep(1.5)",
+    ).replace("str(signum)", state)
+    nodes |= _nodes_of(tmp_path, tmp_path, hal=slow)
+    code = f"from openral_cli import deploy_sim as d; d._stop_leftover_graph({_env(tmp_path)!r})"
+    cli = subprocess.Popen([sys.executable, "-c", code], stderr=subprocess.PIPE)
+    try:
+        _until(tmp_path / "hal.asked")
+        cli.send_signal(signum)
+        _out, said = cli.communicate(timeout=30)
+        assert cli.returncode == -signum and b"first the old deploy is ended" in said
+        assert {n: p.wait(5) for n, p in nodes.items()} == {"launch": -9, "kernel": -9, "hal": 0}
+        assert (tmp_path / "hal.got").read_text() == "S"
+        assert not (tmp_path / "kernel.got").exists()
+    finally:
+        cli.kill()
+        _end(nodes)
+
+
 #: A driver whose main thread has ended: ``/proc/<pid>/cmdline`` is empty, and it drives on.
 _HEADLESS = """
 import ctypes, sys, threading, time

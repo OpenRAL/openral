@@ -55,7 +55,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
@@ -4594,6 +4594,38 @@ def _signal(pids: Iterable[int], signum: signal.Signals) -> None:
             os.kill(pid, signum)
 
 
+@contextlib.contextmanager
+def _interrupted_afterwards() -> Iterator[None]:
+    """Let SIGINT, SIGTERM and SIGHUP end this program only once the block is done.
+
+    Then the first of them is raised again. One that is ignored stays so (``nohup``).
+    """
+    held: list[int] = []
+
+    def hold(signum: int, _frame: object) -> None:
+        if not held:
+            # Not by the console: this may interrupt a print of its own.
+            with contextlib.suppress(OSError):
+                os.write(2, b"\nfirst the old deploy is ended, in the safe order; then this ends\n")
+        held.append(signum)
+
+    previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    previous = {s: handler for s, handler in previous.items() if handler is not signal.SIG_IGN}
+    try:
+        for signum in previous:
+            signal.signal(signum, hold)
+        yield
+    except ROSConfigError as exc:
+        if held:  # what is raised below hides it, and it says what still runs
+            _say(str(exc))
+        raise
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+        if held:
+            signal.raise_signal(held[0])
+
+
 def _wait_gone(asked: Mapping[int, int], limit_s: float) -> None:
     """Wait until the processes ``asked`` (pid and start time) are gone, up to ``limit_s``."""
     give_up = time.monotonic() + limit_s
@@ -4617,6 +4649,11 @@ def _stop_leftover_graph(env: Mapping[str, str], *, grace_s: float = 12.0) -> in
     one, and the robot would start freely after a crash. An old ``ros2 launch`` would pass a
     SIGINT on to them, and its own death would close the nodes' output, so it is halted
     (SIGSTOP) until it is killed.
+
+    From then on an interruption (Ctrl-C) waits until all is ended. Left halted, the launch would
+    read no output, and an old node could block on it while the driver holds the robot. Sent on
+    (SIGCONT), it would see that nodes of its graph ended, and end the kernel with a SIGINT,
+    perhaps before the driver.
 
     Raises:
         ROSConfigError: Another deploy runs this graph, or a driver is still there. Nothing may
@@ -4648,12 +4685,13 @@ def _stop_leftover_graph(env: Mapping[str, str], *, grace_s: float = 12.0) -> in
         for pid in leftover
         if pid not in launches and pid not in sources and (stat := _stat(pid)) is not None
     }
-    _signal(launches, signal.SIGSTOP)
-    _signal([pid for pid in asked if pid not in policy], signal.SIGINT)
-    asked |= policy
-    _wait_gone(asked, grace_s)
-    ended = sum(not _same(pid, start) for pid, start in asked.items())
-    return ended + _kill_orphan_openral_graph_processes(env, before_start=True, robots=robots)
+    with _interrupted_afterwards():
+        _signal(launches, signal.SIGSTOP)
+        _signal([pid for pid in asked if pid not in policy], signal.SIGINT)
+        asked |= policy
+        _wait_gone(asked, grace_s)
+        ended = sum(not _same(pid, start) for pid, start in asked.items())
+        return ended + _kill_orphan_openral_graph_processes(env, before_start=True, robots=robots)
 
 
 def _terminate_launch_group(proc: subprocess.Popen[bytes], *, grace_s: float = 12.0) -> None:
