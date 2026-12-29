@@ -4,9 +4,9 @@
 (rSkill) of the ROS 2 graph, one node per robot. It also ships `deploy_e2e.launch.py`, the
 robot-agnostic launch that brings up the whole deploy graph.
 
-The runtime path is the in-process
-[`openral_runner.DeployRunner`](../../python/runner/src/openral_runner/deploy_runner.py).
-This package is the ROS surface that accepts a typed goal from external clients (CLI,
+The node steps the skill itself and sends every action through
+[`openral_runner.ROSPublishingHAL`](../../python/runner/src/openral_runner/ros_publishing_hal.py)
+to the C++ safety kernel. This package is the ROS surface that accepts a typed goal from external clients (CLI,
 reasoner, dashboard) and routes chunks to the safety boundary. Transition callbacks use
 `log_lifecycle_errors`, and the node calls `refuse_unavailable_transitions`, so an
 unavailable lifecycle transition is refused instead of killing the node.

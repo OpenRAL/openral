@@ -91,7 +91,8 @@ def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Pat
 
     ``mode`` picks the answer to ``action send_goal`` / ``service call``: ``accepted``,
     ``rejected``, ``slow`` (no answer for 5 s), ``reset_ok``, ``slow_ok`` (``reset_ok`` after
-    1 s), ``reset_cooldown``, ``no_robot`` (``/openral/estop`` has subscribers, but neither the
+    1 s), ``reset_nothing`` (accepted, but nothing was stopped), ``reset_cooldown``,
+    ``no_robot`` (``/openral/estop`` has subscribers, but neither the
     kernel nor a HAL among them) or ``hal_only`` (a HAL, no kernel). Each call is logged before
     it answers, so a test can wait for one to be pending.
     """
@@ -135,7 +136,7 @@ def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Pat
             "        print(f'publishing #{i + 1}: std_msgs.msg.Empty()\\n', flush=True)\n"
             "        time.sleep(0.1)\n"
             "elif sys.argv[1:3] == ['service', 'call']:\n"
-            "    ok = mode in ('reset_ok', 'slow_ok')\n"
+            "    ok = mode in ('reset_ok', 'slow_ok', 'reset_nothing')\n"
             "    if mode == 'slow_ok':\n"
             "        time.sleep(1.0)\n"
             "    if 'openral_msgs/srv/JogSession' in sys.argv:\n"
@@ -148,7 +149,8 @@ def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Pat
             '        print(f"openral_msgs.srv.JogSession_Response(success={ok}, "\n'
             "              f\"message='', session_id='{sid}')\", flush=True)\n"
             "    else:\n"
-            "        print(f\"response: success={ok}, message=''\", flush=True)\n"
+            "        said = 'no estop to reset' if mode == 'reset_nothing' else ''\n"
+            '        print(f"response: success={ok}, message={said!r}", flush=True)\n'
         )
         shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
         monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
@@ -626,12 +628,73 @@ async def test_estop_reset(
     log = ros2(mode)
     store = TelemetryStore()
     store.set_estopped(True)
+    store.set_safety_status(
+        latched=True,
+        drop_reason=106,
+        drop_reason_label="drop_external_estop",
+        detail="latched at start: no stop record",
+        rskill_id="",
+        trace_id="",
+        stamp_unix=0.0,
+    )
     async with _client(store) as client:
         await _with_manifest(client)
         resp = await client.post("/api/actions/estop_reset", json={"args": {}})
     assert resp.status_code == status, resp.text
+    assert resp.json()["stopped_by"] == "drop_external_estop: latched at start: no stop record"
     assert store.snapshot()["topics"]["safety"]["estopped"] is latched
     assert [a["action"] for a in _announced(log)] == ["estop_reset"]
+
+
+@pytest.mark.asyncio
+async def test_a_second_reset_that_found_nothing_stopped_names_no_stop(
+    ros2: Callable[[str], Path],
+) -> None:
+    """The dashboard has not heard of the first reset yet and still knows the earlier stop."""
+    ros2("reset_nothing")
+    store = TelemetryStore()
+    store.set_safety_status(
+        latched=True, drop_reason=106, drop_reason_label="drop_external_estop", detail="E-STOP",
+        rskill_id="", trace_id="", stamp_unix=0.0,
+    )  # fmt: skip
+    async with _client(store) as client:
+        await _with_manifest(client)
+        resp = await client.post("/api/actions/estop_reset", json={"args": {}})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["stopped_by"] == ""
+
+
+@pytest.mark.asyncio
+async def test_a_reset_names_a_collision_in_the_kernels_words(
+    ros2: Callable[[str], Path],
+) -> None:
+    ros2("reset_ok")
+    store = TelemetryStore()
+    store.record_safety_failure(
+        kind_label="kind_collision",
+        severity_label="severity_fail",
+        evidence_json=(
+            '{"kind": "collision", "collision_kind": "world", "link_a": "link7", '
+            '"link_b_or_object": "voxel_17", "horizon_step": 0, "min_distance_m": -0.0145}'
+        ),
+        rskill_id="",
+        trace_id="",
+        stamp_unix=0.0,
+    )
+    store.set_safety_status(
+        latched=True,
+        drop_reason=2,
+        drop_reason_label="kind_collision",
+        detail="link7 would hit voxel_17",
+        rskill_id="",
+        trace_id="",
+        stamp_unix=0.0,
+    )
+    assert store.snapshot()["topics"]["safety_status"]["latch_detail"] is not None
+    async with _client(store) as client:
+        await _with_manifest(client)
+        resp = await client.post("/api/actions/estop_reset", json={"args": {}})
+    assert resp.json()["stopped_by"] == "kind_collision: link7 would hit voxel_17"
 
 
 @pytest.mark.asyncio

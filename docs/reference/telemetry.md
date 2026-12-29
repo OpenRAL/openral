@@ -58,13 +58,13 @@ quiet until deliberately promoted. Every span is still indexed in full for
 | `world.scene_objects` | World state | `world_state/scene_objects_span.py` | on scene change (+60 s keepalive; checked at 0.2 Hz) | **info** | World-state card, SLAM overlay |
 | `sim.run` | Sim | `sim/sim_runner.py` | 1 / run (held open) | **info** | Event Log |
 | `detect.probe.*` | Detect | `detect/detect.py` | 1 / `openral detect` | **info** | Event Log |
-| `hal.read_state` | HAL | `hal/lifecycle.py`, `deploy_runner.py` | **30 Hz** | debug | Robot-state card |
-| `hal.send_action` | HAL | `hal/lifecycle.py`, `deploy_runner.py` | **30 Hz** | debug | Robot-state card |
-| `sensors.read_latest` | Sensors | `deploy_runner.py`, `world_state_ros/lifecycle_node.py`, `sim_sensor_bridge.py` | **30 Hz × cameras** | debug | Perception card (thumbnails) |
+| `hal.read_state` | HAL | `hal/lifecycle.py` | **30 Hz** | debug | Robot-state card |
+| `hal.send_action` | HAL | `hal/lifecycle.py` | **30 Hz** | debug | Robot-state card |
+| `sensors.read_latest` | Sensors | `world_state_ros/lifecycle_node.py`, `sim_sensor_bridge.py` | **30 Hz × cameras** | debug | Perception card (thumbnails) |
 | `world_state.snapshot` | World state | `world_state/aggregator.py` | **30 Hz** | debug | World-state card |
 | `rskill.tick` | Runner | `runner/base.py` | **30 Hz** | debug | rSkill card |
 | `rskill.chunk_inference` | rSkill | `rskill/_vla_core.py`, `rskill_runner_node.py`, 8 sim adapters | per chunk | debug | rSkill card (latency) |
-| `safety.check` | Safety | `runner/safety.py`, `supervisor_node.py`, `lifecycle_kernel.cpp` | per candidate chunk | debug | Safety ledger |
+| `safety.check` | Safety | `supervisor_node.py`, `lifecycle_kernel.cpp` | per candidate chunk | debug | Safety ledger |
 | `reward.score` | Perception | `reward_monitor_node.py` | `score_period_s` (2 s) | debug | rSkill card reward bar |
 | `slam.occupancy_grid` | SLAM | `runner/slam_bridge.py` | 1 Hz (throttled) | debug | SLAM map card |
 | `world.pointcloud` | World state | `runner/world_cloud_bridge.py` | throttled | debug | Pointcloud card |
@@ -117,10 +117,10 @@ where noted.
 
 | Event | Emitted at | Meaning | Band |
 |---|---|---|---|
-| `openral.event.safety_violation` | `runner/base.py`, `deploy_runner.py`, `lifecycle_kernel.cpp` | Safety check rejected an action | error, counted |
+| `openral.event.safety_violation` | `runner/base.py`, `lifecycle_kernel.cpp` | Safety check rejected an action | error, counted |
 | `openral.event.deadline_missed` | `runner/base.py` | Tick overran its cadence budget | error, counted |
 | `openral.event.skill_failure` | `reasoner_node.py` | Reasoner-published skill failure | error (→ warn while e-stop-latched), counted |
-| `openral.event.sensor_stale` | `deploy_runner.py` | Sensor older than its age budget | counted |
+| `openral.event.sensor_stale` | — | **[not emitted](#declared-but-not-emitted)** | — |
 | `openral.event.staleness_latched` | `world_state/aggregator.py` | World-state component **went** stale — only for a component that has had data. A never-received one is stale in `diag` and counted in `components_stale`, but has not latched: it never had a fresh state to fall from. Suppressing it removes a WARN that fired on every bringup (`world_state` subscribes before the HAL's first `joint_state`). | — |
 | `openral.event.error_latched` | `world_state/aggregator.py` | World-state component latched an error | — |
 | `openral.event.estop_requested` | `hal/lifecycle.py::_emit_estop_telemetry` | E-stop latched at the HAL | error, counted, protected lane |
@@ -141,14 +141,14 @@ attributes and are stripped by the store so they cannot fragment a series.
 |---|---|---|---|---|
 | `openral.tick.duration` | Histogram | ms | `runner/base.py` | 30 Hz — **library-runner path only**, see below |
 | `openral.inference.duration` | Histogram | ms | `observability/tracing.py::inference_span` | per inference, **every adapter**; label `kind` ∈ `foreground` \| `prefetch` \| `single` (`InferenceKind`, mypy-enforced) — a timing axis; chunk *shape* rides the span's `inference.chunk_size`, not the label |
-| `openral.hal.read_state.duration` | Histogram | ms | `hal/lifecycle.py::_hal_duration_metric` + `deploy_runner.py` | 30 Hz, **both paths** |
-| `openral.hal.send_action.duration` | Histogram | ms | `hal/lifecycle.py::_hal_duration_metric` + `deploy_runner.py` | per chunk, **both paths** |
-| `openral.sensors.age_ms` | Histogram | ms | `deploy_runner.py` | 30 Hz × camera |
+| `openral.hal.read_state.duration` | Histogram | ms | `hal/lifecycle.py::_hal_duration_metric` | 30 Hz |
+| `openral.hal.send_action.duration` | Histogram | ms | `hal/lifecycle.py::_hal_duration_metric` | per chunk |
+| `openral.sensors.age_ms` | Histogram | ms | — | **[not emitted](#declared-but-not-emitted)**; the span attribute of the same name is |
 | `openral.world_state.staleness_ms` | Histogram | ms | `world_state/aggregator.py` | 30 Hz × component |
 | `openral.tick.budget_violations` | Counter | — | `runner/base.py` | on breach |
 | `openral.tick.deadline_misses` | Counter | — | `runner/base.py` | on breach — **every** miss, unlike the rate-limited log |
-| `openral.safety.violations` | Counter | — | `runner/base.py`, `deploy_runner.py` | on violation |
-| `openral.sensors.stale_reads` | Counter | — | `deploy_runner.py` | on stale read |
+| `openral.safety.violations` | Counter | — | `runner/base.py` | when a runner's tick reports `safety_violations`. **No shipped runner does:** what the safety kernel refuses is on `openral.failure.count` (`kind`), with the compliance recorder running |
+| `openral.sensors.stale_reads` | Counter | — | — | **[not emitted](#declared-but-not-emitted)** |
 | `openral.failure.count` | Counter | — | `observability/compliance.py` (compliance recorder) | per `FailureTrigger`; labels `component` (bus source), `kind`, `severity` |
 | `openral.sim.episode.count` | Counter | — | `sim/sim_runner.py` | per episode |
 | `openral.sim.episode.success` | Counter | — | `sim/sim_runner.py` | per successful episode |
@@ -186,7 +186,6 @@ body is the record's JSON, the timestamp its `ts_ns`, the trace context its
 | Producer | Records |
 |---|---|
 | `openral_compliance` recorder node (`/openral_compliance_recorder`) | `failure` per `FailureTrigger` on `/openral/failure/*`; `safety_stop` per `/openral/safety_status` transition into `latched`, with `parent_record_id` → the safety failure whose kind matches the drop reason, arriving up to 2 s before or after the latch (an e-stop forwarder publishes `/openral/estop` before its trigger); a latch replayed at configure is not a new stop; nothing is recorded while the node is not ACTIVE; `session` on activate / deactivate; `software_inventory` on activate; `intervention` (`estop_reset`) per latch clearing, attributed by `/openral/operator_action` or recorded `unknown`; `intervention` (`param_set`) per announced dashboard parameter change. Publishes `/openral/estop` when a record cannot be written to the on-robot log |
-| `DeployRunner` safety gate (`ROSSafetyViolation` at the supervisor boundary) | `safety_stop` with `trigger_source="supervisor"`, once per unbroken run of the same violation class (not per withheld tick) |
 
 The machine is named by the **resource**, which the deploy launch stamps into
 `OTEL_RESOURCE_ATTRIBUTES` for every node (the C++ kernel's `Resource::Create`
@@ -203,9 +202,11 @@ gap is a lost record and a new `stream_id` a restarted process.
 
 Camera thumbnails (`openral.sensors.thumbnail_jpeg_b64`) are only encoded and attached
 when the OTLP endpoint is on the deployer's own network (loopback, private or link-local
-address, or a dotless host such as `otelcol`) or the deployer set
+address, a dotless host such as `otelcol`, or a Unix socket) or the deployer set
 `OPENRAL_TELEMETRY_IMAGE_CONSENT=1` (`compliance.images_may_leave_host`); withholding
-logs `telemetry.images_withheld` once per endpoint.
+logs `telemetry.images_withheld` once per endpoint. An address that OpenRAL cannot read as one
+of these counts as public, also gRPC's own target names (`dns:///otelcol:4317`,
+`ipv4:192.168.1.20:4317`): write `http://otelcol:4317`.
 The reasoner tick's free-text `reasoner.rationale` follows the same rule with its own
 consent, `OPENRAL_TELEMETRY_TEXT_CONSENT=1` (`compliance.free_text_may_leave_host`; a
 rationale paraphrases the operator's prompt and the scene); withholding logs
@@ -223,7 +224,6 @@ All OpenRAL logging is `structlog`, bridged to OTLP. **Records below
 | `runner/base.py` `inference_runner.deadline_missed[.drop]` | warning | up to 30 Hz | **Rate-limited** to one line per 5 s carrying `suppressed_since_last` + `worst_tick_ms`. WARNING is the one band an operator cannot filter away, and a too-slow host misses on every tick. |
 | `world_state/aggregator.py` `world_state.*.updated` (8 sites) | debug | 30 Hz | Below the default floor. |
 | `rskill/base.py` `skill.step` | debug | 30 Hz | Below the default floor. |
-| `runner/safety.py` `safety.null_check` | debug | 30 Hz | Below the default floor. |
 | `reward_monitor_node.py` reward score | info | 0.5 Hz | Also on the rSkill card's reward bar. |
 | `reasoner/core.py` `reasoner.tick.selected` | info | per LLM tick | Rare and high-value — the tool the model chose. |
 | `reasoner_node.py` tick-suppressed reasons | debug | sub-second | Correctly demoted. |
@@ -383,6 +383,7 @@ updated.
 | `openral.event.action_dropped` | `DeadlineOverrunPolicy.DROP` does drop the action, but reports via `deadline_missed` instead. |
 | `openral.event.chunk_prefetch_hit` / `_miss` | Action-chunk prefetch runs but never reports its hit rate, so "is the prefetch helping?" cannot be answered from a trace. |
 | `openral.event.episode_closed` | Intended to let a Jaeger query pivot from a skill execution to the produced dataset row; `RolloutRecorder` closes episodes without it, so that pivot does not work. |
+| `openral.event.sensor_stale`, `openral.sensors.age_ms` (metric), `openral.sensors.stale_reads` | Only the removed `DeployRunner` produced them; the deploy graph never did. There, per-frame age is on the `sensors.read_latest` span and staleness on `openral.world_state.staleness_ms` and `openral.event.staleness_latched`. |
 
 **Removed: `safety.clamps` / `safety.clamped`.** No code path ever set it; the
 envelope layer rejects, never clamps. Distance-graded velocity scaling (see
@@ -395,9 +396,11 @@ modifies a commanded value, and it reports through `safety.velocity_scale` and
 
 | Variable | Default | Effect |
 |---|---|---|
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | *unset* → **full no-op** | Where traces, metrics and logs go |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | *unset* → **full no-op** | Where traces, metrics and logs go. Over HTTP it needs `http://` or `https://`. In a password, write `/` as `%2F`, `?` as `%3F`, `#` as `%23` and `@` as `%40`. A node that cannot use the address logs `observability.exporter_failed` and runs without telemetry, `openral compliance ship` exits 2. The C++ safety kernel cannot use an IPv6 address or a port that is not 1 to 65535: it logs `telemetry.endpoint_unusable` and runs without traces |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | gRPC | `http/protobuf` for the in-tree dashboard. Any case. Anything else, such as `http/json`, is not supported: a node logs `observability.unsupported_protocol` and uses gRPC, `openral compliance ship` exits 2 |
-| `HTTP_PROXY`, `HTTPS_PROXY` | *unset* | Used for a collector elsewhere. An endpoint on loopback (the robot's own dashboard) is never sent through a proxy, with or without `NO_PROXY` |
+| `OTEL_EXPORTER_OTLP_INSECURE` (or `..._TRACES_INSECURE`, `_METRICS_`, `_LOGS_`) | *unset* | gRPC only, and not for `https://`, which is always TLS. `false` uses TLS, `true` does not. Unset: no TLS for `http://` and for a collector on your own network, TLS for any other address, and `telemetry.tls_assumed` says so. `openral compliance ship` uses TLS for every address without `http://`. Values: `true` or `1`, `false` or `0`; anything else counts as unset |
+| `OTEL_EXPORTER_OTLP_HEADERS` (and per signal) | *unset* | Headers for your collector, such as a token. They are not sent to the dashboard that OpenRAL starts. Without encryption, a Python process sends them, and a password in the endpoint, only to a collector on your own network, as defined under the camera thumbnails above, or at a `*.localhost` name. Elsewhere `telemetry.headers_withheld` says so. It also says so if the signal's own `..._TRACES_ENDPOINT`, `_METRICS_` or `_LOGS_` names another collector: OpenRAL sends every signal to `OTEL_EXPORTER_OTLP_ENDPOINT`, then without headers, and `openral compliance ship` exits 2. The C++ safety kernel, however it is started, follows the same rule for the headers; it also sends none if `OTEL_EXPORTER_OTLP_ENDPOINT` is not set or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` names another collector, or without `https://` if a proxy is set (next row), and never sends a password in the endpoint. A password from `~/.netrc`, which the HTTP exporters look up themselves, follows the same rule. gRPC takes credentials only from this variable: a user and password in the endpoint are dropped, and `telemetry.user_ignored` says so. Use `https://`, or for a collector of your own its IP address or a name without a dot |
+| `HTTP_PROXY`, `HTTPS_PROXY` | *unset* | Used for a collector elsewhere. The Python processes never reach a collector on your own network, such as the robot's own dashboard, through a proxy, with or without `NO_PROXY`. They do not follow an HTTP redirect: the export fails, and the log names where it pointed. A credential provider's other requests, such as one for a new token, keep their proxy and redirects. The C++ safety kernel uses `http_proxy`, `all_proxy` or `ALL_PROXY` for any collector unless `no_proxy` names it, so without `https://` it withholds its headers when one of them is set |
 | `OPENRAL_LOG_LEVEL` | `INFO` | Log-record floor. Names or integers; unparseable falls back to the default rather than raising. Does **not** affect span bands. |
 | `OPENRAL_OTEL_SAMPLE_RATIO` | always-on | Head-based ratio; `deploy`/`connect` set 0.1 in the CLI process |
 | `OPENRAL_OTEL_METRIC_INTERVAL_MS` | 5000 | Metric export interval |

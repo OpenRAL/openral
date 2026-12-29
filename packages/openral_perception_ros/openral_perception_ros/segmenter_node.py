@@ -1084,14 +1084,16 @@ def make_segmenter_node(node_name: str = "openral_segmenter") -> Any:
 def main(args: Sequence[str] | None = None) -> None:
     """Entry point: init ROS, spin the segmenter node, shut down cleanly."""
     import rclpy
-    from openral_observability.rclpy_spin import spin_executor_until_shutdown
-    from rclpy.executors import MultiThreadedExecutor
+    from openral_observability.rclpy_spin import (
+        multi_threaded_executor,
+        spin_executor_until_shutdown,
+    )
 
     rclpy.init(args=args)
     node = make_segmenter_node()
     # Two threads: the image callbacks (their own group) keep caching while a
     # SegmentInView call waits for the frame its stamp names (``frame_wait_s``).
-    executor = MultiThreadedExecutor(num_threads=2)
+    executor = multi_threaded_executor(2)
     executor.add_node(node)
     try:
         try:

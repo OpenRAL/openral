@@ -324,6 +324,26 @@ class _Robot(scene_base.IsaacSceneBase):  # type: ignore[misc,name-defined]  # r
 
 
 @pytest.fixture
+def submitted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The robots whose steps the sidecar got, in order. Ask for it before ``two_robots``.
+
+    No robot is dropped as silent: a test that waits here may itself be held up.
+    """
+    robots: list[str] = []
+
+    class _Seen(sidecar._Lockstep):  # type: ignore[misc,name-defined]  # reason: tools module
+        def __init__(self, _timeout_s: float) -> None:
+            super().__init__(60.0)
+
+        def submit(self, robot: str, *args: object, **kwargs: object) -> None:
+            super().submit(robot, *args, **kwargs)
+            robots.append(robot)
+
+    monkeypatch.setattr(sidecar, "_Lockstep", _Seen)
+    return robots
+
+
+@pytest.fixture
 def two_robots(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, _World, _Robot, _Robot]]:
     monkeypatch.setattr(sidecar, "_BARRIER_TIMEOUT_S", 0.5)
     world = _World()
@@ -360,12 +380,17 @@ def two_robots(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, _World, _
 
 
 def test_two_robots_released_together_advance_the_world_once(
+    submitted: list[str],
     two_robots: tuple[str, _World, _Robot, _Robot],
 ) -> None:
     url, world, south, north = two_robots
     s, n = _req(url), _req(url)
     _call(s, "step", {"robot": "south", "action": [0.0, 0.0]})  # south alone: one period
     _send(n, "step", {"robot": "north", "action": [0.0, 0.0, 0.0]})  # north waits for south
+    deadline = time.monotonic() + 3
+    while "north" not in submitted:  # its connection may be slower than south's
+        assert time.monotonic() < deadline, "north's step never came"
+        time.sleep(0.001)
     _call(s, "step", {"robot": "south", "action": [0.0, 0.0]})
     _recv(n)
     assert world.steps == 4  # two periods: south alone, then both together
