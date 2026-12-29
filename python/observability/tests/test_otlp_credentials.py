@@ -17,14 +17,22 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import grpc
+import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
 import pytest
 from openral_core.exceptions import ROSConfigError
 from openral_observability import _sdk, otlp
+from openral_observability.compliance import images_may_leave_host
 from openral_observability.dashboard import attach
 from openral_observability.dashboard.attach import spawn_dashboard
 from openral_observability.dashboard.server import _spawn_child
-from openral_observability.otlp import credential_variables, is_insecure, log_exporter
+from openral_observability.otlp import (
+    clear_text_to_others,
+    credential_variables,
+    is_insecure,
+    log_exporter,
+    without_password,
+)
+from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceRequest,
     ExportTraceServiceResponse,
@@ -33,6 +41,7 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2_grpc import (
     TraceServiceServicer,
     add_TraceServiceServicer_to_server,
 )
+from opentelemetry.sdk._logs.export import LogRecordExporter
 
 _TOKEN = "Bearer s3cret"
 
@@ -64,7 +73,7 @@ def _grpc_collector() -> Iterator[tuple[int, list[str | None]]]:
             return ExportTraceServiceResponse()
 
     server = grpc.server(ThreadPoolExecutor(2))
-    add_TraceServiceServicer_to_server(Traces(), server)
+    add_TraceServiceServicer_to_server(Traces(), server)  # type: ignore[no-untyped-call]  # reason: generated code
     port = server.add_insecure_port("127.0.0.1:0")
     server.start()
     try:
@@ -106,6 +115,10 @@ def _send_a_span(endpoint: str) -> None:
     assert provider is not None
     provider.get_tracer(__name__).start_span("a-span").end()
     assert provider.force_flush()
+
+
+def _close(exporter: LogRecordExporter) -> None:
+    exporter.shutdown()  # type: ignore[no-untyped-call]  # reason: OTel leaves it unannotated
 
 
 def test_grpc_in_clear_text_to_others_has_no_token(
@@ -157,12 +170,12 @@ def test_the_compliance_log_is_not_shipped_with_a_token_in_clear_text(
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", protocol)
     with pytest.raises(ROSConfigError, match="clear text"):
         log_exporter("http://otlp.example.com:4318")
-    log_exporter("https://otlp.example.com:4318").shutdown()
-    log_exporter("http://otelcol:4318").shutdown()
+    _close(log_exporter("https://otlp.example.com:4318"))
+    _close(log_exporter("http://otelcol:4318"))
     for name in credential_variables():
         monkeypatch.setenv(name, "")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-scope-orgid=traces-only")
-    log_exporter("http://otlp.example.com:4318").shutdown()
+    _close(log_exporter("http://otlp.example.com:4318"))
 
 
 @pytest.mark.parametrize(
@@ -181,7 +194,7 @@ def test_the_compliance_log_goes_with_tls_unless_told_otherwise(
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_INSECURE", asked)
     exporter = log_exporter(endpoint)
     assert exporter._insecure is insecure  # type: ignore[attr-defined]  # reason: OTel's own
-    exporter.shutdown()
+    _close(exporter)
 
 
 def test_a_node_starts_without_the_provider_that_the_environment_names(
@@ -196,6 +209,124 @@ def test_a_node_starts_without_the_provider_that_the_environment_names(
     )
     assert _sdk._tracer_provider is None
     assert "observability.exporter_failed" in caplog.text
+
+
+def test_a_node_starts_whatever_an_exporter_raises(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """OpenTelemetry's own error for this is a bare ``Exception``."""
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_COMPRESSION", "no-such-compression")
+    assert not _sdk.configure_observability(service_name="test-any", endpoint="127.0.0.1:4317")
+    assert "observability.exporter_failed" in caplog.text
+
+
+def test_a_failed_second_collector_leaves_the_first_one_in_force(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first still gets the telemetry, so its address decides about images."""
+    monkeypatch.delenv("OPENRAL_TELEMETRY_IMAGE_CONSENT", raising=False)
+    first = "https://0x7f000001:1"  # not certainly local, and nobody listens
+    assert _sdk.configure_observability(service_name="test-first", endpoint=first)
+    provider = _sdk._tracer_provider
+    closed: list[OTLPSpanExporter] = []
+    shutdown = OTLPSpanExporter.shutdown
+
+    def noted(exporter: OTLPSpanExporter) -> None:
+        closed.append(exporter)
+        shutdown(exporter)
+
+    monkeypatch.setattr(OTLPSpanExporter, "shutdown", noted)
+    # The span exporter can be made, the metric exporter cannot.
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_COMPRESSION", "no-such-compression")
+    assert not _sdk.configure_observability(
+        service_name="test-second", endpoint="https://0x7f000001:2"
+    )
+    assert _sdk._tracer_provider is provider
+    assert not images_may_leave_host()
+    assert [exporter._endpoint for exporter in closed] == ["0x7f000001:2"]
+    assert _sdk.configure_observability(service_name="test-first", endpoint=first)
+    assert _sdk._tracer_provider is provider
+
+
+@pytest.mark.parametrize(
+    ("protocol", "provider", "refused"),
+    [
+        ("grpc", "OTEL_PYTHON_EXPORTER_OTLP_GRPC_CREDENTIAL_PROVIDER", False),
+        ("grpc", "OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER", False),
+        ("http/protobuf", "OTEL_PYTHON_EXPORTER_OTLP_GRPC_LOGS_CREDENTIAL_PROVIDER", False),
+        ("http/protobuf", "OTEL_PYTHON_EXPORTER_OTLP_HTTP_TRACES_CREDENTIAL_PROVIDER", False),
+        ("http/protobuf", "OTEL_PYTHON_EXPORTER_OTLP_HTTP_LOGS_CREDENTIAL_PROVIDER", True),
+        ("http/protobuf", "OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER", True),
+    ],
+)
+def test_only_a_provider_that_the_exporter_asks_counts_as_a_token(
+    monkeypatch: pytest.MonkeyPatch, protocol: str, provider: str, refused: bool
+) -> None:
+    for name in credential_variables():
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", protocol)
+    monkeypatch.setenv(provider, "somebody")
+    if refused:
+        with pytest.raises(ROSConfigError, match="clear text"):
+            log_exporter("http://otlp.example.com:4318")
+    else:
+        _close(log_exporter("http://otlp.example.com:4318"))
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://robot:s3/cret@otlp.example:4318",
+        "http://robot:/s3cret@otlp.example:4318",
+        "http://robot:12/s3cret@otlp.example:4318",  # 12 could be a port
+        "http://robot:s3?cret@otlp.example:4318",
+        "http://robot:s3#cret@otlp.example:4318",
+        "http://robot:s3@x/cret@otlp.example:4318",
+        "robot:s3/cret@otlp.example:4317",
+        "http://robot:s3/cret@otlp.example/?to=a@b",
+        "http://robot:s3/cret?a=b@otlp.example",
+    ],
+)
+def test_an_endpoint_whose_password_cannot_be_told_apart_is_hidden(endpoint: str) -> None:
+    assert without_password(endpoint) == otlp._HIDDEN
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "shown"),
+    [
+        ("http://robot:s3@cret@otlp.example:4318/v1", "http://otlp.example:4318/v1"),
+        ("robot:s3cret@otlp.example:4317", "otlp.example:4317"),
+        *(
+            (same, same)
+            for same in (
+                "https://otlp.example/v1?to=ops@example.com",
+                "http://[fd00::1]:4318?to=ops@example.com",
+                "otelcol:4317",
+                "dns:///otlp.example:4317",
+                "http://[broken:4318",
+                "",
+            )
+        ),
+    ],
+)
+def test_an_endpoint_without_its_password(endpoint: str, shown: str) -> None:
+    assert without_password(endpoint) == shown
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "clear"),
+    [
+        ("HTTPS://otlp.example.com:4318", False),
+        ("http://otel.localhost:4318", False),
+        ("http://otelcol:4318", False),
+        ("http://otlp.example.com:4318", True),
+        ("http://[broken:4318", True),
+        ("", True),
+    ],
+)
+def test_who_may_read_what_goes_over_http(endpoint: str, clear: bool) -> None:
+    """The deploy launch asks the same for the safety kernel's exporter."""
+    assert clear_text_to_others(endpoint, "traces", "http/protobuf") is clear
 
 
 @pytest.mark.parametrize(

@@ -51,7 +51,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from openral_hal.ros_control import TriggerReport
-from openral_hal.ros_control_transport import _COMMAND_DEPTH, _STATE_DEPTH
+from openral_hal.ros_control_transport import _COMMAND_DEPTH, _STATE_DEPTH, spin_for_answer
 
 if TYPE_CHECKING:  # pragma: no cover - import-time typing only
     from rclpy.node import Node
@@ -147,7 +147,6 @@ class InterbotixXSTransport:
                 "be wired. Install interbotix_ros_xseries (interbotix_xs_msgs) on this host."
             ) from exc
 
-        import rclpy  # noqa: PLC0415  # reason: ROS-only dep
         from rclpy.executors import SingleThreadedExecutor  # noqa: PLC0415
         from rclpy.node import Node as _Node  # noqa: PLC0415
         from rclpy.qos import (  # noqa: PLC0415  # reason: ROS-only dep
@@ -169,7 +168,6 @@ class InterbotixXSTransport:
         self._node = node
         self._srv_type: Any = TorqueEnable  # reason: interbotix_xs_msgs types are ROS-only
         self._info_type: Any = RobotInfo  # reason: interbotix_xs_msgs types are ROS-only
-        self._rclpy = rclpy
         # A private node + executor: the e-stop callback runs on the lifecycle
         # node's executor, and a service future can only complete if something
         # else spins the client — so the client lives elsewhere. Built first,
@@ -361,12 +359,7 @@ class InterbotixXSTransport:
         request.name = group
         request.enable = enable
         future = client.call_async(request)
-        self._rclpy.spin_until_future_complete(
-            self._helper,
-            future,
-            executor=self._executor,
-            timeout_sec=max(deadline - time.monotonic(), 0.0),
-        )
+        spin_for_answer(self._helper, future, self._executor, deadline)
         if not future.done():
             return TriggerReport(
                 success=False, message=f"/{robot_name}/torque_enable did not answer"
@@ -418,12 +411,7 @@ class InterbotixXSTransport:
         request.cmd_type = cmd_type
         request.name = name
         future = client.call_async(request)
-        self._rclpy.spin_until_future_complete(
-            self._helper,
-            future,
-            executor=self._executor,
-            timeout_sec=max(deadline - time.monotonic(), 0.0),
-        )
+        spin_for_answer(self._helper, future, self._executor, deadline)
         if not future.done():
             raise ROSRuntimeError(f"/{robot_name}/get_robot_info did not answer")
         exc = future.exception()

@@ -44,6 +44,7 @@ if TYPE_CHECKING:
 __all__ = [
     "Answer",
     "build_exporter",
+    "clear_text_to_others",
     "credential_variables",
     "exporter_kwargs",
     "is_insecure",
@@ -59,8 +60,10 @@ __all__ = [
 _Signal = Literal["traces", "metrics", "logs"]
 _Transport = Literal["grpc", "http/protobuf"]
 _LOG = logging.getLogger(__name__)
-_USER = re.compile(r"(?:(?<=//)|^)[^/]*@")
-"""The user and password of a URL."""
+_URL = re.compile(r"((?:[a-zA-Z][\w+.-]*:)?//)?([^/?#]*)(.*)", re.DOTALL)
+"""The scheme, ``user:password@host:port``, and the rest: where the exporters split a URL."""
+_HOST_PORT = re.compile(r"(\[[^\]@]*\]|[^:]*)(:\d*)?")
+_HIDDEN = "<hidden: it may hold a password>"
 _OWN_NETWORKS = [
     ipaddress.ip_network(block)
     for block in (
@@ -111,13 +114,30 @@ def is_loopback_url(url: str) -> bool:
 
 
 def without_password(endpoint: str) -> str:
-    """``endpoint`` for a log line, or for a collector that must not get the password.
+    """``endpoint`` for a log line.
+
+    A password with an unescaped ``/``, ``?`` or ``#`` ends the host too early, and an ``@`` in
+    a path looks the same: all of the endpoint is hidden then. An ``@`` in a query is fine.
 
     Example:
         >>> without_password("http://robot:s3cret@otlp.example:4318")
         'http://otlp.example:4318'
+        >>> without_password("http://robot:s3/cret@otlp.example:4318")
+        '<hidden: it may hold a password>'
     """
-    return _USER.sub("", endpoint)
+    _, host, rest = cast("re.Match[str]", _URL.fullmatch(endpoint)).groups()
+    if "@" in rest:
+        path, _, query = rest.partition("?")
+        in_query = "@" not in path and "=" in query.partition("@")[0]
+        if "@" in host or not in_query or not _HOST_PORT.fullmatch(host):
+            return _HIDDEN
+    return _without_user(endpoint)
+
+
+def _without_user(endpoint: str) -> str:
+    """``endpoint`` without the ``user:password@`` that an exporter would send."""
+    scheme, host, rest = cast("re.Match[str]", _URL.fullmatch(endpoint)).groups(default="")
+    return f"{scheme}{host.rpartition('@')[2]}{rest}"
 
 
 def on_own_network(endpoint: str) -> bool:
@@ -197,17 +217,37 @@ def is_insecure(endpoint: str, signal: _Signal) -> bool:
     return asked if asked is not None else scheme == "http" or _may_be_plain(endpoint)
 
 
+def clear_text_to_others(endpoint: str, signal: _Signal, protocol: _Transport) -> bool:
+    """Whether what goes to ``endpoint`` is not encrypted, and may reach somebody else.
+
+    An endpoint that cannot be read counts as such.
+
+    Example:
+        >>> clear_text_to_others("http://otlp.example.com:4318", "traces", "http/protobuf")
+        True
+        >>> clear_text_to_others("HTTPS://otlp.example.com:4318", "traces", "http/protobuf")
+        False
+    """
+    try:
+        if protocol == "grpc":
+            encrypted = not is_insecure(endpoint, signal)
+        else:
+            encrypted = urlsplit(endpoint).scheme == "https"
+        return not encrypted and not _may_be_plain(endpoint)
+    except ValueError:
+        return True
+
+
 def _shows_credentials(endpoint: str, signal: _Signal, protocol: _Transport) -> bool:
     """Whether an exporter would send a token or password in clear text to somebody else."""
-    if protocol == "grpc":
-        encrypted = not is_insecure(endpoint, signal)
-    else:
-        encrypted = urlsplit(endpoint).scheme == "https"
+    # A provider's HTTP session may hold a token. gRPC asks its provider only with TLS.
+    kinds = ("_HEADERS",) if protocol == "grpc" else ("_HEADERS", "_CREDENTIAL_PROVIDER")
     others = [f"_{name}_" for name in ("TRACES", "METRICS", "LOGS") if name != signal.upper()]
-    held = without_password(endpoint) != endpoint or any(
-        not any(other in name for other in others) for name in credential_variables()
+    held = _without_user(endpoint) != endpoint or any(
+        name.endswith(kinds) and not any(other in name for other in (*others, "_GRPC_"))
+        for name in credential_variables()
     )
-    return held and not encrypted and not _may_be_plain(endpoint)
+    return held and clear_text_to_others(endpoint, signal, protocol)
 
 
 def build_exporter(
@@ -226,7 +266,7 @@ def build_exporter(
     if not _shows_credentials(endpoint, signal, protocol):
         return cls(**options)
     _warn_of_withheld(endpoint)
-    options["endpoint"] = without_password(options["endpoint"])
+    options["endpoint"] = _without_user(options["endpoint"])
     # The exporters read the variables themselves, and an argument does not replace them in
     # every OpenTelemetry version.
     held = {name: os.environ.pop(name) for name in credential_variables()}

@@ -96,6 +96,7 @@ from openral_hal.panda_mobile import PandaMobileHAL
 from openral_hal.protocol import (
     HAL,
     EStopRecovery,
+    FinishEStopHAL,
     HALHealthProvider,
     HALHealthReport,
     LifecycleEStopHAL,
@@ -184,6 +185,7 @@ __all__ = [
     "DownstreamStopReport",
     "DownstreamStopReporting",
     "EStopRecovery",
+    "FinishEStopHAL",
     "FrankaPandaHAL",
     "FrankaPandaRealHAL",
     "G1MujocoHAL",
