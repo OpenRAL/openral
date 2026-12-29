@@ -52,7 +52,7 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Literal
 
 import typer
 import yaml
@@ -1301,6 +1301,56 @@ def _preflight_reward_vram_fit(  # noqa: PLR0912, PLR0915  # reason: linear per-
     return refused
 
 
+def _scene_hal_defaults(
+    description: RobotDescription,
+    scene: Mapping[str, object],
+    hal: Mapping[str, object],
+    *,
+    hal_mode: str,
+    written_for: str | None,
+) -> dict[str, object]:
+    """The scene's ``hal.defaults`` to use, once every driver setting is checked.
+
+    ``written_for`` is the scene's own robot when ``--robot`` picked another one, else ``None``.
+    A simulation then drops, with a warning, the defaults that the new robot does not take. A
+    real run is refused. The manifest's own settings and ``--hal`` (``hal``) are always strict.
+    """
+    from openral_hal.resolver import refuse_unknown_hal_defaults
+
+    mode: Literal["sim", "real"] = "real" if hal_mode == "real" else "sim"
+    try:
+        refuse_unknown_hal_defaults(description, {**scene, **hal}, mode=mode)
+        return dict(scene)
+    except ROSConfigError as exc:
+        if written_for is None:
+            raise
+        refuse_unknown_hal_defaults(description, mode=mode)  # its own file is at fault
+        kept: dict[str, object] = {}
+        foreign = []
+        # `parts` first: on a composed robot they decide which other settings are taken.
+        for key in sorted(scene.keys() - hal.keys(), key=lambda k: (k != "parts", k)):
+            try:
+                refuse_unknown_hal_defaults(description, {**kept, key: scene[key]}, mode=mode)
+                kept[key] = scene[key]
+            except ROSConfigError:
+                foreign.append(key)
+        if not foreign:
+            raise
+        named = ", ".join(f"`{key}`" for key in foreign)
+        if mode == "real":
+            raise ROSConfigError(
+                f"{exc} {named} comes from the scene's hal.defaults, written for robot "
+                f"{written_for!r}, not {description.name!r}: use a scene written for this robot."
+            ) from exc
+    usable = {key: value for key, value in scene.items() if key not in foreign}
+    refuse_unknown_hal_defaults(description, {**usable, **hal}, mode=mode)
+    _console.print(
+        f"[yellow]warning:[/yellow] ignoring hal.defaults {named} of the scene, written for "
+        f"{written_for!r}: the driver of {description.name!r} does not take it."
+    )
+    return usable
+
+
 def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resolve sequence (robot_id → manifest → per-feature slam/nav2/octomap + sim/real hal_mode gating); splitting hurts readability
     *,
     config: Path | None = None,
@@ -1541,7 +1591,8 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # + asset mounts (e.g. tabletop_push's wrist_camera_mount_body="gripper") are
     # tuned for the declared robot, so on the override they may be mis-mounted or
     # unmatched — some /openral/cameras/* topics will be empty. Warn loudly.
-    if robot_override and scene_robot_id and robot_override != scene_robot_id:
+    written_for = scene_robot_id if robot_override and robot_override != scene_robot_id else None
+    if written_for:
         _console.print(
             f"[yellow]warning:[/yellow] --robot {robot_override!r} overrides the scene's "
             f"declared robot_id {scene_robot_id!r}; the scene's cameras + asset mounts are "
@@ -1666,14 +1717,17 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
             f"robot {robot_id!r} has no real-hardware HAL (hal.real is null); it is "
             "simulation-only. Use `openral deploy sim` instead of `openral deploy run`."
         )
-    from openral_hal.resolver import refuse_unknown_hal_defaults, refuse_unsupported_real_hal
+    from openral_hal.resolver import refuse_unsupported_real_hal
 
-    scene_hal_binding = deploy_scene.hal if deploy_scene is not None else None
-    given = {  # in the order `hal_params` is merged below; `None` leaves the manifest's
-        **(scene_hal_binding.defaults if scene_hal_binding is not None else {}),
-        **(hal_param_overrides or {}),
-    }
-    refuse_unknown_hal_defaults(description, given, mode="real" if hal_mode == "real" else "sim")
+    scene_hal = _scene_hal_defaults(
+        description,
+        deploy_scene.hal.defaults if deploy_scene is not None and deploy_scene.hal else {},
+        hal_param_overrides or {},
+        hal_mode=hal_mode,
+        written_for=written_for,
+    )
+    # In the order `hal_params` is merged below; `None` leaves the manifest's.
+    given = {**scene_hal, **(hal_param_overrides or {})}
     # The driver this mode runs must load here, not first when the HAL node is configured.
     if hal_mode == "real":
         refuse_unsupported_real_hal(
@@ -2043,8 +2097,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # explicit ``--hal`` override. A relative ``calibration_dir`` resolves
     # against the scene file's dir — mirrors the ``--hal calibration_dir=``
     # handling in ``main.deploy_run`` so a committed calibration works from any CWD.
-    if deploy_scene is not None and deploy_scene.hal is not None and config is not None:
-        scene_hal = dict(deploy_scene.hal.defaults)
+    if scene_hal and config is not None:
         # The launch owns which HAL runs and which manifest it loads: a scene
         # `hal.defaults` entry for either would outlive the setdefault below and run
         # the real HAL under a `deploy sim` launch that skipped every real-only gate.
