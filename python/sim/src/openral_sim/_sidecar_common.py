@@ -27,12 +27,14 @@ import argparse
 import contextlib
 import hashlib
 import importlib.metadata
+import ipaddress
 import json
 import os
 import platform
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from pathlib import Path
@@ -111,18 +113,35 @@ def sidecar_identity_path(port: int) -> Path:
     return _SIDECAR_REGISTRY_DIR / f"port-{port}.json"
 
 
-def listening_socket(port: int) -> str | None:
-    """The inode of the TCP socket that listens on ``port``; ``None``: none, or not readable.
+def _proc_net_address(address: str) -> str:
+    """An IP address as ``/proc/net/tcp`` and ``tcp6`` write it: 32-bit words in host order."""
+    packed = ipaddress.ip_address(address).packed
+    return "".join(f"{word:08X}" for word in struct.unpack(f"={len(packed) // 4}I", packed))
 
-    It stays the same as long as the same server has the port.
+
+#: What a server that answers on 127.0.0.1 may have bound, the most specific first: that one
+#: gets the connection. ZMQ connects to ``localhost`` over IPv4, so ``::1`` is not one of them.
+_LOOPBACK_BINDS = tuple(
+    map(_proc_net_address, ("127.0.0.1", "::ffff:127.0.0.1", "0.0.0.0", "::ffff:0.0.0.0", "::"))
+)
+
+
+def listening_socket(port: int) -> str | None:
+    """The inode of the TCP socket that answers on ``127.0.0.1:port``.
+
+    ``None``: none, or not readable. Another server may have the same port on another address
+    of this machine (``127.0.0.2``): it is not the one a client on this host talks to. The
+    inode stays the same as long as the same server has the port.
     """
+    found: dict[str, str] = {}
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
         with contextlib.suppress(OSError):
             for line in Path(table).read_text().splitlines()[1:]:
                 fields = line.split()
-                if fields[3] == "0A" and int(fields[1].rpartition(":")[2], 16) == port:
-                    return fields[9]
-    return None
+                address, _, bound = fields[1].rpartition(":")
+                if fields[3] == "0A" and int(bound, 16) == port:
+                    found.setdefault(address, fields[9])
+    return next((found[address] for address in _LOOPBACK_BINDS if address in found), None)
 
 
 def socket_owners(inode: str) -> set[int]:

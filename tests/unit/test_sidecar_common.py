@@ -14,10 +14,19 @@ before it was deleted.
 from __future__ import annotations
 
 import os
+import socket
+import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
-from openral_sim._sidecar_common import sidecar_port_for_key, torch_backend, venv_ptxas
+from openral_sim._sidecar_common import (
+    _LOOPBACK_BINDS,
+    listening_socket,
+    sidecar_port_for_key,
+    torch_backend,
+    venv_ptxas,
+)
 
 
 def test_isaac_sim_port_matches_original_implementation() -> None:
@@ -166,3 +175,47 @@ def test_venv_ptxas_finds_both_wheel_layouts_and_prefers_cuda13(tmp_path: Path) 
     cu13.parent.mkdir(parents=True)
     cu13.touch()
     assert venv_ptxas(tmp_path) == cu13
+
+
+def _listener(address: str, port: int = 0) -> socket.socket:
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    try:
+        return socket.create_server(
+            (address, port), family=family, dualstack_ipv6=family == socket.AF_INET6
+        )
+    except (OSError, ValueError) as exc:  # no IPv6 on this machine
+        pytest.skip(f"cannot listen on {address} here: {exc}")
+
+
+@pytest.mark.skipif(not Path("/proc/net/tcp").exists(), reason="reads Linux's socket tables")
+@pytest.mark.parametrize(
+    "address", ["127.0.0.1", "0.0.0.0", "::", "::ffff:127.0.0.1", "::ffff:0.0.0.0"]
+)
+def test_the_listening_socket_is_the_one_that_answers_on_loopback(address: str) -> None:
+    with closing(_listener(address)) as server:
+        port = server.getsockname()[1]
+        socket.create_connection(("127.0.0.1", port), timeout=5).close()
+        assert listening_socket(port) == str(os.fstat(server.fileno()).st_ino)
+    assert listening_socket(port) is None
+
+
+@pytest.mark.skipif(sys.byteorder != "little", reason="the kernel writes them in host order")
+def test_the_addresses_are_written_as_the_kernel_writes_them() -> None:
+    """Also where the test above has no IPv6 to listen on."""
+    assert _LOOPBACK_BINDS == (
+        "0100007F",
+        "0000000000000000FFFF00000100007F",
+        "00000000",
+        "0000000000000000FFFF000000000000",
+        "00000000000000000000000000000000",
+    )
+
+
+@pytest.mark.skipif(not Path("/proc/net/tcp").exists(), reason="reads Linux's socket tables")
+def test_a_server_with_the_same_port_on_another_address_is_not_taken_for_ours() -> None:
+    """RLDX compared the record of the process on 127.0.0.2, and talked to the other one."""
+    with closing(_listener("127.0.0.2")) as other:
+        port = other.getsockname()[1]
+        assert listening_socket(port) is None
+        with closing(_listener("127.0.0.1", port)) as ours:
+            assert listening_socket(port) == str(os.fstat(ours.fileno()).st_ino)
