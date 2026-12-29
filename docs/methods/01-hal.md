@@ -273,7 +273,7 @@ _HAL adapter for the Trossen ALOHA bimanual setup, plus the MuJoCo digital twin.
   - `send_action(action) -> None` — Sends `joint_targets[0]` (both messages hold one target) as four payloads: arm `0:6` / `7:13` on each `joint_group`, gripper `6` / `13` mapped onto `gripper_cmd_range` on each `joint_single`. Refuses (`ROSPerceptionStale`, nothing published) while the joint-state stream is stale; after a stale-after-fresh gap (an `xs_sdk` relaunch, or an executor stall) the first command once fresh re-reads the modes over `get_robot_info` and sends only if they still hold (`ROSConfigError` on a wrong mode) — its only service call. A publish fault after the first payload left calls `estop()` (one arm would hold a new target, the other the old). A gap in which nobody read the stream for longer than the staleness limit (node inactive) also forces the re-read. (L879)
   - `applied_command(action) -> Action` — The command `send_action` applies: `joint_targets[0]` only (`horizon=1`); the lifecycle node folds it, not the chunk, into the tracking watch and grasp trigger. (L975)
   - `estop() -> None` — Drop the connection flag first, then `torque_enable(cmd_type='group', name='all', enable=false)` on every arm namespace (each attempted even if an earlier one refused), record a `DownstreamStopReport` (`stopped` only when every arm acknowledged; `controller_states` per arm `torque_off` / `torque_unknown`), raise `ROSEStopRequested`. Torque off leaves the ViperX arms limp (no brakes) — the same outcome as the rig's hardware e-stop and the only stop `xs_sdk` offers. (L1084)
-  - `finish_estop(*, timeout_s) -> None` (L1107) — `FinishEStopHAL`: `estop` with an equal share of `timeout_s` per arm.
+  - `finish_estop(*, timeout_s) -> None` (L1107) — `FinishEStopHAL`: `estop` with an equal share of `timeout_s` per arm; every arm is asked again.
   - private: `_require_connected`, `_verify_operating_modes`, `_cut_torque`
 - `class InterbotixStopSeam(Protocol)` — `torque_enable(robot_name, *, group, enable, timeout_s) -> TriggerReport` + `operating_mode(robot_name, *, cmd_type, name, timeout_s) -> str` + `group_joint_names(robot_name, *, name, timeout_s) -> list[str]`; production `InterbotixXSTransport`, unit lane `SimTorqueSeam`. (L482)
   - `torque_enable(robot_name, *, group, enable, timeout_s) -> TriggerReport` — `/<robot_name>/torque_enable` with `cmd_type='group'`; `success` is the call completing. (L491)
@@ -287,8 +287,8 @@ _HAL adapter for the Trossen ALOHA bimanual setup, plus the MuJoCo digital twin.
   - `joint_names() -> list[str]` (L538)
   - `attach_transport(publish_fn, state_fn, stamp_fn=None) -> None` (L542)
   - `attach_torque_stop(seam) -> None` (L551)
-- `class AlohaMujocoHAL(MujocoArmHAL)` — MuJoCo digital twin for the 14-DoF bimanual ALOHA; thin manifest-driven wrapper around `MujocoArmHAL` (bimanual amendment). All wiring lives in `ALOHA_DESCRIPTION.sim`: `gym_aloha:bimanual_viperx_transfer_cube` URI, explicit `joint_qpos_addr` / `actuator_index` (left arm 0-5, left gripper 6, right arm 8-13, right gripper 14 — skipping the negative-finger slots), two grippers on a normalized `[0, 1]` channel (0 closed, 1 open; `NORMALISED` writes, `AFFINE_LOW_HIGH` reads, mapped onto the finger range `[0.021, 0.057]` m) with `mirror_actuator_index` (positive finger + negative finger), `keyframe_index: 0` (seeds the fingers inside that range). (L1167)
-  - `__init__(*, mjcf_path=None, settle_steps=None, gravity_enabled=True, staleness_limit_s=0.5)` — Forwards to `self._init_from_description(ALOHA_DESCRIPTION, …)`. (L1205)
+- `class AlohaMujocoHAL(MujocoArmHAL)` — MuJoCo digital twin for the 14-DoF bimanual ALOHA; thin manifest-driven wrapper around `MujocoArmHAL` (bimanual amendment). All wiring lives in `ALOHA_DESCRIPTION.sim`: `gym_aloha:bimanual_viperx_transfer_cube` URI, explicit `joint_qpos_addr` / `actuator_index` (left arm 0-5, left gripper 6, right arm 8-13, right gripper 14 — skipping the negative-finger slots), two grippers on a normalized `[0, 1]` channel (0 closed, 1 open; `NORMALISED` writes, `AFFINE_LOW_HIGH` reads, mapped onto the finger range `[0.021, 0.057]` m) with `mirror_actuator_index` (positive finger + negative finger), `keyframe_index: 0` (seeds the fingers inside that range). (L1170)
+  - `__init__(*, mjcf_path=None, settle_steps=None, gravity_enabled=True, staleness_limit_s=0.5)` — Forwards to `self._init_from_description(ALOHA_DESCRIPTION, …)`. (L1208)
 - `_aloha_joint_specs() -> list[JointSpec]` (L236)
 - module const `_ALOHA_LEFT_ARM_JOINTS: tuple[str, ...]` (L181) — left-arm joint names, ViperX 300 order.
 - module const `_ALOHA_LEFT_GRIPPER_JOINT: str` (L189) — left gripper joint name.
@@ -688,16 +688,16 @@ _One robot HAL composed from part HALs that each own a disjoint set of its joint
 _A mobile base driven by its own platform stack, through its odometry and twist topics._
 
 - `class PlatformBaseHAL` — `PlatformBaseHAL(*, description, odom_topic="/odom", cmd_vel_topic=None, nav_twist_topic=None, staleness_limit_s=0.5)`: joints are the three `base_joints`, positioned at the odometry pose; with `cmd_vel_topic=None` it is odometry-only (no publisher; a zero `BODY_TWIST` is a no-op, a non-zero one raises `ROSCapabilityMismatch` in `check_action`); with a topic, `BODY_TWIST` → `geometry_msgs/Twist` (non-zero `vy` refused on a differential base; `check_action` refuses every other mode, without publishing; a non-zero twist while another node publishes on that topic sends one zero and raises `ROSCapabilityMismatch`); `nav_twist_topic` (the platform navigation's own twist, relayed to the kernel by the deploy) needs a different `cmd_vel_topic`; stale or absent odometry raises `ROSPerceptionStale`; `effort` is empty (unmeasured); a moving twist that no other one follows for 0.5 s is ended with a zero twist, from a thread of its own (log `platform_base.twist_expired`); `disconnect` sends the last zero twist five times, waits up to 1 s for its confirmation (`platform_base.stop_not_delivered` when none came) and destroys its subscription and publisher on the node; `estop` publishes zero twist (when it has a publisher) and raises. Needs `attach_ros_node(node)` before `connect`. (L78)
-  - `check_action(action) -> tuple[float, ...]` — Refuses a non-`BODY_TWIST` or an unactuable twist and returns the twist; publishes nothing, needs no connection. (L360)
+  - `check_action(action) -> tuple[float, ...]` — Refuses a non-`BODY_TWIST` or an unactuable twist and returns the twist; publishes nothing, needs no connection. (L369)
   - `attach_ros_node(node)` — Create the odometry subscription and twist publisher on ``node``; returns once the ROS graph shows the publisher, `ROSRuntimeError` after 2 s. (L135)
   - `connect()` — Require the node; odometry freshness is checked at ``read_state``. (L186)
   - `disconnect()` — Stop the base and release; idempotent. (L202)
-  - `base_pose` [@property] — The latest odometry ``(x, y, yaw)``. (L291)
-  - `base_twist` [@property] — The latest odometry body twist. (L296)
-  - `read_state()` — The base joints at the odometry pose. (L312)
-  - `send_action(action)` — Publish a ``BODY_TWIST``; refuse other modes and, on a diff base, any ``vy``. (L332)
-  - `estop()` — Command zero twist, then raise. (L410)
-  - `finish_estop(*, timeout_s)` (L397) — `FinishEStopHAL`: the repeated, confirmed zero of `disconnect`, at once.
+  - `base_pose` [@property] — The latest odometry ``(x, y, yaw)``. (L300)
+  - `base_twist` [@property] — The latest odometry body twist. (L305)
+  - `read_state()` — The base joints at the odometry pose. (L321)
+  - `send_action(action)` — Publish a ``BODY_TWIST``; refuse other modes and, on a diff base, any ``vy``. (L341)
+  - `estop()` — Command zero twist, then raise. (L420)
+  - `finish_estop(*, timeout_s)` (L406) — `FinishEStopHAL`: the repeated, confirmed zero of `disconnect`, at once and within `timeout_s`; under 0.5 s, `disconnect` repeats it in full.
 
 ### `python/hal/src/openral_hal/_openamrobot_v2_assets.py`
 _Build the OpenAMRobot 2.0 MJCF from the vendored `robots/openamrobot_v2/openamrobot_v2.urdf` (upstream ships no MJCF). The base rolls on upstream's drive wheels._

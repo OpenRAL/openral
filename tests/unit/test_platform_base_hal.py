@@ -395,6 +395,31 @@ def test_the_last_stop_goes_on_after_a_zero_that_fails(
     assert len(got) > 1 and not any(m.linear.x for m in got[1:])
 
 
+def test_a_finished_estop_keeps_to_its_time_and_disconnect_repeats_it(
+    rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
+) -> None:
+    """The repeats alone took 0.25 s, whatever was left before the process is killed."""
+    node, hal, _, got = rig
+    hal.send_action(_twist(0.1, 0.0, 0.0))
+    _spin_until(node, lambda: [m.linear.x for m in got] == [0.1])
+    for timeout_s in (0.0, 0.1):
+        got.clear()
+        asked = time.monotonic()
+        with pytest.raises(ROSEStopRequested):
+            hal.finish_estop(timeout_s=timeout_s)
+        assert time.monotonic() - asked < timeout_s + 0.1
+        _spin_until(node, lambda: bool(got))
+        assert not any(m.linear.x for m in got)
+    _spin(node, 0.2)
+    got.clear()
+    asked = time.monotonic()
+    pub = hal._pub
+    hal.disconnect()  # nothing hurries it: all its zeros, one per check
+    assert pub is not None and hal._pub is None
+    assert time.monotonic() - asked >= 0.25
+    _spin_until(node, lambda: len(got) == 5)
+
+
 def test_a_last_stop_that_never_got_out_is_not_a_clean_disconnect(
     rig: tuple[Any, PlatformBaseHAL, Any, list[Any]],
 ) -> None:

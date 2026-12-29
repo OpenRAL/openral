@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -519,8 +520,23 @@ def test_a_signal_during_the_estop_still_stops_the_controllers(
             h.close()
 
 
+# It says when it looks for a service and when a request has gone out: a signal must come after.
 _HAL_PROCESS = """
 from openral_hal.lifecycle import make_lifecycle_main_from_manifest
+from rclpy.client import Client
+
+wait_for_service, call_async = Client.wait_for_service, Client.call_async
+
+def says_it_waits(self, timeout_sec=None):
+    print("looks for", self.srv_name, flush=True)
+    return wait_for_service(self, timeout_sec)
+
+def says_it_sent(self, request):
+    future = call_async(self, request)
+    print("request sent to", self.srv_name, flush=True)
+    return future
+
+Client.wait_for_service, Client.call_async = says_it_waits, says_it_sent
 make_lifecycle_main_from_manifest("openral_hal_estop_exit")()
 """
 
@@ -568,15 +584,15 @@ class _HalProcess:
     def ended(self) -> bool:
         return self.process.poll() is not None
 
-    def estop_cut_off(self) -> float:
-        """SIGTERM while the HAL waits for the controllers' stop; when it was sent."""
+    def estop_cut_off(self, *, once: str = "request sent to") -> float:
+        """SIGTERM ``once`` the HAL got that far with the controllers' stop; when it was sent."""
         from std_msgs.msg import Empty
 
         estop = self.node.create_publisher(Empty, "/openral/estop", 10)
         assert self.wait(lambda: estop.get_subscription_count() > 0, 10)
         estop.publish(Empty())
-        assert self.wait(lambda: "estop_received" in self.said(), 5), self.said()
-        self.wait(lambda: False, 0.3)
+        reached = re.compile(rf"estop_received.*{once} \S*switch_controller\n", re.DOTALL)
+        assert self.wait(lambda: reached.search(self.said()) is not None, 5), self.said()
         self.process.send_signal(signal.SIGTERM)
         return time.monotonic()
 
@@ -643,7 +659,8 @@ def test_a_controller_manager_that_ended_too_does_not_keep_the_vendor_stop(
     with _ur5e_process(tmp_path) as (hal, manager, dashboard):
         os.killpg(manager.pid, ended_by)
         manager.wait(20)
-        asked = hal.estop_cut_off()
+        gone = ended_by == signal.SIGINT
+        asked = hal.estop_cut_off(once="looks for" if gone else "request sent to")
         assert hal.wait(lambda: dashboard.stop_calls == 1, 1.5), hal.said()
         hal.assert_ended_within_the_limit(asked)
 
@@ -681,7 +698,7 @@ def test_an_arm_whose_controller_manager_is_gone_does_not_keep_the_bases_stop(
             return bool(heard) and heard[-1] == pytest.approx(0.1)
 
         assert hal.wait(drives, 10), hal.said()
-        asked = hal.estop_cut_off()
+        asked = hal.estop_cut_off(once="looks for")
         before = len(heard)
         assert hal.wait(lambda: heard[before:].count(0.0) >= 5, 1.5), (heard, hal.said())
         hal.assert_ended_within_the_limit(asked)

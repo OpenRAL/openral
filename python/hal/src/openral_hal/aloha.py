@@ -1107,6 +1107,9 @@ class AlohaHAL(HALBase):
     def finish_estop(self, *, timeout_s: float) -> None:
         """``FinishEStopHAL``: the e-stop once more, each arm with its share of ``timeout_s``.
 
+        Every arm is asked again: an ``xs_sdk`` that was started again, or another client, may
+        have enabled its torque since the first try, and this HAL would not see that.
+
         Raises:
             ROSEStopRequested: Always.
         """

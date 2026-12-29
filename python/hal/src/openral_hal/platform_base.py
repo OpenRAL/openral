@@ -225,8 +225,11 @@ class PlatformBaseHAL:
             self._node.destroy_publisher(self._pub)
         self._sub = self._pub = None
 
-    def _stop_base(self, ack_limit_s: float = _STOP_ACK_LIMIT_S) -> None:
+    def _stop_base(self, limit_s: float = math.inf) -> None:
         """Repeat the zero twist, and wait until every subscriber has it.
+
+        The first zero goes out at once. All else ends within ``limit_s``: the pauses take at
+        most half of it, the confirmation what is left.
 
         Needs the node's context to be up: the HAL process keeps it so when a signal ends it
         (``lifecycle._run_hal_node``). Only the platform itself can stop the base when this
@@ -235,6 +238,8 @@ class PlatformBaseHAL:
         """
         from rclpy.duration import Duration  # noqa: PLC0415  # reason: ROS-only import
 
+        deadline = time.monotonic() + limit_s
+        pause_s = min(_HOLD_CHECK_S, limit_s / (2 * _HOLD_ZEROS))
         delivered = sent = False
         failure: Exception | None = None
         if self._pub is not None and self._node.context.ok():
@@ -245,10 +250,14 @@ class PlatformBaseHAL:
                 except Exception as exc:  # reason: the next repeat may still get out
                     failure = exc
                     log.error("platform_base.stop_not_sent", error=str(exc))
-                time.sleep(_HOLD_CHECK_S)
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(pause_s)
             if sent and self._pub.get_subscription_count() == 0:
                 log.warning("platform_base.stop_no_subscriber", topic=self._cmd_vel_topic)
                 return
+            # Never below zero: rclpy waits without end for that.
+            ack_limit_s = max(0.0, min(_STOP_ACK_LIMIT_S, deadline - time.monotonic()))
             delivered = sent and self._pub.wait_for_all_acked(Duration(seconds=ack_limit_s))
         if not (delivered and self._node.context.ok()):
             log.critical(
@@ -397,14 +406,15 @@ class PlatformBaseHAL:
     def finish_estop(self, *, timeout_s: float) -> None:
         """``FinishEStopHAL``: the repeated, confirmed zero of ``disconnect``, at once.
 
-        ``timeout_s`` bounds the wait for the confirmation.
+        ``timeout_s`` bounds all of it but the first zero. Too short for the usual pauses, it
+        leaves the full stop to ``disconnect``, which still follows.
 
         Raises:
             ROSEStopRequested: Always, unless no zero got out.
         """
         if self._stop_owed:
-            self._stop_base(min(timeout_s, _STOP_ACK_LIMIT_S))
-            self._stop_owed = False
+            self._stop_base(timeout_s)
+            self._stop_owed = timeout_s < 2 * _HOLD_ZEROS * _HOLD_CHECK_S
         raise ROSEStopRequested(f"Emergency stop on the base of '{self.description.name}'.")
 
     def estop(self) -> None:

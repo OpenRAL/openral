@@ -103,7 +103,7 @@ class FinishEStopHAL(Protocol):
         """Carry the e-stop out again within ``timeout_s`` and always raise, as ``estop`` does.
 
         First the stops that need nothing that may end with the same Ctrl+C. What the first
-        try already stopped counts as acknowledged.
+        try already stopped counts as acknowledged, if the HAL can tell that it still holds.
         """
         ...
 
