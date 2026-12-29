@@ -66,6 +66,8 @@ _URL = re.compile(r"((?:[a-zA-Z][\w+.-]*:)?//)?([^/?#]*)(.*)", re.DOTALL)
 _NO_PASSWORD = re.compile(r"(\[[^\]@]*\](:\d*)?|[^:@/?#]*)([/?#][^:@?]*)?\?[^:@]*=[^:]*")
 """A host and a query with an ``@``: a password would follow a ``:``, and so does a port."""
 _HIDDEN = "<hidden: it may hold a password>"
+_SOCKET = re.compile(r"unix(-abstract)?:(?!//[^/?#])")
+"""A Unix socket. With a host after ``//``, the exporters connect to that host."""
 _OWN_NETWORKS = [
     ipaddress.ip_network(block)
     for block in (
@@ -159,9 +161,8 @@ def on_own_network(endpoint: str) -> bool:
     """
     try:
         url = urlsplit(endpoint if "//" in endpoint else f"//{endpoint}")
-        if endpoint.startswith(("unix:", "unix-abstract:")):
-            # With a host after ``//``, the exporters connect to that host.
-            return not urlsplit(endpoint).netloc
+        if _SOCKET.match(endpoint):
+            return True
         _ = url.port  # a ValueError for `ipv4:8.8.8.8:4317` and `dns:otlp`
     except ValueError:
         return False
@@ -244,20 +245,37 @@ def clear_text_to_others(endpoint: str, signal: _Signal, protocol: _Transport) -
         return True
 
 
-def _shows_credentials(endpoint: str, signal: _Signal, protocol: _Transport) -> bool:
-    """Whether an exporter would send a token or password in clear text to somebody else."""
+def _token_variables(signal: _Signal, protocol: _Transport) -> list[str]:
+    """The ``credential_variables`` that an exporter of ``signal`` reads."""
     # A provider's HTTP session may hold a token. gRPC asks its provider only with TLS.
     kinds = ("_HEADERS",) if protocol == "grpc" else ("_HEADERS", "_CREDENTIAL_PROVIDER")
     others = [f"_{name}_" for name in ("TRACES", "METRICS", "LOGS") if name != signal.upper()]
+    return [
+        name
+        for name in credential_variables()
+        if name.endswith(kinds) and not any(other in name for other in (*others, "_GRPC_"))
+    ]
+
+
+def _shows_credentials(endpoint: str, signal: _Signal, protocol: _Transport) -> bool:
+    """Whether an exporter would send a token or password in clear text to somebody else."""
     held = (
         without_user(endpoint) != endpoint
-        or any(
-            name.endswith(kinds) and not any(other in name for other in (*others, "_GRPC_"))
-            for name in credential_variables()
-        )
+        or _token_variables(signal, protocol)
         or (protocol != "grpc" and _in_netrc(endpoint))
     )
-    return held and clear_text_to_others(endpoint, signal, protocol)
+    return bool(held) and clear_text_to_others(endpoint, signal, protocol)
+
+
+def _for_another(endpoint: str, signal: _Signal, protocol: _Transport) -> str:
+    """The variable that names another collector for ``signal``, if its token may be for that one.
+
+    OpenRAL sends every signal to one collector, so it does not send there.
+    """
+    name = f"OTEL_EXPORTER_OTLP_{signal.upper()}_ENDPOINT"
+    here = exporter_kwargs(endpoint, signal, protocol)["endpoint"]
+    other = os.environ.get(name, "") not in ("", here)
+    return name if other and _token_variables(signal, protocol) else ""
 
 
 def _in_netrc(endpoint: str) -> bool:
@@ -267,21 +285,35 @@ def _in_netrc(endpoint: str) -> bool:
     return requests.utils.get_netrc_auth(endpoint) is not None
 
 
-def _grpc_address(endpoint: str) -> str:
-    """``endpoint`` without a user and password: gRPC would take them for the host's name.
+def _address(endpoint: str, protocol: _Transport) -> str:
+    """``endpoint`` as the exporters can use it, so that none of their errors shows a password.
+
+    gRPC would take a user and password for a part of the host's name: they are left out.
 
     Raises:
-        ROSConfigError: Where they end cannot be told, so an error would show them.
+        ROSConfigError: It is no URL HTTP can use, or its password cannot be told apart.
     """
-    if endpoint.startswith("unix") or without_password(endpoint) == endpoint:
+    shown = without_password(endpoint)
+    if protocol == "grpc" and _SOCKET.match(endpoint):
         return endpoint
-    if without_password(endpoint) == _HIDDEN:
+    if shown == _HIDDEN:
         raise ROSConfigError(
-            "the OTLP endpoint has an '@' after its host, so its password cannot be told apart. "
-            "gRPC takes credentials only from OTEL_EXPORTER_OTLP_HEADERS"
+            "the OTLP endpoint has an '@' after its host, so its password cannot be told apart: "
+            "write / as %2F, ? as %3F, # as %23 and @ as %40"
         )
-    _warn_of_user(endpoint)
-    return without_user(endpoint)
+    if protocol == "grpc":
+        if shown != endpoint:
+            _warn_of_user(endpoint)
+        return shown
+    import requests  # type: ignore[import-untyped,unused-ignore]  # reason: typed since 2.34 only
+
+    try:
+        if urlsplit(endpoint).scheme in ("http", "https"):
+            requests.Request("POST", endpoint).prepare()
+            return endpoint
+    except ValueError:  # it quotes the password
+        pass
+    raise ROSConfigError(f"{shown!r} is not an http:// or https:// URL")
 
 
 def build_exporter(
@@ -290,24 +322,30 @@ def build_exporter(
     """An OTLP exporter ``cls`` for ``endpoint``: with TLS where ``is_insecure`` does not say no.
 
     It gets no token or password that it would send in clear text outside the deployer's own
-    network, and the log says so once.
+    network, and no token that may be for another collector. The log says so once.
+
+    Raises:
+        ROSConfigError: The exporter cannot use ``endpoint``.
     """
-    if protocol == "grpc":
-        endpoint = _grpc_address(endpoint)
+    endpoint = _address(endpoint, protocol)
     options = exporter_kwargs(endpoint, signal, protocol)
     if protocol == "grpc":
         options["insecure"] = is_insecure(endpoint, signal)
         if not options["insecure"] and _asked_insecure(signal) is None:
             _warn_of_tls(endpoint)
-    if not _shows_credentials(endpoint, signal, protocol):
-        return _guarded(cls(**options), endpoint, signal, protocol)
-    _warn_of_withheld(endpoint)
-    options["endpoint"] = without_user(options["endpoint"])
+    shows = _shows_credentials(endpoint, signal, protocol)
+    another = _for_another(endpoint, signal, protocol)
+    if shows:
+        _warn_of_withheld(endpoint)
+        options["endpoint"] = without_user(options["endpoint"])
+    elif another:
+        _warn_of_another(endpoint, another)
     # The exporters read the variables themselves, and an argument does not replace them in
     # every OpenTelemetry version.
-    held = {name: os.environ.pop(name) for name in credential_variables()}
+    withheld = credential_variables() if shows or another else []
+    held = {name: os.environ.pop(name) for name in withheld}
     try:
-        return _guarded(cls(**options), endpoint, signal, protocol)
+        return _exporter(cls, options, signal, protocol)
     finally:
         os.environ.update(held)
 
@@ -318,6 +356,16 @@ def _warn_of_withheld(endpoint: str) -> None:
     _LOG.warning(
         "telemetry.headers_withheld: %s is not known to be on your own network, and the "
         "connection is not encrypted: no OTLP header or password is sent. Use https://.",
+        without_password(endpoint),
+    )
+
+
+@functools.lru_cache(maxsize=16)
+def _warn_of_another(endpoint: str, variable: str) -> None:
+    _LOG.warning(
+        "telemetry.headers_withheld: %s names another collector than %s, where OpenRAL sends "
+        "every signal: that one gets no OTLP header.",
+        variable,
         without_password(endpoint),
     )
 
@@ -342,14 +390,22 @@ def _warn_of_tls(endpoint: str) -> None:
 
 
 def open_url(request: str | urllib.request.Request, *, timeout: float) -> HTTPResponse:
-    """``urllib.request.urlopen``, but no proxy for a server on one's own network.
+    """``urllib.request.urlopen``, but no proxy for a server on one's own network, and no redirect.
 
     Raises:
         urllib.error.URLError: The server cannot be reached (``HTTPError``: it said no).
     """
     url = request if isinstance(request, str) else request.full_url
     direct = [urllib.request.ProxyHandler({})] if _may_be_plain(url) else []
-    return cast(HTTPResponse, urllib.request.build_opener(*direct).open(request, timeout=timeout))
+    opener = urllib.request.build_opener(_NoRedirect, *direct)
+    return cast(HTTPResponse, opener.open(request, timeout=timeout))
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The proxy was chosen for the first address; the next one may be somebody else's."""
+
+    def redirect_request(self, *_: object, **__: object) -> None:
+        return None
 
 
 def exporter_kwargs(
@@ -376,35 +432,57 @@ def _session_of(exporter: object) -> Any:  # reason: requests ships no types bef
     return getattr(transport, "_session", None)
 
 
-def _guarded(exporter: Any, endpoint: str, signal: _Signal, protocol: _Transport) -> Any:
-    """``exporter``, whose HTTP session sends telemetry and passwords only where they belong.
+def _exporter(
+    cls: Callable[..., Any], options: dict[str, Any], signal: _Signal, protocol: _Transport
+) -> Any:  # reason: six exporter types without a common base
+    """An exporter that sends telemetry and passwords over HTTP only where they belong.
 
     It follows no redirect: an export that gets one fails and says so. It uses no proxy for a
     collector on the deployer's own network, and adds no password from ``~/.netrc`` to clear
-    text for others. The session stays the exporter's own, as a credential provider may have
-    made it.
-
-    Raises:
-        RuntimeError: This OpenTelemetry version keeps its session elsewhere.
+    text for others. A credential provider's session keeps its own ways for every other URL,
+    such as the one that renews its token.
     """
     if protocol == "grpc":
-        return exporter
-    session = _session_of(exporter)
-    if session is None:
-        raise RuntimeError(f"{type(exporter).__name__} has no HTTP session to check")
-    session.hooks["response"].append(_refuse_redirect)
-    if clear_text_to_others(endpoint, signal, protocol):
+        return cls(**options)
+    import requests  # type: ignore[import-untyped,unused-ignore]  # reason: typed since 2.34 only
+
+    if not any(name.endswith("_PROVIDER") for name in _token_variables(signal, protocol)):
+        options["session"] = requests.Session()  # OTel 1.45 has another transport without one
+    exporter = cls(**options)
+    session, url = _session_of(exporter), options["endpoint"]
+    _on_answer(exporter, _refuse_redirect)
+    if clear_text_to_others(url, signal, protocol):
         session.auth = lambda request: request  # with one set, requests does not look for others
-    if _may_be_plain(endpoint):
+    if _may_be_plain(url):
         # ``trust_env = False`` would also drop ``REQUESTS_CA_BUNDLE`` and ``.netrc``.
         merge = session.merge_environment_settings
-        session.merge_environment_settings = lambda url, proxies, *rest: merge(
-            url, {**(proxies or {}), "no_proxy": "*"}, *rest
+        here = _sent_to(exporter)
+        session.merge_environment_settings = lambda to, proxies, *rest: merge(
+            to, {**(proxies or {}), "no_proxy": "*"} if to.startswith(here) else proxies, *rest
         )
     return exporter
 
 
-def _refuse_redirect(resp: _Response, *_: object, **__: object) -> None:
+def _sent_to(exporter: Any) -> str:  # reason: OTel's own attribute
+    """The collector's URL as ``requests`` writes it."""
+    import requests  # type: ignore[import-untyped,unused-ignore]  # reason: typed since 2.34 only
+
+    return str(requests.Request("POST", exporter._endpoint).prepare().url)
+
+
+def _on_answer(exporter: Any, hook: Callable[[_Response], None]) -> None:
+    """Call ``hook`` with each answer of the collector, before the hooks that are there."""
+    session, here = _session_of(exporter), _sent_to(exporter)
+    before = session.hooks.get("response") or []
+
+    def only_here(resp: Any, *_: object, **__: object) -> None:  # reason: untyped, see _Response
+        if resp.request.url.startswith(here):
+            hook(resp)
+
+    session.hooks["response"] = [only_here, *([before] if callable(before) else before)]
+
+
+def _refuse_redirect(resp: _Response) -> None:
     """The exporters would send the telemetry on, or take the redirect for a success."""
     if resp.status_code in _HTTP_REDIRECT:
         import requests  # type: ignore[import-untyped,unused-ignore]  # reason: typed since 2.34 only
@@ -417,18 +495,21 @@ def log_exporter(endpoint: str) -> LogRecordExporter:
 
     Raises:
         ROSConfigError: ``$OTEL_EXPORTER_OTLP_PROTOCOL`` names an unsupported protocol, or
-            ``endpoint`` is no URL HTTP can use, or a token would go there in clear text.
+            ``endpoint`` is no URL HTTP can use, or a token would go there in clear text,
+            or may be for another collector.
     """
     protocol = otlp_protocol()
-    if protocol == "grpc":
-        endpoint = _grpc_address(endpoint)
-    if protocol != "grpc" and urlsplit(endpoint).scheme not in ("http", "https"):
-        raise ROSConfigError(f"{without_password(endpoint)!r} is not an http:// or https:// URL")
+    endpoint = _address(endpoint, protocol)
     if _shows_credentials(endpoint, "logs", protocol):  # not without it: a record is sent once
         raise ROSConfigError(
             f"{without_password(endpoint)!r} is not known to be on your own network, and the OTLP "
             "headers, or a password, would go there in clear text: use https://, or unset "
             "OTEL_EXPORTER_OTLP_HEADERS and take the password out of the endpoint and ~/.netrc"
+        )
+    if another := _for_another(endpoint, "logs", protocol):
+        raise ROSConfigError(
+            f"{another} names another collector than {without_password(endpoint)!r}, and the OTLP "
+            "headers may be meant for that one: unset one of them"
         )
     exporter: type[LogRecordExporter]
     if protocol == "grpc":
@@ -448,7 +529,7 @@ def log_exporter(endpoint: str) -> LogRecordExporter:
         # Unlike the nodes: TLS also on one's own network, unless something says otherwise.
         said = _asked_insecure("logs") is not None or urlsplit(endpoint).scheme == "http"
         options["insecure"] = said and is_insecure(endpoint, "logs")
-    return cast(LogRecordExporter, _guarded(exporter(**options), endpoint, "logs", protocol))
+    return cast(LogRecordExporter, _exporter(exporter, options, "logs", protocol))
 
 
 @dataclass(frozen=True)
@@ -478,10 +559,9 @@ def watch_answers(exporter: LogRecordExporter, note: Callable[[Answer], None]) -
     modules = [cls.__module__ for cls in type(exporter).__mro__]
     if not any(name.startswith("opentelemetry.exporter.otlp.") for name in modules):
         return False
-    session = _session_of(exporter)
-    if session is not None:
-        # First: `_refuse_redirect` raises, and the hooks after it do not run.
-        session.hooks["response"].insert(0, lambda resp, *_, **__: note(_http_answer(resp)))
+    if _session_of(exporter) is not None:
+        # Before `_refuse_redirect`: it raises, and the hooks after it do not run.
+        _on_answer(exporter, lambda resp: note(_http_answer(resp)))
         return True
     stub = getattr(exporter, "_stub", None)
     client = getattr(exporter, "_client", None)
