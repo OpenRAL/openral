@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 from openral_cli import deploy_sim as _deploy_sim
 from openral_cli.deploy_sim import LaunchInvocation
 from openral_cli.main import app
 from typer.testing import CliRunner
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _write_deploy_scene_yaml(
@@ -258,3 +262,227 @@ def test_deploy_list_skips_gitignored_local_operator_copies(
         "scenes/deploy/calibration/openarm.yaml",
         "scenes/deploy/openarm_bench.yaml",
     ]
+
+
+def _so101_with(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, file: str, extra: str) -> Path:
+    """The SO-101's folder as ``$OPENRAL_ROBOTS_DIR`` holds it, ``extra`` added to ``file``."""
+    robots = tmp_path / "robots"
+    shutil.copytree(_REPO_ROOT / "robots" / "so101_follower", robots / "so101_follower")
+    path = robots / "so101_follower" / file
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("\nsafety:\n", f"\nsafety:\n{extra}", 1), encoding="utf-8")
+    if path.read_text(encoding="utf-8") == text:
+        path.write_text(f"{text}\n{extra}", encoding="utf-8")
+    monkeypatch.setenv("OPENRAL_ROBOTS_DIR", str(robots))
+    return path
+
+
+@pytest.mark.parametrize("mode", ["run", "sim"])
+@pytest.mark.parametrize(
+    ("file", "extra", "said"),
+    [
+        (
+            "robot.yaml",
+            "  max_ee_sped_m_s: 0.1\n",
+            ["safety.max_ee_sped_m_s: ", "did you mean `max_ee_speed_m_s`?"],
+        ),
+        (
+            "robot.yaml",
+            "  max_base_linear_speed_m_s: fast\n",
+            ["safety.max_base_linear_speed_m_s: ", "valid number"],
+        ),
+        ("robot.yaml", "  - [\n", ["line "]),
+        ("units/bench_laptop.yaml", "sensrs: []\n", ["sensrs: "]),
+    ],
+    ids=["misspelled", "no-number", "no-yaml", "unit"],
+)
+def test_a_mistake_in_the_robots_file_is_one_readable_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    file: str,
+    extra: str,
+    said: list[str],
+) -> None:
+    """It ended in a traceback, the message at the bottom."""
+    path = _so101_with(monkeypatch, tmp_path, file, extra)
+    scene = _REPO_ROOT / "scenes" / "deploy" / "so101_bench.yaml"
+    result = CliRunner(env={"COLUMNS": "100000"}).invoke(
+        app, ["deploy", mode, "--config", str(scene), "--dry-run"]
+    )
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1
+    assert result.output.count(str(path)) == 1, result.output
+    for part in said:
+        assert part in result.output
+
+
+@pytest.mark.parametrize("mode", ["run", "sim"])
+@pytest.mark.parametrize("file", ["robot.yaml", "units/bench_laptop.yaml"])
+def test_a_robots_file_that_is_not_utf_8_is_one_readable_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, file: str
+) -> None:
+    path = _so101_with(monkeypatch, tmp_path, file, "")
+    path.write_bytes("# Prüfstand\n".encode("latin-1") + path.read_bytes())
+    scene = str(_REPO_ROOT / "scenes" / "deploy" / "so101_bench.yaml")
+    result = CliRunner(env={"COLUMNS": "100000"}).invoke(
+        app, ["deploy", mode, "--config", scene, "--dry-run"]
+    )
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert f"failed to load {path}: not UTF-8 text" in result.output, result.output
+
+
+@pytest.mark.parametrize("argv", [["run", "--dry-run"], ["validate"]], ids=["run", "validate"])
+@pytest.mark.parametrize("place", ["robot", "scene", "--hal"])
+@pytest.mark.parametrize("loads", [True, False])
+def test_a_misspelled_driver_setting_does_not_reach_a_real_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str], place: str, loads: bool
+) -> None:
+    """The setting was dropped, and the driver opened its default port."""
+    path = _so101_with(monkeypatch, tmp_path, "robot.yaml", "")
+    (tmp_path / "openral_broken_sim.py").write_text("raise ImportError('gone')\n", "utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    scene = tmp_path / "scene.yaml"
+    text = (_REPO_ROOT / "scenes" / "deploy" / "so101_bench.yaml").read_text(encoding="utf-8")
+    if place == "scene":
+        text = text.replace("    port: ", "    prot: ", 1)
+    scene.write_text(text, encoding="utf-8")
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if place == "robot":
+        data["hal"].setdefault("parameters", {}).setdefault("defaults", {})["prot"] = "/dev/x"
+    if not loads:
+        data["hal"]["sim"] = "openral_broken_sim:Hal"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    extra = ["--hal", "prot=/dev/x"] if place == "--hal" else []
+    result = CliRunner(env={"COLUMNS": "100000"}).invoke(
+        app, ["deploy", *argv, "--config", str(scene), *extra]
+    )
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1, result.output
+    assert "`prot` (did you mean `port`?)" in result.output, result.output
+    assert ("openral_broken_sim" in result.output) is not loads, result.output
+
+
+def test_rskill_check_and_dataset_convert_name_a_mistake_in_the_robots_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = str(_so101_with(monkeypatch, tmp_path, "robot.yaml", "  max_ee_sped_m_s: 0.1\n"))
+    bag = tmp_path / "bag.mcap"  # the robot's file is read first
+    bag.touch()
+    for argv in (
+        ["rskill", "check", "act-aloha", "--robot", path],
+        ["dataset", "from-bag", str(bag), "--robot", path, "--output", str(tmp_path / "out")],
+    ):
+        result = CliRunner(env={"COLUMNS": "100000"}).invoke(app, argv)
+        assert isinstance(result.exception, SystemExit), repr(result.exception)
+        assert result.exit_code == 1, result.output
+        assert "did you mean `max_ee_speed_m_s`?" in result.output
+
+
+def test_a_message_with_square_brackets_is_printed_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rich takes ``[a-z0-9]`` for markup and left it out."""
+    path = _so101_with(monkeypatch, tmp_path, "robot.yaml", "  max_ee_sped_m_s: 0.1\n")
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace('"generic/usb_uvc_rgb"', '"RealSense D455"'), encoding="utf-8")
+    scene = str(_REPO_ROOT / "scenes" / "deploy" / "so101_bench.yaml")
+    for argv in (
+        ["deploy", "run", "--config", scene, "--dry-run"],
+        ["deploy", "sim", "--config", scene, "--dry-run"],
+        ["deploy", "validate", "--config", scene],
+        ["rskill", "check", "act-aloha", "--robot", str(path)],
+    ):
+        result = CliRunner(env={"COLUMNS": "100000"}).invoke(app, argv)
+        assert result.exit_code == 1, result.output
+        assert "'^[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_.-]*$'" in result.output, result.output
+
+
+def test_a_mistake_in_a_robot_whose_geometry_is_imported_names_that_robot(tmp_path: Path) -> None:
+    for robot in ("openarm", "openamrobot_v2"):
+        (tmp_path / robot).mkdir()
+        shutil.copy(_REPO_ROOT / "robots" / robot / "robot.yaml", tmp_path / robot)
+    source = tmp_path / "openarm" / "robot.yaml"
+    text = source.read_text(encoding="utf-8")
+    source.write_text(
+        text.replace("\nsafety:\n", "\nsafety:\n  max_base_linear_speed_m_s: fast\n", 1),
+        encoding="utf-8",
+    )
+    result = CliRunner(env={"COLUMNS": "100000"}).invoke(
+        app,
+        ["rskill", "check", "act-aloha", "--robot", str(tmp_path / "openamrobot_v2/robot.yaml")],
+    )
+    assert result.exit_code == 1, result.output
+    assert "collision_geometry_imports.openarm.safety.max_base_linear_speed_m_s: " in result.output
+    source.unlink()
+    result = CliRunner(env={"COLUMNS": "100000"}).invoke(
+        app,
+        ["rskill", "check", "act-aloha", "--robot", str(tmp_path / "openamrobot_v2/robot.yaml")],
+    )
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert f"No such file or directory: {source}" in result.output, result.output
+
+
+@pytest.mark.parametrize("command", ["validate", "sim"])
+def test_the_driver_that_would_run_must_load_before_the_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """`deploy validate` said ready, and the launch failed on the missing vendor library."""
+    (tmp_path / "openral_broken_driver.py").write_text(
+        'import ctypes\nctypes.CDLL("libopenral_no_such_vendor.so")\n', encoding="utf-8"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    robots = tmp_path / "robots"
+    monkeypatch.setenv("OPENRAL_ROBOTS_DIR", str(robots))
+    for robot in ("openarm", "openamrobot_v2"):
+        shutil.copytree(_REPO_ROOT / "robots" / robot, robots / robot)
+    path = robots / "openamrobot_v2" / "robot.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if command == "validate":
+        data["hal"]["parameters"]["defaults"]["parts"][0]["entry"] = "openral_broken_driver:Hal"
+    else:
+        data["hal"]["sim"] = "openral_broken_driver:Hal"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    scene = _write_deploy_scene_yaml(tmp_path, robot_id="openamrobot_v2")
+    argv = ["deploy", command, "--config", str(scene)]
+    result = CliRunner(env={"COLUMNS": "100000"}).invoke(
+        app, argv if command == "validate" else [*argv, "--dry-run"]
+    )
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1, result.output
+    assert "libopenral_no_such_vendor.so" in result.output
+
+
+@pytest.mark.parametrize(
+    ("in_manifest", "in_scene", "refused"),
+    [
+        ("openarm_real:OpenArmRealHAL", "franka_panda_real:FrankaPandaRealHAL", True),
+        ("franka_panda_real:FrankaPandaRealHAL", "openarm_real:OpenArmRealHAL", False),
+    ],
+)
+def test_the_parts_the_scene_names_are_the_ones_checked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    in_manifest: str,
+    in_scene: str,
+    refused: bool,
+) -> None:
+    robots = tmp_path / "robots"
+    monkeypatch.setenv("OPENRAL_ROBOTS_DIR", str(robots))
+    for robot in ("openarm", "openamrobot_v2"):
+        shutil.copytree(_REPO_ROOT / "robots" / robot, robots / robot)
+    path = robots / "openamrobot_v2" / "robot.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    parts = data["hal"]["parameters"]["defaults"]["parts"]
+    scene = _write_deploy_scene_yaml(tmp_path, robot_id="openamrobot_v2")
+    parts[0]["entry"] = f"openral_hal.{in_scene}"
+    with scene.open("a", encoding="utf-8") as file:
+        file.write(yaml.safe_dump({"hal": {"defaults": {"parts": parts}}}))
+        file.write("runtime: {enable_octomap: false}\n")  # no octomap server here
+    parts[0]["entry"] = f"openral_hal.{in_manifest}"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    result = CliRunner(env={"COLUMNS": "100000"}).invoke(
+        app, ["deploy", "validate", "--config", str(scene)]
+    )
+    assert ("is supported in simulation only" in result.output) is refused, result.output
+    assert ("✗ resolve:" in result.output) is refused, result.output

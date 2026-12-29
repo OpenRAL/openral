@@ -375,8 +375,10 @@ def _load_errors(
                 refuse_unknown_hal_defaults,
             )
 
-            # A deploy refuses the driver settings this refuses.
-            refuse_unknown_hal_defaults(RobotDescription.model_validate(data, context=context))
+            # A deploy refuses the driver settings this refuses. "sim": the file is only
+            # converted here, so a driver that does not load on this computer is no error.
+            robot = RobotDescription.model_validate(data, context=context)
+            refuse_unknown_hal_defaults(robot, mode="sim")
         elif kind == "rskill":
             RSkillManifest.model_validate(data, context=context)
         else:  # the parts of a scene this command knows: any tier may be passed

@@ -62,12 +62,14 @@ A key that is not a setting is refused at load in every block (`safety`, `joints
 `action_spec`, `compute_*`). The error gives the file, the full path of the key and the
 closest real name. A misspelled setting would otherwise leave the default in force.
 A key under `hal.parameters.defaults` that neither the robot's real nor its simulated driver
-takes is refused when the robot starts, with the settings they do take.
+takes is refused when the robot starts, with the settings they do take. `openral deploy`
+checks a scene's `hal.defaults` and `--hal` the same way. If `--robot` picks another robot than
+the scene was written for, `deploy sim` drops the scene defaults that this robot does not take,
+with a warning that names them; `deploy run` refuses them. `--hal` is always strict.
 
 These blocks are free-form: a key that nothing reads is not reported. They are
 `onboard_compute`, `sensors[].deploy_binding.backend_params`, `sensors[].metadata` and the
-maps in `sim`. The same holds for a deploy scene's `hal.defaults` and for `--hal`, and for a
-driver outside OpenRAL that accepts any setting.
+maps in `sim`. The same holds for the settings of a driver outside OpenRAL that accepts any.
 
 Two of these blocks are used by other files too, which now refuse unknown keys as well:
 

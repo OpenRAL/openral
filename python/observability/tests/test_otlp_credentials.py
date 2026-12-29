@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
 import pytest
@@ -42,6 +43,7 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2_grpc import (
     add_TraceServiceServicer_to_server,
 )
 from opentelemetry.sdk._logs.export import LogRecordExporter
+from opentelemetry.util import _importlib_metadata
 
 _TOKEN = "Bearer s3cret"
 
@@ -83,15 +85,19 @@ def _grpc_collector() -> Iterator[tuple[int, list[str | None]]]:
 
 
 @contextmanager
-def _http_collector() -> Iterator[tuple[int, list[str | None]]]:
+def _http_collector(redirect: str = "") -> Iterator[tuple[int, list[str | None]]]:
     tokens: list[str | None] = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             self.rfile.read(int(self.headers["Content-Length"]))
-            if self.path == "/v1/traces":
+            if urlsplit(self.path).path.endswith(
+                "/v1/traces"
+            ):  # a proxy is asked for the whole URL
                 tokens.append(self.headers["Authorization"])
-            self.send_response(200)
+            self.send_response(307 if redirect else 200)
+            if redirect:
+                self.send_header("Location", redirect)
             self.send_header("Content-Length", "0")
             self.end_headers()
 
@@ -107,6 +113,16 @@ def _http_collector() -> Iterator[tuple[int, list[str | None]]]:
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+@pytest.fixture
+def behind_a_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nobody listens there, so what goes to it does not arrive."""
+    for name in ("no_proxy", "NO_PROXY", "no_grpc_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("http_proxy", "https_proxy", "all_proxy", "grpc_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+        monkeypatch.setenv(name.upper(), "http://127.0.0.1:9")
 
 
 def _send_a_span(endpoint: str) -> None:
@@ -160,6 +176,197 @@ def test_a_password_in_the_url_is_not_sent_in_clear_text_to_others(
         _send_a_span(f"http://r:p@{host}:{port}")
     assert tokens == [token]
     assert "r:p@" not in caplog.text
+
+
+@pytest.mark.parametrize(("host", "token"), [("0x7f000001", None), ("127.0.0.1", "Basic cjpw")])
+def test_a_password_from_netrc_is_not_sent_in_clear_text_to_others(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, token: str | None
+) -> None:
+    """``requests`` adds it to a request without being asked."""
+    netrc = tmp_path / "netrc"
+    netrc.write_text(f"machine {host} login r password p\n")
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    for name in credential_variables():
+        monkeypatch.delenv(name)
+    with _http_collector() as (port, tokens):
+        _send_a_span(f"http://{host}:{port}")
+        if token is None:
+            with pytest.raises(ROSConfigError, match="netrc"):
+                log_exporter(f"http://{host}:{port}")
+        else:
+            _close(log_exporter(f"http://{host}:{port}"))
+    assert tokens == [token]
+
+
+@pytest.mark.usefixtures("behind_a_proxy")
+def test_a_collector_on_ones_own_network_is_reached_without_the_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """0.0.0.0 is on the own network and is not loopback."""
+    with _grpc_collector() as (port, tokens):
+        _send_a_span(f"0.0.0.0:{port}")
+    assert tokens == [_TOKEN]
+    _sdk.shutdown_observability()
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    with _http_collector() as (port, tokens):
+        _send_a_span(f"http://0.0.0.0:{port}")
+    assert tokens == [_TOKEN]
+
+
+def test_a_redirect_is_not_followed_and_fails_the_export(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    with (
+        _http_collector() as (elsewhere, reached),
+        _http_collector(f"http://127.0.0.1:{elsewhere}/v1/traces?key=s3cret") as (port, tokens),
+    ):
+        _send_a_span(f"http://127.0.0.1:{port}")
+    assert (tokens, reached) == ([_TOKEN], [])
+    assert f"redirected to http://127.0.0.1:{elsewhere}/v1/traces (HTTP 307" in caplog.text
+    assert "s3cret" not in caplog.text
+
+
+def test_grpc_drops_the_user_of_the_address_and_says_so(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with _grpc_collector() as (port, tokens):
+        _send_a_span(f"robot:hidden-pw@127.0.0.1:{port}")
+    assert tokens == [_TOKEN]
+    assert caplog.text.count("telemetry.user_ignored") == 1
+    assert not _sdk.configure_observability(
+        service_name="test-user", endpoint="robot:hidden/pw@127.0.0.1:4317"
+    )
+    assert "observability.exporter_failed" in caplog.text
+    assert "hidden" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "used"),
+    [
+        ("unixbot:pw@otelcol:4317", "otelcol:4317"),
+        ("unix://user:pw@otelcol:4317", "unix://otelcol:4317"),
+        ("unix:///run/a@b.sock", "unix:///run/a@b.sock"),
+        ("unix:run/a@b.sock", "unix:run/a@b.sock"),
+        ("unix-abstract:a@b", "unix-abstract:a@b"),
+    ],
+)
+def test_only_a_unix_socket_keeps_what_is_before_an_at(endpoint: str, used: str) -> None:
+    assert otlp._address(endpoint, "grpc") == used
+
+
+@pytest.fixture
+def provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """A credential provider: an entry point of an installed package. The file of its code."""
+    info = tmp_path / "otlp_provider_fixture-1.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Name: otlp-provider-fixture\nVersion: 1\n")
+    (info / "entry_points.txt").write_text(
+        "[opentelemetry_otlp_credential_provider]\nmine = otlp_provider_fixture:session\n"
+    )
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.delitem(sys.modules, "otlp_provider_fixture", raising=False)
+    getattr(_importlib_metadata._original_entry_points_cached, "cache_clear", lambda: None)()
+    monkeypatch.setenv("OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER", "mine")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    return tmp_path / "otlp_provider_fixture.py"
+
+
+@pytest.mark.parametrize(
+    "hooks", ["{'response': []}", "{'response': lambda resp, **_: resp}", "{}"]
+)
+def test_the_session_of_a_credential_provider_is_kept(provider: Path, hooks: str) -> None:
+    provider.write_text(
+        "import requests\n"
+        "def session():\n"
+        "    made = requests.Session()\n"
+        "    made.auth = ('r', 'p')\n"
+        "    made.proxies = {'http': 'http://127.0.0.1:9'}\n"  # not for one's own network
+        f"    made.hooks = {hooks}\n"
+        "    return made\n"
+    )
+    with _http_collector() as (port, tokens):
+        _send_a_span(f"http://127.0.0.1:{port}")
+    assert tokens == ["Basic cjpw"]
+
+
+def test_a_credential_provider_renews_its_token_in_its_own_way(provider: Path) -> None:
+    """With the same session, through a redirect and the proxy."""
+    with (
+        _http_collector() as (proxy, renewed),
+        _http_collector("http://0.0.0.0:9/v1/traces") as (moved, asked),
+        _http_collector() as (port, tokens),
+    ):
+        provider.write_text(
+            "import os, requests\n"
+            "class Renewing(requests.Session):\n"
+            "    def request(self, method, url, **more):\n"
+            f"        if url.startswith('http://127.0.0.1:{port}/'):\n"
+            f"            os.environ['http_proxy'] = 'http://127.0.0.1:{proxy}'\n"
+            f"            os.environ['no_proxy'] = '127.0.0.1'\n"
+            f"            self.post('http://127.0.0.1:{moved}/v1/traces', b'').raise_for_status()\n"
+            "        return super().request(method, url, **more)\n"
+            "session = Renewing\n"
+        )
+        with pytest.MonkeyPatch.context() as patch:
+            for name in ("http_proxy", "no_proxy"):
+                patch.setenv(name, "")
+            _send_a_span(f"http://127.0.0.1:{port}")
+    assert tokens == [_TOKEN]
+    assert (len(asked), len(renewed)) == (1, 1)
+
+
+def test_an_address_that_http_cannot_use_is_named_without_its_password(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    with pytest.raises(ROSConfigError, match="is not an http") as refused:
+        log_exporter("robot:hidden-pw@otlp.example:4318")
+    assert str(refused.value).startswith("'otlp.example:4318'")
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "robot:hidden-pw@127.0.0.1:4318",
+        "http://robot:hidden/pw@127.0.0.1:4318",
+        "http://robot:hidden-pw@127.0.0.1:port",
+        "http://robot:hidden-pw@[broken:4318",
+    ],
+)
+def test_an_address_that_http_cannot_use_sends_nothing_and_shows_no_password(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, endpoint: str
+) -> None:
+    """Not for a node, and not for ``ship``, which exits 2."""
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    assert not _sdk.configure_observability(service_name="test-address", endpoint=endpoint)
+    assert caplog.text.count("observability.exporter_failed") == 1
+    with pytest.raises(ROSConfigError) as refused:
+        log_exporter(endpoint)
+    assert "hidden" not in caplog.text + str(refused.value)
+
+
+@pytest.mark.parametrize("protocol", ["grpc", "http/protobuf"])
+def test_a_token_for_another_collector_of_a_signal_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, protocol: str
+) -> None:
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", protocol)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "https://otlp.example.com/v1/traces")
+    with _grpc_collector() if protocol == "grpc" else _http_collector() as (port, tokens):
+        here = f"http://127.0.0.1:{port}"
+        _send_a_span(here)
+        _sdk.shutdown_observability()
+        same = here if protocol == "grpc" else f"HTTP://127.0.0.1:{port}/v1/traces"
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", same)
+        monkeypatch.setattr(_sdk, "_endpoint", None)
+        _send_a_span(here)
+    assert tokens == [None, _TOKEN]
+    assert caplog.text.count("telemetry.headers_withheld") == 1
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "https://otlp.example.com/v1/logs")
+    with pytest.raises(ROSConfigError, match="OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"):
+        log_exporter("http://127.0.0.1:4318")
 
 
 @pytest.mark.parametrize("protocol", ["grpc", "http/protobuf"])
