@@ -480,6 +480,7 @@ def _identity(args: argparse.Namespace) -> dict[str, Any]:
         "obs_size": [args.obs_height, args.obs_width],
         "episode_length": args.episode_length,
         "success_key": args.success_key,
+        "fallback_dt_s": args.fallback_dt_s,
     }
 
 

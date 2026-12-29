@@ -201,3 +201,14 @@ def test_a_run_refuses_a_policy_sidecar_started_with_other_options(
     said = _said_by(tool, left_over)
     with pytest.raises(ROSConfigError, match=r"Another run, .* pick another port\. Set .*port"):
         _require({"identity": said}, wanted)
+
+
+def test_a_run_refuses_a_robotwin_sidecar_with_another_clock(
+    client_of: Callable[..., SidecarClient],
+) -> None:
+    """One started by hand with ``--fallback-dt-s 0.1``: the simulated time ran 2.5x as fast."""
+    client = client_of("scene", "robotwin_lift_pot")
+    client.launch_argv[client.launch_argv.index("--fallback-dt-s") + 1] = "0.1"
+    said = _said_by("robotwin_sidecar", client)
+    with pytest.raises(ROSConfigError, match=r"serves \{'fallback_dt_s': 0\.1\}, not .*0\.04"):
+        _require({"identity": said}, client)
