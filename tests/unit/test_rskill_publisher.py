@@ -718,8 +718,9 @@ def test_a_publish_keeps_the_notice_someone_else_pushed_meanwhile(
 
 @pytest.mark.parametrize("own", [None, b"the notice of the source"])
 def test_a_quantized_pack_keeps_the_notice_someone_else_pushed_meanwhile(
-    tmp_path: Path, on_hub: OnHub, own: bytes | None
+    tmp_path: Path, on_hub: OnHub, own: bytes | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.syspath_prepend(str(_REPO_ROOT))
     from tools.quantize_rskill import _upload
 
     (tmp_path / "README.md").write_text("---\nlicense: gemma\n---\n")
