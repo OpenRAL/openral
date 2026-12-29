@@ -24,6 +24,7 @@ import structlog
 import typer
 from openral_core.exceptions import ROSConfigError, ROSError
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 
 from openral_cli._hf_publish import IGNORE_PATTERNS, ensure_private, resolve_token
@@ -123,10 +124,13 @@ def from_bag_command(
     from openral_core.exceptions import ROSError
     from openral_dataset.converter import Rosbag2ToLeRobotConverter
 
+    from openral_cli._load_errors import readable_load_errors
+
     try:
-        robot = RobotDescription.from_yaml(str(robot_yaml))
+        with readable_load_errors(robot_yaml):
+            robot = RobotDescription.from_yaml(str(robot_yaml))
     except (OSError, ROSError) as exc:
-        _console.print(f"[red]robot.yaml error:[/red] {exc}")
+        _console.print(f"[red]robot.yaml error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     try:

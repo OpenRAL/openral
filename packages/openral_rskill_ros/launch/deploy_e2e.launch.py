@@ -4645,7 +4645,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     _refuse_twin_only_geometry_on_real(description, hal_mode)
     from openral_hal.resolver import refuse_unknown_hal_defaults, refuse_unsupported_real_hal
 
-    refuse_unknown_hal_defaults(description)
+    refuse_unknown_hal_defaults(description, mode="real" if hal_mode == "real" else "sim")
     if hal_mode == "real":
         refuse_unsupported_real_hal(description)
     collision_params, curve_robot, kernel_link_name = _kernel_collision_model(

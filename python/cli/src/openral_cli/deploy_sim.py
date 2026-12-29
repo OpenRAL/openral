@@ -52,7 +52,7 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Literal
 
 import typer
 import yaml
@@ -62,9 +62,9 @@ from openral_core import (
     EmbodimentKind,
     commercial_deployment_from_env,
 )
+from openral_core.code_refs import import_code_ref
 from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRuntimeError
 from openral_core.gpu import detect_gpu_vram_gb
-from pydantic import ValidationError
 from rich.console import Console
 from rich.markup import escape
 
@@ -74,6 +74,7 @@ from openral_cli._cyclone import (
     apply_cyclone_config,
     missing_cyclone_settings,
 )
+from openral_cli._load_errors import readable_load_errors
 
 if TYPE_CHECKING:
     from openral_core import (
@@ -1300,6 +1301,57 @@ def _preflight_reward_vram_fit(  # noqa: PLR0912, PLR0915  # reason: linear per-
     return refused
 
 
+def _scene_hal_defaults(
+    description: RobotDescription,
+    scene: Mapping[str, object],
+    hal: Mapping[str, object],
+    *,
+    hal_mode: str,
+    written_for: str | None,
+) -> dict[str, object]:
+    """The scene's ``hal.defaults`` to use, once every driver setting is checked.
+
+    ``written_for`` is the scene's own robot when ``--robot`` picked another one, else ``None``.
+    A simulation then drops, with a warning, the defaults that the new robot does not take. A
+    real run is refused. The manifest's own settings and ``--hal`` (``hal``) are always strict.
+    """
+    from openral_hal.resolver import refuse_unknown_hal_defaults
+
+    mode: Literal["sim", "real"] = "real" if hal_mode == "real" else "sim"
+    try:
+        refuse_unknown_hal_defaults(description, {**scene, **hal}, mode=mode)
+        return dict(scene)
+    except ROSConfigError as exc:
+        if written_for is None:
+            raise
+        refuse_unknown_hal_defaults(description, hal, mode=mode)  # its own file or --hal
+        kept: dict[str, object] = {}
+        foreign = []
+        # `parts` first: on a composed robot they decide which other settings are taken.
+        for key in sorted(scene.keys() - hal.keys(), key=lambda k: (k != "parts", k)):
+            try:
+                given = {**kept, key: scene[key], **hal}
+                refuse_unknown_hal_defaults(description, given, mode=mode)
+                kept[key] = scene[key]
+            except ROSConfigError:
+                foreign.append(key)
+        if not foreign:
+            raise
+        named = ", ".join(f"`{key}`" for key in foreign)
+        if mode == "real":
+            raise ROSConfigError(
+                f"{exc} {named} comes from the scene's hal.defaults, written for robot "
+                f"{written_for!r}, not {description.name!r}: use a scene written for this robot."
+            ) from exc
+    usable = {key: value for key, value in scene.items() if key not in foreign}
+    refuse_unknown_hal_defaults(description, {**usable, **hal}, mode=mode)
+    _console.print(
+        f"[yellow]warning:[/yellow] ignoring hal.defaults {named} of the scene, written for "
+        f"{written_for!r}: the driver of {description.name!r} does not take it."
+    )
+    return usable
+
+
 def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resolve sequence (robot_id → manifest → per-feature slam/nav2/octomap + sim/real hal_mode gating); splitting hurts readability
     *,
     config: Path | None = None,
@@ -1387,15 +1439,10 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
         )
 
     commercial_deployment_from_env()  # a value that is neither yes nor no stops here
-    try:
-        deploy_scene = DeployScene.from_yaml(str(config)) if config is not None else None
-    except ValidationError as exc:
-        # One line per problem, not pydantic's traceback (a `robots:` scene names `deploy fleet`).
-        detail = "; ".join(
-            (".".join(map(str, e["loc"])) + ": " if e["loc"] else "") + e["msg"]
-            for e in exc.errors()
-        )
-        raise ROSConfigError(f"failed to load --config {config}: {detail}") from None
+    deploy_scene = None
+    if config is not None:
+        with readable_load_errors(config, what=f"--config {config}"):
+            deploy_scene = DeployScene.from_yaml(str(config))
     if runtime_overrides:
         deploy_scene = _with_runtime_overrides(deploy_scene, runtime_overrides)
     # Before any confine_* fills a hashed domain: only an exported one is distinct from the peers'.
@@ -1545,7 +1592,8 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # + asset mounts (e.g. tabletop_push's wrist_camera_mount_body="gripper") are
     # tuned for the declared robot, so on the override they may be mis-mounted or
     # unmatched — some /openral/cameras/* topics will be empty. Warn loudly.
-    if robot_override and scene_robot_id and robot_override != scene_robot_id:
+    written_for = scene_robot_id if robot_override and robot_override != scene_robot_id else None
+    if written_for:
         _console.print(
             f"[yellow]warning:[/yellow] --robot {robot_override!r} overrides the scene's "
             f"declared robot_id {scene_robot_id!r}; the scene's cameras + asset mounts are "
@@ -1564,7 +1612,8 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
 
     # Validate the manifest carries the e2e fields (joint position /
     # velocity / effort limits).
-    description = RobotDescription.from_yaml(str(robot_yaml))
+    with readable_load_errors(robot_yaml):
+        description = RobotDescription.from_yaml(str(robot_yaml))
     description.validate_for_e2e_pipeline()
     # The scene the launch will actually read (`deploy_config`, else `config`): parsed once,
     # used for the sensor-name check here and for the camera decisions below.
@@ -1595,7 +1644,16 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # by the launch + runtime node from the same inputs (scene `robot_unit`, inherited
     # $OPENRAL_ROBOT_UNIT), so every pre-launch decision below sees the sensors they publish.
     scene_unit = launched_scene.robot_unit if launched_scene is not None else None
-    overlays = resolve_sensor_overlays(robot_yaml, scene_unit, required=hal_mode == "real")
+    # `None` only for a robot without `units/` on a real deploy (it refuses otherwise). The
+    # extrinsic preflight reads that unit's calibration.
+    robot_unit = os.environ.get(ROBOT_UNIT_ENV) or scene_unit
+    unit_yaml = robot_yaml.parent / "units" / f"{robot_unit}.yaml"
+    with readable_load_errors(unit_yaml):
+        overlays = resolve_sensor_overlays(robot_yaml, scene_unit, required=hal_mode == "real")
+        try:
+            sensors = apply_sensor_overlays(description.sensors, overlays)
+        except ROSConfigError as exc:  # it knows only the overlays, not their file
+            raise ROSConfigError(f"{unit_yaml}: {exc}") from exc
     # The launch refuses a hardware deploy whose records could not name the machine
     # (issue #467); refuse here first, before any pre-launch work.
     # A robot linked to openral.com picks up its account settings (e.g. the reasoner's API
@@ -1610,18 +1668,12 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
 
         auto_install_rskills(echo=_console.print)
     unit_serial = resolve_unit_identity(robot_yaml, scene_unit, required=hal_mode == "real").serial
-    # The same selection `resolve_sensor_overlays` made; `None` only for a robot without
-    # `units/` on a real deploy (it refuses otherwise). The extrinsic preflight reads that
-    # unit's calibration.
-    robot_unit = os.environ.get(ROBOT_UNIT_ENV) or scene_unit
     if overlays:
         _console.print(
             f"robot unit [bold]{robot_unit}[/bold]: overlays "
             f"{', '.join(o.name for o in overlays)} ({robot_yaml.parent / 'units'})"
         )
-        description = description.model_copy(
-            update={"sensors": apply_sensor_overlays(description.sensors, overlays)}
-        )
+        description = description.model_copy(update={"sensors": sensors})
     # No per-robot table: the HAL node + sim path derive from the manifest
     # and the scene (see `_derive_hal_spec`).
     hal = _derive_hal_spec(robot_id, deploy_scene)
@@ -1669,11 +1721,26 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
             f"robot {robot_id!r} has no real-hardware HAL (hal.real is null); it is "
             "simulation-only. Use `openral deploy sim` instead of `openral deploy run`."
         )
-    from openral_hal.resolver import refuse_unknown_hal_defaults, refuse_unsupported_real_hal
+    from openral_hal.resolver import refuse_unsupported_real_hal
 
-    refuse_unknown_hal_defaults(description)
+    scene_hal = _scene_hal_defaults(
+        description,
+        deploy_scene.hal.defaults if deploy_scene is not None and deploy_scene.hal else {},
+        hal_param_overrides or {},
+        hal_mode=hal_mode,
+        written_for=written_for,
+    )
+    # In the order `hal_params` is merged below; `None` leaves the manifest's.
+    given = {**scene_hal, **(hal_param_overrides or {})}
+    # The driver this mode runs must load here, not first when the HAL node is configured.
     if hal_mode == "real":
-        refuse_unsupported_real_hal(description)
+        refuse_unsupported_real_hal(
+            description,
+            description.hal.parameters.defaults
+            | {key: value for key, value in given.items() if value is not None},
+        )
+    elif hal.bare_twin_sim and description.hal.sim is not None:
+        import_code_ref(description.hal.sim, setting="hal.sim")
 
     # SLAM is ON BY DEFAULT for any robot that can localise/map: a lidar
     # (slam_toolbox) or camera-based visual SLAM (cuVSLAM+nvblox, for
@@ -2034,8 +2101,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # explicit ``--hal`` override. A relative ``calibration_dir`` resolves
     # against the scene file's dir — mirrors the ``--hal calibration_dir=``
     # handling in ``main.deploy_run`` so a committed calibration works from any CWD.
-    if deploy_scene is not None and deploy_scene.hal is not None and config is not None:
-        scene_hal = dict(deploy_scene.hal.defaults)
+    if scene_hal and config is not None:
         # The launch owns which HAL runs and which manifest it loads: a scene
         # `hal.defaults` entry for either would outlive the setdefault below and run
         # the real HAL under a `deploy sim` launch that skipped every real-only gate.
@@ -2924,7 +2990,7 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
         try:
             assert_ros2_packages_discoverable(_required_ros2_packages(invocation))
         except ROSConfigError as exc:
-            _console.print(f"[red]config error:[/red] {exc}")
+            _console.print(f"[red]config error:[/red] {escape(str(exc))}")
             raise typer.Exit(code=1) from exc
 
         try:
@@ -4924,7 +4990,7 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
             rskill_auto_install=rskill_install and not dry_run,
         )
     except ROSConfigError as exc:
-        _console.print(f"[red]config error:[/red] {exc}")
+        _console.print(f"[red]config error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     _console.print(
@@ -5029,7 +5095,7 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
     try:
         assert_ros2_packages_discoverable(_required_ros2_packages(invocation))
     except ROSConfigError as exc:
-        _console.print(f"[red]config error:[/red] {exc}")
+        _console.print(f"[red]config error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     # Provision the scene's sim backend now, not inside the HAL's
