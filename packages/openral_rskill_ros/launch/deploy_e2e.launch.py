@@ -3670,8 +3670,12 @@ def _build_nav2_include(
     use_sim_time: bool,
     slam_backend: str = "lidar",
     hal_mode: str = "sim",
+    base_speeds: tuple[float, float] = (math.inf, math.inf),
 ) -> object:
     """Construct the IncludeLaunchDescription for upstream Nav2.
+
+    ``base_speeds`` are the linear and angular bounds the safety kernel gets (the manifest's,
+    or lower ones from the deploy scene): Nav2 slows to them instead of being stopped by them.
 
     On a real robot (``hal_mode="real"``) Nav2's ``/cmd_vel`` always goes through the relay
     and the safety kernel.
@@ -3710,6 +3714,14 @@ def _build_nav2_include(
             # (nav2_visual.yaml); lidar robots keep the `/scan` base config.
             "slam_backend": slam_backend,
             "cmd_vel_relay": "true" if hal_mode == "real" else "false",
+            **{
+                name: str(bound) if math.isfinite(bound) else ""
+                for name, bound in zip(
+                    ("max_base_linear_speed_m_s", "max_base_angular_speed_rad_s"),
+                    base_speeds,
+                    strict=True,
+                )
+            },
         }.items(),
     )
 
@@ -6397,6 +6409,10 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                     use_sim_time=use_sim_time,
                     slam_backend=slam_backend,
                     hal_mode=hal_mode,
+                    base_speeds=(
+                        envelope.max_base_linear_speed_m_s,
+                        envelope.max_base_angular_speed_rad_s,
+                    ),
                 ),
             )
         )
