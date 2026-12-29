@@ -7,6 +7,7 @@ The proxy is a port nobody listens on, so a request that goes to it fails. ``shi
 from __future__ import annotations
 
 import threading
+import urllib.error
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -74,6 +75,33 @@ def test_the_trace_query_goes_straight_to_loopback(server: tuple[str, list[str]]
 def test_a_request_to_another_host_still_uses_the_proxy() -> None:
     with pytest.raises(OSError, match="refused"):  # by the proxy; it was never looked up
         open_url("http://collector.invalid/", timeout=2.0)
+
+
+def test_a_redirect_of_a_plain_request_is_not_followed() -> None:
+    """The proxy was chosen for the first address."""
+    asked: list[str] = []
+
+    class _Moved(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            asked.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", "/elsewhere")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            return None
+
+    with HTTPServer(("127.0.0.1", 0), _Moved) as httpd:
+        thread = threading.Thread(target=httpd.serve_forever)
+        thread.start()
+        try:
+            with pytest.raises(urllib.error.HTTPError, match="302"):
+                open_url(f"http://127.0.0.1:{httpd.server_port}/here", timeout=5.0)
+        finally:
+            httpd.shutdown()
+            thread.join()
+    assert asked == ["/here"]
 
 
 @pytest.mark.usefixtures("behind_a_proxy")

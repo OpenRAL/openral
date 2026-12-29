@@ -4984,9 +4984,37 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # ``--no-dashboard`` left every node blocked for ~30s on connection
     # retries to a port nothing was listening on, stalling every
     # headless caller (CI runs, audit tools, batch scripts).
+    from openral_observability.otlp import (
+        clear_text_to_others,
+        credential_variables,
+        without_password,
+        without_user,
+    )
+
+    no_credentials = dict.fromkeys(credential_variables(), "")
+    kernel_env = dict(otel_env)
     if enable_dashboard:
         otel_env["OTEL_EXPORTER_OTLP_ENDPOINT"] = f"http://127.0.0.1:{dashboard_port}"
         otel_env["OTEL_EXPORTER_OTLP_PROTOCOL"] = "http/protobuf"
+        # A token is for the collector that was set, not for the dashboard. The launch can
+        # only add variables; the exporters take an empty one for none.
+        otel_env |= no_credentials
+        kernel_env = dict(otel_env)
+    else:
+        # The kernel posts to this over HTTP, or to localhost if it is not set.
+        collector = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+        if clear_text_to_others(collector, "traces", "http/protobuf"):
+            kernel_env |= no_credentials
+            has_user = without_user(collector) != collector
+            if has_user:
+                kernel_env["OTEL_EXPORTER_OTLP_ENDPOINT"] = without_user(collector)
+            if has_user or any(name.endswith("_HEADERS") for name in no_credentials):
+                structlog.get_logger("deploy_e2e").warning(
+                    "telemetry.headers_withheld",
+                    node="openral_safety_kernel",
+                    endpoint=without_password(collector) or "not set",
+                    hint="set OTEL_EXPORTER_OTLP_ENDPOINT to an https:// address",
+                )
     reasoner_env = {**otel_env, "OPENRAL_REASONER_MODEL": reasoner_model}
     max_tokens = os.environ.get("OPENRAL_REASONER_MAX_TOKENS")
     if max_tokens or reasoner_model in {"gpt-5.5", "gpt-5.6"}:
@@ -5053,7 +5081,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         remappings=(
             [("/joint_states", runtime_joint_states_topic)] if runtime_joint_states_topic else []
         ),
-        additional_env={**otel_env, **enclave_env(KERNEL_ENCLAVE)},
+        additional_env={**kernel_env, **enclave_env(KERNEL_ENCLAVE)},
         output="screen",
     )
 
