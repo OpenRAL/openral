@@ -520,6 +520,42 @@ def test_the_hold_lasts_as_long_as_the_launch(checkout: Path) -> None:
     assert deploy_sim._run_launch(argv, env) == 0
 
 
+@pytest.mark.parametrize("command", ["sim", "run"])
+def test_a_start_that_a_later_step_refuses_keeps_no_domain(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """At the prompt the next start was refused, with the prompt's own pid."""
+    import typer
+    from openral_cli import deploy_sim
+    from openral_cli.main import app
+    from typer.testing import CliRunner
+
+    def refuse(**_kw: object) -> None:
+        with pytest.raises(deploy_sim.ROSConfigError):  # it is held by now
+            deploy_sim._hold_ros_domain({"ROS_DOMAIN_ID": _DOMAIN})
+        raise typer.Exit(code=5)
+
+    monkeypatch.setattr(deploy_sim, "_preflight_palette_deps", refuse)
+    monkeypatch.setattr(deploy_sim, "assert_ros2_packages_discoverable", lambda *_a: None)
+    monkeypatch.setattr(deploy_sim, "_preflight_scene_assets", lambda *_a: None)
+    monkeypatch.setattr(deploy_sim.shutil, "which", lambda _name: "/usr/bin/true")
+    scene = checkout / "scenes/deploy/openarm_tabletop.yaml"
+    kept: object  # with its traceback, and so the frames of the refused start
+    if command == "sim":
+        kept = CliRunner().invoke(app, ["deploy", "sim", "--config", str(scene)])
+        assert kept.exit_code == 5, kept.output
+    else:
+        invocation = deploy_sim.resolve_launch_invocation(
+            config=scene, robot_override=None, dashboard_port=4318, reset_to_pose_service=None,
+            hal_param_overrides=None,
+        )  # fmt: skip
+        with pytest.raises(typer.Exit) as kept:
+            deploy_sim.run_launch_invocation(invocation)
+    hold = deploy_sim._hold_ros_domain({"ROS_DOMAIN_ID": _DOMAIN})
+    assert hold is not None and kept is not None
+    hold.close()
+
+
 # --- a graph of the same robot, wherever it runs ---
 
 _HAL = "/lib/openral_hal_node/openral_hal_node --ros-args -r __node:=openral_hal_{robot}"

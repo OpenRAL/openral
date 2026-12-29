@@ -2987,8 +2987,19 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
     workspace venv (the editable ``.pth`` files are processed via ``site.py``).
     ``run_preflight`` probes the rSkill palette extras.
     """
-    vram_refused: list[str] = []
     holds: list[socket.socket | None] = []
+    try:
+        return _launch_held(invocation, holds, run_preflight=run_preflight)
+    finally:
+        for hold in filter(None, holds):  # also of a start that was refused: a prompt lives on
+            hold.close()
+
+
+def _launch_held(
+    invocation: LaunchInvocation, holds: list[socket.socket | None], *, run_preflight: bool
+) -> int:
+    """The body of ``run_launch_invocation``, which closes the ``holds`` that this takes."""
+    vram_refused: list[str] = []
     if run_preflight:
         repo_root = repo_root_from(Path(__file__))
         # Same preflight sequence, and order, as ``deploy sim``: overlay
@@ -3078,8 +3089,6 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
             holds=holds,
         )
     finally:
-        for hold in filter(None, holds):  # also of a start that was refused: a prompt lives on
-            hold.close()
         with contextlib.suppress(OSError):
             Path(hal_params_tmp.name).unlink(missing_ok=True)
 
@@ -3472,6 +3481,17 @@ def _reap_orphans_with_log(hal_mode: str = "sim", robot_id: str = "") -> socket.
     _confine_launch_scope(env, hal_mode=hal_mode, robot_id=robot_id)
     env[GRAPH_ROOT_ENV] = str(repo_root_from(Path(__file__)))
     hold = _hold_ros_domain(env)
+    try:
+        _sweep_with_log(env)
+    except BaseException:  # reason: re-raised; a prompt lives on, and would keep the domain
+        if hold is not None:
+            hold.close()
+        raise
+    return hold
+
+
+def _sweep_with_log(env: Mapping[str, str]) -> None:
+    """``_stop_leftover_graph``, unless ``OPENRAL_SKIP_ORPHAN_REAP=1``; says what it ended."""
     if os.environ.get("OPENRAL_SKIP_ORPHAN_REAP") == "1":
         # Parallel workers (``tools/ceiling_battery.sh``) share a host and an
         # argv signature, so this sweep cannot tell a concurrent sibling from a
@@ -3483,13 +3503,12 @@ def _reap_orphans_with_log(hal_mode: str = "sim", robot_id: str = "") -> socket.
         # tell siblings apart: `_reap_domain` in ``tools/_ceiling_probe.py``,
         # scoped by ``ROS_DOMAIN_ID``.
         _console.print("[yellow]orphan reap skipped (OPENRAL_SKIP_ORPHAN_REAP=1)[/yellow]")
-        return hold
+        return
     killed = _stop_leftover_graph(env)
     if killed:
         _console.print(
             f"[yellow]reaped {killed} orphan openral-graph process(es) from a prior run[/yellow]"
         )
-    return hold
 
 
 # Argv substrings that identify a process as belonging to the openral
@@ -5760,7 +5779,7 @@ def _preflight_palette_deps(  # noqa: PLR0912, PLR0915  # reason: linear flow �
         _console.print(f"  to enable the dropped skill(s): {shlex.join(install_cmd)}")
 
 
-def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print → preflight → launch flow; splitting would scatter the flag contract
+def deploy_sim_command(
     config: Path = typer.Option(  # reason: typer Option idiom
         ...,
         "--config",
@@ -6296,7 +6315,15 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
     except ROSConfigError as exc:
         _console.print(f"[red]refusing to launch:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
+    try:
+        _launch_sim_held(invocation, domain_hold)
+    finally:
+        if domain_hold is not None:  # also of a start that was refused: a prompt lives on
+            domain_hold.close()
 
+
+def _launch_sim_held(invocation: LaunchInvocation, domain_hold: socket.socket | None) -> None:
+    """The rest of ``deploy_sim_command``, which closes ``domain_hold`` whatever happens here."""
     # Probe the in-tree rSkill registry against this robot's
     # capabilities. If every capability-matching skill is blocked by a
     # missing extras group, prompt-and-install on a TTY, or fail with
