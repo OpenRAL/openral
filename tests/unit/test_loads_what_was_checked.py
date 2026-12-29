@@ -16,7 +16,6 @@ import threading
 import time
 import traceback
 from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -51,6 +50,7 @@ from openral_sim.registry import POLICIES
 from safetensors.numpy import load, save
 
 from tests.unit.fakes.fake_hub import FakeHub, fake_hub, use_hub
+from tests.unit.fakes.fake_sidecar import scripted_sidecar
 
 pytestmark = pytest.mark.skipif(
     pro_quantization_installed(), reason="OpenRAL Pro is installed: 8-bit weights are allowed"
@@ -983,32 +983,6 @@ def _sidecar_client(skill: str, monkeypatch: pytest.MonkeyPatch) -> Any:
     return backend
 
 
-@contextmanager
-def _sidecar(answers: list[tuple[float, bytes]]) -> Iterator[tuple[int, list[str]]]:
-    """A server that answers the next request with the next (delay, reply); the asked ops."""
-    msgpack = pytest.importorskip("msgpack")
-    zmq = pytest.importorskip("zmq")
-    socket = zmq.Context.instance().socket(zmq.REP)
-    port = socket.bind_to_random_port("tcp://127.0.0.1")
-    asked: list[str] = []
-
-    def serve() -> None:
-        for delay, reply in answers:
-            if not socket.poll(5_000):
-                return
-            asked.append(msgpack.unpackb(socket.recv(), raw=False)["op"])
-            time.sleep(delay)
-            socket.send(reply)
-
-    worker = threading.Thread(target=serve, daemon=True)
-    worker.start()
-    try:
-        yield port, asked
-    finally:
-        worker.join(timeout=10)
-        socket.close(linger=0)
-
-
 def _identities(backend: Any) -> tuple[bytes, bytes, bytes]:
     """A reply of the sidecar ``backend`` asks for, of another, and of one that is older."""
     msgpack = pytest.importorskip("msgpack")
@@ -1038,7 +1012,7 @@ def test_after_a_timeout_the_sidecar_is_checked_again(
     backend._auto_spawn, backend._request_timeout_ms = False, 500
     ours, another, _ = _identities(backend)
     answers = [(0.0, ours), (1.0, ours), *[(0.0, ours)] * 3, (1.0, ours), (0.0, another)]
-    with _sidecar(answers) as (backend._port, asked):
+    with scripted_sidecar(answers) as (backend._port, asked):
         try:
             backend._ensure_ready()
             with pytest.raises(zmq.error.Again):
@@ -1066,7 +1040,10 @@ def test_an_answer_of_a_sidecar_that_came_between_two_frames_is_not_used(
     backend._auto_spawn = False
     ours, another, older = _identities(backend)
     stranger = another if later == "another" else older
-    with _sidecar([(0.0, ours), (0.0, ours), (0.0, stranger), (0.0, stranger)]) as (port, asked):
+    with scripted_sidecar([(0.0, ours), (0.0, ours), (0.0, stranger), (0.0, stranger)]) as (
+        port,
+        asked,
+    ):
         backend._port = port
         try:
             backend._ensure_ready()
@@ -1088,7 +1065,7 @@ def test_a_first_ping_that_cannot_be_read_does_not_open_the_way(
     backend = _sidecar_client(skill, monkeypatch)
     backend._auto_spawn = False
     _, another, _ = _identities(backend)
-    with _sidecar([(0.0, b"\xc1"), (0.0, another)]) as (backend._port, asked):
+    with scripted_sidecar([(0.0, b"\xc1"), (0.0, another)]) as (backend._port, asked):
         try:
             with pytest.raises(Exception):  # noqa: B017  # reason: msgpack's own error types
                 backend._ensure_ready()
