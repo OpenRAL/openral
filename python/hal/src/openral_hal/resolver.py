@@ -459,7 +459,8 @@ def refuse_unknown_hal_defaults(
         )
     raise ROSConfigError(
         f"robot {description.name!r}: {' and '.join(found)}, which "
-        f"its driver does not take, so it would do nothing. The settings are {sorted(known)}{also}. "
+        "its driver does not take, so it would do nothing. "
+        f"The settings are {sorted(known)}{also}. "
         "Correct the key or delete it."
     )
 
