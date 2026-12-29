@@ -446,6 +446,11 @@ _C++ (Layer 5). Whether the last kernel on this robot ended stopped (`stop_recor
 - `records_not_clear(pattern) -> std::vector<std::string>` — the records whose file name matches (`*` allowed) and that do not say `clear`; one that cannot be read counts. For `other_stop_records`.
 - `forget_record(path) -> bool` — deletes a record, or returns false when a running kernel holds it, another file has taken its name or the disk refuses.
 
+### `cpp/openral_safety_kernel/include/openral_safety_kernel/otel.hpp`
+_C++ (Layer 5). The kernel's trace exporter; the headers rule is gtested by `test_otel_headers.cpp`._
+
+- `may_carry_headers(url) -> bool` — whether OTLP headers (a token) may go there: `https://`, or certainly the deployer's own network. `initialize_tracing` also withholds them without `https://` when a proxy variable of libcurl is set. C++ mirror of `_may_be_plain` in `openral_observability.otlp`: change both together.
+
 ### `cpp/openral_safety_kernel/include/openral_safety_kernel/exemption_provider.hpp`
 _C++ (Layer 5). The installed exemption-provider seam (ADR-0121): the interface a private provider (OpenRAL Pro) implements to RELAX a verdict the open kernel is about to reach, inside bounds the kernel enforces (asked last, only about a tripping pair, only on a link in its mask, sim only, fail closed)._
 
@@ -828,21 +833,22 @@ _Idempotent OTel SDK setup + flush helper._
 - `shutdown_observability() -> None` — Flush + shut down all three providers; idempotent and safe with no exporter installed. Stops the system-metrics collector before draining the meter so the final sample lands in the export batch. (L443)
 
 ### `python/observability/src/openral_observability/otlp.py`
-_How OpenRAL talks OTLP: the transport, no proxy for a collector on this machine, and what counts as accepted._
+_How OpenRAL talks OTLP: the transport, no proxy for a collector on one's own network, and what counts as accepted._
 
-- `otlp_protocol() -> "grpc" | "http/protobuf"` (L86) — `$OTEL_EXPORTER_OTLP_PROTOCOL`, any case; `ROSConfigError` for one OpenRAL cannot speak (`http/json`). `configure_observability` then warns and uses gRPC, so a node still starts; `openral compliance ship` exits 2.
-- `is_loopback_url(url) -> bool` (L104) — `localhost`, `*.localhost`, 127.0.0.0/8 or `::1`; a bare `host:port` works too.
-- `without_password(endpoint) -> str` (L115) — the scheme, host and port of `endpoint`, for a log line. `<hidden: …>` if a password cannot be told apart (an `@` in the path or query).
-- `on_own_network(endpoint) -> bool` (L141) — Whether a collector is certainly the deployer's own: a loopback, private or link-local address, a dotless host name, a Unix socket. Everything else is not, also what cannot be read (gRPC's `dns:///…`, `ipv4:…`, a number as host).
-- `credential_variables() -> list[str]` (L174) — The OTLP header and credential-provider variables that are set. Whoever points a process at the dashboard takes them out.
-- `is_insecure(endpoint, signal) -> bool` (L204) — Whether gRPC goes without TLS: never for `https://`, else `$OTEL_EXPORTER_OTLP_INSECURE` (or the signal's own) if it is `true`/`1` or `false`/`0`, else for `http://` and one's own network.
-- `clear_text_to_others(endpoint, signal, protocol) -> bool` (L218) — Whether what goes there is not encrypted and may reach somebody else; also for an endpoint that cannot be read. The deploy launch asks it for the safety kernel's OTLP headers.
-- `build_exporter(cls, endpoint, signal, protocol) -> exporter` (L251) — One OTLP exporter for `configure_observability`: gRPC with TLS as `is_insecure` says, and without a token or password it would send in clear text outside the deployer's own network. Warns once on stderr: `telemetry.headers_withheld`, `telemetry.tls_assumed`.
-- `open_url(request, *, timeout) -> HTTPResponse` (L297) — `urllib.request.urlopen` that never sends a loopback URL to a proxy (the dashboard probe, `DashboardTraceClient`).
-- `exporter_kwargs(endpoint, signal, protocol) -> dict` (L308) — Constructor arguments of an OTLP exporter for one signal: the `/v1/<signal>` URL over HTTP, and no proxy when the endpoint is on loopback.
-- `log_exporter(endpoint) -> LogRecordExporter` (L350) — An OTLP log exporter over the protocol `otlp_protocol` names. `ROSConfigError` if a token would go in clear text outside the deployer's own network.
-- `@dataclass class Answer(accepted, why="", try_later=False)` (L388) — What a collector answered to one log export; `try_later` (busy, or a gateway with nothing behind it) is the same as unreachable.
-- `watch_answers(exporter, note) -> bool` (L403) — Calls `note(Answer)` for each answer an OTLP log exporter gets, over HTTP or gRPC; `False` for another exporter. Accepted is only a 2xx to the POST itself with an empty or OTLP body (gRPC: OK) without rejected records: not a login page, a redirect or a 4xx. `why` quotes the collector, at most 200 characters, with credentials masked.
+- `otlp_protocol() -> "grpc" | "http/protobuf"` (L89) — `$OTEL_EXPORTER_OTLP_PROTOCOL`, any case; `ROSConfigError` for one OpenRAL cannot speak (`http/json`). `configure_observability` then warns and uses gRPC, so a node still starts; `openral compliance ship` exits 2.
+- `is_loopback_url(url) -> bool` (L107) — `localhost`, `*.localhost`, 127.0.0.0/8 or `::1`; a bare `host:port` works too.
+- `without_password(endpoint) -> str` (L118) — the scheme, host and port of `endpoint`, for a log line. `<hidden: …>` if a password cannot be told apart (an `@` in the path or query).
+- `without_user(endpoint) -> str` (L138) — `endpoint` without `user:password@`, for a collector that must not get them; the deploy launch asks it for the safety kernel.
+- `on_own_network(endpoint) -> bool` (L151) — Whether a collector is certainly the deployer's own: a loopback, private or link-local address, a dotless host name, a Unix socket. Everything else is not, also what cannot be read (gRPC's `dns:///…`, `ipv4:…`, a number as host).
+- `credential_variables() -> list[str]` (L183) — The OTLP header and credential-provider variables that are set. Whoever points a process at the dashboard takes them out.
+- `is_insecure(endpoint, signal) -> bool` (L213) — Whether gRPC goes without TLS: never for `https://`, else `$OTEL_EXPORTER_OTLP_INSECURE` (or the signal's own) if it is `true`/`1` or `false`/`0`, else for `http://` and one's own network.
+- `clear_text_to_others(endpoint, signal, protocol) -> bool` (L227) — Whether what goes there is not encrypted and may reach somebody else; also for an endpoint that cannot be read. The deploy launch asks it for the safety kernel's OTLP headers.
+- `build_exporter(cls, endpoint, signal, protocol) -> exporter` (L321) — One OTLP exporter for `configure_observability`: gRPC with TLS as `is_insecure` says, and without a token or password it would send in clear text outside the deployer's own network. A token that may be for another collector (the signal's own `..._ENDPOINT`) is withheld too. Over HTTP no redirect is followed, and `~/.netrc` counts as a password. `ROSConfigError` for an address it cannot use, without its password. Warns once on stderr: `telemetry.headers_withheld`, `telemetry.tls_assumed`, `telemetry.user_ignored`.
+- `open_url(request, *, timeout) -> HTTPResponse` (L394) — `urllib.request.urlopen` that uses no proxy for a server on one's own network and follows no redirect (the dashboard probe, `DashboardTraceClient`).
+- `exporter_kwargs(endpoint, signal, protocol) -> dict` (L413) — Constructor arguments of an OTLP exporter for one signal: the `/v1/<signal>` URL over HTTP, and no proxy over gRPC when the endpoint is on one's own network (`build_exporter` and `log_exporter` see to it over HTTP).
+- `log_exporter(endpoint) -> LogRecordExporter` (L502) — An OTLP log exporter over the protocol `otlp_protocol` names. `ROSConfigError` for an address it cannot use, or if a token or password would go in clear text outside the deployer's own network or a token may be for another collector.
+- `@dataclass class Answer(accepted, why="", try_later=False)` (L545) — What a collector answered to one log export; `try_later` (busy, or a gateway with nothing behind it) is the same as unreachable.
+- `watch_answers(exporter, note) -> bool` (L560) — Calls `note(Answer)` for each answer an OTLP log exporter gets, over HTTP or gRPC; `False` for another exporter. Accepted is only a 2xx to the POST itself with an empty or OTLP body (gRPC: OK) without rejected records: not a login page, a redirect or a 4xx. `why` quotes the collector, at most 200 characters, with credentials masked.
 
 ### `python/observability/src/openral_observability/tracing.py`
 _Span-context-manager helpers; safe to call before `configure_observability`._

@@ -5,8 +5,8 @@ The dashboard receiver exposes:
 * ``GET /api/traces`` — list of indexed ``trace_id`` records.
 * ``GET /api/spans/{trace_id}`` — full span list for one trace.
 
-This client wraps both with ``urllib.request`` (past any proxy on loopback; no extra deps; the
-dashboard's ``httpx`` is dev-only). It is intentionally tiny — the
+This client wraps both with ``urllib.request`` (past any proxy on one's own
+network; no extra deps; the dashboard's ``httpx`` is dev-only). It is intentionally tiny — the
 correlator does the joining, this only fetches.
 """
 

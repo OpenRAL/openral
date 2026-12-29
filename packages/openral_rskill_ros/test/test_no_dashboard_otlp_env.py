@@ -239,6 +239,28 @@ def test_the_kernel_gets_no_token_it_would_send_in_clear_text(
     assert "s3cret" not in str(said) and "hidden-pw" not in str(said)
 
 
+@pytest.mark.parametrize(
+    ("collector", "sent_to"),
+    [
+        ("http://robot:hidden-pw@otlp.example.com:4318", "http://otlp.example.com:4318"),
+        ("https://robot:hidden-pw@otlp.example.com:4318", None),
+        ("http://robot:hidden-pw@otelcol:4318", None),
+    ],
+)
+def test_the_kernel_gets_no_password_it_would_send_in_clear_text(
+    monkeypatch: pytest.MonkeyPatch, collector: str, sent_to: str | None
+) -> None:
+    """``None``: the kernel inherits the shell's variable as it is."""
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_HEADERS", raising=False)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", collector)
+    with capture_logs() as logs:
+        envs = dict(_collect_additional_envs(enable_dashboard=False))
+    assert envs["openral_safety_kernel"].get("OTEL_EXPORTER_OTLP_ENDPOINT") == sent_to
+    said = [log for log in logs if log["event"] == "telemetry.headers_withheld"]
+    assert len(said) == (1 if sent_to else 0)
+    assert "hidden-pw" not in str(said)
+
+
 def test_dashboard_enabled_forwards_otlp_endpoint_to_every_node() -> None:
     """Default (``--dashboard``) → every node points OTLP at the dashboard port.
 
