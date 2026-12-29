@@ -17,11 +17,14 @@ Wire protocol (msgpack dict in, msgpack dict out, ZMQ REQ/REP):
                                                     "quantization": "none"|"nf4"}
     {"op": "detect", "image": <png/jpeg bytes>,
      "query": "person", "max_side": 1024,
-     "mode": "hybrid", "max_new_tokens": 1024}  -> {"ok": True, "answer": <str>,
+     "mode": "hybrid", "max_new_tokens": 1024,
+     "instance": <id>}                          -> {"ok": True, "answer": <str>,
                                                     "norm": 1000}
-    {"op": "shutdown"}                          -> {"ok": True}
+    {"op": "shutdown", "instance": <id>}        -> {"ok": True}
 
 Every reply also carries ``"identity"``: what the sidecar loaded, as in the ping.
+Its ``"instance"`` is the id of this one process: a client reads it from the ping's reply
+and sends it with every other request, else the reply is an error.
 On any exception the reply is ``{"ok": False, "error": <str>}``.
 
 This is real upstream model code (no mocks, CLAUDE.md §1.11). ``trust_remote_code``
