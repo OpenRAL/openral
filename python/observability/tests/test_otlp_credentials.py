@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
 import pytest
@@ -90,7 +91,9 @@ def _http_collector(redirect: str = "") -> Iterator[tuple[int, list[str | None]]
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             self.rfile.read(int(self.headers["Content-Length"]))
-            if self.path.endswith("/v1/traces"):  # a proxy is asked for the whole URL
+            if urlsplit(self.path).path.endswith(
+                "/v1/traces"
+            ):  # a proxy is asked for the whole URL
                 tokens.append(self.headers["Authorization"])
             self.send_response(307 if redirect else 200)
             if redirect:
@@ -280,6 +283,7 @@ def test_the_session_of_a_credential_provider_is_kept(provider: Path, hooks: str
         "def session():\n"
         "    made = requests.Session()\n"
         "    made.auth = ('r', 'p')\n"
+        "    made.proxies = {'http': 'http://127.0.0.1:9'}\n"  # not for one's own network
         f"    made.hooks = {hooks}\n"
         "    return made\n"
     )
@@ -354,8 +358,8 @@ def test_a_token_for_another_collector_of_a_signal_is_not_sent(
         here = f"http://127.0.0.1:{port}"
         _send_a_span(here)
         _sdk.shutdown_observability()
-        path = "" if protocol == "grpc" else "/v1/traces"
-        monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", here + path)
+        same = here if protocol == "grpc" else f"HTTP://127.0.0.1:{port}/v1/traces"
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", same)
         monkeypatch.setattr(_sdk, "_endpoint", None)
         _send_a_span(here)
     assert tokens == [None, _TOKEN]

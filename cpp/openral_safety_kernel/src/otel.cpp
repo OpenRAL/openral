@@ -85,7 +85,7 @@ std::string normalized(std::string url) {
   const std::size_t host = separator == std::string::npos ? 0 : separator + 3;
   std::transform(url.begin(), url.begin() + static_cast<std::ptrdiff_t>(host), url.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  const std::size_t at = url.substr(0, url.find('/', host)).rfind('@');
+  const std::size_t at = url.substr(0, url.find_first_of("/?#", host)).rfind('@');
   if (at != std::string::npos && at >= host) {
     url.erase(host, at + 1 - host);
   }
@@ -116,7 +116,12 @@ bool all_of(std::string_view text, int (*is_class)(int)) noexcept {
 // between the first ``:`` after the scheme and the next ``/`` or ``?`` for the port. An exception
 // there, for an IPv6 address or a port that is no number, would end the process: so only
 // ``host[:port]`` with a port from 1 to 65535, and no other ``:`` where the port is left out.
+// Nor an ``@`` that ``normalized`` left: it may end a password with a ``/``, ``?`` or ``#``, and
+// then the host is another one than it seems. otlp.py refuses it, too.
 bool sdk_can_parse(std::string_view url) noexcept {
+  if (url.find('@') != std::string_view::npos) {
+    return false;
+  }
   const std::size_t separator = url.find("://");
   if (separator != std::string_view::npos) {
     const std::string_view scheme = url.substr(0, separator);
@@ -225,10 +230,12 @@ bool initialize_tracing(const std::string& service_name) {
   exporter_opts.url = normalized(traces_url);
   if (!sdk_can_parse(exporter_opts.url)) {
     // Without the address: it can hold a token.
-    RCLCPP_WARN(rclcpp::get_logger(kTracerName),
-                "telemetry.endpoint_unusable: the kernel runs without traces, because it cannot "
-                "use the address in OTEL_EXPORTER_OTLP_ENDPOINT. Write http:// or https://, a host "
-                "name or IPv4 address, and a port from 1 to 65535; IPv6 addresses do not work.");
+    RCLCPP_WARN(
+        rclcpp::get_logger(kTracerName),
+        "telemetry.endpoint_unusable: the kernel runs without traces, because it cannot "
+        "use the address in OTEL_EXPORTER_OTLP_ENDPOINT. Write http:// or https://, a host "
+        "name or IPv4 address, and a port from 1 to 65535; IPv6 addresses do not work. Write "
+        "an @ in a password, path or query as %%40.");
     return false;
   }
   // The options hold the headers of the environment, such as a collector's token. They go only to
