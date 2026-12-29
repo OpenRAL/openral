@@ -4988,6 +4988,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         clear_text_to_others,
         credential_variables,
         without_password,
+        without_user,
     )
 
     no_credentials = dict.fromkeys(credential_variables(), "")
@@ -5004,7 +5005,10 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         collector = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
         if clear_text_to_others(collector, "traces", "http/protobuf"):
             kernel_env |= no_credentials
-            if any(name.endswith("_HEADERS") for name in no_credentials):
+            has_user = without_user(collector) != collector
+            if has_user:
+                kernel_env["OTEL_EXPORTER_OTLP_ENDPOINT"] = without_user(collector)
+            if has_user or any(name.endswith("_HEADERS") for name in no_credentials):
                 structlog.get_logger("deploy_e2e").warning(
                     "telemetry.headers_withheld",
                     node="openral_safety_kernel",
