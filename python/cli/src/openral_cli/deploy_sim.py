@@ -3150,10 +3150,12 @@ def _plugin_launch_env() -> dict[str, str]:
     and is named; the deploy goes on without it. So is one that returns a name that another
     plugin gave already. A name that is set in this process's environment is replaced, and the
     text says so: a deploy started by a process that was checked itself (a notebook, another
-    deploy) inherits that answer, and each deploy is checked at its own start. Only a
+    deploy) inherits that answer, and each deploy is checked at its own start. Where a plugin
+    failed, the inherited names that stay are named; an operator may have set them. Only a
     ``ROSSafetyViolation`` from one stops the start.
     """
     added: dict[str, str] = {}
+    failed: list[str] = []
     for ep in importlib.metadata.entry_points(group=_LAUNCH_ENV_GROUP):
         try:
             given = _ask_plugin(ep)
@@ -3177,11 +3179,19 @@ def _plugin_launch_env() -> dict[str, str]:
             _console.print(
                 f"[yellow]warning:[/yellow] {escape(f'{ep.name}: {exc}')}", soft_wrap=True
             )
+            failed.append(ep.name)
             continue
         added.update(given)
         if given:
             names = (f"{n} (replaced)" if n in os.environ else n for n in sorted(given))
             _console.print(escape(f"  {ep.name} sets: {', '.join(names)}"), soft_wrap=True)
+    kept = [n for n in sorted(os.environ) if n.startswith(_PLUGIN_ENV_PREFIX) and n not in added]
+    if failed and kept:
+        text = (
+            f"{', '.join(kept)}: set where this deploy was started, and still in force. "
+            f"{', '.join(failed)} did not check it for this deploy."
+        )
+        _console.print(f"[yellow]warning:[/yellow] {escape(text)}", soft_wrap=True)
     return added
 
 

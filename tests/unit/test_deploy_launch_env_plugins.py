@@ -122,6 +122,24 @@ def test_each_deploy_gets_its_own_answer_and_a_replaced_value_is_said(
     assert "third sets: OPENRAL_PRO_MINE (replaced)" in out
 
 
+def test_an_inherited_answer_that_no_plugin_replaced_is_named(
+    plugins: Callable[..., dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The graph ran on an answer that nobody had checked for it, and nothing said so."""
+    monkeypatch.setenv("OPENRAL_PRO_MINE", "secret")
+    monkeypatch.setenv("OPENRAL_PRO_RUN", "0")
+    env = plugins(good="return {'OPENRAL_PRO_RUN': '1'}", broken="raise OSError('no network')")
+    assert env["OPENRAL_PRO_MINE"] == "secret"  # an operator may have set it
+    out = " ".join(capsys.readouterr().out.split())
+    assert "OPENRAL_PRO_MINE: set where this deploy was started, and still in force" in out
+    assert "broken did not check it" in out and "secret" not in out
+    assert "OPENRAL_PRO_RUN: set" not in out and "OPENRAL_PRO_RUN, " not in out
+    plugins(good="return {'OPENRAL_PRO_RUN': '1'}")
+    assert "still in force" not in capsys.readouterr().out  # nothing failed
+
+
 def test_a_plugin_that_never_answers_does_not_hold_the_start(
     plugins: Callable[..., dict[str, str]],
     monkeypatch: pytest.MonkeyPatch,
