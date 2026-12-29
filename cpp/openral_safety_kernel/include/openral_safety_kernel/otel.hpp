@@ -15,6 +15,7 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include <opentelemetry/context/context.h>
 #include <opentelemetry/nostd/shared_ptr.h>
@@ -43,11 +44,21 @@ inline constexpr const char* kSafetyKernelValue = "cpp";
 /// ``openral_observability.semconv.EVENT_SAFETY_VIOLATION``.
 inline constexpr const char* kSafetyViolationEventName = "openral.event.safety_violation";
 
+/// Whether OTLP headers, such as a token, may go to ``url``: it is ``https://``, or certainly on
+/// this machine or the deployer's own network. The same rule as ``_may_be_plain`` in
+/// python/observability/.../otlp.py; an address that cannot be read is not. Looks no name up.
+/// ``url`` has its scheme in lower case and no ``user:password@``.
+bool may_carry_headers(std::string_view url) noexcept;
+
 /// Install a global ``TracerProvider`` with an OTLP/HTTP exporter +
 /// ``BatchSpanProcessor``. Returns ``true`` if the provider was
-/// installed, ``false`` if the call was a no-op (already initialised in
-/// this process). Reads ``OTEL_EXPORTER_OTLP_ENDPOINT`` for the
-/// collector URL; falls back to :data:`kDefaultOtlpHttpEndpoint`.
+/// installed, ``false`` if the call was a no-op: already initialised in
+/// this process, or the SDK cannot use the endpoint (an IPv6 address, a
+/// bad port), which one warning says. The kernel then runs without traces. Reads
+/// ``OTEL_EXPORTER_OTLP_ENDPOINT`` for the collector URL; falls back to
+/// :data:`kDefaultOtlpHttpEndpoint`. The OTLP headers of the environment go only to a configured
+/// collector for which :func:`may_carry_headers` holds; otherwise the spans go without them and one
+/// warning says so.
 ///
 /// Safe to call from any thread; the provider is process-global so
 /// re-initialising would only confuse the BatchSpanProcessor's
