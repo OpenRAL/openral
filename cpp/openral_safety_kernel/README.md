@@ -780,6 +780,9 @@ The OTLP headers of the environment, such as a token, go only to the collector o
 another one, and without `https://` only on your own network. Otherwise the kernel sends the spans
 without them and logs `telemetry.headers_withheld` once per configure. A password in the endpoint
 is never sent.
+For an endpoint its OTel SDK cannot parse (an IPv6 address, a port that is no number from 1 to
+65535, a scheme other than `http://` or `https://`) the kernel logs `telemetry.endpoint_unusable`
+and runs without traces.
 `BatchSpanProcessor` ferries spans off the chunk thread so the validator stays allocation-free.
 
 | Attribute | Value |

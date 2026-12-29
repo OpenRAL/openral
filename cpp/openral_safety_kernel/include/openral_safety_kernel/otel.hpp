@@ -52,12 +52,13 @@ bool may_carry_headers(std::string_view url) noexcept;
 
 /// Install a global ``TracerProvider`` with an OTLP/HTTP exporter +
 /// ``BatchSpanProcessor``. Returns ``true`` if the provider was
-/// installed, ``false`` if the call was a no-op (already initialised in
-/// this process). Reads ``OTEL_EXPORTER_OTLP_ENDPOINT`` for the
-/// collector URL; falls back to :data:`kDefaultOtlpHttpEndpoint`. The
-/// OTLP headers of the environment go only to a configured collector for
-/// which :func:`may_carry_headers` holds; otherwise the spans go without
-/// them and one warning says so.
+/// installed, ``false`` if the call was a no-op: already initialised in
+/// this process, or the SDK cannot use the endpoint (an IPv6 address, a
+/// bad port), which one warning says. The kernel then runs without traces. Reads
+/// ``OTEL_EXPORTER_OTLP_ENDPOINT`` for the collector URL; falls back to
+/// :data:`kDefaultOtlpHttpEndpoint`. The OTLP headers of the environment go only to a configured
+/// collector for which :func:`may_carry_headers` holds; otherwise the spans go without them and one
+/// warning says so.
 ///
 /// Safe to call from any thread; the provider is process-global so
 /// re-initialising would only confuse the BatchSpanProcessor's

@@ -169,6 +169,60 @@ TEST_F(OtelHeadersTest, NoneSetMeansNoWarning) {
   EXPECT_EQ(log.find("headers_withheld"), std::string::npos) << log;
 }
 
+// opentelemetry-cpp 1.16.1 would end the process at the first span.
+TEST_F(OtelHeadersTest, AnAddressTheSdkCannotParseMeansNoTraces) {
+  for (const char* endpoint : {"http://[::1]:4318",
+                               "https://[2001:db8::1]:4318",
+                               "http://[::1]",
+                               "[::1]:4318",
+                               "http://::1",
+                               "http://s3cret:x@[::1]:4318",
+                               "http://127.0.0.1:",
+                               "http://127.0.0.1:s3cret",
+                               "http://127.0.0.1:4318x",
+                               "http://127.0.0.1:-1",
+                               "http://127.0.0.1: 4318",
+                               "http://127.0.0.1:0",
+                               "http://127.0.0.1:65536",
+                               "http://127.0.0.1:99999999999",
+                               "http://127.0.0.1:4318:4318",
+                               "http://127.0.0.1/a:b",
+                               "http://127.0.0.1?a=b:c",
+                               "https:127.0.0.1",
+                               "127.0.0.1:4318/x://y:z",
+                               "http://",
+                               "http:///",
+                               ":4318",
+                               " ",
+                               "grpc://127.0.0.1:4318",
+                               "dns:///127.0.0.1:4318"}) {
+    set("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint);
+    testing::internal::CaptureStderr();
+    EXPECT_FALSE(otel::initialize_tracing()) << endpoint;
+    auto span = otel::tracer()->StartSpan(otel::kSafetyCheckSpanName);
+    EXPECT_FALSE(span->GetContext().IsValid()) << endpoint;
+    span->End();
+    otel::shutdown_tracing();
+    log = testing::internal::GetCapturedStderr();
+    const std::size_t warning = log.find("telemetry.");
+    EXPECT_EQ(log.find("telemetry.endpoint_unusable"), warning) << log;
+    EXPECT_NE(warning, std::string::npos) << endpoint;
+    EXPECT_EQ(log.find("telemetry.", warning + 1), std::string::npos) << log;
+    EXPECT_EQ(log.find("s3cret"), std::string::npos) << log;
+  }
+}
+
+TEST_F(OtelHeadersTest, AnAddressTheSdkCanParseIsUsed) {
+  for (const char* endpoint : {"http://127.0.0.1:1", "http://127.0.0.1:65535/a:b", "127.0.0.1:1",
+                               "http://127.0.0.1:1?a=b:c", "http://u:p@127.0.0.1:1"}) {
+    set("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint);
+    EXPECT_TRUE(otel::initialize_tracing()) << endpoint;
+    otel::tracer()->StartSpan(otel::kSafetyCheckSpanName)->End();
+    otel::shutdown_tracing();
+    otel::tracer()->StartSpan(otel::kSafetyCheckSpanName)->End();  // after the shutdown too
+  }
+}
+
 TEST(MayCarryHeaders, WithTlsOrOnOnesOwnNetwork) {
   for (const char* url :
        {"https://otlp.example.com", "https://8.8.8.8:4318/v1/traces", "http://otelcol:4318",

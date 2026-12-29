@@ -23,6 +23,7 @@
 #include <opentelemetry/sdk/trace/batch_span_processor_factory.h>
 #include <opentelemetry/sdk/trace/batch_span_processor_options.h>
 #include <opentelemetry/sdk/trace/tracer_provider_factory.h>
+#include <opentelemetry/trace/noop.h>
 #include <opentelemetry/trace/propagation/http_trace_context.h>
 #include <opentelemetry/trace/provider.h>
 
@@ -104,6 +105,42 @@ bool all_of(std::string_view text, int (*is_class)(int)) noexcept {
                      [is_class](unsigned char c) { return is_class(c) != 0; });
 }
 
+// Whether opentelemetry-cpp 1.16.1 can parse ``url``. On the exporter's thread it takes the text
+// between the first ``:`` after the scheme and the next ``/`` or ``?`` for the port. An exception
+// there, for an IPv6 address or a port that is no number, would end the process: so only
+// ``host[:port]`` with a port from 1 to 65535, and no other ``:`` where the port is left out.
+bool sdk_can_parse(std::string_view url) noexcept {
+  const std::size_t separator = url.find("://");
+  if (separator != std::string_view::npos) {
+    const std::string_view scheme = url.substr(0, separator);
+    if (scheme != "http" && scheme != "https") {
+      return false;
+    }
+    url.remove_prefix(separator + 3);
+  }
+  const std::size_t host_end = url.find_first_of(":/?");
+  const std::string_view host = url.substr(0, host_end);
+  if (host.empty() || !std::all_of(host.begin(), host.end(), [](unsigned char c) {
+        return isalnum(c) != 0 || c == '-' || c == '_' || c == '.';
+      })) {
+    return false;
+  }
+  if (host_end == std::string_view::npos || url[host_end] != ':') {
+    return url.find(':') == std::string_view::npos;
+  }
+  url.remove_prefix(host_end + 1);
+  const std::string_view port = url.substr(0, url.find_first_of("/?"));
+  constexpr std::size_t kMaxPortDigits = 5;
+  if (port.empty() || port.size() > kMaxPortDigits || !all_of(port, isdigit)) {
+    return false;
+  }
+  int number = 0;
+  for (const char digit : port) {
+    number = number * 10 + (digit - '0');
+  }
+  return number >= 1 && number <= 65535;
+}
+
 }  // namespace
 
 namespace openral_safety_kernel::otel {
@@ -179,6 +216,14 @@ bool initialize_tracing(const std::string& service_name) {
 
   otel_otlp::OtlpHttpExporterOptions exporter_opts;
   exporter_opts.url = normalized(traces_url);
+  if (!sdk_can_parse(exporter_opts.url)) {
+    // Without the address: it can hold a token.
+    RCLCPP_WARN(rclcpp::get_logger(kTracerName),
+                "telemetry.endpoint_unusable: the kernel runs without traces, because it cannot "
+                "use the address in OTEL_EXPORTER_OTLP_ENDPOINT. Write http:// or https://, a host "
+                "name or IPv4 address, and a port from 1 to 65535; IPv6 addresses do not work.");
+    return false;
+  }
   // The options hold the headers of the environment, such as a collector's token. They go only to
   // the collector they are meant for, and never in clear text beyond the deployer's own network.
   const std::string traces_endpoint = env_or_empty(kEnvOtlpTracesEndpoint);
@@ -243,7 +288,8 @@ void shutdown_tracing() {
   }
   // Replace with a no-op provider so subsequent tracer() calls don't
   // touch the now-shut-down BatchSpanProcessor.
-  otel_api::nostd::shared_ptr<otel_api::trace::TracerProvider> noop;
+  otel_api::nostd::shared_ptr<otel_api::trace::TracerProvider> noop(
+      new otel_api::trace::NoopTracerProvider());
   otel_api::trace::Provider::SetTracerProvider(noop);
   g_initialized = false;
 }
