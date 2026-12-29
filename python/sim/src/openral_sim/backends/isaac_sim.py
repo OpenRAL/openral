@@ -493,7 +493,8 @@ class _IsaacSimSidecar(SidecarSimRollout):
             self._client.close()
             return
         if not self.keep_alive:
-            super().close()
+            # Also one that an earlier run kept alive, as its ``detach`` promised.
+            self._client.shutdown(adopted=True)
             return
         pid = self._client.detach()
         _log.info(
@@ -3226,7 +3227,7 @@ def _placement(
     robot_unit_io=True,
     options_model=IsaacSimOptions,
 )
-def _build_isaac_sim_scene(env_cfg: SimEnvironment) -> _IsaacSimSidecar:  # noqa: PLR0915  # reason: one linear sidecar launch, one robot or a shared one
+def _build_isaac_sim_scene(env_cfg: SimEnvironment) -> _IsaacSimSidecar:
     """Build an Isaac Lab scene behind the out-of-process sidecar.
 
     Lazy-imports pyzmq/msgpack (the openral-side wire) via the ``isaac_client``
@@ -3369,6 +3370,7 @@ def _build_isaac_sim_scene(env_cfg: SimEnvironment) -> _IsaacSimSidecar:  # noqa
         boot_timeout_s=boot_timeout_s,
         launch_argv=launch_argv,
         auto_spawn=auto_spawn,
+        hint="Set scene.backend_options.port.",
         # Reject (loudly) an already-running sidecar on this port that serves a
         # different scene, instead of silently adopting its wrong layout.
         keep_alive=opts.keep_alive,
@@ -3395,12 +3397,6 @@ def _build_isaac_sim_scene(env_cfg: SimEnvironment) -> _IsaacSimSidecar:  # noqa
         # sidecar started, and the finally still unlinks the temp spec.
         rendered_intrinsics = _rendered_rgb_intrinsics(json.loads(robot_spec_bytes))
         client.connect()
-        if client.call("ping").get("robot_spec_hash") != robot_spec_hash:
-            client.close()
-            raise ROSConfigError(
-                "Isaac sidecar cannot confirm the resolved robot/camera/render spec; "
-                "restart it with the matching sidecar code before using this scene."
-            )
     finally:
         # The sidecar reads the spec once at boot (before it answers ping), so by
         # the time connect() returns or fails the temp file is consumed — unlink
@@ -3535,6 +3531,7 @@ def _join_shared_sidecar(
             f"the shared Isaac sidecar on port {port} does not serve robot {robot!r} with "
             f"this robot's spec (it serves {sorted(served)}): another scene's sidecar?"
         )
+    client.expected_identity = {"launch_id": ping["launch_id"]}  # from here on in every reply
     return _IsaacSimSidecar(
         scene=env_cfg.scene,
         task=env_cfg.task,

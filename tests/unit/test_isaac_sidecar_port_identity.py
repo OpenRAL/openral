@@ -6,8 +6,8 @@ different scene and serve its wrong layout (wrong action_dim / camera count /
 frame size). Two defences, both exercised here without booting Isaac:
 
 1. ``_scene_default_port`` gives each scene its own stable default port.
-2. ``SidecarClient._assert_identity`` rejects an existing sidecar whose
-   ``ping`` identity contradicts the requested scene.
+2. ``require_sidecar_identity`` rejects a reply of a sidecar whose identity is
+   not the requested scene's.
 
 All three Isaac scenes used to default to ZMQ port 5757, so a lingering
 sidecar from a prior test file's scene would get silently reused and serve
@@ -22,6 +22,7 @@ import pytest
 import yaml
 from openral_core import Pose6D
 from openral_core.exceptions import ROSConfigError
+from openral_core.sidecar_identity import require_sidecar_identity
 from openral_sim import SCENES
 from openral_sim.backends.isaac_sim import (
     _SIDECAR_PORT_MAX,
@@ -31,7 +32,6 @@ from openral_sim.backends.isaac_sim import (
     _scene_default_port,
     _world_key,
 )
-from openral_sim.sidecar import SidecarClient
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -151,48 +151,50 @@ def test_shipped_isaac_scenes_derive_distinct_ports() -> None:
         ports[port] = path.name
 
 
-# ─── identity-checked ping ───────────────────────────────────────────────────
+# ─── the identity in each reply ──────────────────────────────────────────────
+
+_EXPECTED = {"task": "isaac_sim/manifest", "layout": "manifest"}
 
 
-def _client(expected: dict[str, object] | None) -> SidecarClient:
-    return SidecarClient(
-        name="isaac",
-        host="127.0.0.1",
-        port=23456,
-        timeout_ms=1000,
-        boot_timeout_s=1.0,
-        launch_argv=["true"],
-        auto_spawn=False,
-        expected_identity=expected,
+def _require(identity: object, instance: str | None = None) -> str:
+    return require_sidecar_identity(
+        {"ok": True, "identity": identity},
+        _EXPECTED,
+        what="isaac",
+        endpoint="tcp://127.0.0.1:1",
+        instance=instance,
     )
 
 
-def test_assert_identity_accepts_matching_sidecar() -> None:
-    client = _client({"task": "isaac_sim/manifest", "layout": "manifest"})
-    # Matching ping (plus extra keys like action_dim) — must not raise.
-    client._assert_identity(
-        {"ok": True, "task": "isaac_sim/manifest", "layout": "manifest", "action_dim": 11},
-        "tcp://127.0.0.1:23456",
-    )
+def test_the_identity_may_say_more_than_is_asked() -> None:
+    assert _require({**_EXPECTED, "action_dim": 11, "instance": "a"}) == "a"
 
 
-def test_assert_identity_rejects_foreign_scene() -> None:
-    client = _client({"task": "isaac_sim/manifest", "layout": "manifest"})
-    # A lingering lift_cube sidecar answering on our port — must raise loudly.
-    with pytest.raises(ROSConfigError, match="already serving a different scene"):
-        client._assert_identity(
-            {"ok": True, "task": "isaac_sim/lift_cube", "layout": "lift_cube", "action_dim": 8},
-            "tcp://127.0.0.1:23456",
-        )
+def test_the_same_scene_of_another_process_is_refused() -> None:
+    assert _require({**_EXPECTED, "instance": "a"}, instance="a") == "a"
+    with pytest.raises(ROSConfigError, match=r"isaac sidecar at .* is another process"):
+        _require({**_EXPECTED, "instance": "b"}, instance="a")
 
 
-def test_assert_identity_tolerates_missing_keys() -> None:
-    # Back-compat: an older sidecar that does not report task/layout is adopted
-    # (no contradiction to assert on) rather than spuriously rejected.
-    client = _client({"task": "isaac_sim/manifest", "layout": "manifest"})
-    client._assert_identity({"ok": True, "action_dim": 11}, "tcp://127.0.0.1:23456")
+def test_a_foreign_scene_is_refused() -> None:
+    # A lingering lift_cube sidecar answering on our port.
+    with pytest.raises(ROSConfigError, match=r"isaac sidecar at tcp://127.0.0.1:1 serves .*lift"):
+        _require({"task": "isaac_sim/lift_cube", "layout": "lift_cube", "instance": "a"})
 
 
-def test_no_expected_identity_is_a_noop() -> None:
-    client = _client(None)
-    client._assert_identity({"ok": True, "task": "whatever"}, "tcp://127.0.0.1:23456")
+@pytest.mark.parametrize("identity", [None, "isaac_sim/manifest", {}, _EXPECTED])
+def test_a_sidecar_that_does_not_say_what_it_loaded_is_refused(identity: object) -> None:
+    """An older one was adopted, whatever it served."""
+    with pytest.raises(ROSConfigError, match="does not say what it loaded"):
+        _require(identity)
+
+
+def test_what_a_sidecar_leaves_out_is_not_what_was_asked_for() -> None:
+    with pytest.raises(ROSConfigError, match="'layout': None"):
+        _require({"task": _EXPECTED["task"], "instance": "a"})
+
+
+def test_a_client_that_expects_nothing_takes_any_sidecar() -> None:
+    reply = {"ok": True, "identity": {"task": "whatever", "instance": "a"}}
+    require_sidecar_identity(reply, {}, what="isaac", endpoint="")
+    assert reply == {"ok": True}  # the caller sees the reply without the identity

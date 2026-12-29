@@ -19,12 +19,12 @@ keeps a 3-step observation history server-side, so this adapter is thin.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import structlog
@@ -36,6 +36,7 @@ from openral_sim._quantization import require_supported_dtype, resolve_quant_pla
 from openral_sim._sidecar_common import (
     alloc_conf_var,
     default_expandable_segments,
+    sidecar_options_key,
     venv_torch_version,
 )
 from openral_sim.policies._policy_loading import require_known_license
@@ -65,8 +66,8 @@ _DEFAULT_TIMEOUT_MS = 120_000
 _DEFAULT_BOOT_TIMEOUT_S = 300.0
 
 
-def _policy_default_port(rlbench_task: str, variation: int) -> int:
-    key = f"3dda|{rlbench_task}|{variation}".encode()
+def _policy_default_port(rlbench_task: str, variation: int, options: Mapping[str, Any]) -> int:
+    key = sidecar_options_key(f"3dda|{rlbench_task}|{variation}", options).encode()
     digest = int.from_bytes(hashlib.sha256(key).digest()[:4], "big")
     return _PORT_MIN + (digest % (_PORT_MAX - _PORT_MIN))
 
@@ -159,9 +160,7 @@ class _Diffuser3DActorAdapter:
         return None if self._last_input is None else self._last_input.copy()
 
     def close(self) -> None:
-        with contextlib.suppress(Exception):
-            self._client.call("close")
-        self._client.close()
+        self._client.shutdown()
 
 
 def _sidecar_python() -> Path:
@@ -260,7 +259,12 @@ def _build_diffuser_actor(env_cfg: SimEnvironment) -> _Diffuser3DActorAdapter:
     variation = _opt_int(opts.get("variation"), 0)
     image_size = int(env_cfg.scene.observation_height)
     host = "127.0.0.1"
-    port = _opt_int(opts.get("policy_port"), _policy_default_port(rlbench_task, variation))
+    options = {
+        "image_size": image_size,
+        "instructions": str(instructions),
+        "bounds": str(bounds),
+    }
+    port = _opt_int(opts.get("policy_port"), _policy_default_port(rlbench_task, variation, options))
     auto_spawn = os.environ.get("OPENRAL_RLBENCH_AUTO_SPAWN", "1") != "0"
 
     sidecar_python = _sidecar_python()
@@ -304,7 +308,14 @@ def _build_diffuser_actor(env_cfg: SimEnvironment) -> _Diffuser3DActorAdapter:
         boot_timeout_s=_DEFAULT_BOOT_TIMEOUT_S,
         launch_argv=launch_argv,
         auto_spawn=auto_spawn,
-        expected_identity={"model": "3d_diffuser_actor"},
+        hint="Set scene.backend_options.policy_port.",
+        expected_identity={
+            "model": "3d_diffuser_actor",
+            "checkpoint": str(checkpoint),
+            "task": rlbench_task,
+            "variation": variation,
+            **options,
+        },
     )
     client.connect()
     device = "cuda"

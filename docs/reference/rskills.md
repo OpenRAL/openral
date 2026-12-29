@@ -33,6 +33,51 @@ table with a `local` column: `in-tree` (a matching manifest exists under
 same lookup is available programmatically as
 `openral_rskill.search_hub_rskills(...) -> HubRSkillSearchResult`.
 
+**Updating a robot from 0.4.0.** Load every skill once while the robot has internet. The
+Hugging Face client of 0.4.0 (1.13) did not store which files a repo has. Without that list
+OpenRAL cannot tell whether a cached skill is complete, so it refuses the skill while the Hub
+cannot be reached (`rskill.hub_unavailable_cache_not_used` in the log). It does not matter
+whether the manifest names a branch or a commit. SmolVLA skills need this too: they read their
+backbone's tokenizer and settings from a second repo, at a commit OpenRAL pins. A robot whose
+cache holds another commit of it does not start the skill offline, also not with
+`HF_HUB_OFFLINE=1`, until it was loaded online once. π0.5 skills with a `processors:` block
+do not. One load online stores the list; files already in the cache are not downloaded again.
+A robot without internet needs `HF_HUB_OFFLINE=1`, which loads the cache as it is, even if a
+file is missing.
+
+Stop the sidecars of the old version too, if any still run (a kept-alive Isaac scene, or one
+started by hand). Every reply of a sidecar now names what it loaded, and a sidecar that does
+not is refused.
+
+**When to restart a sidecar skill.** Three cases are not repaired without the operator:
+
+- A GR00T or RLDX skill that runs in a sidecar uses the upstream server, which does not name
+  what it loaded in its replies. OpenRAL compares the record that its launcher
+  (`tools/rldx_sidecar.py`) gives the server and leaves on this machine: when the skill starts
+  and, if another process has the port, before each request and after its answer. The record has
+  to be that of the process that has the port. Another model is still accepted if it was started
+  without that launcher: if there is no record of the process on the port, OpenRAL only logs a
+  warning. A sidecar with the same model that took the place of the first one is accepted, too.
+  Where the owner of a port cannot be read (a server on another machine, in another container or
+  of another user), the record alone decides, and a second start on the port stops the running
+  skill: restart the run then.
+- A request that timed out is still carried out when the sidecar was only slow. In simulation
+  the scene can then be a step ahead of the policy. Restart the episode if that matters.
+- A sidecar that was replaced during an episode is refused for the rest of it. In a deploy the
+  goal fails, and the next goal uses the new sidecar after its reset; a simulated scene that
+  was replaced needs a restart of the deploy. `openral sim run` and `openral benchmark run` stop
+  with the error: start them again.
+
+A run that was killed can leave its sidecar on the port, and OpenRAL ends only sidecars it
+started itself. The next run with other weights is refused; the error names the port. The next
+run with the same weights uses the sidecar and leaves it running, so it keeps its GPU memory
+until you stop it. `ss -ltnp` shows the process in both cases. A sidecar that the run which
+started it is ending is not used: the next run waits until it is gone, 15 s at most, and starts
+its own.
+
+With `HF_HUB_OFFLINE=1` the cache is used as it is, without a check that it is complete. Load
+or install the skill online once before the robot goes offline.
+
 **Gated (OpenRAL Pro) rSkills.** `tools/rskill_publisher.py --publish --gated`
 publishes a premium rSkill to a public repo with Hugging Face **manual** access
 approval (any licence); the Hub's gating is the

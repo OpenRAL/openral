@@ -452,9 +452,6 @@ def build_serve_argv(
 
 
 def main() -> int:
-    # Allowlist the environment before any install or the exec: the reasoner's
-    # own cloud API keys never reach vLLM. HF_TOKEN stays (gated NVIDIA weights).
-    scrub_environ()
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -526,6 +523,11 @@ def main() -> int:
     p.add_argument("--venv", default=None, help=f"Reuse this venv (or set {_VENV_ENV}).")
     args = p.parse_args()
     tegra = is_tegra_host()
+    # OpenRAL Pro checks its licence in this process, so ask it while its settings are there.
+    extra_args = pro_serve_args(tegra=tegra)
+    # Allowlist the environment before any install or the exec: the reasoner's
+    # own cloud API keys never reach vLLM. HF_TOKEN stays (gated NVIDIA weights).
+    scrub_environ()
     defaults = serve_defaults(tegra=tegra)
     for name, env_var, typ in (
         ("max_model_len", "OPENRAL_COSMOS3_MAX_MODEL_LEN", int),
@@ -565,7 +567,6 @@ def main() -> int:
     native_edge = vllm_has_native_edge_model(py)
     served_path, served_name = resolve_served_model(args.model, args.home, native_edge=native_edge)
 
-    extra_args = pro_serve_args(tegra=tegra)
     if extra_args:
         print(f"[cosmos3-sidecar] OpenRAL Pro serve args: {' '.join(extra_args)}", flush=True)
     cmd = build_serve_argv(

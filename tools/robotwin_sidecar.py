@@ -10,6 +10,7 @@ Constructs LeRobot's native ``robotwin`` gym env (``lerobot-eval
     ping  -> {"ok", "action_dim", "task", "env": "robotwin"}
     reset/step -> {"observation", ["reward","terminated","truncated","info",]"sim_time_ns"}
     render -> {"frame": uint8 HWC|None}   close -> {"ok"}
+    (every reply also carries "identity": what ``_identity`` names)
     observation = {"images": {"head_camera",...}, "state": 14-D float32, "task": str,
                    "joint_positions"/"joint_velocities": measured 14-D (see _measured_joint_state)}
 
@@ -27,6 +28,7 @@ import importlib.abc
 import importlib.machinery
 import io
 import os
+import secrets
 import sys
 import types
 from collections.abc import Sequence
@@ -447,7 +449,7 @@ def main(argv: list[str]) -> int:
         sys.path.insert(0, str(root))
         sys.path.insert(0, str(root / "envs"))
         _install_curobo_planner_fallback()
-    cameras = [c.strip() for c in args.cameras.split(",") if c.strip()]
+    cameras = _cameras(args)
     env = _RoboTwinEnv(
         task=args.task,
         instruction=args.instruction,
@@ -459,20 +461,45 @@ def main(argv: list[str]) -> int:
         fallback_dt_s=args.fallback_dt_s,
     )
     try:
-        return _serve(env, host=args.host, port=args.port, task=args.task)
+        return _serve(env, host=args.host, port=args.port, identity=_identity(args))
     finally:
         env.close()
 
 
-def _serve(env: _RoboTwinEnv, *, host: str, port: int, task: str) -> int:
+def _cameras(args: argparse.Namespace) -> list[str]:
+    return [c.strip() for c in args.cameras.split(",") if c.strip()]
+
+
+def _identity(args: argparse.Namespace) -> dict[str, Any]:
+    """Everything that changes what the scene does: a run adopts only one started the same way."""
+    return {
+        "env": "robotwin",
+        "task": args.task,
+        "instruction": args.instruction,
+        "cameras": _cameras(args),
+        "obs_size": [args.obs_height, args.obs_width],
+        "episode_length": args.episode_length,
+        "success_key": args.success_key,
+    }
+
+
+def _serve(env: _RoboTwinEnv, *, host: str, port: int, identity: dict[str, Any]) -> int:
     import msgpack
     import zmq
 
     ctx = zmq.Context()
     sock = ctx.socket(zmq.REP)
     sock.bind(f"tcp://{host}:{port}")
-    print(f"[robotwin_sidecar] serving task={task!r} on tcp://{host}:{port}", flush=True)
+    print(
+        f"[robotwin_sidecar] serving task={identity['task']!r} on tcp://{host}:{port}", flush=True
+    )
 
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
+    identity = {
+        **identity,
+        "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
+    }
     running = True
     while running:
         raw = sock.recv()
@@ -481,14 +508,9 @@ def _serve(env: _RoboTwinEnv, *, host: str, port: int, task: str) -> int:
         data = req.get("data", {}) or {}
         try:
             if endpoint == "ping":
-                # Identity lets the client reject a stale sidecar serving a different
-                # task on this port (SidecarClient.expected_identity).
-                reply: dict[str, Any] = {
-                    "ok": True,
-                    "action_dim": env.action_dim,
-                    "task": task,
-                    "env": "robotwin",
-                }
+                reply: dict[str, Any] = {"ok": True, "action_dim": env.action_dim, **identity}
+            elif req.get("instance") != identity["instance"]:
+                reply = {"error": "this request is for another sidecar"}
             elif endpoint == "reset":
                 reply = {
                     "observation": env.reset(seed=data.get("seed")),
@@ -505,6 +527,7 @@ def _serve(env: _RoboTwinEnv, *, host: str, port: int, task: str) -> int:
                 reply = {"error": f"unknown endpoint {endpoint!r}"}
         except Exception as exc:
             reply = {"error": f"{type(exc).__name__}: {exc}"}
+        reply = {**reply, "identity": identity}
         sock.send(msgpack.packb(reply, default=_encode_ndarray, use_bin_type=True))
 
     sock.close(linger=0)

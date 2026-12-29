@@ -71,6 +71,7 @@ from openral_rskill._vla_core import (
 from openral_rskill.quantization_gate import pro_quantization
 
 from openral_sim._quantization import (
+    finish_check,
     require_supported_dtype,
     resolve_quant_plan,
 )
@@ -861,6 +862,7 @@ def _build_openvla(env_cfg: Any) -> _OpenVLAAdapter:
             f"nf4 quantization for OpenVLA requires a CUDA device; got device={device!r}. "
             "Set OPENRAL_QUANTIZATION_DTYPE=bf16 to load on CPU."
         )
+    repo_id, revision = finish_check(plan, repo_id, revision, what="OpenVLA")
     model, processor = _load_openvla_model(
         torch=torch,
         auto_model_cls=auto_model_cls,

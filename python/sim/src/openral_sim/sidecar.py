@@ -18,9 +18,10 @@ shares this module's ``open_req_socket`` for REQ-socket setup, the one piece
 of its own ``_init_socket`` that was byte-identical to ``SidecarClient``'s.
 
 Exception contract (CLAUDE.md §5):
-    * connect-time failures (no sidecar, spawn never binds) → ``ROSConfigError``;
-    * a sidecar-side endpoint fault or a malformed reply at call time →
-      ``ROSRuntimeError`` (a runtime fault, not a misconfiguration).
+    * connect-time failures (no sidecar, spawn never binds) and, at any time, a reply from
+      another sidecar than the expected one → ``ROSConfigError``;
+    * a sidecar-side endpoint fault, a malformed reply at call time or a ``reset`` that is not
+      answered in time → ``ROSRuntimeError`` (a runtime fault, not a misconfiguration).
 """
 
 from __future__ import annotations
@@ -28,8 +29,9 @@ from __future__ import annotations
 import atexit
 import contextlib
 import io
-import ipaddress
+import math
 import os
+import secrets
 import signal
 import socket
 import subprocess
@@ -42,9 +44,10 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import structlog
 from numpy.typing import NDArray
-from openral_core.exceptions import ROSConfigError, ROSRuntimeError
+from openral_core.exceptions import ROSConfigError, ROSError, ROSRuntimeError
+from openral_core.sidecar_identity import SIDECAR_INSTANCE_ENV, require_sidecar_identity
 
-from openral_sim._sidecar_common import read_sidecar_identity, sidecar_env
+from openral_sim._sidecar_common import sidecar_env
 from openral_sim.rollout import StepResult
 
 if TYPE_CHECKING:
@@ -75,23 +78,81 @@ _spawned_children: list[subprocess.Popen[bytes]] = []
 _exit_reaper_installed: set[str] = set()
 
 
-def _is_loopback(host: str) -> bool:
-    """True when ``host`` names this machine's loopback interface."""
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
 def _reap_spawned_children() -> None:
-    """SIGTERM the process group of every still-running sidecar we spawned."""
-    for child in list(_spawned_children):
-        if child.poll() is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                os.killpg(os.getpgid(child.pid), signal.SIGTERM)
+    """End every sidecar we spawned and still own, with what its launcher started.
+
+    It does not wait: whoever ends this process kills it if it takes long, and the rest of its
+    shutdown comes after this. A shell of its own sends SIGKILL to what is left later.
+    """
+    groups = [group for child in _spawned_children if (group := _owned_group(child)) is not None]
     _spawned_children.clear()
+    _tell_to_end([group for group in groups if _group_runs(group)])
+
+
+def _tell_to_end(groups: list[int]) -> None:
+    """SIGTERM to each process group, and SIGKILL later from a shell that outlives us.
+
+    The shell starts first and names the groups in its arguments: ``being_ended`` finds them
+    there, so that no other run adopts a sidecar that has only seconds left.
+    """
+    if not groups:
+        return
+    wait_s = str(max(1, math.ceil(_TERM_WAIT_S)))
+    with contextlib.suppress(OSError):
+        subprocess.Popen(
+            ["/bin/sh", "-c", _KILL_LATER, _KILLER, wait_s, *map(str, groups)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    for group in groups:
+        with contextlib.suppress(OSError):
+            os.killpg(group, signal.SIGTERM)
+
+
+def being_ended(port: int) -> bool:
+    """Whether a run on this machine is ending the sidecar that listens on ``port``."""
+    from openral_sim._sidecar_common import listening_socket, socket_owners
+
+    server = listening_socket(port)
+    if server is None:
+        return False
+    ending: set[int] = set()
+    for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
+        with contextlib.suppress(OSError):  # it ended meanwhile
+            words = cmdline.read_bytes().decode(errors="replace").split("\0")
+            if words[3:4] == [_KILLER]:
+                ending.update(int(word) for word in words[5:] if word)
+    if not ending:
+        return False
+    for owner in socket_owners(server):
+        with contextlib.suppress(OSError):
+            if os.getpgid(owner) in ending:
+                return True
+    return False
+
+
+def wait_while_ended(host: str, port: int, *, name: str) -> None:
+    """Wait until a sidecar that another run is ending has left ``port``.
+
+    One that ignores SIGTERM still answers for up to 15 s. A run that adopted it lost it in the
+    middle of its work.
+
+    Raises:
+        ROSConfigError: It is still there, although it was sent SIGKILL.
+    """
+    if host not in ("127.0.0.1", "localhost") or not being_ended(port):
+        return
+    _log.info("sidecar_waiting_for_the_old_one_to_end", sidecar=name, port=port)
+    deadline = time.monotonic() + _TERM_WAIT_S + 10.0
+    while being_ended(port):
+        if time.monotonic() > deadline:
+            raise ROSConfigError(
+                f"the {name} sidecar on port {port} was told to end by the run that started it, "
+                "and has not. `ss -ltnp` names its process."
+            )
+        time.sleep(0.2)
 
 
 def _install_exit_reaper() -> None:
@@ -127,6 +188,84 @@ def _register_spawned_child(child: subprocess.Popen[bytes]) -> None:
 def _deregister_spawned_child(child: subprocess.Popen[bytes]) -> None:
     with contextlib.suppress(ValueError):
         _spawned_children.remove(child)
+
+
+#: How long a launcher and its children have to end on SIGTERM before SIGKILL.
+_TERM_WAIT_S = 15.0
+
+#: The name (``$0``) of the shell that runs ``_KILL_LATER``.
+_KILLER = "openral-sidecar-killer"
+
+#: ``sh -c`` script: SIGKILL to the groups that still exist after ``$1`` seconds.
+_KILL_LATER = """
+wait_s=$1; shift
+while [ "$wait_s" -gt 0 ]; do
+    left=
+    for group; do kill -s 0 -- "-$group" 2>/dev/null && left="$left $group"; done
+    set -- $left
+    [ $# -gt 0 ] || exit 0
+    sleep 1
+    wait_s=$((wait_s - 1))
+done
+for group; do kill -s KILL -- "-$group"; done
+"""
+
+
+def _group_runs(pgid: int) -> bool:
+    """Whether a process of the group still runs; one that ended and awaits its parent does not."""
+    if not Path("/proc/self/stat").exists():  # not Linux
+        try:
+            os.killpg(pgid, 0)
+        except OSError:
+            return False
+        return True
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with contextlib.suppress(OSError):  # it ended meanwhile
+            state, _ppid, group = stat.read_text(errors="replace").rsplit(")", 1)[1].split()[:3]
+            if int(group) == pgid and state not in "ZX":
+                return True
+    return False
+
+
+def _owned_group(child: subprocess.Popen[bytes]) -> int | None:
+    """The id of ``child``'s process group, or ``None`` once the number may be another's."""
+    if child.poll() is not None:
+        try:
+            os.kill(child.pid, 0)
+        except ProcessLookupError:
+            pass  # free, or still the id of a group that goes on without its launcher
+        except PermissionError:
+            return None
+        else:
+            return None  # its group is empty, and another process got the number
+    return child.pid
+
+
+def end_process_group(*children: subprocess.Popen[bytes]) -> None:
+    """End each child and what it started: SIGTERM, then SIGKILL for whatever is left.
+
+    Each was started with ``start_new_session=True``, so its pid is its group's id. A launcher
+    builds the sidecar's environment in children of its own (``git``, ``uv``), which would go
+    on without it. They are ended also if the launcher itself has gone already. All groups
+    share one wait of 15 s.
+    """
+    groups = [group for child in children if (group := _owned_group(child)) is not None]
+    for wait_s in (_TERM_WAIT_S, 5.0):
+        groups = [group for group in groups if _group_runs(group)]
+        if wait_s == _TERM_WAIT_S:
+            _tell_to_end(groups)
+        else:
+            for group in groups:
+                with contextlib.suppress(OSError):
+                    os.killpg(group, signal.SIGKILL)
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline and any(_group_runs(group) for group in groups):
+            for child in children:
+                child.poll()
+            time.sleep(0.05)
+    for child in children:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            child.wait(timeout=5.0)
 
 
 def encode_ndarray(obj: Any) -> Any:
@@ -230,11 +369,10 @@ class SidecarClient:
     boot_timeout_s: float
     launch_argv: list[str]
     auto_spawn: bool
-    # When set, an EXISTING sidecar found on host:port must report a matching
-    # identity in its ``ping`` reply (every key here equals the ping value) — else
-    # it serves a different scene and adopting it would yield silently-wrong data
-    # (e.g. two Isaac scenes that collided on one port). Keys absent from the ping
-    # reply are skipped (back-compat with sidecars that don't report identity).
+    # What the sidecar has to have loaded. Every reply names it under ``identity``
+    # (``require_sidecar_identity``): another run's sidecar on this port would yield
+    # silently-wrong data, or another checkpoint's actions. One that does not say, because it
+    # is older than this client, is refused like one that loaded something else.
     expected_identity: dict[str, Any] | None = None
     # When set, a spawned child writes its stdout/stderr to this file (appended)
     # instead of inheriting ours: a sidecar meant to outlive this process (`detach`)
@@ -247,49 +385,48 @@ class SidecarClient:
     #: This client's robot in a sidecar serving several (openral-pro#99), sent as every
     #: request's ``robot`` field; ``""`` (every sidecar before #99) sends none.
     robot: str = ""
+    #: How to pick another port for this sidecar, for the message that refuses another one.
+    hint: str = ""
     _ctx: Any = None
     _socket: Any = None
     _child: subprocess.Popen[bytes] | None = field(default=None)
+    #: The last reply on this connection came from the expected sidecar.
+    _checked: bool = False
+    #: The sidecar process this client works with, from its first answer (``identity``); sent
+    #: with every request, so that no other process carries one out.
+    _instance: str | None = None
+    #: The ``_instance`` when ``connect`` returned: the one started or adopted there.
+    _connected: str | None = None
+    #: The ``_instance`` of the sidecar this client started.
+    _child_instance: str | None = None
 
     def connect(self) -> None:
         """Ping an existing sidecar, else spawn one and wait for it to bind."""
         import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in sidecar group
 
         self._ctx = zmq.Context.instance()
+        self._instance = None
         self._init_socket()
         endpoint = f"tcp://{self.host}:{self.port}"
-        existing = self._ping_reply()
-        if existing is not None:
-            mismatched = self._identity_mismatch(existing)
-            if not mismatched:
-                _log.info(
-                    "sidecar_connected", sidecar=self.name, endpoint=endpoint, mode="existing"
-                )
-                return
-            if not self.auto_spawn or not _is_loopback(self.host):
-                # Can't restart a sidecar we were told not to spawn — surface
-                # the explicit "stop it / use a distinct port" error. Nor one on
-                # another host: the reap below signals a LOCAL pid recorded for
-                # this port, which says nothing about a remote endpoint.
-                self._assert_identity(existing, endpoint)
-            # auto_spawn: a reused sidecar is serving a DIFFERENT scene (a stale
-            # one left bound to this port by a prior run). Reuse only ever helps
-            # within one scene, so reap the stale sidecar and spawn a fresh one
-            # rather than failing. Falls through to the _spawn() below.
-            _log.info(
-                "sidecar_restart_scene_mismatch",
-                sidecar=self.name,
-                endpoint=endpoint,
-                mismatch={k: got for k, (got, _want) in mismatched.items()},
-            )
-            self._reap_stale_sidecar(endpoint)
+        wait_while_ended(self.host, self.port, name=self.name)
+        # Another run's sidecar on this port raises here. It may be in the middle of that
+        # run's work, so it is never ended: only a child of this client is.
+        if self._try_ping():
+            self._connected = self._instance
+            _log.info("sidecar_connected", sidecar=self.name, endpoint=endpoint, mode="existing")
+            return
         if not self.auto_spawn:
             raise ROSConfigError(
                 f"{self.name} sidecar at {endpoint} did not answer ping and auto_spawn "
                 f"is disabled. Boot it manually:\n  {' '.join(self.launch_argv)}"
             )
         self._spawn()
-        if not self._wait_for_boot():
+        try:
+            booted = self._wait_for_boot()
+        except ROSConfigError:  # another sidecar took the port first
+            self._terminate_child()
+            raise
+        if not booted:
             # Distinguish a crash-at-boot (child exited non-zero) from a genuine
             # timeout (child still running but never answered ping). Capture the
             # exit code BEFORE _terminate_child() clears self._child.
@@ -300,7 +437,9 @@ class SidecarClient:
             if self.log_path is not None:  # "the sidecar stdout above" is in this file
                 raise ROSConfigError(f"{err} Sidecar output: {self.log_path}") from err
             raise err
-        _log.info("sidecar_connected", sidecar=self.name, endpoint=endpoint, mode="auto-spawned")
+        self._connected = self._instance
+        mode = "auto-spawned" if self._is_own_child() else "existing"  # another was faster
+        _log.info("sidecar_connected", sidecar=self.name, endpoint=endpoint, mode=mode)
 
     def _boot_failure_error(self, endpoint: str, returncode: int | None) -> ROSConfigError:
         """Build the right boot-failure error: crash-at-boot vs stall vs slow boot.
@@ -350,21 +489,76 @@ class SidecarClient:
         )
 
     def call(self, endpoint: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
-        """One REQ/REP round trip; raise on a sidecar-side or transport fault."""
+        """One REQ/REP round trip; raise on a sidecar-side or transport fault.
+
+        Every reply says what its sidecar loaded, and one from another sidecar raises
+        ``ROSConfigError``: its actions or observations are never returned. Every request says
+        which process it is for, and a sidecar that took over the port refuses it before it
+        does anything, one that loaded the same included. Only a ``reset`` that such a one
+        carried out goes on with it, if it loaded what was asked for; until then it stays
+        refused, so an episode never goes on with a process that did not begin it.
+
+        While the last reply did not pass the check (a timeout, an unreadable reply), a ping
+        goes first, so that a stranger is not even sent the request. That ping waits as long as
+        any request: the sidecar may still be busy with one that timed out, which it carries
+        out all the same.
+
+        A ``reset`` that is not answered in time, or not readably, raises ``ROSRuntimeError``;
+        any other request the transport's own error, such as ``zmq.Again``.
+        """
+        if endpoint == "reset":
+            import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in sidecar group
+
+            before, self._instance = self._instance, None
+            try:
+                self._ask("ping")
+                return self._ask(endpoint, data)
+            except BaseException as exc:
+                self._instance = before
+                if isinstance(exc, zmq.Again):  # "Resource temporarily unavailable"
+                    raise ROSRuntimeError(
+                        f"{self.name} sidecar on {self.host}:{self.port} did not answer 'reset' "
+                        f"within {self.timeout_ms / 1000:g} s: the episode is not started. It is "
+                        "gone, or busy with another request."
+                    ) from exc
+                if isinstance(exc, Exception) and not isinstance(exc, ROSError):
+                    raise ROSRuntimeError(
+                        f"{self.name} sidecar on {self.host}:{self.port} did not answer 'reset' "
+                        f"({type(exc).__name__}: {exc}): the episode is not started."
+                    ) from exc
+                raise
+        if not self._checked and endpoint != "ping":
+            self._ask("ping")
+        return self._ask(endpoint, data)
+
+    def _ask(self, endpoint: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Send one request to ``_instance`` and check who replied; see ``call``."""
         import msgpack  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in sidecar group
         import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in sidecar group
 
+        self._checked = False
         payload = {**(data or {}), "robot": self.robot} if self.robot else (data or {})
-        msg = {"endpoint": endpoint, "data": payload}
+        msg = {"endpoint": endpoint, "data": payload, "instance": self._instance}
         self._socket.send(msgpack.packb(msg, default=encode_ndarray, use_bin_type=True))
         try:
             raw = self._socket.recv()
         except zmq.Again:
             # A REQ socket whose recv timed out refuses every later send (EFSM):
-            # reopen it so one slow call does not wedge the rest of the session.
+            # reopen it so one slow call does not wedge the rest of the session. The late
+            # reply goes to the closed socket and is dropped, never read as the next answer.
             self._init_socket()
             raise
         reply = msgpack.unpackb(raw, object_hook=decode_ndarray, raw=False)
+        self._instance = require_sidecar_identity(
+            reply,
+            self.expected_identity or {},
+            what=self.name,
+            endpoint=f"tcp://{self.host}:{self.port}",
+            instance=self._instance,
+            child=self._child_instance,
+            hint=self.hint,
+        )
+        self._checked = True
         # A sidecar-side endpoint exception (GPU fault, IK error, …) is a RUNTIME
         # fault, not a config error — type it so callers can tell it apart from
         # the connect-time ROSConfigError paths (CLAUDE.md §5).
@@ -389,18 +583,34 @@ class SidecarClient:
             self._socket = None
         self._terminate_child()
 
+    def shutdown(self, *, adopted: bool = False) -> None:
+        """End the sidecar if this client started it, then ``close``.
+
+        An adopted one belongs to another run, or to the operator who started it. That may be
+        so although this client started one too: another took the port first, or later.
+        ``adopted`` ends the one that ``connect`` adopted as well, which an earlier run kept
+        open for this one; never one that took the port since.
+        """
+        met_at_connect = self._instance is not None and self._instance == self._connected
+        if self._is_own_child() or (adopted and met_at_connect):
+            with contextlib.suppress(Exception):
+                self.call("close")
+        self.close()
+
     def detach(self) -> int | None:
         """Close the socket but leave the sidecar running for a later client to adopt.
 
         The child we spawned (if any) leaves the process-exit reaper, so it outlives
         this process. Returns its pid (``None`` when we adopted it or spawned none).
-        A later ``connect`` to the same port adopts it when its ping identity matches;
+        A later ``connect`` to the same port adopts it when its identity matches;
         a ``close`` (or the sidecar ``close`` endpoint) ends it.
         """
         if self._socket is not None:
             with contextlib.suppress(Exception):
                 self._socket.close()
             self._socket = None
+        if self._instance not in (None, self._child_instance):
+            self._terminate_child()  # it never got the port: of no use to anyone
         child, self._child = self._child, None
         if child is None:
             return None
@@ -408,6 +618,10 @@ class SidecarClient:
         return child.pid
 
     # ── internals ────────────────────────────────────────────────────────────
+
+    def _is_own_child(self) -> bool:
+        """Whether the sidecar this client works with is the one it started."""
+        return self._child is not None and self._instance == self._child_instance
 
     def _init_socket(self) -> None:
         """Create (or recreate) the REQ socket — recreate clears the EFSM lock.
@@ -421,85 +635,21 @@ class SidecarClient:
         )
 
     def _try_ping(self) -> bool:
-        """One ping gated behind a cheap TCP probe (REQ is lazy on tcp://)."""
-        return self._ping_reply() is not None
+        """One ping gated behind a cheap TCP probe (REQ is lazy on tcp://).
 
-    def _ping_reply(self) -> dict[str, Any] | None:
-        """Ping behind a cheap TCP probe; return the reply, or None if none answered.
-
-        The reply carries the sidecar's identity, which ``_assert_identity``
-        checks before an existing sidecar is adopted.
+        Raises:
+            ROSConfigError: Another sidecar answered.
         """
         if not self._is_port_busy():
-            return None
+            return False
         try:
-            return self.call("ping")
+            self.call("ping")
+        except ROSConfigError:
+            raise
         except Exception:
             self._init_socket()
-            return None
-
-    def _identity_mismatch(self, reply: dict[str, Any]) -> dict[str, tuple[Any, Any]]:
-        """Return ``{key: (got, expected)}`` for each contradicted identity key.
-
-        Empty dict means the existing sidecar matches (safe to adopt). Keys the
-        sidecar does not report are skipped (back-compat with sidecars that
-        predate identity reporting).
-        """
-        if not self.expected_identity:
-            return {}
-        return {
-            k: (reply[k], v)
-            for k, v in self.expected_identity.items()
-            if k in reply and reply[k] != v
-        }
-
-    def _assert_identity(self, reply: dict[str, Any], endpoint: str) -> None:
-        """Reject an existing sidecar whose ping identity contradicts the request.
-
-        Adopting a sidecar serving a different scene would yield silently-wrong
-        data on the same port. Used on the ``auto_spawn=False`` path (where we
-        must not restart it); the ``auto_spawn`` path reaps + respawns instead.
-        """
-        mismatched = self._identity_mismatch(reply)
-        if mismatched:
-            detail = ", ".join(
-                f"{k}: got {got!r}, expected {want!r}" for k, (got, want) in mismatched.items()
-            )
-            raise ROSConfigError(
-                f"{self.name} sidecar at {endpoint} is already serving a different "
-                f"scene ({detail}). A stale sidecar is bound to this port — stop it "
-                f"(it runs in its own session) or run this scene on a distinct port "
-                f"via backend_options['port']."
-            )
-
-    def _reap_stale_sidecar(self, endpoint: str) -> None:
-        """SIGTERM→SIGKILL a stale sidecar bound to our port, then wait it out.
-
-        The sidecar runs in its own session (PID == PGID), so we signal the
-        whole process group — that takes down any grandchildren (e.g. the Isaac
-        Kit subprocess) too. The PID is read from the on-disk identity record
-        ``write_sidecar_identity`` left for this port. Raises
-        ``ROSConfigError`` if the port can't be freed (so the caller never
-        silently adopts the wrong-scene sidecar via the post-reap ping).
-        """
-        identity = read_sidecar_identity(self.port)
-        pid_raw = identity.get("pid") if identity else None
-        pid = int(pid_raw) if pid_raw is not None else None
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            if pid is not None:
-                with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                    os.killpg(os.getpgid(pid), sig)
-            deadline = time.monotonic() + (10.0 if sig == signal.SIGTERM else 5.0)
-            while time.monotonic() < deadline:
-                if not self._is_port_busy():
-                    _log.info("sidecar_reaped_stale", sidecar=self.name, pid=pid, port=self.port)
-                    return
-                time.sleep(0.5)
-        raise ROSConfigError(
-            f"{self.name} sidecar on {endpoint} serves a different scene and could not "
-            f"be reaped automatically (pid={pid}). Stop it manually or run this scene "
-            f"on a distinct port via backend_options['port']."
-        )
+            return False
+        return True
 
     def _spawn(self) -> None:
         """Fork the launcher in its own session so Ctrl-C to openral spares boot."""
@@ -520,6 +670,7 @@ class SidecarClient:
             for k, v in sidecar_env(os.environ).items()
             if k not in ("PYTHONPATH", "VIRTUAL_ENV")
         }
+        self._child_instance = child_env[SIDECAR_INSTANCE_ENV] = secrets.token_hex(16)
         if self.keep_alive:
             child_env[KEPT_ALIVE_ENV] = "1"
         out: Any = None
@@ -566,21 +717,12 @@ class SidecarClient:
         return False
 
     def _terminate_child(self) -> None:
-        """Best-effort SIGTERM → SIGKILL of any child we own."""
+        """End the child we own and what it started; no-op without one."""
         child = self._child
-        if child is None or child.poll() is not None:
-            if child is not None:
-                _deregister_spawned_child(child)
-            self._child = None
+        if child is None:
             return
         _log.info("sidecar_terminating", sidecar=self.name, pid=child.pid)
-        with contextlib.suppress(Exception):
-            child.terminate()
-            try:
-                child.wait(timeout=15.0)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait(timeout=5.0)
+        end_process_group(child)
         _deregister_spawned_child(child)
         self._child = None
 
@@ -648,10 +790,8 @@ class SidecarSimRollout:
         return None if self._last_image is None else self._last_image.copy()
 
     def close(self) -> None:
-        """Idempotent teardown: best-effort sidecar-side close, then the client."""
-        with contextlib.suppress(Exception):
-            self._client.call("close")
-        self._client.close()
+        """Idempotent teardown: end the sidecar if this run started it, then the client."""
+        self._client.shutdown()
 
     def _step_options(self) -> dict[str, Any]:
         """Extra ``step`` request fields beside the action. Default: none."""

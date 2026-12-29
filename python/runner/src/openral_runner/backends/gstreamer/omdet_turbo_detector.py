@@ -42,7 +42,7 @@ from typing import Any
 
 from openral_core import ObjectDetection2D, ObjectsMetadata
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
-from openral_rskill.quantization_gate import require_pro_for_checkpoint
+from openral_rskill.quantization_gate import require_finished_check, require_pro_for_checkpoint
 
 __all__ = [
     "OmDetTurboDetector",
@@ -243,9 +243,9 @@ class OmDetTurboDetector:
     def check_weights(self) -> None:
         """Refuse weights of 8 bits or fewer without OpenRAL Pro (ADR-0123), before any load.
 
-        The owner calls it once at start-up; the load calls it too. A finished check
-        is not repeated, so a load that fails later asks the Hub nothing more. From then on the
-        source is the commit that was checked.
+        The owner calls it once at start-up; the load repeats an unfinished check and
+        insists on an answer. A finished one is not repeated, so a load that fails later asks
+        the Hub nothing more. From then on the source is the commit that was checked.
 
         Raises:
             ROSConfigError: See ``quantization_gate.require_pro_for_checkpoint``.
@@ -260,7 +260,11 @@ class OmDetTurboDetector:
         """Load torch + transformers and the model/processor on first use."""
         if self._model is not None:
             return
-        self.check_weights()
+        if not self._weights_checked:
+            self._weights_source = require_finished_check(
+                self._weights_source, what=f"rSkill {self._model_id!r}"
+            )
+            self._weights_checked = True
         try:
             import torch  # noqa: PLC0415 — lazy: keep torch off the module import path
             from transformers import (  # noqa: PLC0415

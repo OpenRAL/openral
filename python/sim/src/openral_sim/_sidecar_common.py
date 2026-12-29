@@ -24,6 +24,7 @@ the sidecar, *then* ``exec`` into the isolated 3.10 venv. The isolation
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import importlib.metadata
 import json
@@ -35,7 +36,7 @@ import shutil
 import subprocess
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from openral_core import gpu
 from openral_core.exceptions import ROSConfigError
@@ -60,6 +61,18 @@ def opt_num(
         return cast(value)
     except (ValueError, TypeError):
         return default
+
+
+def sidecar_options_key(key: str, options: Mapping[str, Any] | None) -> str:
+    """``key`` for ``sidecar_port_for_key`` with every option a sidecar was started with.
+
+    Example:
+        >>> sidecar_options_key("scene|robot", {"max_steps": 9})
+        'scene|robot|{"max_steps": 9}'
+        >>> sidecar_options_key("scene|robot", {})
+        'scene|robot'
+    """
+    return f"{key}|{json.dumps(options, sort_keys=True)}" if options else key
 
 
 def sidecar_port_for_key(
@@ -98,16 +111,44 @@ def sidecar_identity_path(port: int) -> Path:
     return _SIDECAR_REGISTRY_DIR / f"port-{port}.json"
 
 
+def listening_socket(port: int) -> str | None:
+    """The inode of the TCP socket that listens on ``port``; ``None``: none, or not readable.
+
+    It stays the same as long as the same server has the port.
+    """
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        with contextlib.suppress(OSError):
+            for line in Path(table).read_text().splitlines()[1:]:
+                fields = line.split()
+                if fields[3] == "0A" and int(fields[1].rpartition(":")[2], 16) == port:
+                    return fields[9]
+    return None
+
+
+def socket_owners(inode: str) -> set[int]:
+    """The processes that hold the socket; empty when they are another user's or container's."""
+    owners = set()
+    for fd in Path("/proc").glob("[0-9]*/fd/*"):
+        with contextlib.suppress(OSError):  # it ended meanwhile, or is not ours to read
+            if str(fd.readlink()) == f"socket:[{inode}]":
+                owners.add(int(fd.parts[2]))
+    return owners
+
+
+#: The variable in which a server that ``run_sidecar`` starts carries its identity record.
+_SIDECAR_RECORD_ENV = "OPENRAL_SIDECAR_RECORD"
+
+
 def write_sidecar_identity(
     *, port: int, family: str, model: str, embodiment_tag: str, quantization: str
-) -> None:
+) -> str:
     """Record which checkpoint a sidecar is about to serve on ``port``.
 
     Written by ``run_sidecar`` just before it execs the server (whether
     the boot was auto-spawned by the adapter or launched by hand by an
     operator), so *every* sidecar this repo starts is identifiable. The
     adapter reads it back via ``read_sidecar_identity`` before reusing a
-    pre-existing sidecar.
+    pre-existing sidecar. Returns the record as it was written.
     """
     _SIDECAR_REGISTRY_DIR.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -118,7 +159,9 @@ def write_sidecar_identity(
         "quantization": quantization,
         "pid": os.getpid(),
     }
-    sidecar_identity_path(port).write_text(json.dumps(payload), encoding="utf-8")
+    record = json.dumps(payload)
+    sidecar_identity_path(port).write_text(record, encoding="utf-8")
+    return record
 
 
 def read_sidecar_identity(port: int) -> dict[str, str] | None:
@@ -133,6 +176,23 @@ def read_sidecar_identity(port: int) -> dict[str, str] | None:
         raw = path.read_text(encoding="utf-8")
     except OSError:
         return None
+    return _parsed_record(raw)
+
+
+def read_process_identity(pid: int) -> dict[str, str] | None:
+    """The record that ``run_sidecar`` gave a server that runs, or ``None``.
+
+    ``None``: something else started it, or it is another user's process.
+    """
+    with contextlib.suppress(OSError):
+        for entry in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
+            name, _, value = entry.partition(b"=")
+            if name == _SIDECAR_RECORD_ENV.encode():
+                return _parsed_record(value.decode("utf-8", "replace"))
+    return None
+
+
+def _parsed_record(raw: str) -> dict[str, str] | None:
     try:
         loaded = json.loads(raw)
     except json.JSONDecodeError:
@@ -668,8 +728,9 @@ def run_sidecar(
     wrapper = make_wrapper(work=work, source=source, args=args)
     # Stamp the identity record before exec: the server binds the port within
     # the same process (execvpe keeps the PID), so by the time the adapter's
-    # ping succeeds this file is already in place.
-    write_sidecar_identity(
+    # ping succeeds this file is already in place. Another launcher for the same
+    # port may write its own over it: the server carries this one along, too.
+    record = write_sidecar_identity(
         port=int(args.port),
         family=family,
         model=str(args.model),
@@ -682,5 +743,6 @@ def run_sidecar(
         flush=True,
     )
     env = make_isolated_env(venv)
+    env[_SIDECAR_RECORD_ENV] = record
     exec_server(venv, wrapper, env)
     return 0  # unreachable — execvpe replaced the process

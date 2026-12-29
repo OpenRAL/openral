@@ -48,6 +48,7 @@ import os
 import platform
 import sys
 import zipfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -62,6 +63,7 @@ from openral_sim._sidecar_common import (
     ensure_source,
     require_pinned_head,
     run_cmd,
+    sidecar_options_key,
     sidecar_port_for_key,
     venv_matches_spec,
 )
@@ -141,15 +143,20 @@ _DEFAULT_MAX_STEPS = 1_000_000
 _FALLBACK_SIM_DT_S = 1.0 / 25.0
 
 
-def _scene_default_port(task_id: str, robot_id: str) -> int:
+def _scene_default_port(
+    task_id: str, robot_id: str, options: Mapping[str, Any] | None = None
+) -> int:
     """Deterministic per-scene ZMQ port, stable across processes.
 
     Mirrors ``isaac_sim._scene_default_port``. Any residual hash collision is
     caught loudly by the identity-checked ping handshake, never served as
-    wrong data. See ``sidecar_port_for_key`` for the shared derivation.
+    wrong data. See ``sidecar_port_for_key`` for the shared derivation. ``options`` is what
+    else the sidecar was started with: a run with other options starts one of its own.
     """
     return sidecar_port_for_key(
-        f"{task_id}|{robot_id}", port_min=_SIDECAR_PORT_MIN, port_max=_SIDECAR_PORT_MAX
+        sidecar_options_key(f"{task_id}|{robot_id}", options),
+        port_min=_SIDECAR_PORT_MIN,
+        port_max=_SIDECAR_PORT_MAX,
     )
 
 
@@ -656,10 +663,24 @@ def _build_robotwin_scene(env_cfg: SimEnvironment) -> _RoboTwinSimSidecar:
     timeout_ms = _opt_num(opts, "timeout_ms", _DEFAULT_TIMEOUT_MS, int)
     boot_timeout_s = _opt_num(opts, "boot_timeout_s", _DEFAULT_BOOT_TIMEOUT_S, float)
     task_name = _task_name_for_env(env_cfg)
-    port = _opt_num(opts, "port", _scene_default_port(task_name, _ROBOTWIN_ROBOT_ID), int)
     auto_spawn = os.environ.get(_AUTO_SPAWN_ENV, "1") != "0"
 
     cameras = env_cfg.scene.cameras or ["head_camera", "left_camera", "right_camera"]
+    # A DeployScene (openral deploy sim) has no task, so max_steps is None — fall
+    # back to a large cap so the continuously-driven deploy env never truncates.
+    episode_length = (
+        env_cfg.task.max_steps if env_cfg.task.max_steps is not None else _DEFAULT_MAX_STEPS
+    )
+    success_key = env_cfg.task.success_key or DEFAULT_SUCCESS_KEY
+    # ``_identity`` in the sidecar names the same.
+    options = {
+        "instruction": env_cfg.task.instruction,
+        "cameras": list(cameras),
+        "obs_size": [env_cfg.scene.observation_height, env_cfg.scene.observation_width],
+        "episode_length": episode_length,
+        "success_key": success_key,
+    }
+    port = _opt_num(opts, "port", _scene_default_port(task_name, _ROBOTWIN_ROBOT_ID, options), int)
 
     launch_argv = [
         str(_sidecar_python()),
@@ -675,11 +696,9 @@ def _build_robotwin_scene(env_cfg: SimEnvironment) -> _RoboTwinSimSidecar:
         "--cameras",
         ",".join(cameras),
         "--episode-length",
-        # A DeployScene (openral deploy sim) has no task, so max_steps is None — fall
-        # back to a large cap so the continuously-driven deploy env never truncates.
-        str(env_cfg.task.max_steps if env_cfg.task.max_steps is not None else _DEFAULT_MAX_STEPS),
+        str(episode_length),
         "--success-key",
-        env_cfg.task.success_key or DEFAULT_SUCCESS_KEY,
+        success_key,
         "--fallback-dt-s",
         str(_FALLBACK_SIM_DT_S),
         "--robotwin-root",
@@ -698,9 +717,10 @@ def _build_robotwin_scene(env_cfg: SimEnvironment) -> _RoboTwinSimSidecar:
         boot_timeout_s=boot_timeout_s,
         launch_argv=launch_argv,
         auto_spawn=auto_spawn,
+        hint="Set scene.backend_options.port.",
         # Reject (loudly) an already-running sidecar on this port that serves a
         # different scene, instead of silently adopting its wrong task.
-        expected_identity={"env": "robotwin", "task": task_name},
+        expected_identity={"env": "robotwin", "task": task_name, **options},
     )
     client.connect()
     return _RoboTwinSimSidecar(

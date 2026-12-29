@@ -18,8 +18,10 @@ from __future__ import annotations
 import pathlib
 import sys
 import types
+from collections.abc import Iterator
 from typing import Any, ClassVar
 
+import numpy as np
 import pytest
 from openral_core.exceptions import ROSConfigError
 from openral_core.schemas import DetectorMode, RSkillManifest, SegmenterEngine
@@ -33,12 +35,16 @@ from openral_runner.backends.gstreamer.sam3_shared import (
     release_sam3,
 )
 from openral_runner.backends.gstreamer.segmenter_factory import build_manifest_segmenter
+from safetensors.numpy import save
+
+from tests.unit.fakes.fake_hub import fake_hub, use_hub
 
 torch = pytest.importorskip("torch")
 
 _REPO = pathlib.Path(__file__).resolve().parents[2]
 _MANIFEST = _REPO / "rskills" / "sam3-grasped-object-mask" / "rskill.yaml"
 _LOCATOR = _REPO / "rskills" / "sam3-locator" / "rskill.yaml"
+_SAM3, _OTHER = (f"facebook/sam3@{digit * 40}" for digit in "ab")
 _FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 
 
@@ -107,7 +113,10 @@ class _Processor:
 
 
 @pytest.fixture
-def fake_transformers(monkeypatch: pytest.MonkeyPatch, hub_offline: None) -> list[str]:
+def fake_transformers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> Iterator[list[str]]:
+    """The load is scripted; the check of the weights before it reads a Hub on loopback."""
     module = types.ModuleType("transformers")
     for name in ("Sam3Model", "Sam3TrackerModel"):
         setattr(module, name, type(name, (_Loaded,), {}))
@@ -115,16 +124,20 @@ def fake_transformers(monkeypatch: pytest.MonkeyPatch, hub_offline: None) -> lis
     module.Sam3TrackerProcessor = type("Sam3TrackerProcessor", (_Processor,), {})  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "transformers", module)
     _Loaded.loads = []
-    return _Loaded.loads
+    files = {"config.json": b"{}", "model.safetensors": save({"w": np.ones((8, 8), np.float16)})}
+    with fake_hub("facebook/sam3", "a" * 40, files) as hub:
+        hub.commits["b" * 40] = files
+        use_hub(hub.url, tmp_path / "hub", monkeypatch)
+        yield _Loaded.loads
 
 
 def test_one_model_per_weights_and_device_refcounted(fake_transformers: list[str]) -> None:
-    a = acquire_sam3("facebook/sam3@abc", "cpu")
-    b = acquire_sam3("facebook/sam3@abc", "cpu")
+    a = acquire_sam3(_SAM3, "cpu")
+    b = acquire_sam3(_SAM3, "cpu")
     assert a is b and a.users == 2
-    assert fake_transformers == ["Sam3Model:facebook/sam3@abc"]  # loaded once, pinned rev
+    assert fake_transformers == [f"Sam3Model:{_SAM3}"]  # loaded once, pinned rev
     assert a.dtype is torch.float32 and a.model.device == "cpu"
-    other = acquire_sam3("facebook/sam3@def", "cpu")
+    other = acquire_sam3(_OTHER, "cpu")
     assert other is not a
     release_sam3(other)
 
@@ -133,14 +146,14 @@ def test_one_model_per_weights_and_device_refcounted(fake_transformers: list[str
     release_sam3(b)
     assert a.model is None and a.key not in sam3_shared._CACHE
     # The next acquire loads afresh.
-    c = acquire_sam3("facebook/sam3@abc", "cpu")
+    c = acquire_sam3(_SAM3, "cpu")
     assert c is not a and len(fake_transformers) == 3
     release_sam3(c)
 
 
 def test_tracker_reuses_the_detectors_backbone(fake_transformers: list[str]) -> None:
-    det = acquire_sam3("facebook/sam3@abc", "cpu")
-    seg = acquire_sam3("facebook/sam3@abc", "cpu", tracker=True)
+    det = acquire_sam3(_SAM3, "cpu")
+    seg = acquire_sam3(_SAM3, "cpu", tracker=True)
     assert seg is det and det.users == 2
     tracker = det.tracker_model
     assert tracker is not None and tracker.device == "cpu"
@@ -148,10 +161,10 @@ def test_tracker_reuses_the_detectors_backbone(fake_transformers: list[str]) -> 
     assert tracker.vision_encoder.neck is not det.model.vision_encoder.neck  # own neck
     assert det.tracker_processor is not None
     # A second tracker user loads nothing more.
-    again = acquire_sam3("facebook/sam3@abc", "cpu", tracker=True)
+    again = acquire_sam3(_SAM3, "cpu", tracker=True)
     assert fake_transformers == [
-        "Sam3Model:facebook/sam3@abc",
-        "Sam3TrackerModel:facebook/sam3@abc",
+        f"Sam3Model:{_SAM3}",
+        f"Sam3TrackerModel:{_SAM3}",
     ]
     for _ in range(3):
         release_sam3(again)
@@ -169,11 +182,11 @@ def test_a_tracker_that_fails_to_load_leaves_no_ownerless_model(
 
     monkeypatch.setattr(transformers.Sam3TrackerModel, "from_pretrained", classmethod(boom))
     with pytest.raises(RuntimeError, match="out of memory"):
-        acquire_sam3("facebook/sam3@abc", "cpu", tracker=True)
-    assert ("facebook/sam3@abc", "cpu") not in sam3_shared._CACHE  # nobody could release it
-    det = acquire_sam3("facebook/sam3@abc", "cpu")
+        acquire_sam3(_SAM3, "cpu", tracker=True)
+    assert (_SAM3, "cpu") not in sam3_shared._CACHE  # nobody could release it
+    det = acquire_sam3(_SAM3, "cpu")
     with pytest.raises(RuntimeError, match="out of memory"):
-        acquire_sam3("facebook/sam3@abc", "cpu", tracker=True)
+        acquire_sam3(_SAM3, "cpu", tracker=True)
     assert det.users == 1 and det.model is not None  # the locator keeps serving
     release_sam3(det)
 
@@ -189,13 +202,13 @@ def test_a_tracker_processor_that_fails_publishes_no_half_tracker(
     def boom(cls: Any, repo: str, *, revision: str) -> Any:
         raise RuntimeError("processor download failed")
 
-    det = acquire_sam3("facebook/sam3@abc", "cpu")
+    det = acquire_sam3(_SAM3, "cpu")
     monkeypatch.setattr(transformers.Sam3TrackerProcessor, "from_pretrained", classmethod(boom))
     with pytest.raises(RuntimeError, match="processor download failed"):
-        acquire_sam3("facebook/sam3@abc", "cpu", tracker=True)
+        acquire_sam3(_SAM3, "cpu", tracker=True)
     assert det.tracker_model is None and det.tracker_processor is None
     monkeypatch.setattr(transformers.Sam3TrackerProcessor, "from_pretrained", original)
-    seg = acquire_sam3("facebook/sam3@abc", "cpu", tracker=True)
+    seg = acquire_sam3(_SAM3, "cpu", tracker=True)
     assert seg.tracker_model is not None and seg.tracker_processor is not None
     release_sam3(seg)
     release_sam3(det)
@@ -213,15 +226,13 @@ def test_gated_weights_without_access_raise_a_typed_actionable_error(
 
     monkeypatch.setattr(transformers.Sam3Model, "from_pretrained", classmethod(gated))
     with pytest.raises(ROSRuntimeError, match=r"huggingface\.co/facebook/sam3.*HF_TOKEN"):
-        acquire_sam3("facebook/sam3@abc", "cpu")
-    assert ("facebook/sam3@abc", "cpu") not in sam3_shared._CACHE
+        acquire_sam3(_SAM3, "cpu")
+    assert (_SAM3, "cpu") not in sam3_shared._CACHE
 
 
 def test_closing_the_segmenter_leaves_the_detector_loaded(fake_transformers: list[str]) -> None:
-    det = Sam3Detector(
-        labels=["box"], model_id="d", weights_source="facebook/sam3@abc", device="cpu"
-    )
-    seg = Sam3PointSegmenter(model_id="s", weights_source="facebook/sam3@abc", device="cpu")
+    det = Sam3Detector(labels=["box"], model_id="d", weights_source=_SAM3, device="cpu")
+    seg = Sam3PointSegmenter(model_id="s", weights_source=_SAM3, device="cpu")
     det._ensure_ready()
     seg._ensure_ready()
     assert seg._model.vision_encoder.backbone is det._model.vision_encoder.backbone

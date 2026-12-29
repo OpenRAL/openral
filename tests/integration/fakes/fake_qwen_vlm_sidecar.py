@@ -22,13 +22,16 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, required=True)
+    p.add_argument("--model")
+    p.add_argument("--quantization")
     args, _ = p.parse_known_args()
     sock = zmq.Context().socket(zmq.REP)
     sock.bind(f"tcp://{args.host}:{args.port}")
     Path(os.environ["FAKE_QWEN_SIDECAR_PID_FILE"]).write_text(str(os.getpid()))
     while True:
         msgpack.unpackb(sock.recv(), raw=False)
-        sock.send(msgpack.packb({"ok": True}, use_bin_type=True))
+        loaded = {"model": args.model, "quantization": args.quantization, "instance": "1"}
+        sock.send(msgpack.packb({"ok": True, "identity": loaded}, use_bin_type=True))
 
 
 if __name__ == "__main__":

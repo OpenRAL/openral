@@ -77,12 +77,13 @@ import structlog  # noqa: E402 — after sys.path fixup
 # the openral_cli._hf_publish module so `openral dataset push` and this
 # tool share one canonical token/scope/ignore-patterns surface.
 from openral_cli._hf_publish import IGNORE_PATTERNS as _IGNORE_PATTERNS  # noqa: E402
-from openral_cli._hf_publish import ensure_private as _ensure_private_shared  # noqa: E402
 from openral_cli._hf_publish import (  # noqa: E402
+    commit_on_head,
     license_files,
     published_file,
     refuse_device_bound_artifacts,
 )
+from openral_cli._hf_publish import ensure_private as _ensure_private_shared  # noqa: E402
 from openral_cli._hf_publish import resolve_token as _resolve_token_shared  # noqa: E402
 from openral_cli._rskill_doc_validator import (  # noqa: E402
     DocValidationReport,
@@ -561,31 +562,40 @@ def _publish(
     try:
         readme_path = skill_dir / "README.md"
         body = readme_path.read_text(encoding="utf-8") if readme_path.exists() else ""
-        generated = {
-            **license_files(
-                manifest.license.value,
-                skill_dir,
-                lambda name: published_file(api, repo_id, name),
-            ),
-            "README.md": build_rskill_readme(manifest, body).encode("utf-8"),
-        }
         paths = [p.relative_to(skill_dir).as_posix() for p in skill_dir.rglob("*") if p.is_file()]
-        ignored = [*_IGNORE_PATTERNS, *DEFAULT_IGNORE_PATTERNS, *generated]
-        content: dict[str, bytes | Path] = {
-            path: skill_dir / path for path in filter_repo_objects(paths, ignore_patterns=ignored)
-        }
-        content.update(generated)
-        # One commit: the package is never on the Hub without its license files or card, and
-        # a publish that fails leaves the published package as it was.
-        api.create_commit(
-            repo_id=repo_id,
-            repo_type="model",
-            operations=[
-                CommitOperationAdd(path_in_repo=path, path_or_fileobj=content[path])
-                for path in sorted(content)
-            ],
-            commit_message=f"chore: publish rSkill {manifest.name} v{manifest.version}",
-        )
+
+        def commit(parent: str | None) -> None:
+            """One commit, on the one the notice is read at.
+
+            The package is never on the Hub without its license files or card, and a publish
+            that fails leaves the published package as it was.
+            """
+            generated = {
+                **license_files(
+                    manifest.license.value,
+                    skill_dir,
+                    lambda name: published_file(api, repo_id, name, parent),
+                ),
+                "README.md": build_rskill_readme(manifest, body).encode("utf-8"),
+            }
+            ignored = [*_IGNORE_PATTERNS, *DEFAULT_IGNORE_PATTERNS, *generated]
+            content: dict[str, bytes | Path] = {
+                path: skill_dir / path
+                for path in filter_repo_objects(paths, ignore_patterns=ignored)
+            }
+            content.update(generated)
+            api.create_commit(
+                repo_id=repo_id,
+                repo_type="model",
+                operations=[
+                    CommitOperationAdd(path_in_repo=path, path_or_fileobj=content[path])
+                    for path in sorted(content)
+                ],
+                commit_message=f"chore: publish rSkill {manifest.name} v{manifest.version}",
+                parent_commit=parent,
+            )
+
+        commit_on_head(api, repo_id, commit)
     except Exception as exc:
         log.error("rskill_publisher.upload_failed", error=str(exc))
         sys.exit(1)

@@ -81,11 +81,15 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import structlog
 from numpy.typing import NDArray
-from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
+from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRuntimeError
 from openral_observability import inference_span
 from openral_rskill._vla_core import manifest_camera_slots, resolve_camera_keys
 
-from openral_sim._quantization import resolve_quant_plan, sidecar_quant_token
+from openral_sim._quantization import (
+    finish_sidecar_check,
+    resolve_quant_plan,
+    sidecar_quant_token,
+)
 from openral_sim._sidecar_common import sidecar_port_for_key
 from openral_sim.policies._policy_loading import load_manifest_for_spec, require_known_license
 from openral_sim.policies.gr00t import _env_bool
@@ -539,6 +543,20 @@ def _decode_ndarray(obj: dict[str, Any]) -> Any:
     return obj
 
 
+def _started_as(owners: set[int], pid: str | None, *, or_by: bool = False) -> bool:
+    """Whether a port's owner is the process ``pid``, or with ``or_by`` of the group it leads.
+
+    In a container a process has another pid than here, and its launcher recorded that one.
+    """
+    fields = ("NSpid:", "NSpgid:") if or_by else ("NSpid:",)
+    for owner in owners:
+        with contextlib.suppress(OSError):
+            for line in Path(f"/proc/{owner}/status").read_text().splitlines():
+                if line.startswith(fields) and pid in line.split()[1:]:
+                    return True
+    return False
+
+
 @dataclass
 class _Gr00tFamilySidecarAdapter:
     """ZMQ-sidecar-backed adapter for the GR00T policy family.
@@ -596,6 +614,9 @@ class _Gr00tFamilySidecarAdapter:
     _video_keys: tuple[str, ...] = ()
     _ctx: Any = None
     _socket: Any = None
+    # The sidecar that was compared last: its launcher's record (`{}`: not yet) and its socket.
+    _record: dict[str, str] | None = field(default_factory=dict)
+    _server: str | None = None
     # PID we forked; None if we connected to a pre-existing sidecar.
     # close() only tears down what we spawned ourselves.
     _child: subprocess.Popen[bytes] | None = None
@@ -635,6 +656,8 @@ class _Gr00tFamilySidecarAdapter:
         # installer reproduces them on demand instead of leaving the
         # user with a `uv add` hint.
         from openral_sim._deps import ensure_backend_deps
+        from openral_sim._sidecar_common import socket_owners
+        from openral_sim.sidecar import wait_while_ended
 
         ensure_backend_deps("rldx_client")
         try:
@@ -648,6 +671,7 @@ class _Gr00tFamilySidecarAdapter:
         self._init_socket()
         endpoint = f"tcp://{self.host}:{self.port}"
         _log.info("rldx_sidecar_connecting", endpoint=endpoint)
+        wait_while_ended(self.host, self.port, name=self.family)
         # Try the existing-server path first. If anyone is already
         # serving on the port we reuse them — operator manual boots and
         # cross-process sharing keep working.
@@ -686,6 +710,16 @@ class _Gr00tFamilySidecarAdapter:
             returncode = self._child.poll() if self._child is not None else None
             self._terminate_child()
             raise self._boot_failure_error(endpoint, returncode)
+        try:
+            self._verify_existing_identity(endpoint)  # another may have been faster
+        except ROSConfigError:
+            self._terminate_child()
+            raise
+        owners = socket_owners(self._server) if self._server is not None else set()
+        child = self._child
+        if child is not None and owners and not _started_as(owners, str(child.pid), or_by=True):
+            # Another run's sidecar with the same model has the port: ours cannot get it.
+            self._terminate_child()
         _log.info("rldx_sidecar_connected", endpoint=endpoint, mode="auto-spawned")
 
     # ─── Public PolicyAdapter contract ───────────────────────────────
@@ -694,7 +728,12 @@ class _Gr00tFamilySidecarAdapter:
         return self._last_input_frame
 
     def reset(self) -> None:
-        """Clear the queued chunk + frame history and notify the sidecar."""
+        """Clear the queued chunk + frame history, and the sidecar's session memory.
+
+        Raises:
+            ROSRuntimeError: The sidecar did not carry it out. Its next actions would come
+                from the last episode's memory.
+        """
         self._chunk.clear()
         for buf in self._frame_buffers.values():
             buf.clear()
@@ -703,12 +742,19 @@ class _Gr00tFamilySidecarAdapter:
         self._sticky_gripper_target = 1.0
         self._sticky_gripper_lock = 0
         try:
-            self._call("reset", {"options": None})
-        except Exception as exc:  # pragma: no cover - server-dependent
-            # A reset failure should not kill the whole rollout, but it's
-            # diagnostic gold: server-side memory not flushed between
-            # episodes will quietly degrade success rates.
-            _log.warning("rldx_sidecar_reset_failed", error=str(exc))
+            reply = self._call("reset", {"options": None})
+        except ROSConfigError:
+            raise  # another model has the port: the message says so
+        except Exception as exc:  # reason: any transport fault means it may not be reset
+            raise ROSRuntimeError(
+                f"{self.family} sidecar on {self.host}:{self.port} did not answer 'reset' "
+                f"({type(exc).__name__}: {exc}): the episode is not started."
+            ) from exc
+        if isinstance(reply, dict) and "error" in reply:
+            raise ROSRuntimeError(
+                f"{self.family} sidecar error on 'reset': {reply['error']!r}: the episode is "
+                "not started."
+            )
 
     def step(self, observation: Observation, instruction: str) -> NDArray[np.float32]:
         if not self._chunk:
@@ -821,22 +867,36 @@ class _Gr00tFamilySidecarAdapter:
 
         A missing record (sidecar booted before this control, or by some
         other path) is unverifiable, not a mismatch: we log and proceed,
-        preserving the operator-managed-sidecar workflow.
+        preserving the operator-managed-sidecar workflow. So is a record
+        on disk that is of another process than the one that has the port:
+        whoever launches last for a port writes it. The server's own record,
+        which it carries along, comes first.
 
         Raises:
             ROSConfigError: when the recorded identity disagrees with what
                 this adapter is configured to serve.
         """
-        from openral_sim._sidecar_common import read_sidecar_identity
+        from openral_sim._sidecar_common import (
+            read_process_identity,
+            read_sidecar_identity,
+            socket_owners,
+        )
 
-        recorded = read_sidecar_identity(self.port)
+        server = self._listening_socket()
+        owners = socket_owners(server) if server is not None else set()
+        recorded = next(filter(None, map(read_process_identity, sorted(owners))), None)
+        if recorded is None:
+            recorded = read_sidecar_identity(self.port)
+            if recorded is not None and owners and not _started_as(owners, recorded.get("pid")):
+                recorded = None
         if recorded is None:
             _log.warning(
                 "rldx_sidecar_identity_unverified",
                 endpoint=endpoint,
                 port=self.port,
-                reason="no identity record on disk; trusting pre-existing sidecar",
+                reason="no identity record of this sidecar; trusting it",
             )
+            self._record, self._server = None, server
             return
         want = {
             "family": self.family,
@@ -859,12 +919,32 @@ class _Gr00tFamilySidecarAdapter:
                 "By default each checkpoint derives its own port, so this "
                 "usually means two runs pinned the same port explicitly."
             )
+        self._record, self._server = recorded, server
         _log.info(
             "rldx_sidecar_identity_verified",
             endpoint=endpoint,
             family=self.family,
             model=recorded.get("model"),
         )
+
+    def _verify_changed_identity(self) -> None:
+        """Compare again if another process may have the port than when it was compared last.
+
+        A changed record alone says nothing: a launcher writes it before its server has the
+        port, and may never get it. It decides only where the port's owner cannot be read.
+        """
+        from openral_sim._sidecar_common import read_sidecar_identity
+
+        server = self._listening_socket()
+        if server is not None and server == self._server:
+            return
+        if server is not None or read_sidecar_identity(self.port) != self._record:
+            self._verify_existing_identity(f"tcp://{self.host}:{self.port}")
+
+    def _listening_socket(self) -> str | None:
+        from openral_sim._sidecar_common import listening_socket
+
+        return listening_socket(self.port) if self.host in ("127.0.0.1", "localhost") else None
 
     def _spawn_sidecar(self) -> None:
         """Fork ``tools/rldx_sidecar.py`` for the rSkill's checkpoint.
@@ -882,6 +962,8 @@ class _Gr00tFamilySidecarAdapter:
         not also abort the multi-minute first-boot ``uv sync``. We rely
         on ``close`` / atexit to clean up.
         """
+        from openral_sim.sidecar import _register_spawned_child
+
         if self._is_port_busy():
             # Race: somebody else just bound the port between our ping
             # failure and this call. Skip the spawn and let the next
@@ -922,6 +1004,7 @@ class _Gr00tFamilySidecarAdapter:
             stdin=subprocess.DEVNULL,
             start_new_session=True,
         )
+        _register_spawned_child(self._child)  # ended with this process, if close() never runs
 
     def _wait_for_boot(self) -> bool:
         """Poll ``ping`` until success, child death, or timeout."""
@@ -978,19 +1061,15 @@ class _Gr00tFamilySidecarAdapter:
         )
 
     def _terminate_child(self) -> None:
-        """Best-effort SIGTERM → SIGKILL of any child we own."""
+        """End the child we own and what it started; no-op without one."""
+        from openral_sim.sidecar import _deregister_spawned_child, end_process_group
+
         child = self._child
-        if child is None or child.poll() is not None:
-            self._child = None
+        if child is None:
             return
         _log.info("rldx_sidecar_terminating", pid=child.pid)
-        with contextlib.suppress(Exception):  # pragma: no cover - teardown
-            child.terminate()
-            try:
-                child.wait(timeout=10.0)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait(timeout=5.0)
+        end_process_group(child)
+        _deregister_spawned_child(child)
         self._child = None
 
     def _is_port_busy(self) -> bool:
@@ -1067,12 +1146,31 @@ class _Gr00tFamilySidecarAdapter:
         )
 
     def _call(self, endpoint: str, data: dict[str, Any]) -> Any:
-        """Issue one REQ/REP round trip; raise on transport / server error."""
-        import msgpack  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in rldx group
+        """Issue one REQ/REP round trip; raise on transport / server error.
 
+        A request that is not answered in time reopens the REQ socket, which else refuses every
+        later one (EFSM); the late reply goes to the closed socket. The upstream server does not
+        say in its replies what it loaded, so its launcher's record is compared again when
+        another process has the port, before a request and after the answer: a request waits for
+        whoever binds the port next.
+
+        Raises:
+            ROSConfigError: The record names another model. Its answer is not used.
+        """
+        import msgpack  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in rldx group
+        import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in rldx group
+
+        if endpoint != "ping":  # at boot there may be no sidecar yet
+            self._verify_changed_identity()
         msg = {"endpoint": endpoint, "data": data, "api_token": None}
-        self._socket.send(msgpack.packb(msg, default=_encode_ndarray, use_bin_type=True))
-        raw = self._socket.recv()
+        try:
+            self._socket.send(msgpack.packb(msg, default=_encode_ndarray, use_bin_type=True))
+            raw = self._socket.recv()
+        except zmq.ZMQError:
+            self._init_socket()
+            raise
+        if endpoint != "ping":
+            self._verify_changed_identity()
         return msgpack.unpackb(raw, object_hook=_decode_ndarray, raw=False)
 
     def _refill_chunk(self, observation: Observation, instruction: str) -> None:
@@ -1834,6 +1932,7 @@ def _build_rldx(env_cfg: Any) -> _Gr00tFamilySidecarAdapter:
             what="rldx (OPENRAL_RLDX_MODEL_ID / vla.extra.model_id)",
         )
     plan = resolve_quant_plan(spec, load_manifest_for_spec(spec), default="nf4", checkpoint=asked)
+    plan = finish_sidecar_check(plan, what="RLDX-1")
     quantization = sidecar_quant_token(plan, frozenset({"none", "nf4", "int8"}), "rldx")
     if asked and plan.weights not in (None, asked):
         # A branch or no revision: the sidecar loads the commit that was checked.

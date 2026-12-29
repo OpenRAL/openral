@@ -16,6 +16,7 @@ Wire protocol (msgpack dict in/out, ZMQ REQ/REP):
      "max_side": 1024, "max_new_tokens": 256}       -> {"ok": True, "answer": <str>}
     {"op": "shutdown"}                              -> {"ok": True}
 
+Every reply also carries ``"identity"``: what the sidecar loaded, as in the ping.
 On any exception: ``{"ok": False, "error": <str>}``.
 
 Real upstream model code, no mocks (§1.11); validated by the GPU-gated
@@ -29,6 +30,7 @@ import importlib.metadata
 import io
 import json
 import os
+import secrets
 import sys
 import time
 
@@ -232,6 +234,17 @@ def main() -> int:
     ctx = zmq.Context.instance()
     sock = ctx.socket(zmq.REP)
     sock.bind(f"tcp://{args.host}:{args.port}")
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
+    identity = {
+        "model": args.model,
+        "quantization": "nf4" if args.quantization_config else "none",
+        "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
+    }
+
+    def send(reply: dict[str, object]) -> None:
+        sock.send(msgpack.packb({**reply, "identity": identity}, use_bin_type=True))
+
     print(f"[qwen-server] listening on tcp://{args.host}:{args.port}", flush=True)
 
     while True:
@@ -239,15 +252,11 @@ def main() -> int:
         op = req.get("op")
         try:
             if op == "ping":
-                quant = "nf4" if args.quantization_config else "none"
-                sock.send(
-                    msgpack.packb(
-                        {"ok": True, "model": args.model, "quantization": quant},
-                        use_bin_type=True,
-                    )
-                )
+                send({"ok": True, **identity})
+            elif req.get("instance") != identity["instance"]:
+                send({"ok": False, "error": "this request is for another sidecar"})
             elif op == "shutdown":
-                sock.send(msgpack.packb({"ok": True}, use_bin_type=True))
+                send({"ok": True})
                 break
             elif op == "query":
                 image = Image.open(io.BytesIO(req["image"])).convert("RGB")
@@ -259,17 +268,11 @@ def main() -> int:
                     max_side=int(req.get("max_side", args.max_side)),
                     max_new_tokens=int(req.get("max_new_tokens", args.max_new_tokens)),
                 )
-                sock.send(msgpack.packb({"ok": True, "answer": answer}, use_bin_type=True))
+                send({"ok": True, "answer": answer})
             else:
-                sock.send(
-                    msgpack.packb({"ok": False, "error": f"unknown op {op!r}"}, use_bin_type=True)
-                )
+                send({"ok": False, "error": f"unknown op {op!r}"})
         except Exception as exc:
-            sock.send(
-                msgpack.packb(
-                    {"ok": False, "error": f"{type(exc).__name__}: {exc}"}, use_bin_type=True
-                )
-            )
+            send({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
     print("[qwen-server] shutting down", flush=True)
     return 0
