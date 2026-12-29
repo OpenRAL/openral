@@ -204,7 +204,7 @@ Each var maps across directly:
 | `OPENRAL_REASONER_LLM_MAX_TOKENS` | `OPENRAL_REASONER_MAX_TOKENS` |
 | `OPENRAL_REASONER_LLM_TIMEOUT_S` | `OPENRAL_REASONER_TIMEOUT_S` |
 
-`PROVIDER` split into two axes (which model, where it runs): a hosted provider becomes `ENDPOINT=<name>` (`anthropic`, `openrouter`, `gemini`, `xai`, `deepseek`, `huggingface`, `ollama`, `ollama_cloud`, `vllm`, or `openai`), `cosmos` becomes the curated `cosmos3-edge`, and `openai-compatible` becomes `ENDPOINT=<url>` + `DIALECT=openai`. A named endpoint carries its own base URL, dialect, auth posture, cold-start timeout and `tool_choice` quirk, so `DIALECT` is needed only for a bare URL.
+`PROVIDER` split into two axes (which model, where it runs): a hosted provider becomes `ENDPOINT=<name>` (`anthropic`, `openrouter`, `trustedrouter`, `gemini`, `xai`, `deepseek`, `huggingface`, `ollama`, `ollama_cloud`, `vllm`, or `openai`), `cosmos` becomes the curated `cosmos3-edge`, and `openai-compatible` becomes `ENDPOINT=<url>` + `DIALECT=openai`. A named endpoint carries its own base URL, dialect, auth posture, cold-start timeout and `tool_choice` quirk, so `DIALECT` is needed only for a bare URL.
 
 Tests use a deterministic `FakeToolUseClient` under
 [`tests/integration/fakes/`](../../tests/integration/fakes/) — the only test
@@ -253,6 +253,20 @@ export OPENRAL_REASONER_API_KEY=sk-or-...
 # (Responses API; uncurated ids such as gpt-6-sol work the same way):
 # export OPENRAL_REASONER_ENDPOINT=openai
 # export OPENRAL_REASONER_API_KEY=sk-...
+```
+
+### Cloud — TrustedRouter
+
+[TrustedRouter](https://trustedrouter.com) serves models from many
+vendors with one key, under the ids in its
+[public model list](https://api.trustedrouter.com/v1/models). A curated name works when the
+list has its served model id: `gpt-5.5` does, `gpt-5.6` does not. Any other id is uncurated
+and logs `reasoner.model.uncurated`.
+
+```bash
+export OPENRAL_REASONER_MODEL=gpt-5.5  # or an id from the list, e.g. z-ai/glm-5.3
+export OPENRAL_REASONER_ENDPOINT=trustedrouter
+export OPENRAL_REASONER_API_KEY=...
 ```
 
 ### Cloud — Claude Opus 4.8 / Claude 5

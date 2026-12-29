@@ -552,6 +552,7 @@ def test_check_reasoner_cosmos_autostart_disabled_warns(
         ("xai", "api.x.ai/v1"),
         ("deepseek", "api.deepseek.com"),
         ("huggingface", "router.huggingface.co/v1"),
+        ("trustedrouter", "api.trustedrouter.com/v1"),
     ],
 )
 def test_check_reasoner_named_cloud_endpoint(

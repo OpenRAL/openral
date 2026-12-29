@@ -2,10 +2,10 @@
 
 Drives the model-first env factory (ADR-0088) through every branch — curated
 registry models, the named endpoints (`anthropic` / `openai` / `openrouter` / `gemini` /
-`xai` / `deepseek` / `huggingface` / `ollama` / `ollama_cloud` / `vllm`), a bare URL plus an
-explicit dialect, and each missing-required case — with ``monkeypatch.setenv``
-only. No mocks of openral types per CLAUDE.md §1.11; we inspect the constructed
-object's attributes directly.
+`xai` / `deepseek` / `huggingface` / `trustedrouter` / `ollama` / `ollama_cloud` /
+`vllm`), a bare URL plus an explicit dialect, and each missing-required case — with
+``monkeypatch.setenv`` only. No mocks of openral types per CLAUDE.md §1.11; we inspect
+the constructed object's attributes directly.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from openral_reasoner.tool_use import (
     OLLAMA_BASE_URL,
     OLLAMA_CLOUD_BASE_URL,
     OPENROUTER_BASE_URL,
+    TRUSTEDROUTER_BASE_URL,
     VLLM_BASE_URL,
     XAI_BASE_URL,
     AnthropicToolUseClient,
@@ -312,6 +313,7 @@ def test_uncurated_unknown_endpoint_name_is_not_a_preset(
         ("xai", "grok-4", XAI_BASE_URL),
         ("deepseek", "deepseek-chat", DEEPSEEK_BASE_URL),
         ("huggingface", "Qwen/Qwen3-8B", HUGGINGFACE_BASE_URL),
+        ("trustedrouter", "deepseek/deepseek-v4.1-flash", TRUSTEDROUTER_BASE_URL),
     ],
 )
 def test_named_cloud_endpoint_pins_base_url(
@@ -331,7 +333,9 @@ def test_named_cloud_endpoint_pins_base_url(
     assert client._api_key == f"sk-{endpoint}-secret"
 
 
-@pytest.mark.parametrize("endpoint", ["openrouter", "gemini", "xai", "deepseek", "huggingface"])
+@pytest.mark.parametrize(
+    "endpoint", ["openrouter", "gemini", "xai", "deepseek", "huggingface", "trustedrouter"]
+)
 def test_named_cloud_endpoint_without_key_raises(
     monkeypatch: pytest.MonkeyPatch, endpoint: str
 ) -> None:
@@ -452,6 +456,7 @@ def test_other_endpoints_force_required_tool_choice(
         ("vllm", 60.0),
         ("huggingface", 60.0),
         ("openrouter", 10.0),
+        ("trustedrouter", 10.0),
     ],
 )
 def test_named_endpoint_carries_cold_start_timeout(
