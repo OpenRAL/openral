@@ -707,7 +707,7 @@ def test_a_publish_keeps_the_notice_someone_else_pushed_meanwhile(
     manifest = publisher._validate_manifest(skill_dir)
     before = {"Notice.txt": _NOTICE_WITH, "LICENSE_GEMMA.txt": b"their copy"}
     newer = {"Notice.txt": b"the notice of a co-author"}
-    hub = on_hub(manifest.name, PublishHub(files=before, pushed_after_a_read=newer))
+    hub = on_hub(manifest.name, PublishHub(files=before, pushed_before_a_commit=newer))
     publisher._publish(skill_dir, manifest, "hf_test")
     assert hub.asked.count("POST commit") == 2  # the first one was refused
     # The notice the first choice relied on is gone, so the second one adds ours below.
@@ -728,7 +728,7 @@ def test_a_quantized_pack_keeps_the_notice_someone_else_pushed_meanwhile(
         (tmp_path / "Notice.txt").write_bytes(own)
     newer = {"Notice.txt": b"the notice of a co-author"}
     before = {"Notice.txt": b"an old notice", "LICENSE_GEMMA.txt": b"their copy"}
-    hub = on_hub(_FIXTURE_NAME, PublishHub(files=before, pushed_after_a_read=newer))
+    hub = on_hub(_FIXTURE_NAME, PublishHub(files=before, pushed_before_a_commit=newer))
     _upload(tmp_path, _FIXTURE_NAME, token="hf_test", scheme="nf4")
     assert hub.asked.count("POST commit") == 2
     ours = _REPO_ROOT / "python" / "cli" / "src" / "openral_cli" / "licenses" / "Notice.txt"
