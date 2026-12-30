@@ -63,6 +63,8 @@ class _Deploy:
         params = folder / "hal.yaml"
         params.write_text(
             f"/**:\n  ros__parameters:\n    robot_yaml: {_ROBOT}\n    hal_mode: real\n"
+            # Never the manifest's: an arm on this machine would get torque.
+            f"    port: {folder / 'no-such-tty'}\n"
         )
         args = [f"{name}:={value}" for name, value in _ARGS.items()]
         env = {**os.environ, "XDG_STATE_HOME": str(folder), "ROS_LOG_DIR": str(folder / "ros")}

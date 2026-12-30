@@ -1688,6 +1688,28 @@ def test_a_stop_source_that_dies_stops_the_robot_and_again_after_a_reset(
         harness.close()
 
 
+def test_a_stop_source_that_died_is_still_known_after_a_new_start_of_the_deadman(
+    ros_context: None,
+) -> None:
+    node = _with_stop_sources(_gated_node("deadman_starts_again"), "a_pendant, never_started")
+    harness = _Harness(node, "deadman_starts_again")
+    pendant = rclpy.create_node("a_pendant")
+    pendant.create_publisher(Empty, "/openral/estop", 10)
+    try:
+        harness.activate()
+        harness.idle(2.5)  # it is seen
+        node.trigger_deactivate()
+        node.trigger_cleanup()
+        pendant.destroy_node()
+        harness.idle(1.0)
+        assert harness.estop == []
+        harness.activate()
+        assert _spin_until(harness.executor, lambda: bool(harness.estop), timeout_s=10.0)
+        _source_gone_evidence(harness)
+    finally:
+        harness.close()
+
+
 def test_a_pause_of_the_deadman_is_not_the_time_a_stop_source_is_gone(ros_context: None) -> None:
     """After the pause the source is rediscovered: one look misses it, then it is there again."""
     node = _with_stop_sources(_gated_node("deadman_paused"), "a_slow_pendant")
@@ -1804,7 +1826,10 @@ def test_a_silent_kernel_is_reported_again_and_again_and_stops_nothing(
     try:
         harness.activate()
         harness.idle(2.5)
-        assert "safety.kernel_silent" not in capfd.readouterr().err, "it was never heard"
+        assert "safety.kernel_silent" not in capfd.readouterr().err, "it may still be starting"
+        monkeypatch.setattr(deadman, "_KERNEL_STARTS_S", 1.0)
+        harness.idle(2.0)
+        assert "safety.kernel_silent" in capfd.readouterr().err, "never heard, long after it"
 
         harness.status_pub.publish(_safety_status(harness.helper, latched=False))
         harness.idle(5.0)
