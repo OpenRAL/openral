@@ -22,7 +22,6 @@ Example:
 from __future__ import annotations
 
 import functools
-import ipaddress
 import os
 import threading
 import time
@@ -30,7 +29,6 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal, TypeVar, cast
-from urllib.parse import urlsplit
 
 import structlog
 from openral_core import ComplianceRecord, FailureRecord, SoftwareComponent, trace_ids_from_wire
@@ -41,6 +39,7 @@ from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 
 from openral_observability import metrics, semconv
 from openral_observability.compliance_log import ComplianceLog
+from openral_observability.otlp import on_own_network, without_password
 
 __all__ = [
     "CLOCK_SOURCE_ENV",
@@ -311,7 +310,8 @@ def images_may_leave_host(endpoint: str | None = None) -> bool:
 
     Yes when nothing is exported, or the collector is on the deployer's own network: a
     loopback, private or link-local address, or a single-label host name (a compose service
-    such as ``otelcol``, a LAN machine). A public endpoint needs the deployer's consent,
+    such as ``otelcol``, a LAN machine), or a Unix socket (``otlp.on_own_network``). Any other
+    endpoint, also one that cannot be read, needs the deployer's consent,
     ``OPENRAL_TELEMETRY_IMAGE_CONSENT=1`` (CLAUDE.md §3: no PII in cloud logs without
     consent; a camera frame of a cell is personal data when a worker is in it). Withholding
     is logged once per endpoint, so blank camera tiles are never a silent mystery.
@@ -359,16 +359,11 @@ def _may_reach(endpoint: str, consent: bool, what: str, consent_env: str) -> boo
     """The decision for one ``(endpoint, consent)``; cached so it is logged once."""
     if consent or not endpoint:
         return True
-    host = urlsplit(endpoint if "//" in endpoint else f"//{endpoint}").hostname or ""
-    try:
-        address = ipaddress.ip_address(host)
-        local = address.is_loopback or address.is_private or address.is_link_local
-    except ValueError:
-        local = host == "localhost" or "." not in host
+    local = on_own_network(endpoint)
     if not local:
         log.warning(
             f"telemetry.{what}_withheld",
-            endpoint=host,  # not the URL: it can hold a password
+            endpoint=without_password(endpoint),
             hint=f"set {consent_env}=1 if the deployer consents to {what} leaving the host",
         )
     return local

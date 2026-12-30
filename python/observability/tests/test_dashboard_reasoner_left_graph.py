@@ -59,7 +59,7 @@ def test_leaving_the_graph_replaces_the_last_activate_until_a_restart() -> None:
     not os.getenv("OPENRAL_TEST_ROS_LIVE"),
     reason="live rclpy graph — set OPENRAL_TEST_ROS_LIVE=1 and source install/setup.bash",
 )
-def test_the_dashboard_notices_the_reasoner_node_vanish(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_dashboard_notices_the_reasoner_node_vanish() -> None:
     rclpy = pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs")
     from openral_observability.dashboard.safety_status_subscriber import (
@@ -67,7 +67,6 @@ def test_the_dashboard_notices_the_reasoner_node_vanish(monkeypatch: pytest.Monk
         SafetyStatusSubscriber,
     )
 
-    monkeypatch.setenv("ROS_DOMAIN_ID", str(111 + (os.getpid() % 40) * 3))
     store = TelemetryStore()
     rclpy.init()
     subscriber = SafetyStatusSubscriber(store)

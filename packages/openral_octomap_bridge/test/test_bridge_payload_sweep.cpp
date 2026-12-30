@@ -32,6 +32,7 @@
 #include <rclcpp/rclcpp.hpp>
 
 #include "octomap_voxel_bridge.hpp"
+#include "own_graph.hpp"
 
 namespace bridge = openral_octomap_bridge;
 using namespace std::chrono_literals;
@@ -49,7 +50,7 @@ tf2::Vector3 line_cell(int i, double z = kLineZ) { return {(i + 0.5) * kRes, kLi
 
 class BridgePayloadSweep : public ::testing::Test {
 protected:
-  static void SetUpTestSuite() { rclcpp::init(0, nullptr); }
+  static void SetUpTestSuite() { init_own_graph(); }
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 
   void SetUp() override {

@@ -161,13 +161,16 @@ def terminate(process: subprocess.Popen[bytes]) -> None:
 
 
 @contextlib.contextmanager
-def bring_up(tmp: Path, *, urdf: Path, config: Path, controllers: Sequence[str]) -> Iterator[None]:
+def bring_up(
+    tmp: Path, *, urdf: Path, config: Path, controllers: Sequence[str]
+) -> Iterator[subprocess.Popen[bytes]]:
     """Run `robot_state_publisher` + `ros2_control_node` and spawn every controller.
 
+    Yields the `ros2_control_node`, which leads its own process group.
+
     Skips (never fakes) when the host cannot run the stack. The children inherit the caller's
-    `ROS_DOMAIN_ID`, which is what keeps this graph off any real robot's domain. Deliberately
-    NOT setting `ROS_AUTOMATIC_DISCOVERY_RANGE` — see `tests/sim/conftest.py` for the hang it
-    causes across a process boundary the test does not launch into a single environment.
+    `ROS_DOMAIN_ID` and discovery range, which keep this graph off any real robot's (root
+    `conftest.py`).
     """
     reason = unavailable()
     if reason is not None:
@@ -244,7 +247,7 @@ def bring_up(tmp: Path, *, urdf: Path, config: Path, controllers: Sequence[str])
                     f"spawner log:\n{spawner_log.read_text(errors='replace')}\n"
                     f"controller_manager log:\n{manager_log}"
                 )
-        yield
+        yield processes[-1]
     finally:
         for process in reversed(processes):
             terminate(process)

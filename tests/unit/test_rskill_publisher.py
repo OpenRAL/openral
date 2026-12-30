@@ -698,6 +698,69 @@ def test_a_notice_from_the_cache_does_not_stand_in_for_the_one_on_the_hub(on_hub
         published_file(HfApi(), _FIXTURE_NAME, "Notice.txt")
 
 
+def test_a_publish_keeps_the_notice_someone_else_pushed_meanwhile(
+    publisher: types.ModuleType, tmp_path: Path, on_hub: OnHub
+) -> None:
+    """The notice was read, then replaced on the Hub: the upload put the old text back."""
+    text = _VALID_MANIFEST_YAML.replace("license: apache-2.0", "license: gemma")
+    skill_dir = _write_skill_dir(tmp_path, manifest_text=text)
+    manifest = publisher._validate_manifest(skill_dir)
+    before = {"Notice.txt": _NOTICE_WITH, "LICENSE_GEMMA.txt": b"their copy"}
+    newer = {"Notice.txt": b"the notice of a co-author"}
+    hub = on_hub(manifest.name, PublishHub(files=before, pushed_before_a_commit=newer))
+    publisher._publish(skill_dir, manifest, "hf_test")
+    assert hub.asked.count("POST commit") == 2  # the first one was refused
+    # The notice the first choice relied on is gone, so the second one adds ours below.
+    assert hub.files["Notice.txt"].startswith(newer["Notice.txt"])
+    assert b"Gemma" in hub.files["Notice.txt"]
+    assert hub.files["LICENSE_GEMMA.txt"] == b"their copy"
+
+
+@pytest.mark.parametrize("own", [None, b"the notice of the source"])
+def test_a_quantized_pack_keeps_the_notice_someone_else_pushed_meanwhile(
+    tmp_path: Path, on_hub: OnHub, own: bytes | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(_REPO_ROOT))
+    from tools.quantize_rskill import _upload
+
+    (tmp_path / "README.md").write_text("---\nlicense: gemma\n---\n")
+    if own is not None:
+        (tmp_path / "Notice.txt").write_bytes(own)
+    newer = {"Notice.txt": b"the notice of a co-author"}
+    before = {"Notice.txt": b"an old notice", "LICENSE_GEMMA.txt": b"their copy"}
+    hub = on_hub(_FIXTURE_NAME, PublishHub(files=before, pushed_before_a_commit=newer))
+    _upload(tmp_path, _FIXTURE_NAME, token="hf_test", scheme="nf4")
+    assert hub.asked.count("POST commit") == 2
+    ours = _REPO_ROOT / "python" / "cli" / "src" / "openral_cli" / "licenses" / "Notice.txt"
+    theirs = own or newer["Notice.txt"]
+    assert hub.files["Notice.txt"] == theirs + b"\n\n" + ours.read_bytes()  # once
+
+
+def test_a_repo_that_changes_during_every_attempt_is_not_overwritten(on_hub: OnHub) -> None:
+    from huggingface_hub import CommitOperationAdd, HfApi
+    from huggingface_hub.errors import HfHubHTTPError
+    from openral_cli._hf_publish import commit_on_head, head_commit
+
+    hub = on_hub(_FIXTURE_NAME, PublishHub(files={"Notice.txt": b"theirs"}))
+    assert head_commit(HfApi(), "openral/no-such-repo") is None
+    parents = []
+
+    def commit(parent: str | None) -> None:
+        parents.append(parent)
+        hub.head = str(len(parents)) * 40
+        HfApi(token="hf_test").create_commit(
+            _FIXTURE_NAME,
+            [CommitOperationAdd("Notice.txt", b"ours")],
+            commit_message="ours",
+            parent_commit=parent,
+        )
+
+    with pytest.raises(HfHubHTTPError, match="412"):
+        commit_on_head(HfApi(), _FIXTURE_NAME, commit)
+    assert parents == ["0" * 40, "1" * 40, "2" * 40]
+    assert hub.files == {"Notice.txt": b"theirs"}
+
+
 def test_publish_adds_no_license_files_for_other_licenses(
     publisher: types.ModuleType, on_hub: OnHub
 ) -> None:

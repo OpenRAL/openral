@@ -35,6 +35,7 @@
 
 #include "octomap_voxel_bridge.hpp"
 #include "openral_octomap_bridge/octree_freshness.hpp"
+#include "own_graph.hpp"
 
 namespace bridge = openral_octomap_bridge;
 using namespace std::chrono_literals;
@@ -84,7 +85,7 @@ constexpr double kMaxOctreeAgeS = 0.4;
 
 class BridgeStaleness : public ::testing::Test {
 protected:
-  static void SetUpTestSuite() { rclcpp::init(0, nullptr); }
+  static void SetUpTestSuite() { init_own_graph(); }
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 
   // Topics are per test so no two tests in this process hear each other.

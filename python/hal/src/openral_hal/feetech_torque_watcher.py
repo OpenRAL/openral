@@ -99,12 +99,17 @@ def cut_torque(
 ) -> dict[int, str]:
     """Write ``Torque_Enable=0`` to every servo on ``port`` and read it back.
 
-    Every servo is attempted even if an earlier one fails. Returns
-    ``{servo_id: "torque_off" | "torque_on" | "torque_unknown: <why>"}``.
+    Every servo is attempted even if an earlier one fails, also when the port itself raises.
+    Returns ``{servo_id: "torque_off" | "torque_on" | "torque_unknown: <why>"}``.
 
     Raises:
-        OSError: If the port cannot be opened after ``open_retries`` tries.
+        OSError: If the port cannot be opened after ``open_retries`` tries, or raised one during
+            the cut, after every servo was attempted: another process may hold it, also when
+            every servo reads back torque off. A port that is gone (``termios.error``) is only
+            named in the servos' states.
     """
+    import termios  # noqa: PLC0415  # reason: POSIX only
+
     from scservo_sdk import PacketHandler, PortHandler  # noqa: PLC0415
 
     handler = PortHandler(port)
@@ -120,15 +125,25 @@ def cut_torque(
         raise OSError(f"cannot open {port!r} after {open_retries} tries: {last}")
     packets = PacketHandler(_PROTOCOL_VERSION)
     result: dict[int, str] = {}
+    port_error: OSError | None = None
     try:
         for sid in servo_ids:
             state = "torque_unknown: no status packet"
             for _ in range(_TORQUE_RETRIES):
-                comm, err = packets.write1ByteTxRx(handler, sid, _TORQUE_ENABLE_ADDR, _TORQUE_OFF)
-                if comm != 0:
-                    state = f"torque_unknown: write comm={comm} err={err}"
+                try:
+                    comm, err = packets.write1ByteTxRx(
+                        handler, sid, _TORQUE_ENABLE_ADDR, _TORQUE_OFF
+                    )
+                    if comm != 0:
+                        state = f"torque_unknown: write comm={comm} err={err}"
+                        continue
+                    value, comm, err = packets.read1ByteTxRx(handler, sid, _TORQUE_ENABLE_ADDR)
+                # ``termios.error``, from a device that is gone, is no ``OSError``.
+                except (OSError, termios.error) as exc:
+                    port_error = exc if isinstance(exc, OSError) else port_error
+                    handler.is_using = False  # else every later packet is refused as "busy"
+                    state = f"torque_unknown: {exc!r}"
                     continue
-                value, comm, err = packets.read1ByteTxRx(handler, sid, _TORQUE_ENABLE_ADDR)
                 if comm != 0:
                     state = f"torque_unknown: read comm={comm} err={err}"
                     continue
@@ -138,6 +153,8 @@ def cut_torque(
             result[sid] = state
     finally:
         handler.closePort()
+    if port_error is not None:
+        raise OSError(f"{port!r} failed during the cut: {port_error!r}; servos: {result}")
     return result
 
 
@@ -262,7 +279,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             "parent_pid": args.parent_pid,
         }
     ]
-    code = _cut(args.port, ids, args.baudrate, args.parent_pid, trigger, said)
+    try:
+        code = _cut(args.port, ids, args.baudrate, args.parent_pid, trigger, said)
+    except Exception as exc:  # reason: a traceback could wait for ever, and `said` would be lost
+        said.append({"event": "hal.torque_watcher.failed", "port": args.port, "error": repr(exc)})
+        code = 2
     _report(said)
     return code
 

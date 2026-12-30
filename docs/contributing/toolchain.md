@@ -127,6 +127,7 @@ Other tooling: `uv run ruff check . --fix` autofixes lint; `uv run pytest -k so1
 | `AMENT_TRACE_SETUP_FILES: unbound variable` from `openral` | The wrapper predates the nounset fix. Run `just install-cli`. |
 | `openral` runs the wrong branch or manifests | See [`OPENRAL_REPO_ROOT`](#which-checkout-does-openral-run-openral_repo_root). |
 | Unsure where a package imports from | `uv run python -c 'import openral_<pkg>; print(openral_<pkg>.__file__)'` |
+| After an update from 0.4.0 a skill does not load without internet (`rskill.hub_unavailable_cache_not_used`) | Load it once online, or set `HF_HUB_OFFLINE=1`. See [Updating a robot from 0.4.0](../reference/rskills.md#install-manage). |
 | ROS topic missing | `ros2 topic list -t` in a shell that sourced `install/setup.bash`. |
 | Schema diff in CI | `just schema-export`, then `git diff docs/reference/schemas/`. |
 | `import cv2` fails after switching groups | `just sync` reinstalls `opencv-python-headless` automatically. |

@@ -185,7 +185,7 @@ body is the record's JSON, the timestamp its `ts_ns`, the trace context its
 
 | Producer | Records |
 |---|---|
-| `openral_compliance` recorder node (`/openral_compliance_recorder`) | `failure` per `FailureTrigger` on `/openral/failure/*`; `safety_stop` per `/openral/safety_status` transition into `latched`, with `parent_record_id` → the safety failure whose kind matches the drop reason, arriving up to 2 s before or after the latch (an e-stop forwarder publishes `/openral/estop` before its trigger); a latch replayed at configure is not a new stop; nothing is recorded while the node is not ACTIVE; `session` on activate / deactivate; `software_inventory` on activate; `intervention` (`estop_reset`) per latch clearing, attributed by `/openral/operator_action` or recorded `unknown`; `intervention` (`param_set`) per announced dashboard parameter change. Publishes `/openral/estop` when a record cannot be written to the on-robot log |
+| `openral_compliance` recorder node (`/openral_compliance_recorder`) | `failure` per `FailureTrigger` on `/openral/failure/*`; `safety_stop` per `/openral/safety_status` transition into `latched`, with `parent_record_id` → the safety failure whose kind matches the drop reason, arriving up to 2 s before or after the latch (an e-stop forwarder publishes `/openral/estop` before its trigger), or up to 5 s after an external stop and before a reset: the stop is then recorded again with the same `ts_ns` and its cause, and the last record counts; after the recorder was more than 1 s behind, the stops and resets that waited have no cause and no person; a latch replayed at configure is not a new stop; nothing is recorded while the node is not ACTIVE; `session` on activate / deactivate; `software_inventory` on activate; `intervention` (`estop_reset`) per latch clearing, attributed by `/openral/operator_action` or recorded `unknown`; `intervention` (`param_set`) per announced dashboard parameter change. Publishes `/openral/estop` when a record cannot be written to the on-robot log |
 
 The machine is named by the **resource**, which the deploy launch stamps into
 `OTEL_RESOURCE_ATTRIBUTES` for every node (the C++ kernel's `Resource::Create`
@@ -202,9 +202,11 @@ gap is a lost record and a new `stream_id` a restarted process.
 
 Camera thumbnails (`openral.sensors.thumbnail_jpeg_b64`) are only encoded and attached
 when the OTLP endpoint is on the deployer's own network (loopback, private or link-local
-address, or a dotless host such as `otelcol`) or the deployer set
+address, a dotless host such as `otelcol`, or a Unix socket) or the deployer set
 `OPENRAL_TELEMETRY_IMAGE_CONSENT=1` (`compliance.images_may_leave_host`); withholding
-logs `telemetry.images_withheld` once per endpoint.
+logs `telemetry.images_withheld` once per endpoint. An address that OpenRAL cannot read as one
+of these counts as public, also gRPC's own target names (`dns:///otelcol:4317`,
+`ipv4:192.168.1.20:4317`): write `http://otelcol:4317`.
 The reasoner tick's free-text `reasoner.rationale` follows the same rule with its own
 consent, `OPENRAL_TELEMETRY_TEXT_CONSENT=1` (`compliance.free_text_may_leave_host`; a
 rationale paraphrases the operator's prompt and the scene); withholding logs
@@ -394,9 +396,11 @@ modifies a commanded value, and it reports through `safety.velocity_scale` and
 
 | Variable | Default | Effect |
 |---|---|---|
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | *unset* → **full no-op** | Where traces, metrics and logs go |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | *unset* → **full no-op** | Where traces, metrics and logs go. Over HTTP it needs `http://` or `https://`. In a password, write `/` as `%2F`, `?` as `%3F`, `#` as `%23` and `@` as `%40`. A node that cannot use the address logs `observability.exporter_failed` and runs without telemetry, `openral compliance ship` exits 2. The C++ safety kernel cannot use an IPv6 address or a port that is not 1 to 65535: it logs `telemetry.endpoint_unusable` and runs without traces |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | gRPC | `http/protobuf` for the in-tree dashboard. Any case. Anything else, such as `http/json`, is not supported: a node logs `observability.unsupported_protocol` and uses gRPC, `openral compliance ship` exits 2 |
-| `HTTP_PROXY`, `HTTPS_PROXY` | *unset* | Used for a collector elsewhere. An endpoint on loopback (the robot's own dashboard) is never sent through a proxy, with or without `NO_PROXY` |
+| `OTEL_EXPORTER_OTLP_INSECURE` (or `..._TRACES_INSECURE`, `_METRICS_`, `_LOGS_`) | *unset* | gRPC only, and not for `https://`, which is always TLS. `false` uses TLS, `true` does not. Unset: no TLS for `http://` and for a collector on your own network, TLS for any other address, and `telemetry.tls_assumed` says so. `openral compliance ship` uses TLS for every address without `http://`. Values: `true` or `1`, `false` or `0`; anything else counts as unset |
+| `OTEL_EXPORTER_OTLP_HEADERS` (and per signal) | *unset* | Headers for your collector, such as a token. They are not sent to the dashboard that OpenRAL starts. Without encryption, a Python process sends them, and a password in the endpoint, only to a collector on your own network, as defined under the camera thumbnails above, or at a `*.localhost` name. Elsewhere `telemetry.headers_withheld` says so. It also says so if the signal's own `..._TRACES_ENDPOINT`, `_METRICS_` or `_LOGS_` names another collector: OpenRAL sends every signal to `OTEL_EXPORTER_OTLP_ENDPOINT`, then without headers, and `openral compliance ship` exits 2. The C++ safety kernel, however it is started, follows the same rule for the headers; it also sends none if `OTEL_EXPORTER_OTLP_ENDPOINT` is not set or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` names another collector, or without `https://` if a proxy is set (next row), and never sends a password in the endpoint. A password from `~/.netrc`, which the HTTP exporters look up themselves, follows the same rule. gRPC takes credentials only from this variable: a user and password in the endpoint are dropped, and `telemetry.user_ignored` says so. Use `https://`, or for a collector of your own its IP address or a name without a dot |
+| `HTTP_PROXY`, `HTTPS_PROXY` | *unset* | Used for a collector elsewhere. The Python processes never reach a collector on your own network, such as the robot's own dashboard, through a proxy, with or without `NO_PROXY`. They do not follow an HTTP redirect: the export fails, and the log names where it pointed. A credential provider's other requests, such as one for a new token, keep their proxy and redirects. The C++ safety kernel uses `http_proxy`, `all_proxy` or `ALL_PROXY` for any collector unless `no_proxy` names it, so without `https://` it withholds its headers when one of them is set |
 | `OPENRAL_LOG_LEVEL` | `INFO` | Log-record floor. Names or integers; unparseable falls back to the default rather than raising. Does **not** affect span bands. |
 | `OPENRAL_OTEL_SAMPLE_RATIO` | always-on | Head-based ratio; `deploy`/`connect` set 0.1 in the CLI process |
 | `OPENRAL_OTEL_METRIC_INTERVAL_MS` | 5000 | Metric export interval |

@@ -258,6 +258,153 @@ def test_estop_latch_before_its_trigger_still_names_the_human(ros_context: None)
         g.close()
 
 
+_HUMAN = '{"kind": "human", "actor": "pendant", "reason": "x"}'
+
+
+def test_a_trigger_that_arrives_seconds_late_still_names_the_person(ros_context: None) -> None:
+    """The finisher of an ending source sends it up to about 5 s after the stop.
+
+    The stop itself is in the record after 2 s: the power may be cut before the person is known."""
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_seconds_late")
+    try:
+        g.bring_up()
+        g.publish_status(latched=False)
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        assert _spin_until(g.executor, lambda: bool(_stops()), timeout_s=2.5)
+        _spin_until(g.executor, lambda: False, timeout_s=1.5)
+        g.publish_failure(FailureTrigger.KIND_HUMAN, _HUMAN)
+        assert _spin_until(g.executor, lambda: len(_stops()) == 2)
+        first, second = _stops()
+        assert (first.trigger_source, first.parent_record_id) == ("kernel", None)
+        person = next(r for r in _records() if isinstance(r, FailureRecord))
+        assert (second.trigger_source, second.parent_record_id) == ("human", person.record_id)
+        assert (second.ts_ns, second.drop_reason) == (first.ts_ns, first.drop_reason)
+    finally:
+        g.close()
+
+
+def test_a_trigger_after_the_reset_no_longer_names_a_stop_written_long_ago(
+    ros_context: None,
+) -> None:
+    """It can be the next stop's, whose status is read after it."""
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_after_reset")
+    try:
+        g.bring_up()
+        g.publish_status(latched=False)
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        assert _spin_until(g.executor, lambda: bool(_stops()), timeout_s=2.5)
+        g.publish_status(latched=False)
+        g.publish_failure(FailureTrigger.KIND_HUMAN, _HUMAN)
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        assert _spin_until(g.executor, lambda: len(_stops()) == 2)
+        assert [s.trigger_source for s in _stops()] == ["kernel", "human"]
+    finally:
+        g.close()
+
+
+@pytest.mark.parametrize("evidence_json", ['{"actor": ["x"]}', '{"actor": "\\ud800"}'])
+def test_unreadable_evidence_costs_only_the_evidence(ros_context: None, evidence_json: str) -> None:
+    """The stop still names a person, and the recorder goes on."""
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_odd_actor")
+    try:
+        g.bring_up()
+        g.publish_status(latched=False)
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        g.publish_failure(FailureTrigger.KIND_HUMAN, evidence_json)
+        assert _spin_until(g.executor, lambda: bool(_stops()))
+        assert (_stops()[0].trigger_source, _stops()[0].evidence) == ("human", None)
+    finally:
+        g.close()
+
+
+def test_what_waited_during_a_hold_up_is_recorded_without_a_cause_or_a_person(
+    ros_context: None, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Two stops and two resets came while the recorder waited for the disk. All are in the record;
+    who did which cannot be known from the order they are read in. The next stop has its person."""
+    from openral_compliance.recorder_node import OPERATOR_ACTION_TOPIC
+    from openral_msgs.msg import OperatorAction
+
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_held_up")
+    actions = g.helper.create_publisher(OperatorAction, OPERATOR_ACTION_TOPIC, 10)
+
+    def send(**status: Any) -> None:
+        if not status["latched"]:
+            actions.publish(OperatorAction(action="estop_reset", channel_label="cli"))
+        g.status.publish(SafetyStatus(**status))
+        time.sleep(0.3)  # the recorder takes nothing meanwhile
+
+    external = {"latched": True, "drop_reason": SafetyStatus.DROP_EXTERNAL_ESTOP}
+    try:
+        g.bring_up()
+        g.publish_status(latched=False)
+        assert _spin_until(g.executor, lambda: actions.get_subscription_count() == 1)
+        g.publish_failure(FailureTrigger.KIND_HUMAN, _HUMAN)
+        send(**external)
+        send(latched=False)
+        g.publish_failure(FailureTrigger.KIND_TIMEOUT)
+        send(**external)
+        send(latched=False)
+        assert _spin_until(g.executor, lambda: len(_interventions()) == 2), _records()
+        assert [(s.trigger_source, s.parent_record_id) for s in _stops()] == [("kernel", None)] * 2
+        assert [i.channel for i in _interventions()] == ["unknown"] * 2
+        failures = [r for r in _records() if isinstance(r, FailureRecord)]
+        assert [f.failure_kind for f in failures] == [
+            FailureTrigger.KIND_HUMAN,
+            FailureTrigger.KIND_TIMEOUT,
+        ]
+        _spin_until(g.executor, lambda: False, timeout_s=0.8)
+        g.publish_failure(FailureTrigger.KIND_HUMAN, _HUMAN)
+        g.publish_status(**external)
+        assert _spin_until(g.executor, lambda: len(_stops()) == 3)
+        assert _stops()[2].trigger_source == "human"
+    finally:
+        g.close()
+    assert capfd.readouterr().err.count("compliance.held_up") == 1
+
+
+def test_a_stop_read_before_a_hold_up_is_not_named_after_it(ros_context: None) -> None:
+    """The first stop is read in time. Its cause, or the next stop's, is read after the hold-up."""
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_slow_write")
+    try:
+        g.bring_up()
+        g.publish_status(latched=False)
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        time.sleep(1.2)
+        g.status.publish(SafetyStatus(latched=False))
+        g.publish_failure(FailureTrigger.KIND_HUMAN, _HUMAN)
+        time.sleep(0.1)
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        assert _spin_until(g.executor, lambda: len(_stops()) == 2)
+        assert [s.trigger_source for s in _stops()] == ["kernel", "kernel"]
+        assert len(_interventions()) == 1
+    finally:
+        g.close()
+
+
+def test_a_stop_and_a_reset_are_recorded_while_the_clock_stands_still(ros_context: None) -> None:
+    """A paused simulation, or a wall clock that was set back: the wait must still end."""
+    from rclpy.parameter import Parameter
+
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_clock_stands")
+    try:
+        g.node.set_parameters([Parameter("use_sim_time", value=True)])  # and nobody has a /clock
+        g.bring_up()
+        g.publish_status(latched=False)
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        g.publish_status(latched=False)
+        assert _spin_until(g.executor, lambda: _stops() and _interventions(), timeout_s=8.0)
+        assert _stops()[0].trigger_source == "kernel"
+    finally:
+        g.close()
+
+
 def test_an_unrelated_recent_failure_is_not_the_cause(ros_context: None) -> None:
     """A workspace warning just before a collision latch is not its cause."""
     _EXPORTER.clear()
@@ -524,6 +671,40 @@ def test_a_log_it_cannot_write_stops_the_machine_once(
     finally:
         for path in [tmp_path, *tmp_path.rglob("*")]:
             os.chmod(path, 0o700 if path.is_dir() else 0o600)
+        g.close()
+
+
+@pytest.mark.parametrize("stopped_again", [False, True])
+def test_a_reset_does_not_delay_the_stop_for_an_unwritable_log(
+    ros_context: None, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, stopped_again: bool
+) -> None:
+    """The recorder learns from the record of the stop that the log is gone: 2 s after the stop,
+    or at the next stop. A reset nobody announced, 1.5 s after the stop, must not put that off."""
+    import shutil
+
+    from std_msgs.msg import Empty
+
+    root = tmp_path / "log"
+    monkeypatch.setenv("OPENRAL_COMPLIANCE_DIR", str(root))
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_log_gone_at_stop")
+    estops: list[Any] = []
+    g.helper.create_subscription(Empty, "/openral/estop", estops.append, 10)
+    try:
+        g.bring_up()
+        g.publish_status(latched=False)
+        shutil.rmtree(root)
+        root.write_text("not a directory")
+        stopped_s = time.monotonic()
+        g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        if not stopped_again:
+            _spin_until(g.executor, lambda: time.monotonic() - stopped_s > 1.5)
+        g.publish_status(latched=False)
+        if stopped_again:
+            g.publish_status(latched=True, drop_reason=SafetyStatus.DROP_EXTERNAL_ESTOP)
+        assert _spin_until(g.executor, lambda: bool(estops))
+        assert time.monotonic() - stopped_s < (1.9 if stopped_again else 2.8)
+    finally:
         g.close()
 
 

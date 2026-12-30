@@ -20,6 +20,8 @@
 
 #include <rclcpp/rclcpp.hpp>
 
+#include "own_graph.hpp"
+
 namespace {
 
 // SafetyControllerTestAccess (guarded_safety_controller.hpp) reads the applied values:
@@ -111,7 +113,7 @@ TEST(RuntimeSetRefusal, RefusesTheJointLimits) {
 
 class GuardedSafetyControllerTest : public ::testing::Test {
 protected:
-  static void SetUpTestSuite() { rclcpp::init(0, nullptr); }
+  static void SetUpTestSuite() { init_own_graph(); }
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 
   CallbackReturn init_and_configure(double max_blend_ratio_speed,

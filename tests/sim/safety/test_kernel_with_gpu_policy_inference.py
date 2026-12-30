@@ -29,7 +29,11 @@ from typing import Any
 
 import pytest
 
-from tests.sim.safety._kernel_subprocess import start_kernel, terminate_kernel
+from tests.sim.safety._kernel_subprocess import (
+    isolated_domain_id,
+    start_kernel,
+    terminate_kernel,
+)
 
 pytest.importorskip("rclpy")
 pytest.importorskip("openral_msgs")
@@ -111,7 +115,7 @@ def test_gpu_policy_inference_feeds_safety_kernel_cleanly() -> None:
     with tempfile.TemporaryDirectory() as td:
         log_path = pathlib.Path(td) / "kernel.log"
         node_name = f"safety_kernel_gpu_test_{uuid.uuid4().hex[:8]}"
-        domain_id = 50 + (os.getpid() % 50)
+        domain_id = isolated_domain_id()
         os.environ["ROS_DOMAIN_ID"] = str(domain_id)
         proc = start_kernel(
             _ENVELOPE_PARAMS,

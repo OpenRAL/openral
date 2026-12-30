@@ -264,6 +264,8 @@ public:
 private:
   // Topic callbacks.
   void on_candidate_action(const openral_msgs::msg::ActionChunk::SharedPtr msg);
+  /// Every /openral/estop message: tells the kernel's own from a foreign one.
+  void on_estop_message(const std_msgs::msg::Empty::SharedPtr msg, const rclcpp::MessageInfo& info);
   /// `own`: the kernel's own latch publication, heard back on the topic it subscribes to
   /// (not a new stop: it never restarts the reset / jog cooldown).
   /// `counted`: false when the kernel could not tell whether it was its own (ADR-0140): the

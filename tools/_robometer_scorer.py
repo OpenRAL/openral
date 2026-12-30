@@ -187,17 +187,19 @@ class Scorer:
                 f"Robometer load asked for {quantization!r}: the rSkill's int4 variant points "
                 "at its NF4 pack and its bf16 default at the upstream checkpoint (ADR-0139)."
             )
-        if packed:
-            self.cfg, self.model = self._load_prequantized(local, meta_buffers=meta_buffers)
-            processor_dir = local
-        else:
-            self.cfg, self.model = self._load_full_precision(local)
-            from openral_rskill import local_snapshot_dir
+        from openral_rskill import local_snapshot_dir, require_vlm_processor_files
 
+        processor_dir = local
+        if not packed:
             repo, rev = _split_repo_rev(_BF16_PROCESSOR_REPO)
             processor_dir = local_snapshot_dir(
                 repo, revision=rev, ignore_patterns=["*.safetensors", "*.md"]
             )
+        require_vlm_processor_files(processor_dir, what="Robometer")
+        if packed:
+            self.cfg, self.model = self._load_prequantized(local, meta_buffers=meta_buffers)
+        else:
+            self.cfg, self.model = self._load_full_precision(local)
         self.model.eval()
 
         from lerobot.rewards.robometer.processor_robometer import RobometerEncoderProcessorStep

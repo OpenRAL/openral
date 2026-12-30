@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import logging
 import os
 import sys
 import threading
@@ -55,13 +56,21 @@ from opentelemetry.sdk.trace.sampling import (
 )
 
 from openral_observability import semconv
-from openral_observability.otlp import exporter_kwargs, is_loopback_url, otlp_protocol
+from openral_observability.otlp import (
+    build_exporter,
+    credential_variables,
+    is_loopback_url,
+    otlp_protocol,
+    without_password,
+)
 
 __all__ = [
     "configure_observability",
     "configure_worker_observability",
     "shutdown_observability",
 ]
+
+_LOG = logging.getLogger(__name__)
 
 _Signal = Literal["traces", "metrics", "logs"]
 _SIGNALS: Final[tuple[_Signal, ...]] = get_args(_Signal)
@@ -354,7 +363,7 @@ def configure_observability(
 
     Returns:
         ``True`` if exporters were installed; ``False`` if no endpoint was
-        resolved (no-op mode).
+        resolved (no-op mode), or if an exporter cannot be made (logged).
     """
     global _service_name, _endpoint, _latest, _atexit_registered
 
@@ -379,24 +388,27 @@ def configure_observability(
         if _latest and (_latest.service_name, _latest.endpoint, _latest.protocol) == new:
             return True
 
-        tracer_provider, meter_provider, logger_provider = _providers(
-            service_name, sample_ratio, resolved
-        )
         served = next((p for p in _pipelines if p.is_at(resolved, protocol)), None)
         parts: dict[str, tuple[Any, _Retries | _Flushed]]  # reason: as in `_Pipeline`
         if served is not None:  # it has everything; the later call's shutdown only flushes
             flushed = {name: _Flushed(*part) for name, part in served.parts.items()}
             parts = {name: (part, part) for name, part in flushed.items()}
         else:
-            options: dict[str, Any] = {"insecure": True} if protocol == "grpc" else {}
             retries = {name: _Retries() for name in _SIGNALS}
-            named = os.environ.get(_ENV_ENDPOINT)
-            headers_for = _place(named) if named else _first_place
-            with _env_headers(endpoint is None or _place(resolved) == headers_for):
-                span_exporter, metric_exporter, log_exporter = (
-                    retries[name].watch(cls(**exporter_kwargs(resolved, name, protocol), **options))
-                    for name, cls in zip(_SIGNALS, _load_exporters(protocol), strict=True)
-                )
+            built = _build_exporters(resolved, protocol, retries)
+            if built is None:
+                if not _pipelines:  # else an earlier call's go on exporting
+                    _service_name = service_name
+                    _endpoint = None
+                from openral_observability.logging import apply_structlog_level_floor
+
+                apply_structlog_level_floor()
+                return False
+            span_exporter, metric_exporter, log_exporter = built
+        tracer_provider, meter_provider, logger_provider = _providers(
+            service_name, sample_ratio, resolved
+        )
+        if served is None:
             span_processor = _SpanProcessor(
                 _FailureCountingSpanExporter(span_exporter),
                 schedule_delay_millis=_resolve_span_schedule_delay_ms(),
@@ -439,6 +451,33 @@ def configure_observability(
         return True
 
 
+def _build_exporters(
+    endpoint: str, protocol: Literal["grpc", "http/protobuf"], retries: Mapping[_Signal, _Retries]
+) -> list[Any] | None:  # reason: three exporter types without a common base
+    """The span, metric and log exporter for ``endpoint``, or ``None``, logged."""
+    types = _load_exporters(protocol)
+    named = os.environ.get(_ENV_ENDPOINT)
+    headers_for = _place(named) if named else _first_place or _place(endpoint)
+    built: list[Any] = []
+    try:
+        with _env_headers(_place(endpoint) == headers_for):
+            for name, cls in zip(_SIGNALS, types, strict=True):
+                built.append(retries[name].watch(build_exporter(cls, endpoint, name, protocol)))
+    except Exception as exc:  # reason: a credential provider may raise anything
+        # A robot node starts without its telemetry then.
+        # Only our own message is shown: another one may hold the endpoint's password.
+        reason = str(exc) if isinstance(exc, ROSConfigError) else type(exc).__name__
+        _LOG.error(
+            "observability.exporter_failed: nothing is sent to this collector: %s. "
+            "Check the OTEL_EXPORTER_OTLP_* and *_CREDENTIAL_PROVIDER variables",
+            reason,
+        )
+        for exporter in built:
+            exporter.shutdown()
+        return None
+    return built
+
+
 def _providers(
     service_name: str, sample_ratio: float | None, endpoint: str
 ) -> tuple[TracerProvider, MeterProvider, LoggerProvider]:
@@ -467,8 +506,7 @@ def _env_headers(wanted: bool) -> Iterator[None]:
 
     An argument does not replace them in every OpenTelemetry version.
     """
-    names = [n for n in os.environ if "_OTLP_" in n and n.endswith(("HEADERS", "PROVIDER"))]
-    held = {} if wanted else {n: os.environ.pop(n) for n in names}
+    held = {} if wanted else {name: os.environ.pop(name) for name in credential_variables()}
     try:
         yield
     finally:
@@ -792,7 +830,7 @@ def _flush(pipelines: list[_Pipeline], *, threaded: bool = True) -> None:
             _stderr().warning(
                 "observability.flush_abandoned",
                 signal=signal,
-                collector=_host(endpoint),
+                collector=without_password(endpoint),
                 detail="the collector did not take it; the last telemetry is lost",
             )
 
@@ -832,7 +870,7 @@ def _shut_down_part(
         _stderr().error(
             "observability.shutdown_failed",
             signal=signal,
-            collector=_host(endpoint),
+            collector=without_password(endpoint),
             exc_info=True,
         )
 
@@ -850,16 +888,14 @@ def _place(endpoint: str) -> tuple[str | int | None, ...]:
 
     ``http`` and ``https`` are two: a token meant for https must not go over http.
     """
-    url = urlsplit(endpoint if "//" in endpoint else f"http://{endpoint}")
-    host = "loopback" if is_loopback_url(endpoint) else url.hostname
+    try:
+        url = urlsplit(endpoint if "//" in endpoint else f"http://{endpoint}")
+        host = "loopback" if is_loopback_url(endpoint) else url.hostname
+    except ValueError:  # no URL at all: `build_exporter` refuses it
+        return (endpoint,)
     port: str | int | None
     try:
         port = url.port or {"http": 80, "https": 443}.get(url.scheme)
     except ValueError:  # no number, as in gRPC's ``ipv4:1.2.3.4:4317``
         port = url.netloc
     return url.scheme, host, port, url.path.rstrip("/")
-
-
-def _host(endpoint: str) -> str | None:
-    """The host alone: a URL can hold a password."""
-    return urlsplit(endpoint if "//" in endpoint else f"//{endpoint}").hostname

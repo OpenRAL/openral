@@ -33,6 +33,7 @@ from typing import Any
 
 import pytest
 from _launch_test_common import import_launch_module as _import_launch_module
+from structlog.testing import capture_logs
 
 # ── Guards ───────────────────────────────────────────────────────────────────
 
@@ -194,6 +195,70 @@ def test_direct_rskill_mode_omits_reasoner_and_prompt_router() -> None:
     assert "openral_prompt_router" not in packages
     assert "openral_safety_kernel" in packages
     assert "openral_rskill_ros" in packages
+
+
+def test_a_token_for_another_collector_does_not_go_to_the_dashboard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every node inherits the shell's variables; the launch can only overwrite them."""
+    tokens = ("OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_LOGS_HEADERS")
+    for name in tokens:
+        monkeypatch.setenv(name, "authorization=Bearer%20s3cret")
+    for pkg, env in _collect_additional_envs(enable_dashboard=True):
+        assert [env.get(name) for name in tokens] == ["", ""], pkg
+
+
+@pytest.mark.parametrize(
+    ("collector", "kept"),
+    [
+        ("https://otlp.example.com:4318", True),
+        ("HTTPS://otlp.example.com:4318", True),
+        ("http://otelcol:4318", True),
+        ("http://otel.localhost:4318", True),
+        ("http://otlp.example.com:4318", False),
+        ("http://robot:hidden-pw@otlp.example.com:4318", False),
+        ("http://[broken:4318", False),
+        (None, False),  # the kernel then posts to localhost
+    ],
+)
+def test_the_kernel_gets_no_token_it_would_send_in_clear_text(
+    monkeypatch: pytest.MonkeyPatch, collector: str | None, kept: bool
+) -> None:
+    """Its exporter reads the variables itself. The Python nodes check on their own."""
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20s3cret")
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    if collector is not None:
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", collector)
+    with capture_logs() as logs:
+        envs = _collect_additional_envs(enable_dashboard=False)
+    for pkg, env in envs:
+        emptied = env.get("OTEL_EXPORTER_OTLP_HEADERS") == ""
+        assert emptied is (pkg == "openral_safety_kernel" and not kept), pkg
+    said = [log for log in logs if log["event"] == "telemetry.headers_withheld"]
+    assert len(said) == (0 if kept else 1)
+    assert "s3cret" not in str(said) and "hidden-pw" not in str(said)
+
+
+@pytest.mark.parametrize(
+    ("collector", "sent_to"),
+    [
+        ("http://robot:hidden-pw@otlp.example.com:4318", "http://otlp.example.com:4318"),
+        ("https://robot:hidden-pw@otlp.example.com:4318", None),
+        ("http://robot:hidden-pw@otelcol:4318", None),
+    ],
+)
+def test_the_kernel_gets_no_password_it_would_send_in_clear_text(
+    monkeypatch: pytest.MonkeyPatch, collector: str, sent_to: str | None
+) -> None:
+    """``None``: the kernel inherits the shell's variable as it is."""
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_HEADERS", raising=False)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", collector)
+    with capture_logs() as logs:
+        envs = dict(_collect_additional_envs(enable_dashboard=False))
+    assert envs["openral_safety_kernel"].get("OTEL_EXPORTER_OTLP_ENDPOINT") == sent_to
+    said = [log for log in logs if log["event"] == "telemetry.headers_withheld"]
+    assert len(said) == (1 if sent_to else 0)
+    assert "hidden-pw" not in str(said)
 
 
 def test_dashboard_enabled_forwards_otlp_endpoint_to_every_node() -> None:

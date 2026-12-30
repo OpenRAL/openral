@@ -438,6 +438,7 @@ class RosControlHAL(HALBase):
         self._state_fn = state_fn
         self._staleness_limit_s = resolve_staleness_limit_s(description, staleness_limit_s)
         self._stop_timeout_s = stop_timeout_s
+        self._finishing = False  # ``finish_estop``: the process ends
         self._stop_seam: ControllerStopSeam | None = None
         self._last_stop_report: DownstreamStopReport | None = None
         # Set once `reset_estop` starts a re-arm and cleared only when it succeeds: a
@@ -814,6 +815,21 @@ class RosControlHAL(HALBase):
             f"(downstream stop {verdict}: {report.detail})."
         )
 
+    def finish_estop(self, *, timeout_s: float) -> None:
+        """``FinishEStopHAL``: the e-stop once more, as the process ends.
+
+        The ``controller_manager`` may be ending too, so the vendor stop goes first, with its
+        own share of ``timeout_s``, unless it was acknowledged before. The first try has
+        usually sent the switch already: only controllers still ``active`` are deactivated,
+        and all listed ``inactive`` counts as acknowledged.
+
+        Raises:
+            ROSEStopRequested: Always.
+        """
+        self._finishing = True
+        self._stop_timeout_s = timeout_s / (2 if self.vendor_stop_services() else 1)
+        self.estop()
+
     def _stop_downstream(self) -> DownstreamStopReport:
         """Deactivate the controllers, run the vendor stop, and report both."""
         names = tuple(self.controller_names())
@@ -841,9 +857,12 @@ class RosControlHAL(HALBase):
         # "always ``ROSEStopRequested``" promise — the failure is recorded in
         # the report instead, never swallowed.
         problems: list[str] = []
+        vendor = ""
+        if self._finishing:
+            vendor = self._report_vendor_stop(seam, problems)
         try:
             switch = (
-                self._stop_switch(seam, names)
+                (self._finish_switch if self._finishing else self._stop_switch)(seam, names)
                 if names
                 else ControllerSwitchReport(
                     ok=True,
@@ -859,11 +878,8 @@ class RosControlHAL(HALBase):
         if not switch.ok:
             problems.append(f"controller deactivation not acknowledged: {switch.detail}")
 
-        vendor = ""
-        try:
-            vendor = self._vendor_stop(seam)
-        except Exception as exc:  # reason: a seam fault must land in the report, not escape estop()
-            problems.append(f"vendor stop failed: {type(exc).__name__}: {exc}")
+        if not self._finishing:
+            vendor = self._report_vendor_stop(seam, problems)
 
         report = DownstreamStopReport(
             stopped=not problems,
@@ -883,6 +899,57 @@ class RosControlHAL(HALBase):
                 **report.fields(),
             )
         return report
+
+    def _report_vendor_stop(self, seam: ControllerStopSeam, problems: list[str]) -> str:
+        """Run the vendor stop; its label, or ``""`` with the failure added to ``problems``."""
+        done = self._last_stop_report
+        if (
+            self._finishing
+            and done is not None
+            and done.vendor_stop
+            and not self._rearm_unconfirmed
+        ):
+            return done.vendor_stop
+        try:
+            return self._vendor_stop(seam)
+        except Exception as exc:  # reason: a seam fault must land in the report, not escape estop()
+            problems.append(f"vendor stop failed: {type(exc).__name__}: {exc}")
+            return ""
+
+    def _finish_switch(
+        self, seam: ControllerStopSeam, names: tuple[str, ...]
+    ) -> ControllerSwitchReport:
+        """``_stop_switch`` after a first try that may have taken effect; the listing decides."""
+        deadline = time.monotonic() + self._stop_timeout_s
+        states: dict[str, str] = {}
+        half_s = self._stop_timeout_s / 2
+        try:
+            if self._rearm_unconfirmed:
+                # A re-activation may still wait at the manager, and a listing overtake it. A
+                # switch does not: what is listed after its answer holds, also when it refused.
+                states = dict(seam.deactivate_controllers(names, timeout_s=half_s).states)
+            elif isinstance(seam, ControllerSwapSeam):  # it can list
+                states = seam.controller_states(timeout_s=half_s)
+        except Exception as exc:  # reason: without a listing the switch is still asked for
+            log.critical("hal.estop.listing_failed", error=f"{type(exc).__name__}: {exc}")
+        # STRICT refuses a request that names a controller which is not active.
+        still = tuple(n for n in names if states.get(n) == "active") if states else names
+        detail = ""
+        acknowledged = False
+        if still:
+            switch = seam.deactivate_controllers(
+                still, timeout_s=max(0.0, deadline - time.monotonic())
+            )
+            states = {**states, **switch.states}
+            detail = switch.detail
+            acknowledged = switch.ok and still == names
+        states = {n: states.get(n, "not_listed") for n in names}
+        return ControllerSwitchReport(
+            ok=acknowledged or all(s == "inactive" for s in states.values()),
+            controllers=names,
+            states=states,
+            detail=detail or f"listed {states}",
+        )
 
     def _stop_switch(
         self, seam: ControllerStopSeam, names: tuple[str, ...]

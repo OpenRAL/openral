@@ -30,6 +30,8 @@
 
 #include <rclcpp/rclcpp.hpp>
 
+#include "own_graph.hpp"
+
 namespace {
 
 using isaac_ros_deploy_ros2_control::controllers::InferenceController;
@@ -206,7 +208,7 @@ private:
 
 class InferenceWatchdogTest : public ::testing::Test {
 protected:
-  static void SetUpTestSuite() { rclcpp::init(0, nullptr); }
+  static void SetUpTestSuite() { init_own_graph(); }
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 };
 

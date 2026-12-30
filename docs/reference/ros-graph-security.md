@@ -28,7 +28,7 @@ anyone on the same network as the robot host can:
 - The domain is a stable hash of the `robot_id` into 10-101 (above 101 collides
   with Linux ephemeral ports), re-hashed if it lands on a reserved domain
   (`RESERVED_DOMAINS`): 0, 42 (`tools/_demo_env.sh`), 77 (the sim), 50-99
-  (per-PID test domains and lab harnesses) and 100-101 (package test conftests).
+  (per-PID test domains and lab harnesses) and 100-230 (test runs).
   39 domains remain free (10-49 minus 42), so several robot ids can share one
   (`openarm`, `makermods_metal` and `openamrobot_v2` all derive 43).
 - An exported non-empty `ROS_DOMAIN_ID` wins; an exported empty value of either
@@ -87,7 +87,7 @@ This is about a stop pressed **after** the link is back. During the cut use the 
 hardware stop. A software stop pressed then can be lost, because a program repeats it for a few
 seconds only: press it again until it is confirmed.
 
-- Your own `CYCLONEDDS_URI` is left as it is; add both settings from
+- Your own `CYCLONEDDS_URI` is left as it is; add the settings from
   [Middleware on a real robot](real-robot-middleware.md) to it. The `dds_transport_ready:` line
   says whose config is used (`cyclonedds_uri=openral` or `operator`).
 - The same variable raises Cyclone's limit from 32 to 99 programs per computer.
@@ -96,6 +96,9 @@ seconds only: press it again until it is confirmed.
   0.6 s. Without the setting 11 of 12 came up to 4 s late.
 - Cost, measured on a 2.1 GHz Xeon: 32 idle nodes on one host used 6.7 % of one CPU core instead of
   1.6 %, and under SROS2 11 % instead of 6 %. 8 nodes on a network sent 3.8 kB/s instead of 0.6.
+  With `ROS_STATIC_PEERS` each program announces itself 99 times a second to **each** peer: 38 kB/s
+  instead of 1.5, measured without SROS2. For 35 programs that is about 11 Mbit/s for each peer, so
+  on Wi-Fi use `SUBNET` where multicast works.
   *Estimate, not measured:* on a Jetson whose cores are half as fast, a graph of that size would use
   about 14 % of one core, or 22 % under SROS2.
 - Measured with a simulated robot.
@@ -176,7 +179,7 @@ Run `openral security init <robot_id>` on the robot host and copy the keystore
 (see [what each host needs](#set-it-up)). Then, on **every** host of that graph:
 
 ```bash
-export ROS_DOMAIN_ID=23                     # same value everywhere; not 0 or a reserved one
+export ROS_DOMAIN_ID=23                     # same value everywhere; 1-49, not 42
 export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET # or LOCALHOST + ROS_STATIC_PEERS=<ip>
 export ROS_SECURITY_ENABLE=true ROS_SECURITY_STRATEGY=Enforce ROS_SECURITY_KEYSTORE=<keystore>
 export OPENRAL_ALLOW_NETWORK_ROS=1          # on the host running `openral deploy run`

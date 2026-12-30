@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
+import secrets
 import shutil
 import sys
 from pathlib import Path
@@ -393,6 +395,14 @@ def _serve(
     context = zmq.Context()
     socket = context.socket(zmq.REP)
     socket.bind(f"tcp://{host}:{port}")
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
+    identity = {
+        "model": model,
+        "profile": profile,
+        "quantization": quantization,
+        "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
+    }
     running = True
     while running:
         request = msgpack.unpackb(
@@ -404,12 +414,9 @@ def _serve(
         data = request.get("data", {}) or {}
         try:
             if endpoint == "ping":
-                reply: dict[str, Any] = {
-                    "ok": True,
-                    "model": model,
-                    "profile": profile,
-                    "quantization": quantization,
-                }
+                reply: dict[str, Any] = {"ok": True, **identity}
+            elif request.get("instance") != identity["instance"]:
+                reply = {"error": "this request is for another sidecar"}
             elif endpoint == "reset":
                 policy.reset()
                 reply = {"ok": True}
@@ -422,6 +429,7 @@ def _serve(
                 reply = {"error": f"unknown endpoint {endpoint!r}"}
         except Exception as exc:
             reply = {"error": f"{type(exc).__name__}: {exc}"}
+        reply = {**reply, "identity": identity}
         socket.send(msgpack.packb(reply, default=_encode_ndarray, use_bin_type=True))
     socket.close(linger=0)
     context.term()

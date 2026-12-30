@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import secrets
 import sys
 from pathlib import Path
 from typing import Any
@@ -346,6 +347,7 @@ def _quantize(
 def _serve(
     policy: _BehaviorGrootPolicy,
     *,
+    checkpoint: str,
     task: str,
     quantization: str,
     control_mode: str,
@@ -359,6 +361,16 @@ def _serve(
     socket = ctx.socket(zmq.REP)
     socket.bind(f"tcp://{host}:{port}")
     print(f"[behavior_groot_sidecar] serving on tcp://{host}:{port}", flush=True)
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
+    identity = {
+        "model": "behavior_groot",
+        "checkpoint": checkpoint,
+        "task": task,
+        "quantization": quantization,
+        "control_mode": control_mode,
+        "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
+    }
     running = True
     while running:
         request = msgpack.unpackb(socket.recv(), object_hook=_decode_ndarray, raw=False)
@@ -366,14 +378,9 @@ def _serve(
         data = request.get("data", {}) or {}
         try:
             if endpoint == "ping":
-                reply: dict[str, object] = {
-                    "ok": True,
-                    "model": "behavior_groot",
-                    "task": task,
-                    "quantization": quantization,
-                    "control_mode": control_mode,
-                    "action_dim": 23,
-                }
+                reply: dict[str, object] = {"ok": True, **identity, "action_dim": 23}
+            elif request.get("instance") != identity["instance"]:
+                reply = {"error": "this request is for another sidecar"}
             elif endpoint == "reset":
                 policy.reset()
                 reply = {"ok": True}
@@ -386,6 +393,7 @@ def _serve(
                 reply = {"error": f"unknown endpoint {endpoint!r}"}
         except Exception as exc:
             reply = {"error": f"{type(exc).__name__}: {exc}"}
+        reply = {**reply, "identity": identity}
         socket.send(msgpack.packb(reply, default=_encode_ndarray, use_bin_type=True))
     socket.close(linger=0)
     ctx.term()
@@ -406,8 +414,10 @@ def main(argv: list[str]) -> int:
     if not os.path.exists("/etc/nv_tegra_release"):
         os.environ.setdefault(_alloc_var, "expandable_segments:True")
     args = _parse_args(argv)
+    checkpoint = os.path.realpath(args.checkpoint)  # before the model code may change directory
     return _serve(
         _BehaviorGrootPolicy(args),
+        checkpoint=checkpoint,
         task=args.task,
         quantization=args.quantization,
         control_mode=args.control_mode,

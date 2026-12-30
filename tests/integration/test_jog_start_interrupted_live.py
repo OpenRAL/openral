@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 
 from tests.integration._ros_pkg import ros_pkg_available
+from tests.sim.safety._kernel_subprocess import isolated_domain_id
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("OPENRAL_TEST_ROS_LIVE"),
@@ -31,7 +32,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 #: A per-PID test domain (50–99 is reserved for tests, `RESERVED_DOMAINS`).
-_DOMAIN = 50 + os.getpid() % 50
+_DOMAIN = isolated_domain_id()
 _SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 

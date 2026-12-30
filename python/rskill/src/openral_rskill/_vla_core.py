@@ -1549,6 +1549,56 @@ def _has_cached_file_list(repo_id: str, commit: str, cache_dir: str | None) -> b
     return True
 
 
+def require_vlm_processor_files(folder: str, *, what: str) -> None:
+    """Refuse a Qwen-VL checkpoint folder that lacks its vocabulary or its video settings.
+
+    ``AutoProcessor`` loads such a folder without an error. With no vocabulary the tokenizer
+    knows only the special tokens, so the text of the task is dropped; with no video settings
+    the image processor's are taken, with another frame size and other statistics.
+
+    Args:
+        folder: The local checkpoint folder.
+        what: Names the load in the error.
+
+    Raises:
+        ROSConfigError: One of the two is missing, or ``processor_config.json`` is needed for
+            the video settings and cannot be read.
+
+    Example:
+        >>> import pathlib, tempfile
+        >>> folder = pathlib.Path(tempfile.mkdtemp())
+        >>> for name in ("tokenizer.json", "video_preprocessor_config.json"):
+        ...     _ = (folder / name).write_text("{}")
+        >>> require_vlm_processor_files(str(folder), what="demo")
+    """
+    import json
+    from pathlib import Path
+
+    root = Path(folder)
+    combined = root / "processor_config.json"
+    missing = []
+    if not (root / "tokenizer.json").is_file() and not all(
+        (root / name).is_file() for name in ("vocab.json", "merges.txt")
+    ):
+        missing.append("tokenizer.json (or vocab.json with merges.txt)")
+    if not (root / "video_preprocessor_config.json").is_file():
+        try:
+            settings = json.loads(combined.read_bytes()) if combined.is_file() else None
+        except (OSError, ValueError) as exc:
+            raise ROSConfigError(
+                f"{what}: cannot read {combined}, which should hold the video settings: {exc}. "
+                "Download the checkpoint again, or copy the file from its base model."
+            ) from exc
+        video = settings.get("video_processor") if isinstance(settings, dict) else None
+        if not (isinstance(video, dict) and video):
+            missing.append("video_preprocessor_config.json (or processor_config.json with it)")
+    if missing:
+        raise ROSConfigError(
+            f"{what}: {folder} lacks {' and '.join(missing)}. It would load without an error and "
+            "score wrongly. Download the checkpoint again, or copy the file from its base model."
+        )
+
+
 def split_repo_revision(ref: str) -> tuple[str, str | None]:
     """Split an ``owner/repo@<rev>`` reference into ``(repo_id, revision)``.
 

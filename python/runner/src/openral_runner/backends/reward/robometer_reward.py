@@ -21,7 +21,7 @@ from openral_core.exceptions import ROSConfigError
 from openral_rskill.loader import check_deployment_license
 from openral_rskill.quantization_gate import (
     manifest_weights_source,
-    require_pro_for_checkpoint,
+    require_finished_check,
     runtime_dtype_for_manifest,
     sidecar_token_for_dtype,
 )
@@ -196,9 +196,9 @@ class RobometerInProcessReward:
                 "RobometerInProcessReward needs weights_source; build it with "
                 "build_reward_monitor(manifest), which resolves the pinned checkpoint"
             )
-        self._weights_source = require_pro_for_checkpoint(
+        self._weights_source = require_finished_check(
             self._weights_source, what=f"rSkill {self._model_id!r}"
-        ).source
+        )
         scorer_cls = _load_inprocess_scorer_class()
         self._scorer = scorer_cls(
             self._weights_source, device=self._device, quantization=self._quantization

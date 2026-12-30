@@ -23,6 +23,7 @@ rclpy = pytest.importorskip("rclpy")
 pytest.importorskip("openral_msgs")
 
 from action_msgs.msg import GoalStatus, GoalStatusArray
+from openral_core import CONTROL_MODE_TO_UINT8, ControlMode
 from openral_msgs.msg import ActionChunk, FailureTrigger, SafetyStatus
 from openral_safety_watchdog.deadman_watchdog_node import (
     DeadmanWatchdogNode,
@@ -255,6 +256,36 @@ def test_gated_watchdog_fires_when_the_chunk_stream_dies_mid_goal(ros_context: N
         evidence = json.loads(trigger.evidence_json)
         assert evidence["operation"] == "safe_action"
         assert evidence["elapsed_s"] > evidence["deadline_s"]
+    finally:
+        harness.close()
+
+
+@pytest.mark.wall_clock
+def test_navigation_twists_do_not_stand_in_for_the_runner(ros_context: None) -> None:
+    """The relay's base chunks kept the deadline fresh after the runner had died mid-goal.
+
+    Before a skill's first chunk they also ended its load budget.
+    """
+    twist = ActionChunk(horizon=1, n_dof=6, flat=[0.0] * 6)
+    # What ``twist_to_action_relay_node`` sends: no skill, no session.
+    twist.control_mode = CONTROL_MODE_TO_UINT8[ControlMode.BODY_TWIST]
+    harness = _Harness(_gated_node("deadman_gate_relay"), "deadman_gate_relay")
+
+    def navigate(seconds: float) -> None:
+        end = time.time() + seconds
+        while time.time() < end and not harness.estop:
+            harness.chunk_pub.publish(twist)
+            harness.executor.spin_once(timeout_sec=0.02)
+
+    try:
+        harness.activate()
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        navigate(0.2)
+        harness.idle(0.4)  # four stream deadlines, and the policy still loads
+        assert harness.estop == [], "a navigation twist ended the first-chunk budget"
+        harness.stream(0.3)
+        navigate(2.0)  # the runner is dead, the navigation is not
+        assert harness.estop, "navigation twists hid the dead runner"
     finally:
         harness.close()
 

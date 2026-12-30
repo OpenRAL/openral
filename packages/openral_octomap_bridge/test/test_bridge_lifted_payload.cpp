@@ -30,6 +30,7 @@
 #include <rclcpp/rclcpp.hpp>
 
 #include "octomap_voxel_bridge.hpp"
+#include "own_graph.hpp"
 
 namespace bridge = openral_octomap_bridge;
 using namespace std::chrono_literals;
@@ -50,7 +51,7 @@ constexpr char kHand[] = "hand";
 
 class BridgeLiftedPayload : public ::testing::Test {
 protected:
-  static void SetUpTestSuite() { rclcpp::init(0, nullptr); }
+  static void SetUpTestSuite() { init_own_graph(); }
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 
   void SetUp() override {

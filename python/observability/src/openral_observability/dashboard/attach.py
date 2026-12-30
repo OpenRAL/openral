@@ -24,7 +24,7 @@ import urllib.error
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 
-from openral_observability.otlp import open_url
+from openral_observability.otlp import credential_variables, open_url
 
 __all__ = ["attached_dashboard", "spawn_dashboard"]
 
@@ -94,10 +94,8 @@ def spawn_dashboard(
         stdout=sys.stderr,
         stderr=sys.stderr,
     )
-    prior = {
-        _ENV_ENDPOINT: os.environ.get(_ENV_ENDPOINT),
-        _ENV_PROTOCOL: os.environ.get(_ENV_PROTOCOL),
-    }
+    changed = [_ENV_ENDPOINT, _ENV_PROTOCOL, *credential_variables()]
+    prior = {name: os.environ.get(name) for name in changed}
     try:
         if not _wait_healthy(healthz, child, timeout_s=ready_timeout_s):
             _LOG.warning(
@@ -109,6 +107,8 @@ def spawn_dashboard(
             yield None
             return
 
+        for name in changed:  # a token is for the collector that was set, not for this one
+            os.environ.pop(name, None)
         os.environ[_ENV_ENDPOINT] = f"http://{link_host}:{port}"
         os.environ[_ENV_PROTOCOL] = "http/protobuf"
         print(
@@ -118,12 +118,13 @@ def spawn_dashboard(
         )
         yield url
     finally:
-        _shutdown_child(child)
+        # First, because a second Ctrl+C can end the wait for the child.
         for key, value in prior.items():
             if value is None:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
+        _shutdown_child(child)
 
 
 @contextmanager
@@ -180,7 +181,6 @@ def attached_dashboard(
     # Deferred imports: keep this module importable without pulling
     # the full SDK eagerly. Same rationale as the sim-side comment.
     from openral_observability._sdk import (
-        _env_headers,
         configure_observability,
         shutdown_observability,
     )
@@ -189,8 +189,7 @@ def attached_dashboard(
         if attached is None:
             yield False
             return
-        with _env_headers(wanted=False):  # they can hold a token, for another collector
-            configure_observability(service_name="openral")
+        configure_observability(service_name="openral")
         try:
             with ExitStack() as stack:
                 if subcommand is not None:

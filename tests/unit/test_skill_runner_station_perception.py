@@ -18,6 +18,8 @@ from typing import Any
 
 import pytest
 
+from tests.sim.safety._kernel_subprocess import isolated_domain_id
+
 _REPO = Path(__file__).resolve().parents[2]
 
 
@@ -811,7 +813,6 @@ def state_validity() -> Iterator[tuple[Any, Any, Any]]:
     """
     if importlib.util.find_spec("moveit_msgs") is None:
         pytest.skip("moveit_msgs not on PYTHONPATH; install ros-jazzy-moveit-msgs")
-    import os
 
     import rclpy
     from moveit_msgs.srv import GetStateValidity
@@ -838,7 +839,7 @@ def state_validity() -> Iterator[tuple[Any, Any, Any]]:
     )
     context = rclpy.Context()
     # A domain of this run's own: another test's move_group must not answer.
-    rclpy.init(context=context, domain_id=150 + os.getpid() % 70)
+    rclpy.init(context=context, domain_id=isolated_domain_id())
     executor = MultiThreadedExecutor(context=context)
     nodes = [rclpy.create_node(n, context=context) for n in ("fake_move_group", "runner")]
     try:
@@ -1408,6 +1409,27 @@ def test_no_retreat_with_something_held(retreat: Any) -> None:
 def test_no_retreat_with_no_hand_in_the_box(retreat: Any) -> None:
     retreat.node._place_box = ((9.0, 9.0, 9.0), (0.0, 0.0, 0.0, 1.0), (0.05, 0.05, 0.05))
     assert retreat.done() is True and retreat.node._retreat_by_ns is None
+
+
+def test_a_policy_that_cannot_be_reset_ends_the_retreat_but_a_safety_stop_goes_through(
+    retreat: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The graded goal ends without a retreat; a safety violation is never such a note (§1)."""
+    from openral_core.exceptions import ROSEStopRequested, ROSRuntimeError
+
+    failure: list[Exception] = [ROSEStopRequested("e-stop while the policy was reset")]
+
+    def _raise(_prompt: str) -> None:
+        raise failure[0]
+
+    monkeypatch.setattr(retreat.skill, "set_goal_prompt", _raise)
+    with pytest.raises(ROSEStopRequested, match="while the policy was reset"):
+        retreat.done()
+    assert not retreat.node._goal_outcome_summary and retreat.node._retreat_by_ns is None
+
+    failure[0] = ROSRuntimeError("sidecar did not answer 'reset'")
+    assert retreat.done() is True and retreat.node._retreat_by_ns is None
+    assert retreat.node._goal_outcome_summary.startswith("retreat_not_started: ROSRuntimeError")
 
 
 def test_a_hand_volume_offset_from_its_origin_keeps_the_retreat_going(retreat: Any) -> None:

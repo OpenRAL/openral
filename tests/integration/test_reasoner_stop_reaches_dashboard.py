@@ -38,7 +38,6 @@ def test_each_stopping_transition_reaches_the_dashboard(monkeypatch: pytest.Monk
 
     from tests.integration.fakes.fake_llm import FakeToolUseClient
 
-    monkeypatch.setenv("ROS_DOMAIN_ID", str(110 + (os.getpid() % 40) * 3))
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))

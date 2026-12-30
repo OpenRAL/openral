@@ -41,8 +41,8 @@ def set_ros_scope(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> None:
     """Clear every :data:`ROS_SCOPE_VARS` entry, then export ``env``, for this test only.
 
     The scope is then exactly ``env``, whatever the shell exported. Only for a test whose
-    graph runs in this environment alone: ``tests/sim/conftest.py`` records a
-    LOCALHOST range set across a process boundary the test does not launch hanging.
+    graph runs in this environment alone, since it also drops the range that keeps a test run
+    on this host (root ``conftest.py``).
     """
     for var in ROS_SCOPE_VARS:
         monkeypatch.delenv(var, raising=False)

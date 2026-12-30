@@ -8,7 +8,9 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,8 +20,8 @@ _TOOL = _REPO / "tools" / "deploy_sim_batch.py"
 _SCENE = _REPO / "scenes" / "deploy" / "isaac_leisaac_pick_orange.yaml"
 
 
-def _tool() -> Any:
-    spec = importlib.util.spec_from_file_location("deploy_sim_batch_under_test", _TOOL)
+def _tool(path: Path = _TOOL) -> Any:
+    spec = importlib.util.spec_from_file_location(f"{path.stem}_under_test", path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -299,3 +301,40 @@ def test_a_graph_failure_stops_dispatch_and_is_recorded(
     )
     _, ended_by = tool._dispatch_goal(args, {}, log)
     assert ended_by.startswith("monitor_failed:") and "rclpy init failed" in ended_by
+
+
+def test_a_sidecar_reply_is_stored_without_who_sent_it() -> None:
+    """``compare`` read the identity as measurements: two batches differed by ``inf``."""
+    pytest.importorskip("zmq")
+    pytest.importorskip("msgpack")
+    tool, sidecar = _tool(), _tool(_TOOL.with_name("isaac_sidecar.py"))
+    truth = {"objects": {"cup": [0.1, 0.2, 0.3]}}
+    robot = SimpleNamespace(action_dim=8, scene_ground_truth=lambda: truth)
+    world = SimpleNamespace(robot=lambda _name: robot, sim_dt_per_tick_s=None)
+    names = ("task", "layout", "environment", "robot", "objects", "robot_spec_hash")
+    stored = []
+    for launch_id in ("one", "two"):  # the real serve loop, without Kit
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = int(probe.getsockname()[1])
+        options: dict[str, Any] = {
+            **dict.fromkeys(names, ""),
+            "spawn": [],
+            "sim_app": None,
+            "launch_id": launch_id,
+        }
+        serving = threading.Thread(
+            target=sidecar._serve,
+            args=(world,),
+            kwargs={"host": "127.0.0.1", "port": port, **options},
+            daemon=True,
+        )
+        serving.start()
+        stored.append(tool.sidecar_call(port, "scene_ground_truth"))
+        assert tool.sidecar_call(port, "ping")["ok"] is True
+        assert tool.sidecar_call(port, "close") == {"ok": True}
+        serving.join(timeout=10)
+        assert not serving.is_alive()
+        assert tool.sidecar_call(port, "ping", timeout_ms=200) is None
+    assert stored == [truth, truth]
+    assert tool._max_abs_diff(*stored) == 0.0

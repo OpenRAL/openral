@@ -2006,7 +2006,7 @@ def test_deploy_run_preflight_reaps_orphans_and_checks_the_overlay(
         "assert_ros2_packages_discoverable",
         lambda *_a, **_kw: called.append("overlay_check"),
     )
-    monkeypatch.setattr(_ds, "_kill_orphan_openral_graph_processes", _reap)
+    monkeypatch.setattr(_ds, "_stop_leftover_graph", _reap)
     monkeypatch.setattr(
         _ds,
         "_preflight_palette_deps",
@@ -2038,7 +2038,7 @@ def test_deploy_run_preflight_can_still_be_skipped(monkeypatch: pytest.MonkeyPat
         _ds, "assert_ros2_packages_discoverable", lambda *_a, **_kw: called.append("overlay_check")
     )
     monkeypatch.setattr(
-        deploy_sim, "_kill_orphan_openral_graph_processes", lambda *_a, **_kw: called.append("reap")
+        deploy_sim, "_stop_leftover_graph", lambda *_a, **_kw: called.append("reap")
     )
     monkeypatch.setattr(_ds, "_run_launch", lambda *_a, **_kw: 0)
 
@@ -2270,7 +2270,7 @@ def test_reap_is_skipped_when_parallel_workers_share_the_host(
     """
     called: list[str] = []
     monkeypatch.setattr(
-        deploy_sim, "_kill_orphan_openral_graph_processes", lambda *_a, **_kw: called.append("reap")
+        deploy_sim, "_stop_leftover_graph", lambda *_a, **_kw: called.append("reap")
     )
 
     monkeypatch.setenv("OPENRAL_SKIP_ORPHAN_REAP", "1")
@@ -2310,9 +2310,7 @@ def test_real_deploy_refuses_skip_orphan_reap(monkeypatch: pytest.MonkeyPatch) -
     )
     assert invocation.hal_mode == "sim"
     reaped: list[str] = []
-    monkeypatch.setattr(
-        deploy_sim, "_kill_orphan_openral_graph_processes", lambda *_a, **_kw: reaped.append("r")
-    )
+    monkeypatch.setattr(deploy_sim, "_stop_leftover_graph", lambda *_a, **_kw: reaped.append("r"))
     deploy_sim._reap_orphans_with_log()
     assert reaped == [], "deploy sim still honours the skip"
 
