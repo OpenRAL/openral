@@ -60,6 +60,7 @@ class TrackerRig:
         from openral_observability.rclpy_spin import multi_threaded_executor
         from openral_world_state import WorldStateAggregator
         from openral_world_state_ros.lifecycle_node import _WorldStateLifecycleNode
+        from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
         from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
         from sensor_msgs.msg import CameraInfo, Image, JointState
         from tf2_ros import StaticTransformBroadcaster
@@ -102,6 +103,8 @@ class TrackerRig:
         self.tracked: list[Any] = []
         self.attach: list[Any] = []
         self.fast: list[Any] = []
+        self.segment_delay_s = 0.0  # a slow GPU: every segment reply is this late (#887)
+        self.segment_stamps: list[int] = []  # the frame each segment request asked about
         helper.create_subscription(
             TrackedObjectSet, "/openral/tracked_objects", self.tracked.append, self.reliable
         )
@@ -116,6 +119,8 @@ class TrackerRig:
             if not req.exact_stamp:  # the real node could answer from another frame (#887)
                 res.failure_reason = "test peer: the tracker must ask for the exact frame"
                 return res
+            self.segment_stamps.append(req.stamp.sec * 1_000_000_000 + req.stamp.nanosec)
+            time.sleep(self.segment_delay_s)
             p = req.tcp_point
             uv = project_point((p.x, p.y, p.z), np.eye(4) if req.frame_id == OPTICAL else rig.t, k)
             n = 0 if uv is None else int(labels[int(uv[1]), int(uv[0])])
@@ -127,7 +132,12 @@ class TrackerRig:
                 res.masks = [img]
             return res
 
-        helper.create_service(SegmentInView, "/openral/perception/segment_in_view", segment)
+        helper.create_service(
+            SegmentInView,
+            "/openral/perception/segment_in_view",
+            segment,
+            callback_group=MutuallyExclusiveCallbackGroup(),  # a slow reply holds up no recorder
+        )
         tf = TransformStamped()
         tf.header.frame_id, tf.child_frame_id = "base", OPTICAL
         tf.transform.translation.x, tf.transform.translation.y, tf.transform.translation.z = (

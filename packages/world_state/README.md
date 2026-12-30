@@ -213,7 +213,12 @@ unset means `real`, as in the kernel. A real deploy runs `object_tracking=off`.
   standing query and the goal's copy of it) are served by one request; each keeps its own
   status, timers and scope.
 - **Scheduling.** When an unresolved query and a visible track refresh both wait, the
-  scheduler alternates their turns.
+  scheduler alternates their turns. A frame answered more than
+  `TrackerParams.follow_up_max_age_s` (0.5 s) behind the newest gets no further request, so
+  slow replies never pin the tracker to a frame the segmenter has dropped (#887). What waited
+  goes out on the next new frame, and a refresh keeps its turn. Only a box found by a locate
+  slower than `max_age_s` (2 s) is prompted on its own old frame: a camera faster than about
+  15 Hz has usually lost that frame by then.
 - **Fixed constants.** `_PROCESS_HZ` 15 frame loop; `_HEARTBEAT_HZ` 2 for `tracked_objects`
   (and `attachment_state` while joint states are fresh); no joint state for 1.0 s stops the
   `attachment_state` heartbeat so the kernel's copy ages out; the last 4 depth frames wait

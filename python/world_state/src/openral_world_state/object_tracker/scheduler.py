@@ -152,8 +152,18 @@ class Scheduler:
             log.info("object_tracker.request_abandoned", request_id=self._in_flight.request_id)
         self._in_flight = None
 
-    def next(self, candidates: Sequence[TrackerRequest], *, wall_s: float) -> TrackerRequest | None:
-        """Issue the best candidate if the slot is free and the rate allows, else ``None``."""
+    def next(
+        self,
+        candidates: Sequence[TrackerRequest],
+        *,
+        wall_s: float,
+        refresh_waiting: bool = False,
+    ) -> TrackerRequest | None:
+        """Issue the best candidate if the slot is free and the rate allows, else ``None``.
+
+        ``refresh_waiting``: a visible refresh waits for another frame than this one, so it is
+        not in ``candidates`` but keeps its turn.
+        """
         if self._in_flight is not None:
             if wall_s - self._issued_s <= self._budget_s:
                 return None
@@ -175,7 +185,9 @@ class Scheduler:
             best = min(candidates, key=lambda r: (r.priority, r.served_ns))
             # Drop stale debt if the query or eligible refresh stopped waiting. Alternation
             # must not preempt RELEASED, DISAGREE, or BOUND work after the query disappears.
-            self._refresh_owed = best.priority == PRIORITY_QUERY and bool(refreshes)
+            self._refresh_owed = best.priority == PRIORITY_QUERY and (
+                bool(refreshes) or refresh_waiting
+            )
         self._in_flight = replace(best, request_id=self._next_id)
         self._next_id += 1
         self._issued_s = wall_s
