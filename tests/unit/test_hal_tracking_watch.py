@@ -265,6 +265,46 @@ def test_the_hal_node_raises_estop_on_a_fault(capfd: pytest.CaptureFixture[str])
 
 
 @pytest.mark.usefixtures("_rclpy_ctx")
+def test_a_tracking_fault_stops_the_hal_also_when_its_publish_fails() -> None:
+    """The publisher is a real one, destroyed under the node, as in a closing context."""
+    pytest.importorskip("rclpy")
+    from openral_hal._tracking_watch import TrackingFault
+    from openral_hal.lifecycle import _ManifestHALLifecycleNode
+    from rclpy.parameter import Parameter
+    from std_msgs.msg import Empty
+
+    node = _ManifestHALLifecycleNode(
+        "t_tracking_publish_fails",
+        parameter_overrides=[
+            Parameter("robot_yaml", value=str(_REPO / "robots" / "openarm" / "robot.yaml")),
+            Parameter("hal_mode", value="sim"),
+            Parameter("tracking_fault_window_s", value=0.2),
+        ],
+    )
+    try:
+        node._hal = node._create_hal()
+        node._estop_pub = node.create_publisher(Empty, "/openral/estop", 10)
+        node._arm_tracking_watch()
+        node.destroy_publisher(node._estop_pub)
+        with pytest.raises(Exception):  # noqa: B017  # the failure this test relies on
+            node._estop_pub.publish(Empty())
+        node._raise_tracking_fault(
+            TrackingFault(
+                joint="left_joint4",
+                target=0.5,
+                measured=0.0,
+                error=0.5,
+                progress=0.0,
+                window_s=1.0,
+            )
+        )
+        assert node._estopped, "the HAL did not latch its own e-stop"
+    finally:
+        node._estop_pub = None
+        node.destroy_node()
+
+
+@pytest.mark.usefixtures("_rclpy_ctx")
 @pytest.mark.parametrize("window", [-1.0, float("nan"), float("inf")])
 def test_the_hal_node_refuses_a_bad_tracking_window(window: float) -> None:
     pytest.importorskip("rclpy")

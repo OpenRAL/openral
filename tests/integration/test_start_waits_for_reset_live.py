@@ -57,7 +57,7 @@ def generate_launch_description():
 
 
 def _vendor_overlay(folder: Path) -> tuple[Path, list[str]]:
-    """An ament prefix with the vendor's package, and the controllers its launch file starts."""
+    """An ament prefix with the vendor's packages, and the controllers its launch file starts."""
     from tests.integration.test_real_hal_estop_ros2_control_live import (
         _controller_joints,
         _real_hal,
@@ -68,8 +68,12 @@ def _vendor_overlay(folder: Path) -> tuple[Path, list[str]]:
     prefix = folder / "vendor"
     index = prefix / "share/ament_index/resource_index/packages"
     index.mkdir(parents=True)
-    for package in ("openarm_bringup", "openral_hal_openarm"):
+    for package in ("openarm_bringup", "openarm_hardware", "openral_hal_openarm"):
         (index / package).touch()
+    # The launch reads in the plugin whether it was built with patches/0002; nothing loads it here.
+    library = prefix / "lib/libopenarm_hardware.so"
+    library.parent.mkdir()
+    library.write_bytes(b"activated, holding its present pose")
     (prefix / "share/openral_hal_openarm").symlink_to(_REPO / "packages/openral_hal_openarm")
     launch = prefix / "share/openarm_bringup/launch/openarm.bimanual.launch.py"
     launch.parent.mkdir(parents=True)

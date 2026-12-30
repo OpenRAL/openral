@@ -101,7 +101,12 @@ from openral_core import (
     resolve_unit_identity,
 )
 from openral_core.depth_extrinsic import DEFAULT_ESTIMATED_DEPTH_RSKILL
-from openral_core.ros_security import HAL_ENCLAVE, KERNEL_ENCLAVE, OPERATOR_ENCLAVE
+from openral_core.ros_security import (
+    HAL_ENCLAVE,
+    KERNEL_ENCLAVE,
+    OPERATOR_ENCLAVE,
+    ROBOT_HAL_ENV,
+)
 from openral_core.start_record import (
     UnplannedEndRecord,
     other_stop_records,
@@ -5256,7 +5261,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         cmd=dashboard_cmd,
         name="openral_dashboard",
         output="screen",
-        additional_env=enclave_env(OPERATOR_ENCLAVE),
+        # Off is said: unset, `openral dashboard` takes the keys of a secured robot that has the
+        # same domain, and then does not reach this one.
+        additional_env=enclave_env(OPERATOR_ENCLAVE) or {"ROS_SECURITY_ENABLE": "false"},
     )
 
     safety_kernel = LifecycleNode(
@@ -5274,7 +5281,11 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         remappings=(
             [("/joint_states", runtime_joint_states_topic)] if runtime_joint_states_topic else []
         ),
-        additional_env={**kernel_env, **enclave_env(KERNEL_ENCLAVE)},
+        additional_env={
+            **kernel_env,
+            **enclave_env(KERNEL_ENCLAVE),
+            ROBOT_HAL_ENV: hal_node_name,
+        },
         output="screen",
     )
 

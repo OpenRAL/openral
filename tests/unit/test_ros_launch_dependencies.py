@@ -32,6 +32,7 @@ _OPTIONAL = {
     ("openral_rskill_ros", "openral_hal_unitree"): "only for the real G1 and H2",
     ("openral_rskill_ros", "zed_wrapper"): "a vendor driver a scene names, in its own workspace",
     ("openral_hal_openarm", "openarm_bringup"): "the vendor's own workspace",
+    ("openral_hal_openarm", "openarm_hardware"): "the vendor's own workspace",
     ("openral_hal_unitree", "unitree_g1_description"): "NVIDIA's, from deps.repos",
     ("openral_slam_bringup", "isaac_ros_visual_slam"): "NVIDIA's, for the cuVSLAM backend",
     ("openral_slam_bringup", "nvblox_ros"): "NVIDIA's, for the cuVSLAM backend",
@@ -132,7 +133,11 @@ def _launched(source: str) -> set[str]:
         if not isinstance(node, ast.Call):
             continue
         values: list[ast.expr] = [k.value for k in node.keywords if k.arg == "package"]
-        if _called(node) in {"FindPackageShare", "get_package_share_directory"}:
+        if _called(node) in {
+            "FindPackageShare",
+            "get_package_prefix",
+            "get_package_share_directory",
+        }:
             values += node.args[:1]
         found |= {pkg for value in values for pkg in _resolve(value, tree)}
     return found

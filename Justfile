@@ -753,9 +753,9 @@ hil-so101:
 # the workspace's pytest, where it is incompatible — hence
 # PYTEST_DISABLE_PLUGIN_AUTOLOAD=1, same reason as `hal-twin-sweep`.
 #
-# NON-MOTION, but it attaches to a graph that is NOT: `openral deploy run` on
-# real OpenArm hardware moves both arms to zero at bringup
-# (`OpenArmHW::on_activate` -> `return_to_zero()`). Start the graph yourself,
+# NON-MOTION, but it attaches to a graph that may not be: `openral deploy run`
+# on real OpenArm hardware energises both arms, and the patch that makes them
+# hold their pose is untried on a real arm. Start the graph yourself,
 # with the cell clear and a hand on the hardware E-stop, THEN run this.
 # See scenes/deploy/openarm_bench.yaml.
 hil-openarm-deploy:

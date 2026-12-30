@@ -11,6 +11,7 @@ import pytest
 import yaml
 from openral_cli.convert import (
     ConvertError,
+    _is_partly_written,
     convert_file,
     convert_text,
 )
@@ -253,11 +254,8 @@ def test_a_private_file_stays_private_and_a_link_a_link(tmp_path: Path) -> None:
     ]
 
 
-def test_a_write_that_fails_leaves_the_original(tmp_path: Path) -> None:
-    """A full disk, by the file size limit: the longer new file does not fit, the backup does.
-
-    No backup is left, so that a second run is not refused.
-    """
+def test_a_write_that_fails_puts_the_original_back(tmp_path: Path) -> None:
+    """A full disk, by the file size limit: the longer new file does not fit, the backup does."""
     path = tmp_path / "robot.yaml"
     original = _with_dead_fields(_OPENARM_01).encode("utf-8")
     path.write_bytes(original)
@@ -269,10 +267,22 @@ def test_a_write_that_fails_leaves_the_original(tmp_path: Path) -> None:
             convert_file(path, write=True)
         except OSError:
             os._exit(7)
+        except BaseException:
+            os._exit(1)
         os._exit(0)
     assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 7
     assert path.read_bytes() == original
-    assert [p.name for p in tmp_path.iterdir()] == ["robot.yaml"]
+    assert not (tmp_path / "robot.yaml.bak").exists(), "a second run would refuse"
+
+
+def test_only_a_half_written_file_is_put_back() -> None:
+    """What somebody saved after the failed write stays."""
+    original = _with_dead_fields(_OPENARM_01).encode("utf-8")
+    content = _OPENARM_01.read_bytes()
+    for written in (0, 1, len(content) // 2, len(content)):
+        now = content[:written] + original[written:]
+        assert _is_partly_written(now, original, content)
+        assert not _is_partly_written(now + b"# mine\n", original, content)
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="only root can give a file to another user")
@@ -296,25 +306,6 @@ def test_the_copy_is_for_the_owner_alone_and_the_file_keeps_its_mode(tmp_path: P
     convert_file(path, write=True)
     assert path.stat().st_mode & 0o777 == 0o664
     assert (tmp_path / "robot.yaml.bak").stat().st_mode & 0o777 == 0o600
-
-
-def test_when_even_the_original_cannot_be_put_back_the_message_names_the_copy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    path = tmp_path / "robot.yaml"
-    path.write_bytes(_OPENARM_01.read_bytes())
-    sync, synced = os.fsync, []
-
-    def failing_after_the_copy(fd: int) -> None:
-        synced.append(fd)
-        if len(synced) > 1:
-            raise OSError(5, "Input/output error")
-        sync(fd)
-
-    monkeypatch.setattr(os, "fsync", failing_after_the_copy)
-    with pytest.raises(ConvertError, match=r"half written; the original is .*robot\.yaml\.bak"):
-        convert_file(path, write=True)
-    assert (tmp_path / "robot.yaml.bak").read_bytes() == _OPENARM_01.read_bytes()
 
 
 @pytest.mark.parametrize("saved", ["in place", "as a new file", "not there for a moment"])

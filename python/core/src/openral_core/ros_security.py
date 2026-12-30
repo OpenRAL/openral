@@ -18,10 +18,13 @@ from __future__ import annotations
 
 import email
 import email.message
+import os
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Collection, Iterator, Mapping, MutableMapping
 from pathlib import Path
 from typing import Final
+
+import structlog
 
 from openral_core.exceptions import ROSConfigError
 
@@ -33,14 +36,22 @@ __all__ = [
     "LAUNCH_ENCLAVE",
     "OPENRAL_ENCLAVES",
     "OPERATOR_ENCLAVE",
+    "ROBOT_HAL_ENV",
     "default_operator_enclave",
+    "keystore_in_use",
+    "missing_keys_hint",
     "render_sros2_policy",
     "require_secure_ros_graph",
     "ros_security_enabled",
+    "running_robot_security",
 ]
 
 #: rcl reads it before ``--enclave``, so it pins one process's enclave.
 ENCLAVE_OVERRIDE_ENV: Final[str] = "ROS_SECURITY_ENCLAVE_OVERRIDE"
+
+#: The deploy sets it for its safety kernel: the robot's HAL node name. Two robots can share a
+#: ROS domain, and an operator command must take the keys of the one it is meant for.
+ROBOT_HAL_ENV: Final[str] = "OPENRAL_ROBOT_HAL"
 
 #: Every process the launch does not name: vendor drivers, perception, peers.
 DEFAULT_ENCLAVE: Final[str] = "/"
@@ -70,6 +81,10 @@ _ENCLAVE_FILES: Final[tuple[str, ...]] = (
     "permissions_ca.cert.pem",
     "permissions.p7s",
 )
+
+
+#: The safety kernel's program: how an unsecured robot, which has no enclave, is told.
+_KERNEL_EXECUTABLE: Final[bytes] = b"safety_kernel_node"
 
 
 def ros_security_enabled(env: Mapping[str, str]) -> bool:
@@ -105,6 +120,17 @@ _REQUIRED_DENIALS: Final[dict[str, frozenset[str]]] = {
     for enclave in OPENRAL_ENCLAVES
     if enclave != KERNEL_ENCLAVE
 }
+
+
+#: What a keystore made before a surface was protected lacks. It still works, with a warning:
+#: refusing it would stop a deployed robot from starting after an update.
+_ADVISED_DENIALS: Final[frozenset[str]] = frozenset(
+    {
+        "rq/openral_skill_runner/change_stateRequest",
+        "rq/openral_skill_runner/set_parametersRequest",
+        "rq/openral_skill_runner/set_parameters_atomicallyRequest",
+    }
+)
 
 
 def _signed_xml(p7s: Path) -> ET.Element:
@@ -148,7 +174,8 @@ def require_secure_ros_graph(env: Mapping[str, str]) -> Path:
     deny publishing ``/openral/safe_action`` (the default enclave also the E-stop
     reset and the kernel's ``change_state``). rcl would otherwise fail one node at
     a time, a node in a missing enclave would silently not join, or an
-    allow-everything keystore would pass for a policy.
+    allow-everything keystore would pass for a policy. A keystore made before the skill
+    runner was protected passes with a warning.
 
     Returns:
         The keystore path.
@@ -198,6 +225,13 @@ def require_secure_ros_graph(env: Mapping[str, str]) -> Path:
                     f"deny {missing_denials}; it is not an OpenRAL policy, or one made before "
                     f"these surfaces existed (regenerate it with --force). {remedy}"
                 )
+            if enclave == DEFAULT_ENCLAVE and not denied >= _ADVISED_DENIALS:
+                structlog.get_logger(__name__).warning(
+                    "ros_security.keystore_outdated",
+                    keystore=str(keystore),
+                    effect="any node may change the skill runner's state or parameters",
+                    remedy="stop the robot, then: openral security init <robot_id> --force",
+                )
     except (OSError, ET.ParseError, ValueError) as exc:
         raise ROSConfigError(f"cannot read keystore {keystore}: {exc}. {remedy}") from exc
     raw_domain = env.get("ROS_DOMAIN_ID", "").strip() or "0"
@@ -228,6 +262,194 @@ def default_operator_enclave(env: MutableMapping[str, str]) -> None:
         env.setdefault(ENCLAVE_OVERRIDE_ENV, OPERATOR_ENCLAVE)
 
 
+def _kernel_processes(
+    enclaves: Collection[str] = (KERNEL_ENCLAVE,),
+) -> Iterator[tuple[Path, dict[str, str] | None]]:
+    """``/proc/<pid>`` of every safety kernel on this host, with its environment.
+
+    Also of every secured process in one of ``enclaves``.
+    ``None`` where only the command line is readable: another user's, or one with more rights
+    than this process (Linux capabilities).
+    """
+    for proc in Path("/proc").glob("[0-9]*"):
+        named = False
+        try:
+            program = (proc / "cmdline").read_bytes().split(b"\0", 1)[0]
+            named = program.rpartition(b"/")[2] == _KERNEL_EXECUTABLE
+            readable = proc.stat().st_uid == os.getuid()
+            raw = os.fsdecode((proc / "environ").read_bytes()) if readable else ""
+        except PermissionError:
+            readable = False
+        except OSError:  # it ended
+            continue
+        if not readable:
+            if named:
+                yield proc, None
+            continue
+        env = dict(item.split("=", 1) for item in raw.split("\0") if "=" in item)
+        if named or (ros_security_enabled(env) and env.get(ENCLAVE_OVERRIDE_ENV) in enclaves):
+            yield proc, env
+
+
+def _kernel_keystore(proc: Path, env: Mapping[str, str]) -> tuple[Path, Path]:
+    """The keystore path of the kernel ``proc``, and where this process finds that directory."""
+    path = (proc / "cwd").readlink() / env.get("ROS_SECURITY_KEYSTORE", "")
+    return path, Path(f"{proc}/root{path}")
+
+
+def keystore_in_use(keystore: Path) -> bool:
+    """Whether a robot runs on ``keystore`` on this host, or may: its process is unreadable.
+
+    A container's counts wherever it mounts the keystore. The HAL counts too: it drives the motors
+    also when its kernel has died, and only a process with these keys can stop it.
+
+    Example:
+        >>> keystore_in_use(Path("/no/such/keystore"))
+        False
+    """
+    if not keystore.exists():
+        return False
+    for proc, env in _kernel_processes((KERNEL_ENCLAVE, HAL_ENCLAVE)):
+        if env is None:
+            return True
+        if not ros_security_enabled(env) or not env.get("ROS_SECURITY_KEYSTORE"):
+            continue
+        try:
+            if _kernel_keystore(proc, env)[1].samefile(keystore):
+                return True
+        except PermissionError:
+            return True
+        except OSError:  # it ended, or its keystore is gone
+            continue
+    return False
+
+
+def _kernels_on(
+    domain: str, robot_hal: str | None
+) -> tuple[list[tuple[Path, dict[str, str]]], bool]:
+    """The safety kernels on ``domain`` not marked for another robot, and if one is unreadable."""
+    kernels: list[tuple[Path, dict[str, str]]] = []
+    foreign = False
+    for proc, env in _kernel_processes():
+        if env is None:
+            foreign = True
+        elif (env.get("ROS_DOMAIN_ID") or "0") == (domain or "0") and (
+            not robot_hal or env.get(ROBOT_HAL_ENV, robot_hal) == robot_hal
+        ):
+            kernels.append((proc, env))
+    return kernels, foreign
+
+
+def running_robot_security(domain: str, *, robot_hal: str | None = None) -> dict[str, str]:
+    """The SROS2 variables of the robot running on ``domain`` on this host; empty if none.
+
+    A process without the robot's keys neither sees a secured graph nor stops it, so an
+    operator command takes them from the running robot instead of asking for four exports.
+    The sign is the safety kernel's own process: only a secured deploy puts one in
+    ``KERNEL_ENCLAVE``, and it is gone with the robot, unlike a keystore on disk, which says
+    nothing about how the robot runs. Only this user's processes are read: another user's
+    environment is not readable, and root must not take a keystore from one. A robot started
+    by another user or on another host therefore gives no keys, nor one in a container unless
+    this process is root too: then it is found, but its keystore path means nothing here.
+    A domain does not name a robot: a kernel marked for another one than ``robot_hal``
+    (``ROBOT_HAL_ENV``) is passed over, and when an unsecured robot's runs there too, no keys
+    are given, or the caller would leave the graph of that one.
+
+    Args:
+        domain: The ``ROS_DOMAIN_ID`` to look on; empty is 0, as ROS reads it.
+        robot_hal: The HAL node name of the robot meant (``openral_hal_<robot_id>``); ``None``
+            for whichever runs there.
+
+    Raises:
+        ROSConfigError: The robot runs under SROS2, but its keystore is not at that path for
+            this process: it is in a container, or was moved. Or several secured robots with
+            different keystores run on this domain, or another user's robot runs beside ours.
+
+    Example:
+        >>> running_robot_security("not-a-domain")
+        {}
+    """
+    names = ("ROS_SECURITY_ENABLE", "ROS_SECURITY_STRATEGY", "ROS_SECURITY_KEYSTORE")
+    elsewhere = ""
+    robots: list[dict[str, str]] = []
+    kernels, foreign = _kernels_on(domain, robot_hal)
+    if not all(ros_security_enabled(env) for _, env in kernels):
+        return {}
+    for proc, env in kernels:
+        found = {name: env[name] for name in names if name in env}
+        if "ROS_SECURITY_KEYSTORE" in found:
+            path = Path(found["ROS_SECURITY_KEYSTORE"])
+            try:
+                path, its_own = _kernel_keystore(proc, env)
+                ours = path.is_dir() and its_own.is_dir() and path.samefile(its_own)
+            except PermissionError:
+                ours = False
+            except OSError:  # it ended
+                continue
+            if not ours:
+                elsewhere = str(path)
+                continue
+            found["ROS_SECURITY_KEYSTORE"] = str(path)
+        if found not in robots:
+            robots.append(found)
+    ours_is_meant = robot_hal and any(env.get(ROBOT_HAL_ENV) == robot_hal for _, env in kernels)
+    if robots and foreign and not ours_is_meant:
+        raise ROSConfigError(
+            "another user, or a service with more rights, runs a robot on this computer too, and "
+            "its ROS domain can't be read. Export the ROS_SECURITY_* values that the deploy of "
+            "the robot you mean printed, or "
+            "ROS_SECURITY_ENABLE=false if it runs without SROS2."
+        )
+    if len(robots) + bool(elsewhere) > 1:
+        stores = sorted({elsewhere, *(r.get("ROS_SECURITY_KEYSTORE", "?") for r in robots)} - {""})
+        raise ROSConfigError(
+            f"more than one robot runs under SROS2 on ROS_DOMAIN_ID={domain or '0'} "
+            f"({', '.join(stores)}): export "
+            "the ROS_SECURITY_* values that the deploy of the one you mean printed."
+        )
+    if robots:
+        return robots[0]
+    if elsewhere:
+        raise ROSConfigError(
+            f"the robot on ROS_DOMAIN_ID={domain or '0'} runs under SROS2 and its keystore "
+            f"{elsewhere} is not on this file system. Run the command where the robot runs: "
+            "inside the container (`docker exec`). Or copy the keystore out and export the "
+            "ROS_SECURITY_* values that its deploy printed, with the new path."
+        )
+    return {}
+
+
+def missing_keys_hint(env: Mapping[str, str], *, robot_hal: str | None = None) -> str:
+    """Why a process running on ``env`` may see no robot: it has no SROS2 keys. Empty with them.
+
+    ``robot_hal`` as for ``running_robot_security``.
+
+    Example:
+        >>> missing_keys_hint({"ROS_SECURITY_ENABLE": "true"})
+        ''
+    """
+    if ros_security_enabled(env):
+        return ""
+    try:
+        found = running_robot_security(env.get("ROS_DOMAIN_ID", "").strip(), robot_hal=robot_hal)
+    except ROSConfigError as exc:
+        return f" {str(exc)[0].upper()}{str(exc)[1:]}"
+    if found and (exported := env.get("ROS_SECURITY_ENABLE", "").strip()):
+        return (
+            f" The robot here runs under SROS2 and ROS_SECURITY_ENABLE={exported} is exported: "
+            "unset it and start this again."
+        )
+    if found:
+        return (
+            " The robot here runs under SROS2 and this process started without its keys: "
+            "start it again."
+        )
+    return (
+        " A robot under SROS2 that another user, a container or another host runs is not "
+        "visible without its keys: export the ROS_SECURITY_* values its deploy printed."
+    )
+
+
 #: Publishing these moves or releases the robot without the kernel: the kernel's
 #: output, the stop release (the kernel's alone since ADR-0140), an operator jog step
 #: (#847, through the kernel but the operator's alone), and the ``ros2_control`` command
@@ -250,6 +472,7 @@ _PROTECTED_NODES: Final[tuple[str, ...]] = (
     "openral_hardware_estop",
     "openral_human_estop_forwarder",
     "openral_compliance_recorder",
+    "openral_skill_runner",
     "safety_controller",
 )
 _NODE_SERVICES: Final[tuple[str, ...]] = (
