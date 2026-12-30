@@ -95,6 +95,7 @@ def _json_line(text: str, role: str) -> dict[str, Any]:
     raise AssertionError(f"no {role} result in probe output:\n{text}")
 
 
+@pytest.mark.wall_clock  # a 50 ms bound on one cloud: the quiet lane, after the shards
 @pytest.mark.parametrize("hz", [4.0, 10.0])
 def test_megabyte_clouds_cross_the_real_self_filter(hz: float, tmp_path: pathlib.Path) -> None:
     if shutil.which("ros2") is None:
