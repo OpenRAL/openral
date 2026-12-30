@@ -13,6 +13,8 @@ from collections.abc import Iterator
 import pytest
 from openral_core import ros_signals
 
+from tests.sim.safety._kernel_subprocess import isolated_domain_id
+
 _SIGNALS = [signal.SIGINT, signal.SIGTERM, signal.SIGHUP]
 
 
@@ -93,7 +95,7 @@ def test_a_node_without_timers_ends_when_its_context_closes(closes: str) -> None
             return answer
 
     context = Context()
-    context.init(domain_id=50 + os.getpid() % 50)
+    context.init(domain_id=isolated_domain_id())
     node = rclpy.create_node("no_timers", context=context)
     returned = threading.Event()
 

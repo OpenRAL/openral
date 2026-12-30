@@ -169,9 +169,8 @@ def bring_up(
     Yields the `ros2_control_node`, which leads its own process group.
 
     Skips (never fakes) when the host cannot run the stack. The children inherit the caller's
-    `ROS_DOMAIN_ID`, which is what keeps this graph off any real robot's domain. Deliberately
-    NOT setting `ROS_AUTOMATIC_DISCOVERY_RANGE` — see `tests/sim/conftest.py` for the hang it
-    causes across a process boundary the test does not launch into a single environment.
+    `ROS_DOMAIN_ID` and discovery range, which keep this graph off any real robot's (root
+    `conftest.py`).
     """
     reason = unavailable()
     if reason is not None:

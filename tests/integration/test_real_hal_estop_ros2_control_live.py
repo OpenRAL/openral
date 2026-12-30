@@ -54,12 +54,6 @@ from tests.integration._ros2_control_stack import (
     write_controller_config,
     write_generic_system_urdf,
 )
-from tests.sim.safety._kernel_subprocess import isolated_domain_id
-
-# Confine this graph to its own DDS domain before any rclpy import — the stack's children
-# inherit it, and the point is to stay off any real robot's domain. `setdefault` keeps an
-# operator's own export authoritative.
-os.environ.setdefault("ROS_DOMAIN_ID", str(isolated_domain_id()))
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 

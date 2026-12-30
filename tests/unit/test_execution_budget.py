@@ -108,7 +108,7 @@ class _Graph:
 
     def __init__(self) -> None:
         self.ctx = Context()
-        domain = 50 + (isolated_domain_id() + next(_DOMAIN_SEQ)) % 50
+        domain = isolated_domain_id(next(_DOMAIN_SEQ))
         rclpy.init(context=self.ctx, domain_id=domain)
         self.sim_node = Node(
             "test_sim_time_consumer",

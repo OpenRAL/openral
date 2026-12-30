@@ -98,8 +98,7 @@ def _domain_with_every_place_free() -> int:
     The domain of the tests before this one in the same process can still hold a node. Below 100
     the ports are also outside the range from which Linux gives every node its sending port.
     """
-    first = isolated_domain_id() - 50
-    for domain in (50 + (first + i) % 50 for i in range(50)):
+    for domain in map(isolated_domain_id, range(50)):
         with ExitStack() as held:
             try:
                 for port in range(7410 + 250 * domain, 7410 + 250 * domain + 2 * _DEFAULT_PLACES):

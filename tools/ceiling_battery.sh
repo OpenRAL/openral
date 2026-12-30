@@ -13,8 +13,7 @@
 # on (`tools/round_power.py`).
 #
 # Each worker gets its own ROS_DOMAIN_ID (SimSensorBridge reads
-# `count_publishers` to decide, see tests/sim/conftest.py); all workers share
-# ONE XR-1 sidecar (see below).
+# `count_publishers` to decide); all workers share ONE XR-1 sidecar (see below).
 #
 # Usage:  ROUNDS=10 WORKERS=2 bash tools/ceiling_battery.sh
 set -eo pipefail

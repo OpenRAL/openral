@@ -44,6 +44,7 @@
 #include <rclcpp/rclcpp.hpp>
 
 #include "octomap_voxel_bridge.hpp"
+#include "own_graph.hpp"
 
 namespace bridge = openral_octomap_bridge;
 using namespace std::chrono_literals;
@@ -66,7 +67,7 @@ constexpr double kHalfPi = 1.5707963267948966;
 
 class BridgeSelfBodyClearing : public ::testing::Test {
 protected:
-  static void SetUpTestSuite() { rclcpp::init(0, nullptr); }
+  static void SetUpTestSuite() { init_own_graph(); }
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 
   void start(const std::vector<rclcpp::Parameter>& extra = {}) {

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 import threading
 import time
@@ -17,6 +16,7 @@ pytest.importorskip("torch")
 
 def test_a_failed_model_load_is_retried_on_the_next_configure(
     monkeypatch: pytest.MonkeyPatch,
+    ros_domain: int,
 ) -> None:
     """The network drops after the video model: the next configure must load the rest."""
     from lifecycle_msgs.msg import Transition
@@ -25,8 +25,6 @@ def test_a_failed_model_load_is_retried_on_the_next_configure(
 
     from tests.integration.fakes.fake_sam2_hub import FakeSam2Hub
 
-    monkeypatch.setenv("ROS_DOMAIN_ID", str(110 + os.getpid() % 90))
-    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
     monkeypatch.setattr(sys, "argv", ["instance_mask_propagator_node", "--camera", "head"])
     hub = FakeSam2Hub(monkeypatch)
 

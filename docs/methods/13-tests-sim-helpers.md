@@ -7,12 +7,12 @@ Shared subprocess + envelope wiring for the C++ safety-kernel digital-twin sim t
 ### `tests/sim/safety/_kernel_subprocess.py`
 _Shared lifecycle helpers for kernel-twin tests._
 
-- `isolated_domain_id() -> int` — Pick an unused `ROS_DOMAIN_ID` so concurrent kernel subprocesses don't cross-talk. (L43)
-- `start_kernel(*, domain_id, robot_yaml, ...) -> subprocess.Popen` — Launch the `openral_safety_kernel` binary with the test's robot manifest under an isolated DDS domain. (L133)
-- `terminate_kernel(proc, *, sigint_grace_s=2.0) -> int | None` — SIGINT → SIGKILL teardown; returns the exit status (`None` if it outlived the SIGKILL wait). (L227)
-- `activate_kernel_node(domain_id, *, node_name="openral_safety_kernel") -> None` — Run the configure → activate lifecycle transitions against the spawned kernel node (uses `ros2 lifecycle set …`); extracted from the four kernel-twin tests so the lifecycle ceremony lives once. (L256)
-- `kernel_param_args_from_dict(params) -> list[str]` — Format a dict of kernel parameters as `-p key:=value` argv pairs, for tests that hand-roll specific envelope values rather than drive the kernel from a real `RobotDescription`. (L86)
-- `kernel_param_args(robot_description) -> list[str]` — Synthesise the safety envelope from a robot manifest and emit each canonical field as a `--ros-args -p key:=value` argv list (mirrors `deploy_e2e.launch.py` in-process). (L101)
+- `isolated_domain_id(offset=0) -> int` — A `ROS_DOMAIN_ID` in 50-99 picked by pytest PID, so concurrent kernel subprocesses don't cross-talk; never the one that the shell had exported. `offset` picks a second one. (L43)
+- `start_kernel(*, domain_id, robot_yaml, ...) -> subprocess.Popen` — Launch the `openral_safety_kernel` binary with the test's robot manifest under an isolated DDS domain. (L139)
+- `terminate_kernel(proc, *, sigint_grace_s=2.0) -> int | None` — SIGINT → SIGKILL teardown; returns the exit status (`None` if it outlived the SIGKILL wait). (L233)
+- `activate_kernel_node(domain_id, *, node_name="openral_safety_kernel") -> None` — Run the configure → activate lifecycle transitions against the spawned kernel node (uses `ros2 lifecycle set …`); extracted from the four kernel-twin tests so the lifecycle ceremony lives once. (L262)
+- `kernel_param_args_from_dict(params) -> list[str]` — Format a dict of kernel parameters as `-p key:=value` argv pairs, for tests that hand-roll specific envelope values rather than drive the kernel from a real `RobotDescription`. (L92)
+- `kernel_param_args(robot_description) -> list[str]` — Synthesise the safety envelope from a robot manifest and emit each canonical field as a `--ros-args -p key:=value` argv list (mirrors `deploy_e2e.launch.py` in-process). (L107)
 
 ### `tests/integration/_ros2_control_stack.py`
 _A real `ros2_control` graph with only the motors left out — `controller_manager` (`ros2_control_node`), real `JointTrajectoryController`s, a real `joint_state_broadcaster`, `mock_components/GenericSystem` as the hardware. Shared by `tests/sim/test_openarm_hal_ros2_control.py` (the actuation path) and `tests/integration/test_real_hal_estop_ros2_control_live.py` (the e-stop path, issue #295)._
@@ -21,9 +21,9 @@ _A real `ros2_control` graph with only the motors left out — `controller_manag
 - `write_generic_system_urdf(path, *, name, joints) -> Path` — Minimal serial-chain URDF whose `<ros2_control>` block is `GenericSystem`, one revolute joint per name with a position command interface and position + velocity state interfaces. The mock echoes commands into state, so a joint reads back what it was last told. (L79)
 - `write_controller_config(path, controllers, *, update_rate=100) -> Path` — `controller_manager` params: a broadcaster plus one JTC per `{name: joints}` entry. (L118)
 - `spawn(argv, log, env)` / `terminate(process)` — One ROS node per process group; SIGINT → SIGKILL teardown that takes `ros2 run`'s child with it. (L141)
-- `bring_up(tmp, *, urdf, config, controllers)` [contextmanager] — `robot_state_publisher` + `ros2_control_node`, then the spawner per controller (its exit code is the readiness signal). Children inherit `ROS_DOMAIN_ID`; never sets `ROS_AUTOMATIC_DISCOVERY_RANGE` (see `tests/sim/conftest.py` for the hang). (L164)
-- `driver_node(name)` [contextmanager] — `(node, spin)` on a private rclpy context. (L258)
-- `wait_until(spin, predicate, timeout_s) -> bool` — Poll, never a bare sleep; DDS discovery takes a beat. (L290)
+- `bring_up(tmp, *, urdf, config, controllers)` [contextmanager] — `robot_state_publisher` + `ros2_control_node`, then the spawner per controller (its exit code is the readiness signal). Children inherit the run's `ROS_DOMAIN_ID` and discovery range (root `conftest.py`). (L164)
+- `driver_node(name)` [contextmanager] — `(node, spin)` on a private rclpy context. (L257)
+- `wait_until(spin, predicate, timeout_s) -> bool` — Poll, never a bare sleep; DDS discovery takes a beat. (L289)
 
 ### `tests/integration/_ros_pkg.py`
 _The skip probe for pure-ament packages (an RMW, a vendor launch package) that have no Python module to `importorskip`. Shared by the integration `conftest.py` (MoveIt demo), `test_cumotion_moveit_franka.py`, `test_large_cloud_transport_live.py` and `test_sros2_enclaves_live.py`._
@@ -34,4 +34,4 @@ _The skip probe for pure-ament packages (an RMW, a vendor launch package) that h
 _The `deploy_e2e.launch.py` loader and launch walker for launch tests, plus the ROS scope those tests compose under. `tests/integration/test_real_bringup_graph_gate_live.py` loads it by path._
 
 - `ROS_SCOPE_VARS: tuple[str, ...]` — Every variable `openral_core.ros_graph_scope` reads to decide a graph's reach (range, peers, opt-in, RMW, discovery server, vendor XML, SROS2 trio). (L24)
-- `set_ros_scope(monkeypatch, env) -> None` — Clear every `ROS_SCOPE_VARS` entry, then export `env`, for one test. Only for a graph that runs in that environment alone (a LOCALHOST range across a process boundary the test does not launch hangs, see `tests/sim/conftest.py`). The package conftest's `host_confined_ros_graph` fixture applies the scope `openral deploy run` gives a real robot through it. (L40)
+- `set_ros_scope(monkeypatch, env) -> None` — Clear every `ROS_SCOPE_VARS` entry, then export `env`, for one test. Only for a graph that runs in that environment alone, since it also drops the range that keeps a test run on this host. The package conftest's `host_confined_ros_graph` fixture applies the scope `openral deploy run` gives a real robot through it. (L40)

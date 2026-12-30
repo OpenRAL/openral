@@ -28,7 +28,7 @@ anyone on the same network as the robot host can:
 - The domain is a stable hash of the `robot_id` into 10-101 (above 101 collides
   with Linux ephemeral ports), re-hashed if it lands on a reserved domain
   (`RESERVED_DOMAINS`): 0, 42 (`tools/_demo_env.sh`), 77 (the sim), 50-99
-  (per-PID test domains and lab harnesses) and 100-101 (package test conftests).
+  (per-PID test domains and lab harnesses) and 100-230 (test runs).
   39 domains remain free (10-49 minus 42), so several robot ids can share one
   (`openarm`, `makermods_metal` and `openamrobot_v2` all derive 43).
 - An exported non-empty `ROS_DOMAIN_ID` wins; an exported empty value of either
@@ -179,7 +179,7 @@ Run `openral security init <robot_id>` on the robot host and copy the keystore
 (see [what each host needs](#set-it-up)). Then, on **every** host of that graph:
 
 ```bash
-export ROS_DOMAIN_ID=23                     # same value everywhere; not 0 or a reserved one
+export ROS_DOMAIN_ID=23                     # same value everywhere; 1-49, not 42
 export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET # or LOCALHOST + ROS_STATIC_PEERS=<ip>
 export ROS_SECURITY_ENABLE=true ROS_SECURITY_STRATEGY=Enforce ROS_SECURITY_KEYSTORE=<keystore>
 export OPENRAL_ALLOW_NETWORK_ROS=1          # on the host running `openral deploy run`

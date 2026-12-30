@@ -57,6 +57,7 @@
 #include <std_msgs/msg/empty.hpp>
 #include <std_srvs/srv/trigger.hpp>
 
+#include "own_graph.hpp"
 #include "provider_test_prefix.hpp"
 #include "recorder_log.hpp"
 
@@ -119,8 +120,7 @@ protected:
     // gamble entirely. Overwrites a caller's value on purpose — a test that
     // can be contaminated by the environment is the defect, not the
     // environment.
-    setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "OFF", 1);
-    rclcpp::init(0, nullptr);
+    init_own_graph();
   }
   void TearDown() override { rclcpp::shutdown(); }
 

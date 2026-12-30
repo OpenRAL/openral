@@ -89,12 +89,9 @@ def _cumotion_moveit_graph() -> Any:
     _require_live_cumotion_stack()
     repo_root = Path(__file__).resolve().parents[2]
     launch_path = repo_root / "tests" / "integration" / "cumotion_panda_moveit_launch.py"
-    env = {**os.environ, "ROS_DOMAIN_ID": str(120 + (os.getpid() % 100))}
-    os.environ["ROS_DOMAIN_ID"] = env["ROS_DOMAIN_ID"]
     with tempfile.NamedTemporaryFile(prefix="openral-cumotion-moveit-", suffix=".log") as log:
         proc = subprocess.Popen(
             ["ros2", "launch", str(launch_path)],
-            env=env,
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
@@ -127,8 +124,11 @@ def _cumotion_moveit_graph() -> Any:
                 proc.wait(timeout=5)
 
 
-def test_moveit_joints_rskill_plans_with_cumotion_pipeline() -> None:
-    """MoveGroup request with cuMotion pipeline id returns replayable waypoints."""
+def test_moveit_joints_rskill_plans_with_cumotion_pipeline(ros_domain: int) -> None:
+    """MoveGroup request with cuMotion pipeline id returns replayable waypoints.
+
+    In a domain of its own: the ``move_group_subprocess`` demo stays up on the run's.
+    """
     import rclpy
     from openral_core import ComputeSpec, RobotDescription, ROSRskillGoalSatisfied, RSkillManifest
     from openral_core.schemas import ControlMode

@@ -16,6 +16,8 @@
 #include <thread>
 #include <vector>
 
+#include <unistd.h>
+
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <gtest/gtest.h>
 #include <sensor_msgs/msg/joint_state.hpp>
@@ -24,6 +26,7 @@
 #include <openral_msgs/msg/occupancy_voxels.hpp>
 #include <rclcpp/rclcpp.hpp>
 
+#include "own_graph.hpp"
 #include "peer_voxels.hpp"
 
 namespace bridge = openral_octomap_bridge;
@@ -31,11 +34,26 @@ using namespace std::chrono_literals;
 
 namespace {
 
-// A domain for the peer that is not this process's own.
-std::size_t peer_domain() {
+// The two graphs of this test, on this machine alone: OFF would also part the peer from the
+// producer's reader of it. Two of the domains reserved for tests (50-99), by process, and
+// neither the simulator's (77) nor the shell's, which may be a robot's.
+struct Domains {
+  std::size_t own;
+  std::size_t peer;
+};
+
+Domains own_domains() {
   const char* env = std::getenv("ROS_DOMAIN_ID");
-  const long own = env != nullptr ? std::strtol(env, nullptr, 10) : 0;
-  return own == 77 ? 78U : 77U;
+  // As ROS reads it: 0x33 and +51 are 51 too.
+  const auto shell = std::strtoul(env != nullptr ? env : "", nullptr, 0);
+  std::vector<std::size_t> free;
+  for (std::size_t domain = 50; domain < 100; ++domain) {
+    if (domain != 77 && domain != shell) {
+      free.push_back(domain);
+    }
+  }
+  const auto pid = static_cast<std::size_t>(getpid());
+  return {free[pid % free.size()], free[(pid + 1) % free.size()]};
 }
 
 geometry_msgs::msg::TransformStamped identity(const std::string& child) {
@@ -62,8 +80,9 @@ bool occupied(const openral_msgs::msg::OccupancyVoxels& g, double x, double y, d
 }  // namespace
 
 TEST(PeerVoxelsNode, APeerWithAPhantomJointVelocityStaysInEveryPublishedGrid) {
-  rclcpp::init(0, nullptr);
-  const std::size_t domain = peer_domain();
+  const auto [own_domain, domain] = own_domains();
+  setenv("ROS_DOMAIN_ID", std::to_string(own_domain).c_str(), 1);
+  init_own_graph("LOCALHOST");
 
   // The peer's graph, on its own domain: a static base pose and joint states at 5 Hz, so
   // a sample is up to 0.2 s old when the producer's 20 Hz timer reads it. The joint

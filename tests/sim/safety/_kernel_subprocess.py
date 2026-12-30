@@ -40,9 +40,15 @@ if TYPE_CHECKING:
     from openral_core import RobotDescription
 
 
-def isolated_domain_id() -> int:
-    """Return a deterministic ROS_DOMAIN_ID isolated per pytest PID."""
-    return 50 + (os.getpid() % 50)
+def isolated_domain_id(offset: int = 0) -> int:
+    """A ``ROS_DOMAIN_ID`` in 50-99, isolated per pytest PID, or the ``offset``-th one after it.
+
+    Never one that the shell had exported, a robot may be on it (see the root ``conftest.py``),
+    nor 77: ``openral deploy sim`` runs there.
+    """
+    shell = os.environ.get("OPENRAL_TEST_SHELL_ROS_DOMAINS", "").split()
+    domains = [d for d in range(50, 100) if d != 77 and str(d) not in shell]
+    return domains[(os.getpid() + offset) % len(domains)]
 
 
 def _format_param(value: object) -> str:
