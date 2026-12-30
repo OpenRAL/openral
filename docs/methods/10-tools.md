@@ -17,6 +17,13 @@ _Drives a lifecycle node through `configure` → `activate` after `ros2 launch` 
 - `_STATE_TO_TRANSITION: dict[str, list[int]]` (L41) — `--target` → the `Transition` constants to drive in order (`inactive` = CONFIGURE; `active` = CONFIGURE then ACTIVATE).
 - `main() -> int` (L154) — CLI entry; parses `--node` / `--target` / `--required` / `--service-timeout-s` / `--transition-timeout-s` (documented above) and drives the transitions via `_drive_transition`. Exits 0 only when `--target` is confirmed: the state `_drive_transition` confirmed the last transition in (a read of its goal state, or `success=True` → `_CONFIRMED_STATE`), not one more `get_state` read, whose 5 s timeout on a busy node read `""`; with no transition to drive, the first read. `deploy_e2e.launch.py` gates Nav2 on the HAL autostart's exit code, and on a sim HAL a non-zero exit (the HAL never reached ACTIVE) ends the graph with exit 1 and an ERROR-level `FATAL:` line. Runs with `output="screen"` there, so its own reason (a transition timeout, an absent service) is on the console.
 
+### `tools/wait_for_free_kernel.py`
+_Holds a deploy's robot driver back while the safety kernel is stopped. Run by `_StartGate` of `deploy_e2e.launch.py`, which starts the driver when it exits 0._
+
+- `held_back_by(heard: Heard | None, now_ns) -> str | None` (L43) — Why the driver must not start now; `None` only for a live kernel that is not stopped (`KernelStatus.is_free`). No status, or one sent more than `SAFETY_STATUS_LIVENESS_S` ago or in the future, counts as stopped.
+- `class Heard(NamedTuple)` (L35) — The newest `/openral/safety_status`, its reason, and the middleware's send time (ROS time stands still in a simulation without its HAL).
+- `main() -> int` (L54) — Waits without a time limit, prints why at once and every `_REPEAT_S` (30 s) with the reset command (`--robot` adds the id). 0 once free; 1 when interrupted or when its launch is gone.
+
 ### `tools/profile_policy_load.py`
 _One-shot wall-time breakdown of a single policy load. Drives `openral_sim.factory.make_policy` against an in-tree rSkill manifest and prints a phase-by-phase summary. Use when a launch or `openral sim run` is slow to first action, to see where the seconds go._
 _Wired as `just profile-load <rskill> [args]`. Families whose adapter lacks a phase-timer helper report "no phase_timer events captured", but the end-to-end total is still valid._

@@ -70,6 +70,14 @@ private:
 /// robot's under its other name. One that cannot be read is among them; a missing one is not.
 std::vector<std::string> records_not_clear(const std::string& pattern);
 
+/// Is there a note at `path` of a deploy that did not end as planned? Its first line goes to
+/// `text`, printable ASCII only; empty when there is a note that cannot be read.
+bool note_exists(const std::string& path, std::string& text);
+
+/// The stop record of the unit whose deploy left the note at `path`: `<record>` for
+/// `<record>.<when>.unplanned`. Empty for any other file.
+std::string unit_that_noted(const std::string& path);
+
 /// Delete the record at `path`, for a person who reset the robot. Its own next kernel then finds
 /// no record and starts latched, so this never hides a stop from it. False when that failed, when
 /// a running kernel holds the record, or when another file has taken its name.

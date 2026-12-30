@@ -74,7 +74,7 @@ def test_fixed_arm_manifest() -> None:
     actions = {a.id: a for a in manifest.actions}
     assert manifest.actions[0].id == "estop"
     assert (actions["estop"].min_role, actions["estop"].remote) == ("viewer", True)
-    assert actions["estop_reset"].confirm == "Is the work cell clear?"
+    assert actions["estop_reset"].confirm == "Is the work cell clear? The arms can get power."
     assert not actions["estop_reset"].remote  # remote control off
     assert actions["prompt"].args_schema is not None
     assert actions["prompt"].args_schema["required"] == ["text"]
