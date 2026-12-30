@@ -34,9 +34,7 @@ namespace {
 class ExemptionProviderKernelTest : public ::testing::Test {
 protected:
   static void SetUpTestSuite() { osk_test::serve_test_providers(); }
-  void SetUp() override {
-    init_own_graph();
-  }
+  void SetUp() override { init_own_graph(); }
   void TearDown() override { rclcpp::shutdown(); }
 
   // A 2-link collision model (link names "link0", "link1"), world voxels on, plus the provider
