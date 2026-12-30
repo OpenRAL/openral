@@ -237,8 +237,8 @@ terminal, a stalled ssh session) or is gone, console lines that do not fit are l
 this, a full pipe would hold up the e-stop. The node's own lines still reach `/rosout` and the
 ROS log files; the lines of the HAL classes only OTLP. A simulated HAL still waits, because its
 simulator processes share the output. So does a HAL on a terminal of another user (`sudo -u`).
-The safety kernel, the deadman and the other stop nodes can still wait on their output, so
-do not leave a deploy's terminal frozen.
+The safety kernel and the other nodes that can stop the robot do not wait for a reader either. When
+the reader is gone, the safety kernel stops the robot (`cpp/openral_safety_kernel/README.md`).
 
 **An SO-100/SO-101 has no brakes: whenever torque goes off, a raised arm falls.** Support it
 before you stop or end a deploy.

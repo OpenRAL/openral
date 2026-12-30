@@ -39,6 +39,7 @@ def _node(
         mission=mission,
         awaiting_operator=None,
         safety_latched=False,
+        safety_needs_restart=False,
         operator_hold=OperatorHold(),
         advance_mission=advance_mission,
     )
@@ -107,6 +108,19 @@ def test_a_latch_nobody_resets_ends_the_mission_as_blocked(monkeypatch: Any) -> 
     node._check_liveness()
     assert len(node.advanced) == 3 and all(v.startswith("blocked") for v in node.advanced)
     assert node._renderer.mission.active() is None
+
+
+def test_a_mission_ended_by_a_dead_launch_names_the_restart(monkeypatch: Any) -> None:
+    clock = {"t": 0.0}
+    monkeypatch.setattr("time.monotonic", lambda: clock["t"])
+    node = _node(["a"])
+    node._renderer.safety_latched = node._renderer.safety_needs_restart = True
+    node._check_liveness()
+    clock["t"] += 61.0
+    node._check_liveness()
+    (verdict,) = node.advanced
+    assert verdict.startswith("blocked") and "start it again" in verdict
+    assert "resets" not in verdict
 
 
 def test_a_reset_no_operator_follows_up_ends_the_mission_as_blocked(monkeypatch: Any) -> None:

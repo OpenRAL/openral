@@ -98,6 +98,10 @@ uint8 DROP_JOG_ACTIVE             = 112
 uint8 DROP_JOG_REFUSED            = 113
 uint8 DROP_JOG_IDLE               = 114
 
+# Latched: whoever started the kernel (`ros2 launch`, a terminal) is gone, so nobody
+# supervises the robot. No reset is accepted; the deploy must be started again.
+uint8 DROP_OUTPUT_GONE            = 115
+
 # Not a drop: the kernel is publishing a hold in place of a refused command and
 # has done so for half the cap above. Nothing is dropped and nothing is latched;
 # the next accepted chunk publishes DROP_NONE.

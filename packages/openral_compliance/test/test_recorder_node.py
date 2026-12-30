@@ -205,9 +205,14 @@ class _Graph:
         self.executor.spin_once(timeout_sec=0.2)
 
     def publish_status(
-        self, *, latched: bool, drop_reason: int = SafetyStatus.DROP_NONE, stop_epoch: int = 0
+        self,
+        *,
+        latched: bool,
+        drop_reason: int = SafetyStatus.DROP_NONE,
+        stop_epoch: int = 0,
+        detail: str = "",
     ) -> None:
-        msg = SafetyStatus(stop_epoch=stop_epoch)
+        msg = SafetyStatus(stop_epoch=stop_epoch, detail=detail)
         msg.latched = latched
         msg.drop_reason = drop_reason
         before = self.statuses
@@ -658,6 +663,28 @@ def test_a_reset_and_a_second_stop_between_two_latched_statuses(
         _spin_until(g.executor, lambda: False, timeout_s=STOP_EXPLAIN_WINDOW_S + 0.5)
         assert [s.drop_reason for s in _stops()] == ([first] if same_reason else [first, second])
         assert len(_interventions()) == (0 if same_reason else 1)
+    finally:
+        g.close()
+
+
+@pytest.mark.parametrize("stopped_already", [False, True])
+def test_a_launch_that_dies_during_a_stop_is_no_reset(
+    ros_context: None, stopped_already: bool
+) -> None:
+    """The kernel gives the standing stop a new reason then. One more /openral/estop just before
+    raises the count too, and no reset came in between."""
+    _EXPORTER.clear()
+    g = _Graph(f"compliance_recorder_launch_gone_{stopped_already}".lower())
+    first, second = SafetyStatus.KIND_COLLISION, SafetyStatus.DROP_OUTPUT_GONE
+    detail = "nobody supervises the robot" + "; stopped before that: contact" * stopped_already
+    try:
+        g.bring_up()
+        g.publish_status(latched=False, stop_epoch=100)
+        g.publish_status(latched=True, drop_reason=first, stop_epoch=101)
+        g.publish_status(latched=True, drop_reason=second, stop_epoch=102, detail=detail)
+        _spin_until(g.executor, lambda: False, timeout_s=STOP_EXPLAIN_WINDOW_S + 0.5)
+        assert [s.drop_reason for s in _stops()] == [first, second][: 2 - stopped_already]
+        assert len(_interventions()) == (not stopped_already)
     finally:
         g.close()
 

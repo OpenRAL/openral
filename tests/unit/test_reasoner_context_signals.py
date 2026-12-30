@@ -24,6 +24,7 @@ from openral_reasoner.context import (
     FailureEventRecord,
     PerceptionEventRecord,
     SafetyStateRecord,
+    reflect_on_failure,
 )
 
 _S = 1_000_000_000
@@ -85,6 +86,27 @@ def test_safety_latched_renders_and_bumps_only_on_change() -> None:
     assert r.seq == seq + 2
     assert r.safety_latched
     assert "LATCHED reason=EXTERNAL_ESTOP" in r.render(world_state=None)
+
+
+def test_a_kernel_whose_launch_is_gone_needs_a_restart_not_a_reset() -> None:
+    """The kernel refuses every reset of this stop, so the model must not ask for one."""
+    r = _renderer([10.0])
+    why = "drop_output_gone (whoever started the safety kernel is gone)"
+    r.set_safety_status(SafetyStateRecord(latched=True, reason=why, stamp_ns=int(10 * _S)))
+    assert r.safety_needs_restart
+    line = next(ln for ln in r.render(world_state=None).splitlines() if "LATCHED" in ln)
+    assert "end the deploy and start it again" in line
+    assert "until the operator resets" not in line
+    hint = reflect_on_failure(
+        "aborted", f"/openral/safety_status:{why}", failure_kind="FAILURE_SAFETY_ESTOP"
+    )
+    assert "end the deploy and start it again" in hint
+    assert "until a human resets" not in hint
+    r.set_safety_status(
+        SafetyStateRecord(latched=True, reason="drop_external_estop", stamp_ns=int(10 * _S))
+    )
+    assert not r.safety_needs_restart
+    assert "until the operator resets the e-stop" in r.render(world_state=None)
 
 
 def test_a_workspace_hold_reads_as_a_hold_not_a_drop() -> None:
