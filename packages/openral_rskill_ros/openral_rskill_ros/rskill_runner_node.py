@@ -2491,16 +2491,16 @@ if _ROS2_AVAILABLE:
                 # ``finally`` so every exit path (estop / error / cancel /
                 # success / safety re-raise) closes the episode with the
                 # resolved success flag.
+                # A goal-built declaration's lifetime floor is its budget, which starts now,
+                # after every pre-execution wait (a scene / approach one keeps its own). A wait
+                # for an abandoned MoveIt plan, below, makes no contact allowance last longer.
+                if goal_grasp:
+                    self._extend_grasp_declaration(deadline_s)
                 episode_task = req.prompt or rskill_id
                 self._publish_episode_start(task_string=episode_task)
                 try:
                     try:
                         self._wait_for_abandoned_plans(skill, goal_handle)
-                        # A goal-built declaration's lifetime floor is its budget, which starts
-                        # now, after every pre-execution wait (a scene / approach one keeps its
-                        # own).
-                        if goal_grasp:
-                            self._extend_grasp_declaration(deadline_s)
                         exit_reason = self._run_until_done_or_deadline(
                             goal_handle=goal_handle,
                             skill=skill,
