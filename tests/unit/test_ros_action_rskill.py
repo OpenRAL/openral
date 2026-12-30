@@ -1713,6 +1713,7 @@ def test_a_client_whose_goal_never_confirmed_ended_stays_in_the_wait_set(
     )
     monkeypatch.setattr(mod, "_ABANDONED_PLANS", [])
     before = list(mod._RETIRED_ACTION_CLIENTS)
+    monkeypatch.setattr(mod, "_UNTERMINATED_ACTION_CLIENTS", [])  # earlier tests' leftovers
     client = fake._client
     done = {"v": False}
     fake.unterminated_result_future = SimpleNamespace(done=lambda: done["v"])

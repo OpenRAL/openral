@@ -4473,3 +4473,54 @@ def test_a_condition_that_only_labels_does_not_end_the_run() -> None:
     assert result.task_outcome == ExecuteRskill.Result.TASK_SUCCEEDED
     outcome = TaskOutcome.model_validate_json(result.task_outcome_json)
     assert (outcome.verdict, outcome.source) == (TaskVerdict.SUCCEEDED, "success_condition")
+
+
+@pytest.mark.parametrize("armed", ["grasp", "place", "nothing"])
+def test_the_move_home_with_a_contact_allowance_waits_for_no_abandoned_plan(
+    monkeypatch: pytest.MonkeyPatch, armed: str
+) -> None:
+    """The allowance is withdrawn after that move: a wait or a longer plan would hold it longer."""
+    from types import SimpleNamespace
+
+    from openral_core import RSkillManifest
+    from openral_core.exceptions import ROSRskillGoalSatisfied
+    from openral_rskill import ros_action_rskill as mod
+
+    manifest = RSkillManifest.from_yaml(
+        str(_REPO / "rskills" / "rskill-moveit" / "rskill.yaml")
+    ).model_copy(update={"embodiment_tags": ["so100_follower"]})
+    ends_at = [0.0]
+    planned: list[tuple[bool, bool]] = []
+
+    class _Plans(mod.ROSActionRskill):
+        def _configure_impl(self) -> None:
+            """No move_group here: only the order counts."""
+
+        def step(self, world_state: Any) -> Any:  # type: ignore[misc]  # reason: only the order counts
+            planned.append((time.monotonic() >= ends_at[0], self.keep_result_deadline))
+            raise ROSRskillGoalSatisfied("home")
+
+    with _compose_harness() as (_executor, runtime, _s, _observed):
+        runner = runtime.skill_runner_node
+        home = _Plans(
+            manifest=manifest,
+            ros_node=runner,
+            robot_description=None,
+            prompt="",
+            prompt_metadata_json="",
+        )
+        home.configure()
+        home.activate()
+        if armed != "nothing":
+            # Fresh, for the 120 s that the move home gets.
+            now_ns = runner.get_clock().now().nanoseconds
+            declaration = SimpleNamespace(target_id="obj:box", stamp_ns=now_ns, timeout_s=120.0)
+            monkeypatch.setattr(runner, f"_active_{armed}_declaration", declaration)
+        ends_at[0] = time.monotonic() + 1.0
+        ended = SimpleNamespace(done=lambda: time.monotonic() >= ends_at[0])
+        plan = mod._AbandonedPlan(runner, object(), ended, time.monotonic() + 30.0)
+        monkeypatch.setattr(mod, "_ABANDONED_PLANS", [plan])
+        handle = SimpleNamespace(is_cancel_requested=False, goal_id=SimpleNamespace(uuid=[7] * 16))
+        assert runner._run_approach_skill(home, handle, cancellable=False) is True
+        monkeypatch.undo()  # the harness retracts what is really armed
+    assert planned == [(True, False) if armed == "nothing" else (False, True)]

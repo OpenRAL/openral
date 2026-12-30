@@ -3675,12 +3675,18 @@ if _ROS2_AVAILABLE:
                     )
                 return None
 
+            allowance = (
+                self._active_grasp_declaration is not None
+                or self._active_place_declaration is not None
+            )
+            # Nor may a wait: the move home at a goal's end (not cancellable) then plans at once.
+            waits = cancellable or not allowance
             if isinstance(approach, ROSActionRskill):
                 # The planning step blocks for as long as MoveIt searches: what ends the goal
                 # ends the search instead of waiting for it.
                 approach.stop_check = _approach_ended
                 # A plan that may take longer would make a contact allowance end later.
-                approach.keep_result_deadline = self._active_grasp_declaration is not None
+                approach.keep_result_deadline = allowance
             # The first step plans (MoveIt) and publishes nothing until the plan returns: the
             # deadman bounds that step by the plan's own deadline, not the 8 s stream
             # deadline (openral-pro#109: planning past 8 s on a loaded host e-stopped it).
@@ -3705,7 +3711,7 @@ if _ROS2_AVAILABLE:
                     next_tick_deadline = _pace_tick(next_tick_deadline, period_s)
                     if _approach_ended() is not None:
                         return False
-                    if isinstance(approach, ROSActionRskill):
+                    if waits and isinstance(approach, ROSActionRskill):
                         # On the clock that times the grasp declaration.
                         began_ns = self.get_clock().now().nanoseconds
                         approach.let_abandoned_plans_end()
