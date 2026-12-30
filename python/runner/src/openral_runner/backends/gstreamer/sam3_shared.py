@@ -20,7 +20,7 @@ activation peaks on a GPU shared with a policy.
 
 from __future__ import annotations
 
-import os
+import re
 import threading
 from dataclasses import dataclass
 from typing import Any
@@ -39,9 +39,9 @@ _TRANSFORMERS_PIN = ">=5.22.0,<5.23.0"
 
 _CACHE_LOCK = threading.Lock()
 _CACHE: dict[tuple[str, str], SharedSam3] = {}
-#: Why an incomplete ``(model class, repo, commit)`` was refused: a commit does not change, and
+#: Why an incomplete ``(model class, "repo@<commit>")`` was refused: a commit does not change, and
 #: a detector that asks at every tick must not read gigabytes each time.
-_REFUSED: dict[tuple[str, str, str], str] = {}
+_REFUSED: dict[tuple[str, str], str] = {}
 
 
 @dataclass
@@ -111,7 +111,9 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
 
     device = _resolve_device(torch, device)
     key = (weights_source, device)
+    needed = (Sam3Model, Sam3TrackerModel) if tracker else (Sam3Model,)
     with _CACHE_LOCK:
+        _raise_if_refused(needed, weights_source)  # before the Hub is asked, or a file read
         entry = _CACHE.get(key)
         if entry is None:
             # A model is kept under the commit that was checked, so ``repo`` and its
@@ -119,9 +121,7 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
             key = (require_finished_check(weights_source, what="SAM 3"), device)
             entry = _CACHE.get(key)
         repo, revision = split_repo_revision_or_main(key[0], what="SAM 3")
-        if tracker:
-            # Before the detector is read: a retried activation must not load it for nothing.
-            _raise_if_refused(Sam3TrackerModel, repo, revision)
+        _raise_if_refused(needed, key[0])  # an unpinned source, now at its commit
         dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
         if entry is None:
             try:
@@ -179,14 +179,11 @@ def _resolve_device(
     return device
 
 
-def _raise_if_refused(
-    model_cls: Any,  # noqa: ANN401  # reason: a transformers class, imported lazily
-    repo: str,
-    revision: str,
-) -> None:
-    """Raise the remembered ``ROSRuntimeError`` of a model ``_load_complete`` refused before."""
-    if reason := _REFUSED.get((model_cls.__name__, repo, revision)):
-        raise ROSRuntimeError(reason)
+def _raise_if_refused(model_classes: tuple[type, ...], source: str) -> None:
+    """Raise the remembered ``ROSRuntimeError`` if ``source`` was refused for one of them."""
+    for model_cls in model_classes:
+        if reason := _REFUSED.get((model_cls.__name__, source)):
+            raise ROSRuntimeError(reason)
 
 
 def _load_complete(
@@ -200,15 +197,14 @@ def _load_complete(
     transformers randomly initialises what a checkpoint lacks and only prints a report.
     5.4.0 to 5.5.4 do not map ``facebook/sam3``'s ``tracker_model.*`` keys, so the whole
     mask decoder and prompt encoder come up random and serve noise masks (issue #886).
-    A refused Hub commit is remembered and not read again; a local folder, which can be
-    repaired in place, is.
+    A refused commit is remembered, for ``_raise_if_refused``. A branch or a local folder is
+    not: it can hold a whole checkpoint by the next load.
 
     Raises:
         ROSRuntimeError: If any parameter is missing from the checkpoint.
     """
     import transformers  # noqa: PLC0415 — lazy: keep transformers off the module import path
 
-    _raise_if_refused(model_cls, repo, revision)
     model, info = model_cls.from_pretrained(
         repo, revision=revision, dtype=dtype, output_loading_info=True
     )
@@ -220,8 +216,8 @@ def _load_complete(
             f"{', '.join(missing[:3])}) and would be random. If transformers is not "
             f"{_TRANSFORMERS_PIN}, install the pinned one: just sync --group omdet."
         )
-        if not os.path.exists(repo):
-            _REFUSED[model_cls.__name__, repo, revision] = reason
+        if re.fullmatch(r"[0-9a-f]{40}", revision):
+            _REFUSED[model_cls.__name__, f"{repo}@{revision}"] = reason
         raise ROSRuntimeError(reason)
     return model
 

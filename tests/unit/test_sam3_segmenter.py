@@ -279,14 +279,36 @@ def test_a_refused_model_is_not_read_again_on_every_detection(
     import transformers
 
     monkeypatch.setattr(transformers.Sam3Model, "missing", {"detr_decoder.a"})
+    from openral_rskill.quantization_gate import require_finished_check
+
+    checks: list[str] = []
+
+    def counted(source: str, *, what: str) -> str:
+        checks.append(source)
+        return require_finished_check(source, what=what)
+
+    monkeypatch.setattr(sam3_shared, "require_finished_check", counted)
     det = Sam3Detector(labels=["box"], model_id="d", weights_source=_SAM3, device="cpu")
     for _ in range(3):
         with pytest.raises(ROSRuntimeError, match=r"detr_decoder\.a"):
             det.detect(bytes(4 * 4 * 3), 4, 4, "cam")
     assert fake_transformers == [f"Sam3Model:{_SAM3}"]
+    assert checks == [_SAM3]  # nor is the Hub asked again
     # Another commit is another checkpoint.
     monkeypatch.setattr(transformers.Sam3Model, "missing", set())
     release_sam3(acquire_sam3(_OTHER, "cpu"))
+
+
+def test_a_refusal_of_a_branch_is_not_remembered(
+    fake_transformers: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The branch can hold a whole checkpoint by the next load."""
+    import transformers
+
+    monkeypatch.setattr(transformers.Sam3Model, "missing", {"detr_decoder.a"})
+    with pytest.raises(ROSRuntimeError):
+        sam3_shared._load_complete(transformers.Sam3Model, "facebook/sam3", "main", torch.float32)
+    assert sam3_shared._REFUSED == {}
 
 
 def test_a_real_detector_checkpoint_without_its_mask_decoder_is_refused(
