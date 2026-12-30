@@ -50,8 +50,10 @@ adapter uses.
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -320,6 +322,30 @@ class _GrootAdapter:
         return batch
 
 
+def _require_embodiment_id(local_path: str, embodiment_tag: str) -> None:
+    """Refuse a raw checkpoint that does not say which action head the robot has.
+
+    Without ``embodiment_id.json`` lerobot takes the id from a table of its own, and for a
+    tag the file does not name it takes 0: the head of another robot, with no error.
+    """
+    from lerobot.policies.groot.configuration_groot import is_raw_groot_n1_7_checkpoint
+
+    if not is_raw_groot_n1_7_checkpoint(local_path):
+        return
+    file = Path(local_path) / "embodiment_id.json"
+    if not file.is_file():
+        raise ROSConfigError(
+            f"GR00T: {file} is missing, so the action head of {embodiment_tag!r} is not known "
+            "and another robot's could run. Download the checkpoint again, or add the file its "
+            "training wrote."
+        )
+    if embodiment_tag not in json.loads(file.read_text()):
+        raise ROSConfigError(
+            f"GR00T: {file} names no action head for {embodiment_tag!r}, and head 0 of another "
+            "robot would run. Set `embodiment_tag` to one this checkpoint was trained with."
+        )
+
+
 def _build_groot_config(
     *,
     local_path: str,
@@ -344,6 +370,7 @@ def _build_groot_config(
     from lerobot.policies.groot.configuration_groot import GrootConfig
     from lerobot.utils.constants import ACTION, OBS_STATE
 
+    _require_embodiment_id(local_path, embodiment_tag)
     input_features: dict[str, Any] = {
         key: PolicyFeature(type=FeatureType.VISUAL, shape=(3, 256, 256)) for key in image_keys
     }

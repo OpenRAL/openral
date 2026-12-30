@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from openral_core import RobotDescription, ROSConfigError
 from openral_core.exceptions import ROSCapabilityMismatch, ROSEStopRequested
-from openral_hal.composed import ComposedHAL
+from openral_hal.composed import ComposedHAL, HeldJointsHAL
 from openral_hal.platform_base import PlatformBaseHAL
 from openral_hal.resolver import vendor_publishes_urdf_joint_states
 
@@ -185,6 +185,31 @@ def test_a_part_that_fails_to_disconnect_does_not_keep_the_others(
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
+
+
+def test_a_failed_connect_disconnects_every_part_and_names_its_own_error(
+    base_lift: RobotDescription, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A base whose last zero did not get out raises from its ``disconnect``."""
+    hal = ComposedHAL(description=base_lift, parts=_parts())
+    lift = next(p for p in hal._parts if isinstance(p, HeldJointsHAL))
+    also_up, bad = (
+        HeldJointsHAL(description=lift.description, positions={"lift_joint": 0.0}) for _ in range(2)
+    )
+    hal._parts = [lift, also_up, bad]
+
+    def no_link() -> None:
+        raise ROSConfigError("no link")
+
+    def not_sent() -> None:
+        raise RuntimeError("not sent")
+
+    monkeypatch.setattr(bad, "connect", no_link)
+    monkeypatch.setattr(also_up, "disconnect", not_sent)
+    with pytest.raises(ROSConfigError, match="no link") as failed:
+        hal.connect()
+    assert not lift._connected
+    assert "not sent" in failed.value.__notes__[0]
 
 
 @pytest.mark.parametrize("reverse", [False, True])

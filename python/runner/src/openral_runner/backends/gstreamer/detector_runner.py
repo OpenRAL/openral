@@ -57,6 +57,19 @@ log = structlog.get_logger(__name__)
 __all__ = ["DetectorRunner"]
 
 
+def _tee_carries_nvmm(pipeline: Any, tee_name: str) -> bool | None:  # noqa: ANN401  # reason: Gst.Pipeline — duck-typed
+    """Whether the tee's frames are in ``memory:NVMM``; ``None`` if its caps do not say."""
+    tee = pipeline.get_by_name(tee_name)
+    if tee is None:
+        return None  # ``TeeManager`` refuses it
+    pad = tee.get_static_pad("sink")
+    caps = pad.get_current_caps() or pad.peer_query_caps(None)  # before it runs: what may come
+    if caps.is_any():
+        return None
+    found = {caps.get_features(i).contains("memory:NVMM") for i in range(caps.get_size())}
+    return found.pop() if len(found) == 1 else None
+
+
 class DetectorRunner:
     """Runtime glue that wires a ``kind: detector`` rSkill to a live pipeline.
 
@@ -84,12 +97,14 @@ class DetectorRunner:
             ``TEE_NAME``.
         tier: Execution tier override.  ``None`` calls
             ``select_detector_tier``
-            to auto-select.  Pass ``DetectorTier.CPU_ONNX`` to force the CPU path.
+            to auto-select by the memory of the tee's frames.  Pass
+            ``DetectorTier.CPU_ONNX`` to force the CPU path.
 
     Raises:
         ROSConfigError: If ``manifest.kind != "detector"`` or ``manifest.detector``
             is ``None``.
-        ROSConfigError: If the resolved tier is unsupported (e.g. ``NVINFER``).
+        ROSConfigError: If the resolved tier is unsupported (e.g. ``NVINFER``), or
+            nothing here reads the memory of the tee's frames.
 
     Example:
         >>> # Full live exercise in tests/unit/test_detector_runner_e2e.py
@@ -131,7 +146,7 @@ class DetectorRunner:
         # Dispatch onnx/tensorrt vs pytorch(VLM-sidecar) in a gi-free seam so it
         # stays unit-testable; both backends expose the same detect() interface.
         self._detector, self._tier = build_manifest_detector(
-            manifest, onnx_path=onnx_path, tier=tier
+            manifest, onnx_path=onnx_path, tier=tier, nvmm=_tee_carries_nvmm(pipeline, tee_name)
         )
         # Refused here with the reason, not frame by frame in the streaming thread. The
         # ONNX backend has no such method: it checks its file as it is built.

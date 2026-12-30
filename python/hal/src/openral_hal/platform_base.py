@@ -225,30 +225,51 @@ class PlatformBaseHAL:
             self._node.destroy_publisher(self._pub)
         self._sub = self._pub = None
 
-    def _stop_base(self) -> None:
-        """Repeat the zero twist, and wait until every subscriber has it.
+    def _stop_base(self, limit_s: float = math.inf) -> bool:
+        """Repeat the zero twist, and wait until every subscriber has it; whether they do.
+
+        The first zero goes out at once. All else ends within ``limit_s``: the pauses take at
+        most half of it, the confirmation what is left.
 
         Needs the node's context to be up: the HAL process keeps it so when a signal ends it
         (``lifecycle._run_hal_node``). Only the platform itself can stop the base when this
-        process is killed: it must time out a silent input. A stop that nobody took is logged.
+        process is killed: it must time out a silent input. A stop that nobody took is logged;
+        one that never got out also raises, unless the context is down or nothing drives.
         """
         from rclpy.duration import Duration  # noqa: PLC0415  # reason: ROS-only import
 
-        delivered = False
+        deadline = time.monotonic() + limit_s
+        pause_s = min(_HOLD_CHECK_S, limit_s / (2 * _HOLD_ZEROS))
+        delivered = sent = False
+        failure: Exception | None = None
         if self._pub is not None and self._node.context.ok():
             for _ in range(_HOLD_ZEROS):
-                self._drive(0.0, 0.0, 0.0)
-                time.sleep(_HOLD_CHECK_S)
-            if self._pub.get_subscription_count() == 0:
+                try:
+                    self._drive(0.0, 0.0, 0.0)
+                    sent = True
+                except Exception as exc:  # reason: the next repeat may still get out
+                    failure = exc
+                    log.error("platform_base.stop_not_sent", error=str(exc))
+                left_s = deadline - time.monotonic()
+                if left_s <= 0:
+                    break
+                time.sleep(min(pause_s, left_s))
+            if sent and self._pub.get_subscription_count() == 0:
                 log.warning("platform_base.stop_no_subscriber", topic=self._cmd_vel_topic)
-                return
-            delivered = self._pub.wait_for_all_acked(Duration(seconds=_STOP_ACK_LIMIT_S))
-        if not (delivered and self._node.context.ok()):
+                return True
+            # Never below zero: rclpy waits without end for that.
+            ack_limit_s = max(0.0, min(_STOP_ACK_LIMIT_S, deadline - time.monotonic()))
+            delivered = sent and self._pub.wait_for_all_acked(Duration(seconds=ack_limit_s))
+        delivered = delivered and self._node.context.ok()
+        if not delivered:
             log.critical(
                 "platform_base.stop_not_delivered",
                 topic=self._cmd_vel_topic,
                 hint="If the base still moves, press the independent E-STOP.",
             )
+        if failure is not None and not sent:
+            raise failure  # the caller must not take this for a clean disconnect
+        return delivered
 
     def _watch_hold(self) -> None:
         """Send zero once the last twist is older than ``_TWIST_HOLD_S`` (its own thread)."""
@@ -384,6 +405,20 @@ class PlatformBaseHAL:
                     "Only this node may publish there."
                 )
         return (vx, vy, vz, wx, wy, wz)
+
+    def finish_estop(self, *, timeout_s: float) -> None:
+        """``FinishEStopHAL``: the repeated, confirmed zero of ``disconnect``, at once.
+
+        ``timeout_s`` bounds all of it but the first zero. Not confirmed, or
+        too short for the usual pauses, it is left to ``disconnect``, which still follows.
+
+        Raises:
+            ROSEStopRequested: Always, unless no zero got out.
+        """
+        if self._stop_owed:
+            hurried = timeout_s < 2 * _HOLD_ZEROS * _HOLD_CHECK_S
+            self._stop_owed = not self._stop_base(timeout_s) or hurried
+        raise ROSEStopRequested(f"Emergency stop on the base of '{self.description.name}'.")
 
     def estop(self) -> None:
         """Command zero twist, then raise.

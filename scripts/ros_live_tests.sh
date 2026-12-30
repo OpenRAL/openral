@@ -181,6 +181,8 @@ TARGETS=(
     # `openral estop reset` clears the kernel, then the runner; a latched
     # goal rejection logs a WARNING naming the recovery.
     tests/integration/test_estop_reset_cli_live.py
+    # Our own stop tests, started from a robot's shell, reach nothing on that robot's domain.
+    tests/integration/test_a_stop_test_stays_off_the_robot_live.py
     # Issue #557: `openral prompt` / `estop reset --robot ID` reach a real deploy's
     # per-robot ROS domain from a terminal that exported nothing.
     tests/integration/test_operator_cli_robot_domain_live.py
@@ -446,6 +448,8 @@ ISOLATED_TARGETS=(
     packages/openral_hal_node/test/test_lifecycle_joint_state_stamp.py
     packages/openral_perception_ros/test/test_detector_continuous_leg_gate.py
     packages/openral_perception_ros/test/test_license_refusal_is_logged.py
+    # The image detector node never gets a detector that cannot read its frames.
+    packages/openral_perception_ros/test/test_detector_node_reads_bgr_frames.py
     packages/openral_prompt_router/test/test_prompt_router_lifecycle.py
     packages/openral_rskill_ros/test/test_deploy_e2e_mjcf_dof_guard.py
     packages/openral_rskill_ros/test/test_deploy_e2e_nav2_gate.py

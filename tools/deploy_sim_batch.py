@@ -284,7 +284,12 @@ def sidecar_pids(port: int) -> list[int]:
 
 
 def sidecar_call(port: int, endpoint: str, timeout_ms: int = 4000) -> dict[str, Any] | None:
-    """One request to the sidecar on ``port``; ``None`` when it does not answer."""
+    """One request to the sidecar on ``port``, whoever's; ``None`` when it does not answer.
+
+    A sidecar carries out a request only with its own ``instance`` in it, which its ping says
+    (``openral_core.sidecar_identity``). The reply comes without the ``identity``: that differs
+    between two processes, and ``compare`` reads a stored reply as measurements.
+    """
     import msgpack
     import numpy as np
     import zmq
@@ -295,9 +300,8 @@ def sidecar_call(port: int, endpoint: str, timeout_ms: int = 4000) -> dict[str, 
     sock.setsockopt(zmq.SNDTIMEO, timeout_ms)
     sock.setsockopt(zmq.LINGER, 0)
     sock.connect(f"tcp://127.0.0.1:{port}")
-    try:
-        sock.send(msgpack.packb({"endpoint": endpoint, "data": {}}, use_bin_type=True))
 
+    def ask(name: str, instance: object = None) -> dict[str, Any]:
         def hook(obj: dict[str, Any]) -> Any:
             if "__ndarray__" in obj:
                 import io
@@ -305,7 +309,16 @@ def sidecar_call(port: int, endpoint: str, timeout_ms: int = 4000) -> dict[str, 
                 return np.load(io.BytesIO(obj["npy"]), allow_pickle=False)
             return obj
 
+        request = {"endpoint": name, "data": {}, "instance": instance}
+        sock.send(msgpack.packb(request, use_bin_type=True))
         return msgpack.unpackb(sock.recv(), object_hook=hook, raw=False)  # type: ignore[no-any-return]
+
+    try:
+        reply = ask("ping")
+        if endpoint != "ping":
+            reply = ask(endpoint, reply.get("identity", {}).get("instance"))
+        reply.pop("identity", None)
+        return reply
     except zmq.ZMQError:
         return None
     finally:

@@ -143,8 +143,8 @@ def confine_sim_scope(env: dict[str, str]) -> None:
     """Pin a simulation to its own host and its own DDS domain, in place.
 
     An operator's own choice wins, so a shared graph stays possible by saying so
-    — the same posture ``packages/openral_safety_watchdog/test/conftest.py``
-    takes for ``ROS_DOMAIN_ID``. A non-empty ``ROS_DOMAIN_ID`` is a choice. For
+    (a test run is stricter: the root ``conftest.py`` never keeps the shell's
+    domain). A non-empty ``ROS_DOMAIN_ID`` is a choice. For
     the range, ``SUBNET`` is not: ROS's ``setup.bash`` exports it into every
     sourced shell, so it is confined like an unset range unless
     ``OPENRAL_ALLOW_NETWORK_ROS=1`` says the LAN is wanted

@@ -1,9 +1,5 @@
 """Sim test session bootstrap.
 
-Pins every sim test to its own DDS domain — see the module-level ``os.environ`` block below
-for why that is a correctness requirement here, and the one setting that must NOT be added
-alongside it.
-
 Exposes ``compose_sim_env``, the test-side equivalent of ``openral sim run``'s
 ``_load_or_build_env``: on-disk YAMLs under ``scenes/sim/`` and ``scenes/benchmark/`` are
 ``SimScene`` / ``BenchmarkScene`` shapes, and the runtime ``SimEnvironment`` is
@@ -21,38 +17,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
-from tests.sim.safety._kernel_subprocess import isolated_domain_id
-
-# Confine every sim test to its own DDS graph, before any test module imports rclpy — pytest
-# loads this conftest first, the only moment early enough to matter.
-#
-# CORRECTNESS requirement, not hygiene: a test on the default domain sees every other ROS
-# process on the host (domain 0 is a subnet multicast) — another worktree's leftover nodes, a
-# live `openral deploy sim`, a real robot. `SimSensorBridge._on_attachment_state_applied` arms
-# its voxel-update wait from `count_publishers("/openral/world_voxels")`, so a foreign
-# publisher changes the verdict, not just adds noise. Measured on an RTX 5070 Laptop host:
-# `test_bridge_masks_multiple_attached_objects_without_reset` failed against seven orphaned
-# `octomap_voxel_bridge` graphs left by another worktree, and passed on domains 91 and 92.
-#
-# Lives here (not in that test) because every other rclpy-using sim test already isolates via
-# `start_kernel`; this was the one file that didn't. One place, so it can't be repeated.
-#
-# `setdefault` keeps an operator's own export authoritative — same posture as
-# `openral_cli._dds_scope.confine_sim_scope` and
-# `packages/openral_safety_watchdog/test/conftest.py`. `isolated_domain_id` is per-PID (from
-# the kernel helpers, where the convention already lives), so concurrent pytest runs don't
-# collide either.
-#
-# The domain, and ONLY the domain — do NOT also set `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`
-# here, however tempting the symmetry with `confine_sim_scope`: it was tried and it HANGS
-# every kernel-subprocess test. `start_kernel` spawns `safety_kernel_node` as a separate
-# process the in-process test node must discover, and under that range they never find each
-# other — measured as `test_kernel_fridge_layout_pin_start_state.py` blocked past 20 minutes
-# at ~93% idle CPU with no kernel process alive, against 91 s with the domain alone.
-# `confine_sim_scope` can set it because it launches a whole graph into one environment; this
-# conftest straddles a process boundary the launcher does not own, so it cannot.
-os.environ.setdefault("ROS_DOMAIN_ID", str(isolated_domain_id()))
 from openral_core import (
     BenchmarkMetadata,
     SimEnvironment,
@@ -156,7 +120,6 @@ def mujoco_renderer_probe_error() -> str | None:
     Module-level ``skipif`` markers call this once per renderer-using sim
     test module; the ~1 s subprocess cost is paid only at collection.
     """
-    import os
     import subprocess
     import sys
 

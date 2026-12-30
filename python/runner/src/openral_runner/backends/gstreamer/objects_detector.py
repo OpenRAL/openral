@@ -13,11 +13,10 @@ pre-sigmoid and **boxes** ``(1, N, 4)`` cx/cy/w/h normalised ``[0, 1]``.
 
 Tier selection
 --------------
-``select_detector_tier`` probes the local GStreamer plugin registry to
-decide whether a DeepStream ``nvinfer`` element is available, then falls back
-to the platform-detection logic from
-``openral_runner.backends.gstreamer.pipeline``.  ``make_objects_detector``
-dispatches the resolved tier:
+``select_detector_tier`` picks a tier this installation can build: the
+zero-copy tier on a Jetson that has it installed, the CPU tier everywhere else.
+Where the memory of the frames is known (``DetectorRunner``), that decides.
+``make_objects_detector`` dispatches the resolved tier:
 
 * ``DetectorTier.CPU_ONNX`` → ``ObjectsDetector`` (ONNXRuntime,
   system-memory BGR frames).
@@ -26,9 +25,8 @@ dispatches the resolved tier:
   zero-copy NVMM path ships in the private ``openral-pro-trt`` package, not
   here. A miss raises a typed ``ROSConfigError``
   naming it.
-* ``DetectorTier.NVINFER`` is the spike-gated DeepStream follow-up
-  and raises a clear
-  ``ROSConfigError``.
+* ``DetectorTier.NVINFER`` is the spike-gated DeepStream follow-up: never
+  selected automatically, and a clear ``ROSConfigError`` when asked for.
 
 Lazy import
 -----------
@@ -48,13 +46,13 @@ from typing import Any, cast
 
 import structlog
 from openral_core import ObjectDetection2D, ObjectsMetadata
-from openral_core.exceptions import ROSConfigError, ROSRuntimeError
+from openral_core.exceptions import ROSConfigError, ROSRuntimeError, ROSSafetyViolation
 from openral_rskill.quantization_gate import require_pro_for_onnx
 
 from openral_runner.backends.gstreamer.pipeline import (
     Platform,
     detect_platform,
-    inspect_element_present,
+    nvmm_reader_missing,
 )
 
 __all__ = [
@@ -136,40 +134,76 @@ class DetectorTier(str, Enum):
 # ── Tier selection ─────────────────────────────────────────────────────────────
 
 
-def select_detector_tier(platform: Platform | None = None) -> DetectorTier:
-    """Probe the host and return the best available detector tier.
+def _nvmm_tier_missing() -> str:
+    """Why the NVMM tier cannot run here, or ``""``: it is not installed, or does not load.
 
-    Decision order (first match wins):
+    ``openral-pro-trt`` registers it, with the ``nvbufsurface`` module it reads frames with.
+    """
+    for ep in entry_points(group=_DETECTOR_TIERS_GROUP):
+        if ep.name != DetectorTier.NVMM_AGGREGATOR.value:
+            continue
+        try:
+            ep.load()
+        except ROSSafetyViolation:
+            raise
+        except Exception as exc:  # reason: whatever a private import raises, open detection stays
+            return f"installed but unusable ({type(exc).__name__}: {exc})"
+        return nvmm_reader_missing()
+    return "not installed"
 
-    1. If ``gst-inspect-1.0 nvinfer`` succeeds, DeepStream is present →
-       ``DetectorTier.NVINFER``.
-    2. Else if the resolved platform is ``Platform.TEGRA`` →
-       ``DetectorTier.NVMM_AGGREGATOR`` (NVMM without DeepStream).
-    3. Otherwise → ``DetectorTier.CPU_ONNX``.
 
-    Note:
-        The ``nvinfer`` probe always wins over any explicit ``platform``
-        argument — if DeepStream is installed, ``NVINFER`` is returned even on
-        ``Platform.CPU_ONLY``.  To force ``CPU_ONNX`` unconditionally, pass
-        ``tier=DetectorTier.CPU_ONNX`` to ``make_objects_detector``.
+def select_detector_tier(
+    platform: Platform | None = None, *, nvmm: bool | None = None
+) -> DetectorTier:
+    """Return the best detector tier that this installation can build.
+
+    ``DetectorTier.NVMM_AGGREGATOR`` on a Jetson (``Platform.TEGRA``) whose
+    ``openral.detector_tiers`` entry-point group has it and loads it, otherwise
+    ``DetectorTier.CPU_ONNX``. ``DetectorTier.NVINFER`` is never returned: it is
+    not built yet, also on a host with DeepStream.
+
+    Both tiers read a GStreamer branch. A caller that feeds system-memory frames
+    itself must pass ``DetectorTier.CPU_ONNX`` instead of selecting a tier.
 
     Args:
         platform: Override the platform detection.  ``None`` calls
             ``detect_platform``.
+        nvmm: Whether the branch's frames are in ``memory:NVMM``, where that is
+            known. It then decides instead of the platform: each tier reads only
+            its own memory.
 
     Returns:
         The selected ``DetectorTier``.
 
+    Raises:
+        ROSConfigError: The frames are in ``memory:NVMM`` and nothing here reads them.
+
     Example:
-        >>> # Safe on any host: DetectorTier.CPU_ONNX membership test
-        >>> DetectorTier.CPU_ONNX in DetectorTier
-        True
+        >>> from openral_runner.backends.gstreamer.pipeline import Platform
+        >>> select_detector_tier(Platform.CPU_ONLY)
+        <DetectorTier.CPU_ONNX: 'cpu_onnx'>
     """
-    if inspect_element_present("nvinfer"):
-        return DetectorTier.NVINFER
-    resolved = platform if platform is not None else detect_platform()
-    if resolved is Platform.TEGRA:
+    if nvmm is None:
+        resolved = platform if platform is not None else detect_platform()
+        zero_copy = resolved is Platform.TEGRA
+    else:
+        zero_copy = nvmm
+    if not zero_copy:
+        return DetectorTier.CPU_ONNX
+    missing = _nvmm_tier_missing()
+    if not missing:
         return DetectorTier.NVMM_AGGREGATOR
+    if nvmm:
+        raise ROSConfigError(
+            "the camera's frames are in memory:NVMM, which only the zero-copy detector tier "
+            f"reads, and that (openral-pro-trt) is {missing}. Set enable_nvmm: false for this "
+            "camera to detect with the open CPU tier."
+        )
+    (log.info if missing == "not installed" else log.warning)(
+        "detector_tier.fallback",
+        tier=DetectorTier.CPU_ONNX.value,
+        reason=f"the zero-copy detector tier (openral-pro-trt) is {missing}",
+    )
     return DetectorTier.CPU_ONNX
 
 

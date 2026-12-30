@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import importlib
 import io
+import os
+import secrets
 import sys
 from typing import Any
 
@@ -181,6 +183,17 @@ def _serve(env: _BehaviorEnv, *, args: argparse.Namespace) -> int:
     socket = ctx.socket(zmq.REP)
     socket.bind(f"tcp://{args.host}:{args.port}")
     print(f"[behavior_scene_sidecar] serving on tcp://{args.host}:{args.port}", flush=True)
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
+    identity = {
+        "scene": "behavior",
+        "task": args.task,
+        "instance_index": args.instance_index,
+        "mode": args.mode,
+        "max_steps": args.max_steps,
+        "env_wrapper": args.env_wrapper,
+        "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
+    }
     running = True
     while running:
         request = msgpack.unpackb(socket.recv(), object_hook=_decode_ndarray, raw=False)
@@ -188,16 +201,9 @@ def _serve(env: _BehaviorEnv, *, args: argparse.Namespace) -> int:
         data = request.get("data", {}) or {}
         try:
             if endpoint == "ping":
-                reply: dict[str, object] = {
-                    "ok": True,
-                    "scene": "behavior",
-                    "task": args.task,
-                    "instance_index": args.instance_index,
-                    "mode": args.mode,
-                    "max_steps": args.max_steps,
-                    "env_wrapper": args.env_wrapper,
-                    "action_dim": env.action_dim,
-                }
+                reply: dict[str, object] = {"ok": True, **identity, "action_dim": env.action_dim}
+            elif request.get("instance") != identity["instance"]:
+                reply = {"error": "this request is for another sidecar"}
             elif endpoint == "reset":
                 reply = {
                     "observation": env.reset(seed=data.get("seed")),
@@ -213,6 +219,7 @@ def _serve(env: _BehaviorEnv, *, args: argparse.Namespace) -> int:
                 reply = {"error": f"unknown endpoint {endpoint!r}"}
         except Exception as exc:
             reply = {"error": f"{type(exc).__name__}: {exc}"}
+        reply = {**reply, "identity": identity}
         socket.send(msgpack.packb(reply, default=_encode_ndarray, use_bin_type=True))
     socket.close(linger=0)
     ctx.term()

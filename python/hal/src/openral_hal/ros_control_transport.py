@@ -134,6 +134,8 @@ _COMMAND_DEPTH = 1
 #: subscriber is compatible with a RELIABLE publisher, so this reads a live
 #: broadcaster while still tolerating a lossy link.
 _STATE_DEPTH = 10
+#: How long `spin_for_answer` waits at a time.
+_LOOK_AGAIN_S = 0.2
 
 
 class RosControlTransport:
@@ -267,7 +269,6 @@ class RosControlTransport:
         self._empty_type: Any = Empty
         # Helper node + executor for service calls made from inside a callback
         # of `node` (see module docstring). Same context, so the same graph.
-        import rclpy  # noqa: PLC0415  # reason: ROS-only dep
         from controller_manager_msgs.srv import (  # noqa: PLC0415  # reason: ROS-only dep
             ConfigureController,
             ListControllers,
@@ -277,7 +278,6 @@ class RosControlTransport:
         from rclpy.node import Node as _Node  # noqa: PLC0415
         from std_srvs.srv import Trigger  # noqa: PLC0415  # reason: ROS-only dep
 
-        self._rclpy = rclpy
         self._switch_type: Any = SwitchController
         self._list_type: Any = ListControllers
         self._configure_type: Any = ConfigureController
@@ -537,9 +537,7 @@ class RosControlTransport:
         if not client.wait_for_service(timeout_sec=timeout_s):
             return TriggerReport(success=False, message=f"{service} not available")
         future = client.call_async(client.srv_type.Request())
-        self._rclpy.spin_until_future_complete(
-            self._helper, future, executor=self._executor, timeout_sec=_left(deadline)
-        )
+        spin_for_answer(self._helper, future, self._executor, deadline)
         if not future.done():
             return TriggerReport(success=False, message=f"{service} did not answer")
         exc = future.exception()
@@ -577,9 +575,7 @@ class RosControlTransport:
         request = self._configure_type.Request()
         request.name = name
         future = self._configure_client.call_async(request)
-        self._rclpy.spin_until_future_complete(
-            self._helper, future, executor=self._executor, timeout_sec=_left(deadline)
-        )
+        spin_for_answer(self._helper, future, self._executor, deadline)
         if not future.done() or future.exception() is not None:
             return False
         return bool(future.result().ok)
@@ -590,9 +586,7 @@ class RosControlTransport:
         if not self._list_client.wait_for_service(timeout_sec=timeout_s):
             return {}
         future = self._list_client.call_async(self._list_type.Request())
-        self._rclpy.spin_until_future_complete(
-            self._helper, future, executor=self._executor, timeout_sec=_left(deadline)
-        )
+        spin_for_answer(self._helper, future, self._executor, deadline)
         if not future.done() or future.exception() is not None:
             return {}
         return {str(c.name): str(c.state) for c in future.result().controller}
@@ -651,9 +645,7 @@ class RosControlTransport:
         request.timeout.sec = int(timeout_s)
         request.timeout.nanosec = int((timeout_s - int(timeout_s)) * 1e9)
         future = self._switch_client.call_async(request)
-        self._rclpy.spin_until_future_complete(
-            self._helper, future, executor=self._executor, timeout_sec=_left(deadline)
-        )
+        spin_for_answer(self._helper, future, self._executor, deadline)
         if not future.done():
             return ControllerSwitchReport(
                 ok=False, controllers=wanted, detail=f"{manager} did not answer"
@@ -822,6 +814,29 @@ class RosControlTransport:
                 efforts[i] if i < len(efforts) else None,
             )
             self._arrival[str(name)] = now
+
+
+def spin_for_answer(
+    helper: Any,  # noqa: ANN401  # reason: rclpy Node is untyped
+    future: Any,  # noqa: ANN401  # reason: rclpy Future is untyped
+    executor: Any,  # noqa: ANN401  # reason: rclpy Executor is untyped
+    deadline: float,
+) -> None:
+    """Spin ``helper`` until ``future`` is done or ``time.monotonic()`` is past ``deadline``.
+
+    In short waits: Python raises a signal's ``KeyboardInterrupt`` only between two of them.
+    In one long wait, a service that took the request and ended would hold a Ctrl+C until the
+    deadline, and the HAL's exit would have no time left for its stop.
+    """
+    import rclpy  # noqa: PLC0415  # reason: this module imports without ROS 2
+
+    while True:
+        left_s = _left(deadline)
+        rclpy.spin_until_future_complete(
+            helper, future, executor=executor, timeout_sec=min(left_s, _LOOK_AGAIN_S)
+        )
+        if future.done() or left_s <= _LOOK_AGAIN_S:
+            return
 
 
 def _left(deadline: float) -> float:

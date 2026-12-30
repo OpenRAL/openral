@@ -9,12 +9,17 @@ Turns what the graph already publishes into ``openral_core.ComplianceRecord``s:
   linked (``parent_record_id``) to the safety failure that explains it. The cause must
   match the latch's ``drop_reason`` and may arrive up to ``STOP_EXPLAIN_WINDOW_S`` before
   or after it: the kernel publishes its trigger first, but the e-stop forwarder, pendant
-  and deadman publish ``/openral/estop`` before theirs, and two topics have no order;
+  and deadman publish ``/openral/estop`` before theirs, and two topics have no order.
+  A stop without a cause is written after that time, or at the next stop. If the cause of an
+  external stop still comes within ``ESTOP_EXPLAIN_WINDOW_S`` and before a reset, a second
+  record with the same ``ts_ns`` names it;
 * each latch clearing → ``InterventionRecord(estop_reset)`` (#468). The recorder sees every
   reset, whatever path made it; an ``OperatorAction`` on ``/openral/operator_action`` up to
   ``STOP_EXPLAIN_WINDOW_S`` either side says who (channel + pseudonymous actor). A reset
   nobody announced is recorded as ``channel="unknown"``, ``legitimate=None``: MR Annex III
   §1.1.9 asks for evidence of illegitimate interventions too;
+* a stop or reset read after the recorder was held up for more than ``_HELD_UP_S`` names no
+  cause and no person: the order in which waiting messages are read says nothing;
 * an announced ``param_set`` → ``InterventionRecord(param_set)``; an announced operator
   E-STOP, prompt or skill run (the dashboard's actions, ADR-0129) →
   ``InterventionRecord(override)``, ``diff_ref`` naming the action;
@@ -38,6 +43,7 @@ import shutil
 import sys
 import time
 from collections import deque
+from collections.abc import Callable
 from typing import Any, TypeVar
 
 import rclpy
@@ -66,11 +72,13 @@ from openral_observability.compliance_log import ComplianceLog
 from openral_observability.failure_bus import FailureSource, topic_for
 from openral_safety_watchdog.stop_repeater import StopRepeater, finish_stop
 from pydantic import TypeAdapter, ValidationError
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
 __all__ = [
     "DISK_WARN_FREE_FRACTION",
+    "ESTOP_EXPLAIN_WINDOW_S",
     "OPERATOR_ACTION_TOPIC",
     "STOP_EXPLAIN_WINDOW_S",
     "ComplianceRecorderNode",
@@ -88,10 +96,22 @@ DISK_CHECK_PERIOD_S = 30.0
 DISK_WARN_FREE_FRACTION = 0.2
 """Below this much free space under the log, the recorder warns (it stops when writes fail)."""
 
+_STATUS_DEPTH = 50
+"""Every other reader wants only the newest status. The record needs each stop and reset, also those
+that came while the recorder waited for the disk."""
+
+_HELD_UP_S = 1.0
+"""Longer than this without having read everything: the recorder was held up."""
+_READ_ALL_PERIOD_S = 0.25
+
 _HEX = re.compile(r"[0-9a-f]{64}")
 
 STOP_EXPLAIN_WINDOW_S = 2.0
 """How far apart a latch and the safety failure that explains it may arrive, either way."""
+
+ESTOP_EXPLAIN_WINDOW_S = 5.0
+"""How long after an external stop its cause may arrive: a source that is ending sends it late. The
+stop is written without it after ``STOP_EXPLAIN_WINDOW_S``, and once more when it comes."""
 
 # The kernel's fail-closed input drops publish KIND_PERCEPTION (#454).
 _PERCEPTION_DROPS = frozenset(
@@ -188,6 +208,7 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
         self._stop: StopRepeater | None = None
         self._failure_pub: Any = None
         self._disk_timer: Any = None
+        self._read_timer: Any = None
         self._active = False
         self._reset_state()
 
@@ -198,6 +219,9 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
         self._recent: deque[tuple[float, FailureRecord]] = deque(maxlen=32)
         self._pending: tuple[float, int, Any] | None = None  # (seen_at, ts_ns, status msg)
         self._pending_timer: Any = None
+        self._pending_written = False  # without a cause; one that still comes makes a second record
+        self._read_all_s = time.monotonic()  # when nothing was left to read
+        self._held_up_logged = False
         self._session_start_ns: int | None = None
         self._actions: deque[tuple[float, Any]] = deque(maxlen=32)
         self._pending_reset: tuple[int, Any] | None = None  # (ts_ns, timer)
@@ -226,7 +250,7 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
         status_qos = QoSProfile(
             reliability=QoSReliabilityPolicy.RELIABLE,
             durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
-            depth=1,
+            depth=_STATUS_DEPTH,
         )
         for source in FailureSource:
             self._subs.append(
@@ -257,6 +281,8 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
         self._failure_pub = self.create_publisher(
             FailureTrigger, topic_for(FailureSource.SAFETY), bus_qos
         )
+        self._read_all_s = time.monotonic()
+        self._read_timer = self._after(_READ_ALL_PERIOD_S, self._check_all_read)
         if self._log is not None:
             self._disk_timer = self.create_timer(DISK_CHECK_PERIOD_S, self._check_disk)
         return TransitionCallbackReturn.SUCCESS
@@ -293,6 +319,9 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
         if self._failure_pub is not None:
             self.destroy_publisher(self._failure_pub)
             self._failure_pub = None
+        if self._read_timer is not None:
+            self.destroy_timer(self._read_timer)
+            self._read_timer = None
         if self._disk_timer is not None:
             self.destroy_timer(self._disk_timer)
             self._disk_timer = None
@@ -397,8 +426,50 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
             )
         self._disk_low = low
 
+    def _after(self, seconds: float, then: Callable[[], None]) -> Any:  # reason: rclpy timer
+        """A timer on the steady clock: a wall or sim clock that stops must not hold a record."""
+        return self.create_timer(seconds, then, clock=Clock(clock_type=ClockType.STEADY_TIME))
+
+    def _check_all_read(self) -> None:
+        """Note when no message waits: take one from each topic, as the executor does."""
+        now = time.monotonic()
+        taken = [(sub, sub.handle.take_message(sub.msg_type, False)) for sub in self._subs]
+        for sub, got in taken:
+            if got is not None:
+                sub.callback(got[0])
+        if all(got is None for _, got in taken):
+            self._read_all_s = now
+            self._held_up_logged = False
+
+    def _held_up(self) -> bool:
+        """Whether the message just read may have waited behind others for ``_HELD_UP_S``.
+
+        Then its order says nothing, and nothing read before it is matched with anything after.
+        """
+        held_s = time.monotonic() - self._read_all_s
+        if held_s <= _HELD_UP_S:
+            return False
+        self._recent.clear()
+        self._actions.clear()
+        if self._pending is not None or self._pending_reset is not None:
+            self._log_held_up(held_s)
+            self._emit_pending_stop(cause=None)
+            self._emit_reset(action=None)
+        return True
+
+    def _log_held_up(self, held_s: float) -> None:
+        if self._held_up_logged:
+            return
+        self._held_up_logged = True
+        self.get_logger().warning(
+            f"compliance.held_up: the recorder was {held_s:.1f} s behind (a slow disk?). The stops "
+            "and resets of that time are recorded without a cause and without a person; the "
+            "failure reports are recorded as always"
+        )
+
     def _on_operator_action(self, msg: Any) -> None:  # reason: rclpy message
         """An announced operator action: who did the next reset, or a parameter change."""
+        held_up = self._held_up()
         if not self._active:
             return
         if msg.action == OperatorAction.ACTION_PARAM_SET:
@@ -421,20 +492,22 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
                 diff_ref=f"{msg.action}:{msg.detail}" if msg.detail else msg.action,
             )
             return
-        if msg.action != OperatorAction.ACTION_ESTOP_RESET:
+        if msg.action != OperatorAction.ACTION_ESTOP_RESET or held_up:
             return
         if self._pending_reset is not None:  # the latch cleared first; this says who
             self._emit_reset(action=msg)
         else:
             self._actions.append((time.monotonic(), msg))
 
-    def _on_latch_cleared(self) -> None:
+    def _on_latch_cleared(self, *, held_up: bool) -> None:
         """A latch cleared: a reset happened. Attribute it, or wait briefly for who did it.
 
         Re-arms the lost-evidence stop: a reset whose record cannot be written either (the log
         still fails) stops the machine again.
         """
         self._log_failure_stopped = False
+        if self._pending_written:  # a cause that comes now can be the next stop's
+            self._emit_pending_stop(cause=None)
         now = time.monotonic()
         action = next(
             (a for seen, a in reversed(self._actions) if now - seen <= STOP_EXPLAIN_WINDOW_S),
@@ -444,10 +517,11 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
             self._emit_reset(action=None)
         timer = None
         if action is None:
-            timer = self.create_timer(STOP_EXPLAIN_WINDOW_S, lambda: self._emit_reset(action=None))
+            timer = self._after(STOP_EXPLAIN_WINDOW_S, lambda: self._emit_reset(action=None))
         self._pending_reset = (time.time_ns(), timer)
         if action is not None:
             self._actions.clear()
+        if action is not None or held_up:
             self._emit_reset(action=action)
 
     def _emit_reset(self, *, action: Any) -> None:  # reason: rclpy message or None
@@ -482,6 +556,7 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
 
     def _on_failure(self, source: str, msg: Any) -> None:  # reason: rclpy message
         """One ``FailureTrigger`` → one ``FailureRecord``; it may explain a waiting latch."""
+        held_up = self._held_up()
         if not self._active or self._emitter is None:
             return
         evidence = None
@@ -503,7 +578,7 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
             rskill_id=msg.rskill_id or None,
             trace_id=msg.trace_id,
         )
-        if record is None or source != FailureSource.SAFETY.value:
+        if record is None or source != FailureSource.SAFETY.value or held_up:
             return
         self._recent.append((time.monotonic(), record))
         if self._pending is not None and explains(
@@ -513,6 +588,7 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
 
     def _on_safety_status(self, msg: Any) -> None:  # reason: rclpy message
         """A transition into ``latched`` is a safety stop; the latch clearing is not."""
+        held_up = self._held_up()
         was_latched, self._latched = self._latched, bool(msg.latched)
         if was_latched is None:
             if msg.latched:
@@ -520,10 +596,12 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
                     "compliance.latch_inherited: already latched at configure; not re-recorded"
                 )
             return
-        if was_latched and not msg.latched and self._active:
-            self._on_latch_cleared()
+        if was_latched == bool(msg.latched) or not self._active:
             return
-        if was_latched or not msg.latched or not self._active:
+        if held_up:
+            self._log_held_up(time.monotonic() - self._read_all_s)
+        if was_latched:
+            self._on_latch_cleared(held_up=held_up)
             return
         now = time.monotonic()
         cause = next(
@@ -538,15 +616,21 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
         if self._pending is not None:  # a second latch before the first's cause arrived
             self._emit_pending_stop(cause=None)
         self._pending = (now, time.time_ns(), msg)
-        if cause is not None:
+        if cause is not None or held_up:
             self._emit_pending_stop(cause=cause)
             return
-        self._pending_timer = self.create_timer(
-            STOP_EXPLAIN_WINDOW_S, lambda: self._emit_pending_stop(cause=None)
+        wait_on = bool(msg.drop_reason == SafetyStatus.DROP_EXTERNAL_ESTOP)
+        self._pending_timer = self._after(
+            STOP_EXPLAIN_WINDOW_S,
+            # After a reset, a cause that comes that late can be the next stop's.
+            lambda: self._emit_pending_stop(cause=None, wait_on=wait_on and bool(self._latched)),
         )
 
-    def _emit_pending_stop(self, *, cause: FailureRecord | None) -> None:
-        """Record the waiting latch, with its cause if one arrived in the window."""
+    def _emit_pending_stop(self, *, cause: FailureRecord | None, wait_on: bool = False) -> None:
+        """Record the waiting latch, with its cause if one arrived in the window.
+
+        With ``wait_on``, a cause may still come until ``ESTOP_EXPLAIN_WINDOW_S``.
+        """
         if self._pending_timer is not None:
             self._pending_timer.cancel()
             self.destroy_timer(self._pending_timer)
@@ -554,7 +638,16 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
         if self._pending is None or self._emitter is None:
             return
         _, ts_ns, msg = self._pending
-        self._pending = None
+        written, self._pending_written = self._pending_written, wait_on
+        if wait_on:
+            self._pending_timer = self._after(
+                ESTOP_EXPLAIN_WINDOW_S - STOP_EXPLAIN_WINDOW_S,
+                lambda: self._emit_pending_stop(cause=None),
+            )
+        else:
+            self._pending = None
+        if written and cause is None:
+            return
         self._record(
             SafetyStopRecord,
             ts_ns=ts_ns,

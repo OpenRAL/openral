@@ -78,6 +78,7 @@ def main() -> int:
 
     from openral_rskill.loader import rSkill
     from openral_rskill.quantization_gate import (
+        require_finished_check,
         require_pro_for_checkpoint,
         runtime_dtype_for_manifest,
     )
@@ -87,9 +88,13 @@ def main() -> int:
         raise SystemExit(f"{args.manifest}: kind {manifest.kind!r}, not depth_estimator")
     runtime_dtype_for_manifest(manifest)
     weights = manifest.weights_uri
-    if weights is not None:  # the launcher loads the commit that was checked
-        weights = require_pro_for_checkpoint(weights, what=f"rSkill {manifest.name!r}").source
     runtime = str(getattr(manifest.runtime, "value", manifest.runtime))
+    if weights is not None:  # the launcher loads the commit that was checked
+        what = f"rSkill {manifest.name!r}"
+        if runtime == "pytorch":
+            weights = require_finished_check(weights, what=what)
+        else:  # an engine plan has no config or header that a cache could show
+            weights = require_pro_for_checkpoint(weights, what=what).source
     print(f"[depth-sidecar] {manifest.name} runtime={runtime} port={args.port}", flush=True)
     if runtime == "pytorch":
         cmd = family_command(args.manifest, args.host, args.port, weights=weights)

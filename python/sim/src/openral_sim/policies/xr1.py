@@ -27,7 +27,6 @@ Quantization follows the same two-stage pattern as π0.5 and MolmoAct2:
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import math
 import os
@@ -47,7 +46,12 @@ from openral_rskill._vla_core import (
     resolve_n_action_steps,
 )
 
-from openral_sim._quantization import QuantPlan, resolve_quant_plan, sidecar_quant_token
+from openral_sim._quantization import (
+    QuantPlan,
+    finish_sidecar_check,
+    resolve_quant_plan,
+    sidecar_quant_token,
+)
 from openral_sim.policies._policy_loading import is_commit_sha, load_manifest_for_spec
 from openral_sim.registry import POLICIES
 from openral_sim.sidecar import SidecarClient
@@ -282,8 +286,7 @@ class _XR1Adapter:
         self._queue.clear()
         self._image_history.clear()
         self._state_history.clear()
-        with contextlib.suppress(Exception):
-            self._client.call("reset")
+        self._client.call("reset")
 
     def last_input_frame(self) -> NDArray[np.uint8] | None:
         return None if self._last_input is None else self._last_input.copy()
@@ -296,9 +299,7 @@ class _XR1Adapter:
         return np.asarray(self._queue.popleft(), dtype=np.float32)
 
     def close(self) -> None:
-        with contextlib.suppress(Exception):
-            self._client.call("close")
-        self._client.close()
+        self._client.shutdown()
 
     def _read_observation(
         self,
@@ -434,6 +435,7 @@ def _build_xr1(env_cfg: SimEnvironment) -> _XR1Adapter:
     if crop_ratio > 1.0:
         raise ROSConfigError("XR-1 policy_extras.crop_ratio must be <= 1.0.")
     auto_spawn = _extra_bool(extra, "auto_spawn", True)
+    finish_sidecar_check(plan, what="XR-1")  # ``model_id`` is pinned: the same commit
     launch_argv = [
         sys.executable,
         str(_locate_sidecar_script()),
@@ -458,6 +460,7 @@ def _build_xr1(env_cfg: SimEnvironment) -> _XR1Adapter:
         ),
         launch_argv=launch_argv,
         auto_spawn=auto_spawn,
+        hint="Set vla.extra.port.",
         expected_identity={
             "model": model_id,
             "profile": profile,

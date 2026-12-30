@@ -8,6 +8,7 @@ files share a process. The guard lives in the root ``conftest.py`` and runs afte
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -88,3 +89,32 @@ def test_a_destroyed_lifecycle_node_leaves_the_graph(
     assert release() == ([] if by == "its own test" else ["/left_lifecycle"])
     with pytest.raises(InvalidHandle), node._state_machine:  # reading its state would crash
         pass
+
+
+def test_a_kept_action_client_does_not_keep_its_node_on_the_graph(
+    leave: _Leave, release: Callable[[], list[str]]
+) -> None:
+    """``ros_action_rskill`` keeps its last one on purpose: every test process that ran such a
+    skill held a DDS participant until it ended (#381)."""
+    from rclpy.action import ActionClient
+
+    actions = pytest.importorskip("openral_msgs.action")
+    node = leave("left_with_a_client", shut_down=False)
+    kept = ActionClient(node, actions.ExecuteRskill, "left")
+    node.destroy_node()
+    rclpy.shutdown(context=node.context)
+    assert _seen_within("left_with_a_client", leave("looks_before", shut_down=False), 10.0)
+    assert release() == ["/looks_before"]
+    assert not _seen_within("left_with_a_client", leave("looks_after", shut_down=False), 3.0)
+    assert release() == ["/looks_after"]
+    with pytest.raises(ValueError):  # what ros_action_rskill suppresses at the next skill
+        kept.destroy()
+
+
+def _seen_within(name: str, witness: Node, timeout_s: float) -> bool:
+    end = time.monotonic() + timeout_s
+    while time.monotonic() < end:
+        if name in witness.get_node_names():
+            return True
+        time.sleep(0.05)
+    return False

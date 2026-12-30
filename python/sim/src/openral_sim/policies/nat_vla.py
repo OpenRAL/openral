@@ -207,6 +207,14 @@ def _build_nat_vla(env_cfg: Any) -> _NATVLAAdapter:
             "nat_vla needs a bare rSkill reference: the manifest supplies its features and stats."
         )
     extra = {**manifest.policy_extras, **dict(spec.extra or {})}
+    norm_stats, norm_tag = extra.get("norm_stats"), extra.get("norm_tag")
+    if (norm_stats is None) != (norm_tag is None) or not all(
+        isinstance(v, str) for v in (norm_stats, norm_tag) if v is not None
+    ):
+        raise ROSConfigError(
+            "nat_vla: policy_extras.norm_stats (hf://<repo>@<rev>/norm_stats.json) and "
+            "norm_tag go together, both strings."
+        )
     plan = resolve_quant_plan(spec, manifest)
     require_supported_dtype(plan, frozenset({"bf16", "fp32"}), "nat_vla")
     dtypes = {"bf16": torch.bfloat16, "fp32": torch.float32}
@@ -216,14 +224,6 @@ def _build_nat_vla(env_cfg: Any) -> _NATVLAAdapter:
     action_dim = manifest.action_contract.dim if manifest.action_contract else None
     if state_dim is None or action_dim is None:
         raise ROSConfigError("nat_vla needs state_contract.dim and action_contract.dim.")
-    norm_stats, norm_tag = extra.get("norm_stats"), extra.get("norm_tag")
-    if (norm_stats is None) != (norm_tag is None) or not all(
-        isinstance(v, str) for v in (norm_stats, norm_tag) if v is not None
-    ):
-        raise ROSConfigError(
-            "nat_vla: policy_extras.norm_stats (hf://<repo>@<rev>/norm_stats.json) and "
-            "norm_tag go together, both strings."
-        )
     if norm_stats is None and manifest.dataset_uri is None:
         raise ROSConfigError(
             "nat_vla's pretrained checkpoint carries no normalisation stats: declare "

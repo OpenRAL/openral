@@ -43,7 +43,13 @@ from typing import Any
 
 import torch
 from huggingface_hub import HfApi, get_token, snapshot_download
-from openral_cli._hf_publish import license_files, published_file, refuse_device_bound_artifacts
+from huggingface_hub.errors import HfHubHTTPError
+from openral_cli._hf_publish import (
+    commit_on_head,
+    license_files,
+    published_file,
+    refuse_device_bound_artifacts,
+)
 from openral_cli._rskill_readme import _parse_frontmatter
 from safetensors.torch import save_file
 
@@ -494,7 +500,7 @@ def _copy_source_config(source_repo: str, out_dir: Path, *, loader: str) -> None
 
 def _add_license_files(
     out_dir: Path, published: Callable[[str], bytes | None] = lambda name: None
-) -> None:
+) -> dict[str, bytes | None]:
     """Add the terms and notice the source's license requires, read from its model card.
 
     ``_copy_source_config`` put the card (``README.md``) in ``out_dir``. The upload is a
@@ -502,6 +508,7 @@ def _add_license_files(
     pi0-FAST and pi0.5 checkpoint is built on Gemma and every OpenVLA one on Llama 2,
     whatever its card says. This adds terms; it does not lift a stricter license of the author.
     ``published`` reads what the target repo already has, which the upload would replace.
+    Returns what ``out_dir`` had before under each name written, ``None`` for a new file.
     """
     card = out_dir / "README.md"
     declared = _parse_frontmatter(card.read_text(encoding="utf-8")) if card.exists() else {}
@@ -520,9 +527,13 @@ def _add_license_files(
             flush=True,
         )
         license_id = real
+    before: dict[str, bytes | None] = {}
     for name, content in license_files(license_id, out_dir, published).items():
-        (out_dir / name).write_bytes(content)
+        file = out_dir / name
+        before[name] = file.read_bytes() if file.exists() else None
+        file.write_bytes(content)
         print(f"[quantize] added {name} (license: {license_id})", flush=True)
+    return before
 
 
 def _auto_map_modules(out_dir: Path) -> set[str]:
@@ -574,20 +585,40 @@ def _verify_auto_map_complete(out_dir: Path) -> None:
 
 
 def _upload(out_dir: Path, target_repo: str, *, token: str, scheme: str) -> None:
-    """Create the target repo (idempotent) and upload the contents of ``out_dir``."""
+    """Create the target repo (idempotent) and upload ``out_dir`` with its license files.
+
+    They are chosen from what the repo has at the commit the upload builds on. When someone
+    else pushed since, the Hub refuses the upload and they are chosen again; the weights are
+    on the Hub by then and are not sent twice.
+    """
     refuse_device_bound_artifacts(out_dir)
     api = HfApi(token=token)
     print(f"[quantize] ensuring HF repo {target_repo} exists...", flush=True)
     api.create_repo(repo_id=target_repo, repo_type="model", exist_ok=True, private=False)
 
+    def commit(parent: str | None) -> None:
+        before = _add_license_files(
+            out_dir, lambda name: published_file(api, target_repo, name, parent)
+        )
+        try:
+            api.upload_folder(
+                folder_path=str(out_dir),
+                repo_id=target_repo,
+                repo_type="model",
+                commit_message=f"add {scheme}-quantized weights (OpenRAL rSkill)",
+                parent_commit=parent,
+            )
+        except HfHubHTTPError:
+            for name, content in before.items():
+                if content is None:
+                    (out_dir / name).unlink()
+                else:
+                    (out_dir / name).write_bytes(content)
+            raise
+
     print(f"[quantize] uploading {out_dir} -> {target_repo}...", flush=True)
     t0 = time.perf_counter()
-    api.upload_folder(
-        folder_path=str(out_dir),
-        repo_id=target_repo,
-        repo_type="model",
-        commit_message=f"add {scheme}-quantized weights (OpenRAL rSkill)",
-    )
+    commit_on_head(api, target_repo, commit)
     print(f"[quantize] upload: {(time.perf_counter() - t0) / 60:.1f} min", flush=True)
 
 
@@ -770,11 +801,6 @@ def main() -> int:
             metadata_source_revision=args.metadata_source_revision,
         )
         _copy_source_config(args.source, out_dir, loader=args.loader)
-        if args.skip_upload:
-            _add_license_files(out_dir)
-        else:
-            api = HfApi(token=token)
-            _add_license_files(out_dir, lambda name: published_file(api, args.target, name))
         # Stamp the bnb quantization_config so the Hub auto-tags the mirror
         # (bitsandbytes / nf4 / 4-bit). Must run AFTER _copy_source_config,
         # which brings the source's bf16 config.json into the staging dir.
@@ -786,6 +812,7 @@ def main() -> int:
         # molmoact2-libero-nf4 image/video_processing.py regression).
         _verify_auto_map_complete(out_dir)
         if args.skip_upload:
+            _add_license_files(out_dir)
             print(f"[quantize] --skip-upload; bundle left at {out_dir}", flush=True)
             return 0
         assert token  # narrowed above

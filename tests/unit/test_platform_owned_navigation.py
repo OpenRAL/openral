@@ -202,7 +202,7 @@ def test_the_platforms_twist_route_is_set_in_the_manifest_alone(
 
 
 @pytest.mark.parametrize("routed", [False, True])
-@pytest.mark.parametrize("setting", ["odom_topic", "calibration_dir"])
+@pytest.mark.parametrize("setting", ["odom_topic", "left_can_interface"])
 def test_a_driver_setting_that_keeps_the_route_passes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, routed: bool, setting: str
 ) -> None:

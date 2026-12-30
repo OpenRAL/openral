@@ -14,10 +14,14 @@ Wire protocol (msgpack dict in, msgpack dict out, ZMQ REQ/REP):
                                                          "subfolder": <str>,
                                                          "base": <repo@sha>}
     {"op": "generate", "image": <png bytes>, "prompt": <str>,
-     "steps": 28, "guidance": 3.5, "seed": 0}         -> {"ok": True, "image": <png>,
+     "steps": 28, "guidance": 3.5, "seed": 0,
+     "instance": <id>}                                -> {"ok": True, "image": <png>,
                                                          "elapsed_s": <float>}
-    {"op": "shutdown"}                               -> {"ok": True}
+    {"op": "shutdown", "instance": <id>}             -> {"ok": True}
 
+Every reply also carries ``"identity"``: what the sidecar loaded, as in the ping.
+Its ``"instance"`` is the id of this one process: a client reads it from the ping's reply
+and sends it with every other request, else the reply is an error.
 On any exception the reply is ``{"ok": False, "error": <str>}``. The output is
 generated at the input's own size (``width``/``height`` set from the image).
 """
@@ -26,7 +30,9 @@ from __future__ import annotations
 
 import argparse
 import io
+import os
 import re
+import secrets
 import sys
 import time
 from pathlib import Path
@@ -132,16 +138,25 @@ def main() -> int:
 
     sock = zmq.Context.instance().socket(zmq.REP)
     sock.bind(f"tcp://{args.host}:{args.port}")
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
+    identity = {
+        "model": args.model,
+        "subfolder": args.subfolder,
+        "base": args.base,
+        "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
+    }
     print(f"[ovb-server] listening on tcp://{args.host}:{args.port}", flush=True)
     while True:
         req = msgpack.unpackb(sock.recv(), raw=False)
         op = req.get("op")
         try:
             if op == "ping":
-                loaded = {"model": args.model, "subfolder": args.subfolder, "base": args.base}
-                reply: dict[str, object] = {"ok": True, **loaded}
+                reply: dict[str, object] = {"ok": True, **identity}
+            elif req.get("instance") != identity["instance"]:
+                reply = {"ok": False, "error": "this request is for another sidecar"}
             elif op == "shutdown":
-                sock.send(msgpack.packb({"ok": True}, use_bin_type=True))
+                sock.send(msgpack.packb({"ok": True, "identity": identity}, use_bin_type=True))
                 break
             elif op == "generate":
                 t = time.perf_counter()
@@ -151,7 +166,7 @@ def main() -> int:
                 reply = {"ok": False, "error": f"unknown op {op!r}"}
         except Exception as exc:
             reply = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-        sock.send(msgpack.packb(reply, use_bin_type=True))
+        sock.send(msgpack.packb({**reply, "identity": identity}, use_bin_type=True))
     print("[ovb-server] shutting down", flush=True)
     return 0
 

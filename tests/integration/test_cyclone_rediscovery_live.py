@@ -23,6 +23,7 @@ import sys
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
+from pathlib import Path
 
 import pytest
 
@@ -49,6 +50,17 @@ _NODE = """
 import time, rclpy
 rclpy.init(); node = rclpy.create_node("openral_announcing"); print("up", flush=True)
 time.sleep(60)
+"""
+_BUFFERS = """
+import os, socket, rclpy
+rclpy.init(); node = rclpy.create_node("openral_buffers")
+for fd in os.listdir("/proc/self/fd"):
+    try:
+        s = socket.socket(fileno=os.dup(int(fd)))
+    except OSError:
+        continue
+    if s.type == socket.SOCK_DGRAM and s.family == socket.AF_INET:
+        print(s.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF))
 """
 #: Past the extra announcements at start-up.
 _SETTLE_S = 3.0
@@ -86,8 +98,7 @@ def _domain_with_every_place_free() -> int:
     The domain of the tests before this one in the same process can still hold a node. Below 100
     the ports are also outside the range from which Linux gives every node its sending port.
     """
-    first = isolated_domain_id() - 50
-    for domain in (50 + (first + i) % 50 for i in range(50)):
+    for domain in map(isolated_domain_id, range(50)):
         with ExitStack() as held:
             try:
                 for port in range(7410 + 250 * domain, 7410 + 250 * domain + 2 * _DEFAULT_PLACES):
@@ -177,6 +188,26 @@ def _forty_nodes_fit(env: dict[str, str]) -> None:
     _apply_rmw_default(env)
     with _nodes(env, 40) as with_setting:
         assert with_setting == 40
+
+
+def test_a_deploy_node_takes_the_receive_buffer_the_computer_allows() -> None:
+    """Cyclone asked for 1 MiB whatever the operator had allowed, and lost large clouds."""
+    allowed = int(Path("/proc/sys/net/core/rmem_max").read_text())
+    if allowed <= 2 * 1024 * 1024:
+        pytest.skip(f"net.core.rmem_max is {allowed}: this computer allows Cyclone no more")
+    env = _cyclone_env()
+    _apply_rmw_default(env)
+    sizes = subprocess.run(
+        [sys.executable, "-c", _BUFFERS],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    # The kernel reports twice what it was asked for.
+    want = 2 * min(allowed, 4 * 1024 * 1024)
+    assert sizes.stdout.split() and set(sizes.stdout.split()) == {str(want)}, sizes
 
 
 def test_a_deploy_node_on_cyclone_announces_itself_every_second() -> None:

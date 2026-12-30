@@ -45,8 +45,6 @@ sys.stdout.write(got[0] + "\n"); sys.stdout.flush()
 
 def _env() -> dict[str, str]:
     env = dict(os.environ)
-    env["ROS_DOMAIN_ID"] = str(150 + os.getpid() % 80)
-    env["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
     env["RMW_IMPLEMENTATION"] = "rmw_fastrtps_cpp"
     return env
 

@@ -469,7 +469,8 @@ def test_boot_helper_scrubs_environ_before_anything(
 
     ``--help`` exits right after argument parsing, i.e. after the scrub and before
     any venv install or exec, so the patched ``os.environ`` is exactly what the
-    rest of the boot (and the exec'd server) would see.
+    rest of the boot (and the exec'd server) would see. The Cosmos 3 sidecar first asks
+    OpenRAL Pro, so it runs up to the venv, which is not there.
     """
     import os
     import sys
@@ -478,7 +479,8 @@ def test_boot_helper_scrubs_environ_before_anything(
     environ |= reads | _OPERATOR_SECRETS
     module = _tool(tool)
     monkeypatch.setattr(os, "environ", dict(environ))
-    monkeypatch.setattr(sys, "argv", [tool, "--help"])
+    argv = ["--venv", "/no/such/venv"] if tool == "cosmos3_reasoner_sidecar" else ["--help"]
+    monkeypatch.setattr(sys, "argv", [tool, *argv])
     with pytest.raises(SystemExit):
         module.main()
     capsys.readouterr()
