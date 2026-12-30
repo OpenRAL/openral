@@ -1268,6 +1268,67 @@ def test_a_simulation_in_the_same_group_does_not_hide_a_real_robots_graph(
         script.wait()
 
 
+@pytest.mark.parametrize("launched", [False, True])
+def test_another_users_driver_beside_a_simulation_is_taken_for_real(
+    tmp_path: Path, launched: bool
+) -> None:
+    """Its environment cannot be read. It counted as simulated, and nothing was said of it."""
+    hidden = tmp_path / "0/lib/openral_hal_node/hal"
+    simulated = tmp_path / "1/lib/openral_hal_node/hal"
+    for node, source in ((hidden, _HIDDEN + _NODE), (simulated, _NODE)):
+        node.parent.mkdir(parents=True)
+        node.write_text(source)
+    ros = ["--ros-args", "-r", "__node:=openral_hal_testarm"]
+    commands = [[sys.executable, str(hidden), str(tmp_path / "up0"), *ros]]
+    if launched:  # by a simulation's launch
+        launch = tmp_path / "bin/ros2"
+        launch.parent.mkdir()
+        launch.write_text(_TWO.format(commands=commands))
+        commands = [[sys.executable, str(launch), "launch", "openral_rskill_ros",
+                     "deploy_e2e.launch.py", "hal_mode:=sim"]]  # fmt: skip
+    commands.append(
+        ["env", "OPENRAL_DEPLOY_ROBOT=sim:testarm", sys.executable, str(simulated),
+         str(tmp_path / "up1"), *ros]
+    )  # fmt: skip
+    kept = {k: v for k, v in os.environ.items() if not k.startswith(("OPENRAL_", "OTEL_"))}
+    argv = [sys.executable, "-c", _TWO.format(commands=commands)]
+    if os.getuid() == 0:  # else ``_start_as_user`` can read nothing of them, for its few rights
+        argv = ["setpriv", "--bounding-set=-all", *argv]
+        if shutil.which("setpriv") is None:
+            pytest.skip("no setpriv to give root's rights up with")
+    script = subprocess.Popen(argv, env=kept, start_new_session=True)
+    try:
+        for i in range(2):
+            _until(tmp_path / f"up{i}")
+        started = _start_as_user()
+        said = started.stdout + started.stderr
+        assert (f"process group {script.pid} " in said) is not launched, said
+    finally:
+        os.killpg(script.pid, signal.SIGKILL)
+        script.wait()
+
+
+def test_the_advice_shows_a_driver_that_goes_on_after_its_main_thread(
+    graph: Callable[..., subprocess.Popen[bytes]],
+) -> None:
+    """``ps`` without ``-L`` calls it <defunct>, and the next command ends the safety kernel."""
+    from openral_cli.deploy_sim import _end_by_hand
+
+    node = graph(
+        "/lib/openral_hal_node/hal",
+        source="import ctypes, threading, time\n"
+        "threading.Thread(target=time.sleep, args=(60,)).start()\n"
+        "import sys; open(sys.argv[1], 'w').write('up')\n"
+        "ctypes.CDLL(None).pthread_exit(None)\n",
+    )
+    time.sleep(0.5)
+    (check,) = re.findall(r"`(ps [^`]+)`", _end_by_hand([], [node.pid], "kill -9 1"))
+    lines = subprocess.run(check.split(), capture_output=True, text=True, check=False).stdout
+    states = lines.splitlines()[1:]
+    assert any("<defunct>" in line for line in states)
+    assert any("<defunct>" not in line for line in states)
+
+
 #: In a process list of its own: a robot's kernel left behind, as a group whose number begins with
 #: 1, and a program that has nothing to do with it.
 _TYPED_WITH_SUDO = """
