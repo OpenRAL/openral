@@ -100,7 +100,8 @@ Parameters:
     camera_max_frame_skews (list[str]): ``"camera=seconds"``: ``max_frame_skew_s`` for those
         cameras (parsed as ``camera_request_deadlines``). The tracker's cameras: a 1080p
         BEST_EFFORT stream loses frames under load (Spark restock R288: the RGB twin of a
-        third of the depth stamps never arrived; its neighbours were 0.2 s off).
+        third of the depth stamps never arrived; its neighbours were 0.2 s off). A request
+        with ``exact_stamp`` (the tracker's own, issue #887) accepts no skew at all.
 
 **Which frame a request is served from.** The HAL stamps a request with the depth
 frame it will back-project the masks through, and refuses masks cut from a frame
@@ -158,9 +159,11 @@ DEFAULT_SEGMENT_SERVICE = "/openral/perception/segment_in_view"
 #: ``PerceptionOverlaySubscriber`` reads to paint mask overlays.
 DEFAULT_DEBUG_MASKS_TOPIC = "/openral/perception/masks"
 
-#: Frames cached per camera: a few ticks of history, enough for the request a slow
-#: model serves late to still find the frame its stamp names.
-FRAME_HISTORY = 8
+#: Frames cached per camera, enough for the request a slow model serves late to still find
+#: the frame its stamp names: the locator's own ``_LOCATE_FRAME_HISTORY_SIZE``. Issue #887
+#: (GB10, 10 Hz, SAM 3 shared, requests 0.5-1.5 s late): 8 frames evicted it, 32 (3.2 s)
+#: never did. About 200 MB per 1080p camera; at 30 Hz it spans 1.07 s.
+FRAME_HISTORY = 32
 
 #: Default ``max_frame_skew_s``: the HAL's ``vision_attachment_mask_depth_max_skew_s``.
 DEFAULT_MAX_FRAME_SKEW_S = 0.1
@@ -784,8 +787,11 @@ def _node_class() -> type:
 
             return _cb
 
-        def _frame_for(self, camera: str, stamp: Any) -> tuple[Any, str]:
+        def _frame_for(self, camera: str, stamp: Any, *, exact: bool = False) -> tuple[Any, str]:
             """The cached frame of ``camera`` a request stamped ``stamp`` is served from.
+
+            ``exact`` (the request's ``exact_stamp``) accepts no other frame: one still on
+            its way is waited for, where its neighbour within the skew would be served now.
 
             The wait is bounded by the requester's deadline (``frame_wait_budget_s``).
             """
@@ -805,7 +811,9 @@ def _node_class() -> type:
                 lambda: self._frames.get(camera, ()),
                 self._frame_arrived,
                 int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec),
-                max_skew_s=self._skews.get(
+                max_skew_s=0.0
+                if exact
+                else self._skews.get(
                     camera, gp("max_frame_skew_s").get_parameter_value().double_value
                 ),
                 wait_s=frame_wait_budget_s(
@@ -861,7 +869,7 @@ def _node_class() -> type:
             if self._segmenter is None:  # inactive (model released)
                 response.failure_reason = "ROSRuntimeError: segmenter node is not active"
                 return response
-            frame, stale = self._frame_for(camera, request.stamp)
+            frame, stale = self._frame_for(camera, request.stamp, exact=bool(request.exact_stamp))
             if frame is None:
                 response.failure_reason = stale
                 self.get_logger().warning(response.failure_reason)

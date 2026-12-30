@@ -77,7 +77,7 @@ def test_a_late_request_is_served_from_the_frame_its_stamp_names() -> None:
 
 
 def test_a_stamp_older_than_the_history_is_refused() -> None:
-    cache = _stream(30)
+    cache = _stream(FRAME_HISTORY + 22)
     assert len(cache) == FRAME_HISTORY
     gone_ns = 26_000_000_000 + 5 * _tick_ns()
     frame, reason = frame_nearest_stamp(list(cache), gone_ns, max_skew_s=DEFAULT_MAX_FRAME_SKEW_S)
@@ -143,7 +143,7 @@ def test_a_frame_that_never_arrives_is_refused_after_the_wait() -> None:
 
 def test_a_request_behind_the_cache_is_refused_without_waiting() -> None:
     """The frame it names is gone (older than the history), not on its way: no wait."""
-    cache = _stream(30)
+    cache = _stream(FRAME_HISTORY + 22)
     gone_ns = 26_000_000_000
     start = time.monotonic()
     frame, reason = wait_for_frame(
@@ -236,3 +236,47 @@ def test_a_tracker_camera_accepts_a_frame_two_ticks_off() -> None:
     frames = [(1_400_000_000, "a"), (1_800_000_000, "b")]  # the 1.6 s frame was lost
     assert frame_nearest_stamp(frames, 1_600_000_000, max_skew_s=skews["head"])[0] == "a"
     assert frame_nearest_stamp(frames, 1_600_000_000, max_skew_s=0.1)[0] is None
+
+
+def test_an_exact_request_waits_for_its_frame_instead_of_taking_the_neighbour() -> None:
+    """Issue #887: the tracker refuses a mask cut from any other frame, yet its request, sent
+    before the RGB twin of its depth landed, was served at once from the previous frame, which
+    its camera's 0.25 s skew accepts (``segment_mask_stamp_mismatch``)."""
+    previous_ns, wanted_ns = 1_400_000_000, 1_500_000_000
+    cache: deque[tuple[int, str]] = deque([(previous_ns, "previous")], maxlen=FRAME_HISTORY)
+    assert frame_nearest_stamp(list(cache), wanted_ns, max_skew_s=0.25) == ("previous", "")
+    arrived = threading.Condition()
+
+    def deliver() -> None:
+        time.sleep(0.05)
+        with arrived:
+            cache.append((wanted_ns, "twin"))
+            arrived.notify_all()
+
+    threading.Thread(target=deliver, daemon=True).start()
+    served = wait_for_frame(lambda: cache, arrived, wanted_ns, max_skew_s=0.0, wait_s=1.0)
+    assert served == ("twin", "")
+
+
+def test_an_exact_request_whose_frame_was_lost_is_refused_once_a_newer_one_lands() -> None:
+    """A frame the transport dropped never arrives: no wait to the deadline, no GPU pass."""
+    cache = [(1_400_000_000, "a"), (1_600_000_000, "b")]
+    start = time.monotonic()
+    frame, reason = wait_for_frame(
+        lambda: cache, threading.Condition(), 1_500_000_000, max_skew_s=0.0, wait_s=1.0
+    )
+    assert frame is None and reason.startswith("ROSPerceptionStale:")
+    assert time.monotonic() - start < 0.5
+
+
+def test_the_history_holds_a_request_served_a_tracker_deadline_late() -> None:
+    """Issue #887 (GB10): SAM 3 requests waited 0.5-1.5 s; 8 frames of a 10 Hz camera are
+    0.8 s, so the frame was gone. The tracker cameras' deadline must fit in the history."""
+    from openral_core.tracking_thresholds import load_tracking_thresholds
+
+    deadline_s = load_tracking_thresholds().deploy.segmenter_camera_deadline_s
+    cache: deque[tuple[int, int]] = deque(maxlen=FRAME_HISTORY)
+    for k in range(100):
+        cache.append((k * 100_000_000, k))
+    wanted_ns = cache[-1][0] - round(deadline_s * 1e9)
+    assert frame_nearest_stamp(list(cache), wanted_ns, max_skew_s=0.0)[1] == ""

@@ -1135,17 +1135,18 @@ class ObjectTracker:
         return True
 
     def record_query_refusal(self, req: TrackerRequest, reason: str, frame: CameraFrame) -> None:
-        """Record one refused observation against the request's standing query, if any.
+        """Record one refused observation against every standing query the request serves.
 
         Refit/mismatch producers use this same entry point so evidence stays query-scoped
         and bounded instead of emitting one failure event per camera frame.
         """
-        if req.query_key is None:
-            return
-        self.queries.record_observation(
-            *req.query_key,
-            ObjectQueryObservation(camera=req.camera, stamp_ns=frame.stamp_ns, reason=reason[:128]),
-        )
+        for key in req.query_keys:
+            self.queries.record_observation(
+                *key,
+                ObjectQueryObservation(
+                    camera=req.camera, stamp_ns=frame.stamp_ns, reason=reason[:128]
+                ),
+            )
 
     def _refuse(
         self,
@@ -2969,33 +2970,39 @@ class ObjectTracker:
         max_age = int(self.params.max_age_s * _NS)
         self._pending = [r for r in self._pending if self._now_ns - r.stamp_ns <= max_age]
         for r in self._pending:
-            q = self.queries.get(*r.query_key) if r.query_key else None
-            if r.camera == frame.camera and q is not None:
-                prio = PRIORITY_QUERY if self._searching(q) else PRIORITY_REFRESH
+            live = [q for key in r.query_keys if (q := self.queries.get(*key)) is not None]
+            if r.camera == frame.camera and live:
+                searching = any(self._searching(q) for q in live)
+                prio = PRIORITY_QUERY if searching else PRIORITY_REFRESH
                 out.append(replace(r, stamp_ns=stamp, priority=prio))
         tracks = self.store.all()
-        for q in self.queries.due(now_ns=self._now_ns):
-            prio = PRIORITY_QUERY if self._searching(q) else PRIORITY_REFRESH
-            q_served = q.last_served_ns + (
+        asked: set[tuple[str, str]] = set()
+        for due in self.queries.due(now_ns=self._now_ns):
+            if due.key in asked:
+                continue  # a twin's request already looks for it
+            # One request for every query that asks the same question, at the most urgent
+            # one's priority, issued for the oldest: the deploy's query outlives each goal's,
+            # so a goal that closes does not take the search's pending prompts with it.
+            twins = self.queries.twins(due, self.store.frame_id)
+            asked.update(twin.key for twin in twins)
+            q, shared = twins[0], tuple(twin.key for twin in twins[1:])
+            searching = any(self._searching(twin) for twin in twins)
+            prio = PRIORITY_QUERY if searching else PRIORITY_REFRESH
+            q_served = min(twin.last_served_ns for twin in twins) + (
                 _CONTEXT_DEFER_NS if q.query.role is ObjectRole.CONTEXT else 0
             )
             # A released match's box, grown down onto its support (the seed's raised tops
             # stand above the column's lowest): the object is first looked for where it was
             # let go (16 stops on a released banana the locator, boxing the table, never
             # re-found).
-            seed = _grown(q.prior, PRIOR_MARGIN_M) if q.prior is not None else q.query.seed
-            if seed is not None and seed.frame_id != self.store.frame_id:
-                # A fixed-frame seed (a recalled memory node in `map`, #631) searches where
-                # the session re-expressed it (`within`), else not at all: an off-frame box
-                # would crop nothing and lose the workspace crop below. An unresolved scope is
-                # logged once by the session (`object_tracker.goal_scope resolved=False`).
-                w = q.within
-                seed = w if w is not None and w.frame_id == self.store.frame_id else None
+            seed = q.search_box(self.store.frame_id)
+            if seed is not None and q.prior is not None:
+                seed = _grown(seed, PRIOR_MARGIN_M)
             base = TrackerRequest(
                 "locate_in_view", cam, stamp, prio, q_served, q.query.label, q.key,
                 roi_norm_xyxy=self._locate_roi(seed or self.search_region, frame),
                 min_score=self.params.locate_min_score,
-                prompt=", ".join((q.query.label, *q.query.synonyms)),
+                prompt=", ".join((q.query.label, *q.query.synonyms)), shared_keys=shared,
             )  # fmt: skip
             # A CONTEXT query's seed only crops the locator: a point prompt on a raised top
             # in a cluttered tote masked its walls and slivers as "carton";
@@ -3048,7 +3055,8 @@ class ObjectTracker:
                 # locate is actually served (``_mark_served``), not merely offered here; a
                 # released match's prior is spent.
                 if q.prior is not None:
-                    q.prior = None
+                    for twin in twins:
+                        twin.prior = None
                     log.info("object_tracker.query_prior_spent", key=q.key)
             out.append(base)
         for t in tracks:
@@ -3122,14 +3130,16 @@ class ObjectTracker:
     def _mark_served(self, req: TrackerRequest) -> None:
         if req.object_id is not None:
             self._served[req.object_id] = self._now_ns
-        if req.query_key is not None and req.seed_cell is not None:
-            # The seed's next prompt is another raised top; the detector gets its turn once
-            # every one was tried, and the cells start over after it.
-            self._prompted.setdefault(req.query_key, set()).add(req.seed_cell)
-        elif req.query_key is not None and req.service == "locate_in_view":
-            self._prompted.pop(req.query_key, None)
+        for key in req.query_keys:
+            if req.seed_cell is not None:
+                # The seed's next prompt is another raised top; the detector gets its turn once
+                # every one was tried, and the cells start over after it.
+                self._prompted.setdefault(key, set()).add(req.seed_cell)
+            elif req.service == "locate_in_view":
+                self._prompted.pop(key, None)
+            if (twin := self.queries.get(*key)) is not None:
+                twin.last_served_ns = self._now_ns
         if req.query_key is not None and (q := self.queries.get(*req.query_key)) is not None:
-            q.last_served_ns = self._now_ns
             # A detector box's prompt, as a box or (re-prompted beside the robot) as the
             # bound of a point: served once, then dropped from the pending prompts.
             served_box = req.box_xyxy or req.within_xyxy

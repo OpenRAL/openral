@@ -55,6 +55,8 @@ class TrackerRequest:
         served_ns: Source time its subject was last served (fairness key).
         label: The label it looks for.
         query_key: ``(goal_id, query_id)`` it serves, if any.
+        shared_keys: Other queries the same search serves (``QueryBook.twins``): they are
+            marked served, and record its refusals, with ``query_key``.
         object_id: Track it refreshes, if any.
         box_xyxy: Box prompt, pixels.
         point_uv: Positive point prompt, pixels.
@@ -92,6 +94,12 @@ class TrackerRequest:
     min_score: float = 0.0
     prompt_score: float | None = None
     request_id: int = 0
+    shared_keys: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def query_keys(self) -> tuple[tuple[str, str], ...]:
+        """Every query this request serves: ``query_key`` first, then ``shared_keys``."""
+        return () if self.query_key is None else (self.query_key, *self.shared_keys)
 
 
 class Scheduler:
