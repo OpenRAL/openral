@@ -166,7 +166,8 @@ def _release_ros_nodes() -> list[str]:
 
     ``rclpy.shutdown()`` ends no DDS participant: that takes ``destroy_node()``, or the garbage
     collector at some later time. Until then the middleware goes on answering for the node, on
-    both RMWs, and a later test in the same ROS domain finds a reader that nobody spins.
+    both RMWs, and a later test in the same ROS domain finds a reader that nobody spins. For a
+    lifecycle node ``destroy_node()`` is not enough either: its state machine holds the ROS node.
 
     A destroyed node keeps its participant while an action client or server of it exists, and
     ``destroy_node()`` ends neither: ``ros_action_rskill`` holds its last client on purpose until
@@ -180,10 +181,13 @@ def _release_ros_nodes() -> list[str]:
         try:
             name, runs = node.get_fully_qualified_name(), node.context.ok()
         except (AttributeError, RuntimeError):  # half made, or destroyed (InvalidHandle)
-            continue
-        node.destroy_node()
-        if runs:
-            running.append(name)
+            pass
+        else:
+            node.destroy_node()
+            if runs:
+                running.append(name)
+        if state_machine := getattr(node, "_state_machine", None):
+            state_machine.destroy_when_not_in_use()
     action = [sys.modules.get(f"rclpy.action.{side}") for side in ("client", "server")]
     kinds = tuple(
         getattr(module, kind)

@@ -14,8 +14,10 @@ import select
 import signal
 import subprocess
 import sys
+import termios
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from openral_hal import feetech_torque_watcher
@@ -291,6 +293,96 @@ def test_a_dark_servo_makes_the_watcher_exit_nonzero(bus: FakeFeetechSerial) -> 
     watcher = FeetechTorqueWatcher.spawn(bus.path, (*_IDS, 7), _BAUD)
     assert watcher.stop(clean=False) == 1
     # Every answering servo is still cut despite the dark one.
+    assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS)
+
+
+#: The watcher, on a device that goes away right after servo 1 is off and read back: waiting for
+#: the bytes to leave then fails with EIO, which is no ``OSError`` (seen on a closed pty).
+_WATCHER_LOSES_THE_DEVICE = """
+import runpy, termios
+drain, left = termios.tcdrain, [1, 2]
+def tcdrain(fd):
+    if not left:
+        raise termios.error(5, "Input/output error")
+    left.pop(); drain(fd)
+termios.tcdrain = tcdrain
+runpy.run_path({watcher!r}, run_name="__main__")
+"""
+
+
+@pytest.mark.parametrize("stderr", ["read", "pipe full"])
+def test_a_device_that_goes_away_during_the_cut_is_in_the_log(
+    bus: FakeFeetechSerial, tmp_path: Path, stderr: str
+) -> None:
+    """Every line about the incident was lost, and with nobody reading stderr the traceback
+    kept the watcher there for ever."""
+    script = tmp_path / "watcher.py"
+    script.write_text(_WATCHER_LOSES_THE_DEVICE.format(watcher=feetech_torque_watcher.__file__))
+    reader, writer = _full_pipe() if stderr == "pipe full" else os.pipe()
+    code = _HAL_CHILD.replace("file=sys.stderr", "file=open('/dev/null', 'w')")
+    code = code.replace("w = mod.", f"mod.__file__ = {str(script)!r}\nw = mod.")
+    hal = subprocess.Popen(  # reason: fixed argv
+        [
+            *(sys.executable, "-c", code),
+            *(feetech_torque_watcher.__file__, bus.path, ",".join(map(str, _IDS))),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=writer,
+    )
+    os.close(writer)
+    watcher_pid = 0
+    try:
+        assert hal.stdout is not None
+        watcher_pid = int(hal.stdout.readline())
+        hal.kill()
+        hal.wait()
+        with os.fdopen(reader, "rb") as pipe:
+            log = _read_until_eof(pipe, _CUT_BOUND_S) if stderr == "read" else b""
+            assert _exits_within(watcher_pid, _CUT_BOUND_S), "the watcher hangs"
+    finally:
+        hal.kill()
+        hal.wait()
+        if watcher_pid and _is_running(watcher_pid):
+            os.kill(watcher_pid, signal.SIGKILL)
+    assert bus.torque(1) == 0
+    if stderr == "read":
+        assert b"hal.torque_watcher.triggered" in log and b"parent_died" in log, log
+        assert b"hal.torque_watcher.torque_off_unproven" in log, log
+        assert b"'1': 'torque_off'" in log and b"'6': \"torque_unknown: error(5" in log, log
+
+
+def test_one_failed_flush_does_not_end_the_cut(
+    bus: FakeFeetechSerial, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The SDK still has the port marked as busy then, and refuses every later packet."""
+    drain, errors = termios.tcdrain, [termios.error(5, "Input/output error")]
+
+    def fails_once(fd: int) -> None:
+        if errors:
+            raise errors.pop()
+        drain(fd)
+
+    monkeypatch.setattr(termios, "tcdrain", fails_once)
+    states = feetech_torque_watcher.cut_torque(bus.path, _IDS, _BAUD)
+    assert states == dict.fromkeys(_IDS, "torque_off")
+    assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS)
+
+
+def test_a_port_that_another_process_reads_is_reported_after_the_cut(
+    bus: FakeFeetechSerial, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retry can succeed. A HAL that asked for the cut and still holds the port was then left
+    alive with it, could command the servos again, and nothing said so."""
+    drain, errors = termios.tcdrain, [OSError("multiple access on port?")]
+
+    def fails_once(fd: int) -> None:
+        if errors:
+            raise errors.pop()
+        drain(fd)
+
+    monkeypatch.setattr(termios, "tcdrain", fails_once)
+    with pytest.raises(OSError, match="multiple access on port"):
+        feetech_torque_watcher.cut_torque(bus.path, _IDS, _BAUD)
     assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS)
 
 

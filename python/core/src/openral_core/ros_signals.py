@@ -55,7 +55,9 @@ def _handled_by(handler: Callable[[int, object], None]) -> Iterator[Callable[[],
 
 
 @contextmanager
-def let_callbacks_finish() -> Iterator[Callable[[], None]]:
+def let_callbacks_finish(
+    hangs: Callable[[], bool] = lambda: False,
+) -> Iterator[Callable[[], None]]:
     """Let SIGINT, SIGTERM and SIGHUP end a stop source's ``rclpy.spin``, but no callback of it.
 
     Python's own handler raises ``KeyboardInterrupt`` wherever the node happens to be. In the
@@ -67,6 +69,10 @@ def let_callbacks_finish() -> Iterator[Callable[[], None]]:
 
     Enter it before ``rclpy.init()``. A signal the process was started to ignore (``nohup``)
     stays ignored. Main thread only.
+
+    Args:
+        hangs: Whether the running callback hangs, asked in the handler: then a signal also
+            raises before the 10 s are over. It must take no lock.
 
     Yields:
         Call it right after ``rclpy.init()``.
@@ -82,7 +88,7 @@ def let_callbacks_finish() -> Iterator[Callable[[], None]]:
         nonlocal first_at
         now = time.monotonic()
         first_at = now if first_at is None else first_at
-        if not initialised or now - first_at > _HUNG_S:
+        if not initialised or now - first_at > _HUNG_S or hangs():
             first_at = now  # the next signal must not cut off the stop that follows
             raise KeyboardInterrupt
 
