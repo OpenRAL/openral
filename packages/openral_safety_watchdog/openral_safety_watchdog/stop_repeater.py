@@ -79,7 +79,9 @@ class LastPress(NamedTuple):
     """Why a source stops the robot, and the report of it that goes out after the stop."""
 
     why: str  # for the log
-    evidence: Callable[[], Any]  # builds the FailureTrigger that says who, after the stop is out
+    #: Builds the FailureTrigger that says who, after the stop is out. ``None``: that has been
+    #: reported, and only the stop goes out.
+    evidence: Callable[[], Any] | None
 
 
 class StopRepeater:
@@ -162,7 +164,8 @@ class StopRepeater:
         self._pending = StopAcknowledgement(self._status)
         self._publish()
         if press is not None:
-            to.publish(press.evidence())
+            if press.evidence is not None:
+                to.publish(press.evidence())
             self._untold = None
 
     def after_cleanup(self) -> StopRepeater | None:
@@ -348,6 +351,8 @@ class _EvidenceReport:
         self._unmatched = 0  # so many of these DDS had not connected to the publisher
         self._delivered = False
         node.get_logger().error(press.why)
+        if press.evidence is None:
+            return  # reported already
         try:
             from openral_msgs.msg import FailureTrigger
 

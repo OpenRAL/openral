@@ -1184,6 +1184,72 @@ def test_a_repeat_after_the_goals_end_opens_nothing(ros_context: None, silence_s
         harness.close()
 
 
+def test_a_status_from_before_the_goal_that_arrives_after_its_start_hides_nothing(
+    ros_context: None, silence_s: float
+) -> None:
+    """CodeRabbit on #926: when it arrived says nothing about when it was sent."""
+    node = _result_only_node("deadman_status_overtaken")
+    harness = _ResultOnlyHarness(node, "deadman_status_overtaken")
+    try:
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_SUCCEEDED, ids=(7,)))
+        harness.idle(0.2)
+        msg = harness.announce(1, bound_s=50.0, started_s_ago=2.0)
+        assert node.watches_a_running_goal()
+        harness.repeat(msg, 1.5 * silence_s)
+        assert harness.estop == []
+        harness.idle(1.5 * silence_s)
+        operations = [json.loads(f.evidence_json)["operation"] for f in harness.failures]
+        assert operations == ["result_only_runner_silent"]
+    finally:
+        harness.close()
+
+
+def test_a_goal_that_looks_long_over_is_watched_from_its_first_repeat_until_it_ends(
+    ros_context: None, silence_s: float
+) -> None:
+    """Only a runner that still waits for the goal repeats it. The kept sample of one that is over
+    can come twice too, on a reconnect, but not within the limit."""
+    node = _result_only_node("deadman_old_but_repeated", max_s=1800.0)
+    harness = _ResultOnlyHarness(node, "deadman_old_but_repeated")
+    try:
+        harness.arm_pub.publish(_status())
+        harness.idle(0.2)
+        msg = harness.announce(1, bound_s=1500.0, started_s_ago=1000.0)
+        harness.idle(1.2 * silence_s)
+        harness.repeat(msg, 0.05)
+        assert not node.watches_a_running_goal(), "the kept sample, sent again"
+        harness.repeat(msg, 0.3)
+        assert node.watches_a_running_goal()
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_SUCCEEDED))
+        harness.idle(0.2)
+        harness.repeat(msg, 0.3)
+        assert not node.watches_a_running_goal(), "a late repeat of an ended goal"
+        harness.idle(1.5 * silence_s)
+        assert harness.estop == []
+    finally:
+        harness.close()
+
+
+def test_a_goal_once_listed_as_ended_is_not_watched_for_a_late_announcement(
+    ros_context: None, silence_s: float
+) -> None:
+    """Also when that is the first this node hears of it, and a newer status no longer lists it."""
+    node = _result_only_node("deadman_ended_unseen")
+    harness = _ResultOnlyHarness(node, "deadman_ended_unseen")
+    try:
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_ABORTED))
+        harness.idle(0.2)
+        harness.arm_pub.publish(_status())  # a new runner's
+        harness.idle(0.2)
+        msg = harness.announce(1, bound_s=50.0, started_s_ago=1.0)
+        harness.repeat(msg, 0.3)
+        assert not node.watches_a_running_goal()
+        harness.idle(1.5 * silence_s)
+        assert harness.estop == []
+    finally:
+        harness.close()
+
+
 def test_the_deadmans_own_pause_is_not_the_runners_silence(
     ros_context: None, silence_s: float
 ) -> None:
