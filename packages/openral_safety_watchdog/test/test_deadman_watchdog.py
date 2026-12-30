@@ -951,6 +951,24 @@ def test_a_goal_whose_cancel_is_unconfirmed_is_stopped_again_after_every_reset(
         harness.close()
 
 
+def test_the_confirmed_end_of_a_cancel_heard_twice_opens_no_watch(ros_context: None) -> None:
+    """The runner says it again to a deadman that connects late; no status lists the goal."""
+    node = _result_only_node("deadman_confirmed_twice")
+    harness = _ResultOnlyHarness(node, "deadman_confirmed_twice")
+    try:
+        msg = harness.announce(1, bound_s=50.0)
+        msg.cancel_unconfirmed = True
+        harness.result_only_pub.publish(msg)
+        assert _spin_until(harness.executor, lambda: bool(harness.estop), timeout_s=2.0)
+        msg.cancel_unconfirmed = False
+        for _ in range(3):
+            harness.result_only_pub.publish(msg)
+            harness.idle(0.2)
+        assert not node._live_goal_ids
+    finally:
+        harness.close()
+
+
 def test_a_deadman_that_ends_with_an_unconfirmed_cancel_open_stops_the_robot(
     ros_context: None,
 ) -> None:
