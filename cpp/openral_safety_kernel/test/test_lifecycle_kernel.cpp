@@ -1464,6 +1464,10 @@ TEST_F(LifecycleKernelTest, OnlyAnActiveKernelForwardsACandidate) {
   EXPECT_FALSE(forwards()) << "deactivated";
   ASSERT_EQ(node->on_activate(lifecycle_state(State::PRIMARY_STATE_INACTIVE)), kOk);
   EXPECT_TRUE(forwards()) << "active again";
+
+  // Cleaned up before destruction: on_cleanup drains the tracing.
+  ASSERT_EQ(node->on_deactivate(lifecycle_state(State::PRIMARY_STATE_ACTIVE)), kOk);
+  EXPECT_EQ(node->on_cleanup(lifecycle_state(State::PRIMARY_STATE_INACTIVE)), kOk);
 }
 
 // Once a fresh, complete measured seed is available, a clear velocity
