@@ -1101,9 +1101,10 @@ if _ROS2_AVAILABLE:
             self._active_place_declaration: Any = None
             # The grasp-phase declaration currently on the wire, or ``None``.
             self._active_grasp_declaration: Any = None
-            # Serializes extending and retracting it: an extension that read the declaration
-            # before a retraction (an e-stop's) must not republish it active afterwards.
-            self._grasp_declaration_lock = threading.RLock()
+            # Serializes arming, extending and retracting them: an extension that read the
+            # declaration before a retraction (an e-stop's) must not republish it active
+            # afterwards, nor a retraction meant for one goal reach the next one's.
+            self._declaration_lock = threading.RLock()
             # This goal's declaration named another hand than the scene's (appended to the
             # failure reason, so the reasoner can correct the hand on its retry).
             self._grasp_hand_note = ""
@@ -4171,7 +4172,8 @@ if _ROS2_AVAILABLE:
                     "region": None,
                 }
             )
-            self._publish_place_declaration(declaration)
+            with self._declaration_lock:
+                self._publish_place_declaration(declaration)
             self.get_logger().info(
                 f"rskill_runner.place_declaration_armed target={declaration.target_id} "
                 f"object={declaration.object_id or '<carried>'} rskill={rskill_id} "
@@ -4186,13 +4188,15 @@ if _ROS2_AVAILABLE:
             is a no-op, so the repeated E-stop publications the deadman emits by
             design do not spam the bus.
             """
-            declaration = self._active_place_declaration
-            if declaration is None:
-                return
-            if self._publish_place_declaration(declaration.model_copy(update={"active": False})):
-                self.get_logger().info(
-                    f"rskill_runner.place_declaration_retracted target={declaration.target_id}"
-                )
+            with self._declaration_lock:
+                declaration = self._active_place_declaration
+                if declaration is None:
+                    return
+                retracted = declaration.model_copy(update={"active": False})
+                if self._publish_place_declaration(retracted):
+                    self.get_logger().info(
+                        f"rskill_runner.place_declaration_retracted target={declaration.target_id}"
+                    )
 
         def _publish_place_declaration(self, declaration: Any) -> bool:
             """Put one declaration on the wire and remember what is in force.
@@ -5807,7 +5811,8 @@ if _ROS2_AVAILABLE:
                     "workspace_region": None,
                 }
             )
-            self._publish_grasp_declaration(declaration)
+            with self._declaration_lock:
+                self._publish_grasp_declaration(declaration)
             self.get_logger().info(
                 f"rskill_runner.grasp_declaration_armed target={declaration.target_id} "
                 f"links={','.join(declaration.contact_links)} rskill={rskill_id} "
@@ -5825,14 +5830,14 @@ if _ROS2_AVAILABLE:
             ``budget_s`` + the margin from now, capped at ``GraspDeclaration.MAX_TIMEOUT_S``;
             past the cap the goal still ends before it lapses (``declaration_expiry_miss``).
             """
-            with self._grasp_declaration_lock:
+            with self._declaration_lock:
                 decl = self._active_grasp_declaration
                 if decl is None or self._goal_stopped():
                     return  # retracted (or stopping): never re-armed from here
                 self._extend_live_grasp_declaration(decl, budget_s)
 
         def _extend_live_grasp_declaration(self, decl: Any, budget_s: float) -> None:
-            """``_extend_grasp_declaration``'s republish, under ``_grasp_declaration_lock``."""
+            """``_extend_grasp_declaration``'s republish, under ``_declaration_lock``."""
             from openral_core import GraspDeclaration
 
             margin = GraspDeclaration.TIMEOUT_MARGIN_S
@@ -5852,7 +5857,7 @@ if _ROS2_AVAILABLE:
 
         def _retract_grasp_declaration(self) -> None:
             """Retract the grasp declaration in force, if any. Idempotent."""
-            with self._grasp_declaration_lock:
+            with self._declaration_lock:
                 self._retract_grasp_declaration_locked()
 
         def _retract_grasp_declaration_locked(self) -> None:
@@ -6646,8 +6651,13 @@ if _ROS2_AVAILABLE:
                 "reset, or the safety kernel restarted, while this runner heard nothing; ending "
                 f"the running goal (rskill_id={self._active_skill_id!r}). Send it again."
             )
-            self._retract_place_declaration()
-            self._retract_grasp_declaration()
+            # That goal may be over by now, and one accepted since keeps its declarations. No such
+            # goal can come between in ``_latch_for_stop``: the runner takes none while latched,
+            # and the release waits in the same callback group.
+            with self._declaration_lock:
+                if self._goal_stops_known is None or self._goal_stopped():
+                    self._retract_place_declaration()
+                    self._retract_grasp_declaration()
 
         def _on_estop_cleared(self, msg: object) -> None:
             """Clear the runner latch on /openral/estop_cleared so a new goal runs.

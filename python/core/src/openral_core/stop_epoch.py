@@ -103,6 +103,7 @@ class StopEpochGate:
         self._holds_stop = False  # an /openral/estop received since the last release honoured
         self._honoured = 0  # the epoch of the last release honoured
         self._kernel = 0  # the kernel's newest count, as its last status or release said
+        self._status = 0  # that of its last status; 0: none, or one from before a release
 
     @property
     def floor(self) -> int:
@@ -124,13 +125,21 @@ class StopEpochGate:
         A status without the field (``stop_epoch`` 0) changes nothing. An unlatched status
         moves the base forward only while no stop received here is unreleased: the status may
         predate a stop that reached this node first.
+
+        A release can overtake a status from before its stop. That status lies between the last
+        one and the release, where a restarted kernel's count, a clock in microseconds, does not
+        come to lie. It does not take the count back, or ``missed_stop`` would tell of the released
+        stop. Only one such status is believed: with a second one the stop wins.
         """
         if stop_epoch <= 0:
             return False
         if self._kernel == 0 and self._holds_stop and not latched:
             # Stopped before any kernel was heard, and this kernel does not hold that stop.
             self._floor = max(self._floor, stop_epoch + 1)
-        self._kernel = stop_epoch
+        overtaken = 0 < self._status <= stop_epoch < self._kernel
+        self._status = 0 if overtaken else stop_epoch
+        if not overtaken:
+            self._kernel = stop_epoch
         if latched:
             self._floor = max(self._floor, stop_epoch)
             return stop_epoch > self._honoured

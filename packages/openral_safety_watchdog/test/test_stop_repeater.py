@@ -185,6 +185,20 @@ def test_a_press_whose_evidence_cannot_be_built_still_stops_the_robot(rig: _Rig)
     assert rig.spin(lambda: len(rig.stops) > 1, 5.0), "the stop went out, and was repeated"
 
 
+def test_a_repeat_of_a_reported_press_goes_out_while_ending_without_a_report(
+    rig: _Rig, capfd: pytest.CaptureFixture[str]
+) -> None:
+    reports: list[FailureTrigger] = []
+    rig.kernel.create_subscription(
+        FailureTrigger, "/openral/failure/safety", reports.append, failure_qos()
+    )
+    finish_stop(rig.repeater, last_look=lambda: LastPress("pressed while ending", None))
+    assert rig.spin(lambda: len(rig.stops) > 1, 5.0), "the stop went out, and was repeated"
+    rig.spin(lambda: False, 0.5)
+    assert reports == []
+    assert "stop_evidence_lost" not in capfd.readouterr().err
+
+
 _READER = """
 import rclpy
 from openral_msgs.msg import FailureTrigger

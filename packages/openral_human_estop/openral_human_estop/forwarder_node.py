@@ -145,27 +145,34 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
         with no release by the kernel in between, repeats that press and is not reported again.
         """
         assert self._stop is not None and self._failure_pub is not None
-        now = time.monotonic()
-        repeats = now - self._heard_at <= SAME_PRESS_S and not self._stop.released
-        self._heard_at = now
-        if repeats:
+        if self._repeats_a_press():
             self._stop.stop()
             return
         why = "safety.human_estop_forwarded while ending"
         self._stop.stop(LastPress(why, self._evidence), self._failure_pub)
         self.get_logger().warning(f"safety.human_estop_forwarded channel={self._channel()!r}")
 
+    def _repeats_a_press(self) -> bool:
+        """Note a message; whether it repeats a press that has been reported."""
+        assert self._stop is not None
+        now = time.monotonic()
+        repeats = now - self._heard_at <= SAME_PRESS_S and not self._stop.released
+        self._heard_at = now
+        return repeats
+
     def last_look(self) -> LastPress | None:
         """For ``finish_stop``: a press that had arrived, or was about to, when the signal came.
 
-        DDS still delivers on a closed ROS context, and the message can still be taken.
+        A repeat of a reported press stops the robot too, and is not reported again. DDS still
+        delivers on a closed ROS context, and the message can still be taken.
         """
         until = time.monotonic() + _LAST_LOOK_S
         while self._human_sub is not None:
             sub = self._human_sub
             with sub.handle:
                 if sub.handle.take_message(sub.msg_type, sub.raw) is not None:
-                    return LastPress("safety.human_estop_forwarded while ending", self._evidence)
+                    evidence = None if self._repeats_a_press() else self._evidence
+                    return LastPress("safety.human_estop_forwarded while ending", evidence)
             if time.monotonic() >= until:
                 break
             time.sleep(0.005)
