@@ -39,9 +39,9 @@ Above that sits the full-graph gate, `tests/hil/test_openarm_deploy.py`,
 which attaches to a running `openral deploy run` and asserts only
 observations. On this robot the deploy graph cannot be started by a test:
 `real_bringup.launch.py` starts `openarm_bringup`, whose
-`OpenArmHW::on_activate` calls `enable_all()` then `return_to_zero()` — an
-unramped MIT position command to 0.0 on all seven joints per side, issued
-before the current pose is sampled. Bringing the cell up is therefore an
+`OpenArmHW::on_activate` enables every motor. Upstream then drives all seven
+joints per side to 0.0, unramped; `patches/0002-…` holds the present pose
+instead, but is untried on a real arm. Bringing the cell up is therefore an
 attended operator act, and the test's whole job is to prove what the operator
 brought up.
 

@@ -37,6 +37,8 @@ One-time host provisioning — build `openarm_bringup` plus the CAN-fixed
 vcs import ros2_ws/src < packages/openral_hal_openarm/deps.repos
 git -C ros2_ws/src/openarm_description apply \
   <repo>/packages/openral_hal_openarm/patches/0001-openarm-v20-forward-can-interface-args.patch
+git -C ros2_ws/src/openarm_ros2 apply \
+  <repo>/packages/openral_hal_openarm/patches/0002-openarm-hardware-hold-present-pose-on-activate.patch
 # CLI11 is an undeclared dependency of openarm_can, and colcon cannot order it
 # (openarm_can declares no dependency on it), so build it first:
 git clone --branch v2.4.2 --depth 1 https://github.com/CLIUtils/CLI11.git ros2_ws/src/CLI11
@@ -45,26 +47,55 @@ colcon build   # openarm_hardware is a runtime pluginlib dep — build everythin
 ```
 
 `deps.repos` pins the `openarm_ros2` / `openarm_description` / `openarm_can`
-SHAs validated together on real hardware. The patch fixes an upstream xacro bug
+SHAs validated together on real hardware (without patch 0002). Patch 0001 fixes an upstream xacro bug
 that silently drops the `*_can_interface` launch arguments and falls back to
 `can0`/`can1` — on a host where those names exist but are the wrong bus, the
 hardware plugin activates cleanly and publishes all-zero `/joint_states` with no
 error anywhere in the ROS graph. The patch header carries the upstream
 permalinks and the exact pinned base; drop it once the fix lands upstream.
+Patch 0002 stops activation from moving the arms (next note).
 
 Also run the [OpenArm CAN setup](https://docs.openarm.dev/setup/openarm-setup/can-setup),
 naming the two interfaces `openarm_left` / `openarm_right` via a udev `dev_id`
 rule to match the defaults above — or pass `left_can_interface:=` /
 `right_can_interface:=` overrides.
 
-> **Bringup moves both arms, unramped.** `OpenArmHW::on_activate` calls
-> `enable_all()` and then `return_to_zero()`: an unramped MIT position command to 0.0
-> on all seven joints per side, issued before the current pose is sampled, then a
-> 200 x 10 ms ramp to zero. There is no non-moving real bringup. Clear the cell, never
-> run it unattended, and keep a hand on the hardware E-stop: the deploy graph's
-> software E-stop sources do not cover bringup, so during `return_to_zero()` the
-> hardware E-stop is the only independent stop (details in
-> [`robots/openarm/README.md`](../../robots/openarm/README.md)).
+> **Bringup energises both arms, and the patch that keeps them still has not been tried on a
+> real arm.** Upstream's `OpenArmHW::on_activate` enables every motor and then drives all seven
+> joints per side to 0.0, unramped. `patches/0002-…` replaces that: activation reads the present
+> pose first, refuses to enable anything if a motor does not answer, holds that pose, and gives up
+> if a motor then does not report that it is enabled.
+> `real_bringup.launch.py` refuses an `openarm_hardware` built without it. It has only been run
+> against simulated motors, so until the attended test below has passed on your arm, treat every
+> bringup as if it moves both arms: clear the cell, never run it unattended, and keep a hand on
+> the hardware E-stop. The deploy graph's software E-stop sources do not cover bringup.
+
+### First bringup on a real arm with patch 0002 (attended)
+
+Two people: one at the hardware E-stop for the whole test, one at the keyboard. Any motion
+beyond the small sag in step 5 is a failure: press the E-stop.
+
+1. Clear the cell to the full reach of both arms. Test the hardware E-stop with the arms resting.
+2. Rebuild: `colcon build --packages-select openarm_hardware`, source the workspace, and check
+   that `grep "holding its present pose" "$(ros2 pkg prefix openarm_hardware)/lib/libopenarm_hardware.so"`
+   says that the file matches.
+3. **Refusal.** Unplug the CAN cable of one motor on the left arm and support both arms. Run
+   `real_bringup.launch.py` by hand (below). Expected: an error naming that joint and
+   `This start enabled no motor`, no `left_*` controller active, and the left arm still limp.
+   `controller_manager` then exits. The right arm may have activated first, in which case it
+   keeps holding after the exit: support it and cut motor power before going on.
+4. Reconnect. Rest both arms on supports, close to zero but visibly off it (about 0.1 rad on
+   joint 4), grippers half open. Start the launch again. Expected: the log says
+   `activated, holding its present pose` for each side, and nothing moves.
+5. Compare `ros2 topic echo --once /joint_states` with the pose before the start: every joint
+   within 0.05 rad. Lower the supports slowly. The arms sag slightly under gravity (the vendor
+   gains have no gravity compensation) and must not travel towards zero.
+6. Stop the launch with the arms supported: deactivation removes the torque and they drop.
+7. Move both arms by hand to a clearly different pose and repeat steps 4 and 5. They must hold
+   the new pose, not the first one.
+8. Repeat at a normal working pose, then run `openral deploy run` once with no skill goal.
+
+Record the result, the arm and the commit in the hazard log. Only then remove this warning.
 
 With the cell clear and an operator present, `openral deploy run` starts this graph itself:
 

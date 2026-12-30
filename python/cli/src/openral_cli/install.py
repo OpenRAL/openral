@@ -36,6 +36,8 @@ from openral_core.exceptions import ROSConfigError
 from rich.console import Console
 from rich.table import Table
 
+from openral_cli._dds_scope import without_current_folder
+
 # ── Group → dependency-list mirror of root pyproject.toml ────────────────────
 #
 # Duplicated from the workspace root ``pyproject.toml``
@@ -218,6 +220,7 @@ def _detect_installed_groups(python: str) -> frozenset[str]:
         "rldx": "pyzmq",
     }
     probe = (
+        "import sys; sys.path[:] = [p for p in sys.path if p]; "  # not the current folder's
         "import importlib.metadata as m, json, re; "
         # PEP 503: the wheels call themselves hf_libero and robosuite_models.
         "names = {re.sub(r'[-_.]+', '-', d.metadata['Name']).lower() for d in m.distributions() "
@@ -227,6 +230,7 @@ def _detect_installed_groups(python: str) -> frozenset[str]:
     try:
         out = subprocess.run(
             [python, "-c", probe],
+            env=without_current_folder(os.environ),
             check=True,
             capture_output=True,
             text=True,

@@ -2056,12 +2056,18 @@ if _ROS2_AVAILABLE:
             from std_msgs.msg import Empty
 
             self._tracking.clear()
+            unsent: Exception | None = None
             try:
-                if self._estop_pub is not None:  # created by configure, before the watch arms
-                    self._estop_pub.publish(Empty())
+                try:  # first: the vendor's stop below can take seconds
+                    if self._estop_pub is not None:  # created by configure, before the watch arms
+                        self._estop_pub.publish(Empty())
+                except Exception as exc:  # reason: it must not cost this HAL its own stop
+                    unsent = exc
                 # Latch here too: never depend on this node receiving its own publication.
                 self._on_estop(None)
             finally:  # after the stop: a log line can wait for a reader
+                if unsent is not None:
+                    self.get_logger().error(f"/openral/estop publish failed: {unsent}")
                 self.get_logger().error(
                     f"hal.tracking_fault joint={fault.joint} target={fault.target:.4f} "
                     f"measured={fault.measured:.4f} error={fault.error:.4f} "

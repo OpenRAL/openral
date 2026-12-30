@@ -106,3 +106,50 @@ def test_generates_a_launch_description_declaring_both_can_args() -> None:
     entities = description.entities
     arg_names = {e.name for e in entities if e.__class__.__name__ == "DeclareLaunchArgument"}
     assert arg_names == {"left_can_interface", "right_can_interface"}
+
+
+@requires_launch
+@pytest.mark.parametrize("built", ["patched", "unpatched", "missing"])
+def test_refuses_a_plugin_that_moves_the_arms_on_activation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, built: str
+) -> None:
+    """The vendor plugin drives both arms to zero unless it was built with patches/0002.
+
+    The library itself is read: with ``colcon build --symlink-install`` every installed text file
+    is the source's, so it shows a patch that nobody compiled.
+    """
+    from launch import LaunchContext
+    from launch.actions import OpaqueFunction
+
+    index = tmp_path / "share/ament_index/resource_index/packages"
+    index.mkdir(parents=True)
+    (index / "openarm_hardware").touch()
+    if built != "missing":
+        log = "activated, holding its present pose" if built == "patched" else "activated"
+        library = tmp_path / "lib/libopenarm_hardware.so"
+        library.parent.mkdir()
+        library.write_bytes(b"\x7fELF\0OpenArm V10 " + log.encode() + b"\0")
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
+    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+
+    entities = _load_launch_module().generate_launch_description().entities
+    gates = [e for e in entities if isinstance(e, OpaqueFunction)]
+    # Both gates come before the vendor include, or the refusal would be too late.
+    assert gates == entities[2:-1]
+    if built == "patched":
+        for gate in gates:
+            gate.execute(LaunchContext())
+    else:
+        with pytest.raises(RuntimeError, match="0002-openarm-hardware-hold-present-pose"):
+            for gate in gates:
+                gate.execute(LaunchContext())
+
+
+def test_the_gate_looks_for_a_text_that_only_the_patched_plugin_has() -> None:
+    patch = (
+        _LAUNCH_PATH.parents[1]
+        / "patches/0002-openarm-hardware-hold-present-pose-on-activate.patch"
+    ).read_text()
+    code = patch[patch.index("diff --git") :]
+    text = _launch_constants()["_HOLDS_ITS_POSE"]
+    assert [line[0] for line in code.splitlines() if text in line] == ["+"]

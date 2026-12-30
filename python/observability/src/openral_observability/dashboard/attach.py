@@ -89,10 +89,14 @@ def spawn_dashboard(
     url = f"http://{link_host}:{port}/"
     healthz = f"{url}healthz"
 
+    enabled = os.environ.get("ROS_SECURITY_ENABLE", "").strip()
     child = subprocess.Popen(
         [exe_path, "dashboard", "--host", host, "--port", str(port)],
         stdout=sys.stderr,
         stderr=sys.stderr,
+        # Off is said: unset, it takes the keys of a secured robot on its domain, and its buttons
+        # would act on that robot instead of this run.
+        env={**os.environ, "ROS_SECURITY_ENABLE": enabled or "false"},
     )
     changed = [_ENV_ENDPOINT, _ENV_PROTOCOL, *credential_variables()]
     prior = {name: os.environ.get(name) for name in changed}

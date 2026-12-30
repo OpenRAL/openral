@@ -9,12 +9,11 @@
 # ─── READ THIS BEFORE YOU RUN IT ──────────────────────────────────────────────
 # `deploy run --hal-mode real` includes `openral_hal_openarm`'s
 # `real_bringup.launch.py`, which starts upstream `openarm_bringup`. Activating
-# that graph MOVES BOTH ARMS: `OpenArmHW::on_activate`
-# (openarm_ros2/openarm_hardware/src/openarm_simple_hardware.cpp:223) calls
-# `enable_all()` and then `return_to_zero()` (:305), which issues an unramped
-# MIT position command to 0.0 on all seven joints per side BEFORE it samples
-# the current pose, then interpolates 200 x 10 ms to zero. There is no
-# non-moving real bringup for this arm.
+# that graph ENERGISES BOTH ARMS. Upstream's `OpenArmHW::on_activate` then
+# drives all seven joints per side to 0.0, unramped. openral_hal_openarm's
+# patches/0002 makes it hold the present pose instead (the bringup refuses a
+# plugin built without it), but that is untried on a real arm: treat every
+# bringup as motion until the attended test in that package's README passed.
 #
 # So: clear the cell, keep a hand on the hardware E-stop, and start the graph
 # with the arms already near zero. The deploy graph launches three independent
@@ -22,7 +21,7 @@
 # forwarder), but none of them covers bringup: the watchdog arms only once an
 # ExecuteRskill goal is accepted, the hardware_estop node stays UNCONFIGURED
 # without a `hardware_estop_device` (this repo ships no pendant driver), and
-# the forwarder has no in-repo producer. During return_to_zero() the hardware
+# the forwarder has no in-repo producer. During bringup the hardware
 # E-stop is the only independent stop in the loop.
 #
 # ─── HAL BINDING ──────────────────────────────────────────────────────────────
