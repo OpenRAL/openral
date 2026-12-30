@@ -468,6 +468,85 @@ def test_a_still_latched_safety_status_does_not_release_the_latch(ros_context: N
         harness.close()
 
 
+def test_a_goal_counts_as_watched_until_the_kernel_reports_the_stop(ros_context: None) -> None:
+    """What ``main`` asks when a signal ends the node: does a goal go on unwatched?"""
+    harness = _Harness(_gated_node("deadman_leaves"), "deadman_leaves")
+    watched = harness.node.watches_a_running_goal
+    try:
+        harness.activate()
+        assert not watched()  # no goal
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        assert _spin_until(harness.executor, watched)
+        # A stop that the kernel may not have is no reason to leave.
+        harness.foreign_stop_source().publish(Empty())
+        assert _spin_until(harness.executor, lambda: harness.node._triggered)
+        assert watched()
+        harness.status_pub.publish(_safety_status(harness.helper, latched=True))
+        assert _spin_until(harness.executor, lambda: not watched())
+        # Reset with the goal still live.
+        harness.status_pub.publish(_safety_status(harness.helper, latched=False))
+        assert _spin_until(harness.executor, watched)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_SUCCEEDED))
+        assert _spin_until(harness.executor, lambda: not watched())
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("leave", [("deactivate",), ("shutdown",), ("deactivate", "cleanup")])
+def test_a_transition_during_a_goal_stops_the_robot_until_the_kernel_confirms(
+    ros_context: None, leave: tuple[str, ...]
+) -> None:
+    harness = _Harness(_gated_node("deadman_disarmed"), "deadman_disarmed")
+    try:
+        harness.activate()
+        harness.status_pub.publish(_safety_status(harness.helper, latched=False, epoch=100))
+        assert _spin_until(harness.executor, lambda: harness.node._stop._status.received > 0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        assert _spin_until(harness.executor, harness.node.watches_a_running_goal)
+        for transition in leave:
+            done = getattr(harness.node, f"trigger_{transition}")()
+            assert done == TransitionCallbackReturn.SUCCESS
+        assert not harness.node.watches_a_running_goal()
+        # Repeated: nobody has confirmed it, whatever was released meanwhile.
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 3)
+        assert harness.node._stop is not None and harness.node._stop.pending  # for finish_stop
+        harness.status_pub.publish(_safety_status(harness.helper, latched=True, epoch=101))
+        assert _spin_until(harness.executor, lambda: not harness.node._stop.pending)
+        sent = len(harness.estop)
+        harness.idle(0.6)
+        assert len(harness.estop) == sent
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("leave", ["deactivate", "shutdown"])
+@pytest.mark.parametrize("goal", ["none", "ended", "stopped"])
+def test_a_transition_with_no_goal_to_watch_sends_no_stop(
+    ros_context: None, goal: str, leave: str
+) -> None:
+    harness = _Harness(_gated_node("deadman_quiet"), "deadman_quiet")
+    watched = harness.node.watches_a_running_goal
+    try:
+        harness.activate()
+        if goal != "none":
+            harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+            assert _spin_until(harness.executor, watched)
+        if goal == "ended":
+            harness.arm_pub.publish(_status(GoalStatus.STATUS_SUCCEEDED))
+            assert _spin_until(harness.executor, lambda: not watched())
+        if goal == "stopped":
+            harness.foreign_stop_source().publish(Empty())
+            assert _spin_until(harness.executor, lambda: harness.node._triggered)
+            harness.status_pub.publish(_safety_status(harness.helper, latched=True))
+            assert _spin_until(harness.executor, lambda: not watched())
+        heard = len(harness.estop)
+        assert getattr(harness.node, f"trigger_{leave}")() == TransitionCallbackReturn.SUCCESS
+        harness.idle(0.5)
+        assert len(harness.estop) == heard
+    finally:
+        harness.close()
+
+
 def test_the_live_goal_status_set_matches_the_real_message_constants() -> None:
     """The gate's "still running" set must track action_msgs, not a copy.
 
@@ -536,6 +615,42 @@ def test_a_liveness_refresh_cannot_release_the_latch_before_the_kernel_confirms_
             harness.executor, lambda: len(_timeout_failures(harness.failures)) == 2
         )
         assert rearmed, "after a genuine latched→cleared transition the watchdog did not re-arm"
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize(
+    ("epoch_before", "repeated", "fires_within_s"),
+    [(6, False, 1.7), (7, False, 4.0), (None, False, 4.0), (None, True, None)],
+)
+def test_a_deadman_that_missed_a_stop_and_its_reset_watches_the_next_goal(
+    ros_context: None, epoch_before: int | None, repeated: bool, fires_within_s: float | None
+) -> None:
+    """It hears the stop, but the status that said "latched" was replaced before it could read
+    it (depth 1). It then waited for that status for ever, and no later goal was watched.
+
+    A higher stop count than before proves a stop and its reset. Without one (it read the new
+    status first, or never one before) it waits until no stop message has come for 2 s. While
+    the stop is still repeated, the kernel has not taken it yet: then it goes on waiting."""
+    node = _gated_node("deadman_missed_latch", first_chunk_deadline_s=0.5)
+    harness = _Harness(node, "deadman_missed_latch")
+    try:
+        harness.activate()
+        foreign = harness.foreign_stop_source()
+        if epoch_before is not None:
+            status = _safety_status(harness.helper, latched=False, epoch=epoch_before)
+            harness.status_pub.publish(status)
+            harness.idle(0.2)
+        foreign.publish(Empty())
+        harness.idle(0.2)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        until = time.monotonic() + (fires_within_s or 4.0)
+        while time.monotonic() < until and not _timeout_failures(harness.failures):
+            if repeated:
+                foreign.publish(Empty())
+            harness.status_pub.publish(_safety_status(harness.helper, latched=False, epoch=7))
+            harness.idle(0.2)
+        assert bool(_timeout_failures(harness.failures)) is (fires_within_s is not None)
     finally:
         harness.close()
 
@@ -636,8 +751,14 @@ class _ResultOnlyHarness(_Harness):
         assert _spin_until(self.executor, lambda: self.result_only_pub.get_subscription_count() > 0)
 
     def announce(
-        self, goal: int, bound_s: float, *, started_s_ago: float = 0.0, step: bool = False
-    ) -> None:
+        self,
+        goal: int,
+        bound_s: float,
+        *,
+        started_s_ago: float = 0.0,
+        step: bool = False,
+        rskill_id: str = _NAV2,
+    ) -> Any:
         """Publish the runner's ``ResultOnlyGoal`` for goal id ``goal`` (as ``_status`` ids)."""
         from openral_msgs.msg import ResultOnlyGoal
 
@@ -645,12 +766,20 @@ class _ResultOnlyHarness(_Harness):
         msg.goal_uuid = list(goal.to_bytes(16, "big"))
         start_ns = time.time_ns() - int(started_s_ago * 1e9)
         msg.wall_start.sec, msg.wall_start.nanosec = divmod(start_ns, 1_000_000_000)
-        msg.rskill_id = _NAV2
+        msg.rskill_id = rskill_id
         msg.wall_bound_s = bound_s
         msg.ends_at_next_chunk = step
         self.result_only_pub.publish(msg)
         # Delivered before the goal goes live, so no test races discovery.
         self.idle(0.1)
+        return msg
+
+    def repeat(self, msg: Any, seconds: float) -> None:
+        """The runner waits for the wrapped goal: it repeats the announcement."""
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            self.result_only_pub.publish(msg)
+            self.idle(0.1)
 
 
 def test_a_result_only_goal_is_bounded_by_its_announced_bound_not_the_first_chunk(
@@ -676,6 +805,348 @@ def test_a_result_only_goal_is_bounded_by_its_announced_bound_not_the_first_chun
         trigger = _timeout_failures(harness.failures)[0]
         assert json.loads(trigger.evidence_json)["operation"] == "result_only_goal"
         assert trigger.rskill_id == _NAV2
+    finally:
+        harness.close()
+
+
+@pytest.fixture
+def silence_s(monkeypatch: pytest.MonkeyPatch) -> float:
+    """A shorter limit than the real 5 s, which the live test uses."""
+    from openral_safety_watchdog import deadman_watchdog_node
+
+    monkeypatch.setattr(deadman_watchdog_node, "RESULT_ONLY_SILENCE_S", 1.0)
+    return 1.0
+
+
+def test_a_result_only_goal_is_stopped_when_its_runner_falls_silent(
+    ros_context: None, silence_s: float
+) -> None:
+    """Nav2 drives on without the runner that would cancel it; the bound is minutes away."""
+    node = _result_only_node("deadman_runner_silent")
+    harness = _ResultOnlyHarness(node, "deadman_runner_silent")
+    try:
+        msg = harness.announce(1, bound_s=50.0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.repeat(msg, 2.0 * silence_s)
+        assert harness.estop == [], "stopped a goal whose runner waits for it"
+        silent = time.monotonic()
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1, timeout_s=5.0)
+        assert time.monotonic() - silent > silence_s - 0.2
+        assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
+        trigger = _timeout_failures(harness.failures)[0]
+        assert json.loads(trigger.evidence_json)["operation"] == "result_only_runner_silent"
+        assert trigger.rskill_id == _NAV2
+    finally:
+        harness.close()
+
+
+def test_another_goals_repeats_do_not_stand_for_a_silent_one(
+    ros_context: None, silence_s: float
+) -> None:
+    """Goal 1 drives and falls silent; only goal 2 is repeated."""
+    node = _result_only_node("deadman_other_goal")
+    harness = _ResultOnlyHarness(node, "deadman_other_goal")
+    try:
+        first, second = harness.announce(1, bound_s=50.0), harness.announce(2, bound_s=50.0)
+        both = (GoalStatus.STATUS_EXECUTING, GoalStatus.STATUS_ACCEPTED)
+        harness.arm_pub.publish(_status(*both, ids=(1, 2)))
+        harness.repeat(first, 0.3)
+        harness.repeat(second, 0.6 * silence_s)
+        assert harness.estop == []
+        harness.repeat(second, 1.4 * silence_s)
+        assert harness.estop, "goal 2's repeats kept a goal alive for which nobody waits"
+        trigger = _timeout_failures(harness.failures)[0]
+        assert json.loads(trigger.evidence_json)["operation"] == "result_only_runner_silent"
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_restarted_runners_new_goal_does_not_hide_the_old_one(
+    ros_context: None, silence_s: float, ended: bool
+) -> None:
+    """The new action server lists only its own goal 2; Nav2 still drives goal 1. A server that
+    ended goal 1 itself goes on listing it, as ended."""
+    node = _result_only_node("deadman_new_runner")
+    harness = _ResultOnlyHarness(node, "deadman_new_runner")
+    try:
+        first, second = harness.announce(1, bound_s=50.0), harness.announce(2, bound_s=50.0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.repeat(first, 0.3)
+        if ended:
+            both = (GoalStatus.STATUS_CANCELED, GoalStatus.STATUS_EXECUTING)
+            harness.arm_pub.publish(_status(*both, ids=(1, 2)))
+            harness.idle(0.3)  # and lists it for minutes, before only goal 2 is left
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING, ids=(2,)))
+        harness.repeat(second, 2.0 * silence_s)
+        operations = [json.loads(f.evidence_json)["operation"] for f in harness.failures]
+        assert operations == ([] if ended else ["result_only_runner_silent"])
+        assert bool(harness.estop) is not ended
+    finally:
+        harness.close()
+
+
+def test_the_stop_for_a_silent_runner_names_its_goal(ros_context: None, silence_s: float) -> None:
+    """Not the goal whose own deadline comes first."""
+    node = _result_only_node("deadman_names_silent")
+    harness = _ResultOnlyHarness(node, "deadman_names_silent")
+    try:
+        silent = harness.announce(1, bound_s=50.0)
+        other = harness.announce(2, bound_s=20.0, rskill_id="OpenRAL/rskill-fibonacci-count-ros")
+        harness.arm_pub.publish(_status(*[GoalStatus.STATUS_EXECUTING] * 2, ids=(1, 2)))
+        harness.repeat(other, 1.5 * silence_s)
+        (trigger,) = _timeout_failures(harness.failures)
+        assert json.loads(trigger.evidence_json)["operation"] == "result_only_runner_silent"
+        assert trigger.rskill_id == silent.rskill_id
+    finally:
+        harness.close()
+
+
+def test_a_runner_silent_since_its_first_announcement_is_stopped(
+    ros_context: None, silence_s: float, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """It died before its first repeat, or is from before the repeats: the log names both."""
+    node = _result_only_node("deadman_no_repeats")
+    harness = _ResultOnlyHarness(node, "deadman_no_repeats")
+    try:
+        harness.announce(1, bound_s=50.0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        live = time.monotonic()
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1, timeout_s=5.0)
+        assert silence_s - 0.2 < time.monotonic() - live < silence_s + 1.0
+        assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
+        evidence = json.loads(_timeout_failures(harness.failures)[0].evidence_json)
+        assert evidence["operation"] == "result_only_runner_silent"
+        assert "older than this deadman" in capfd.readouterr().err
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("repeats", [False, True], ids=["then_silent", "then_repeated"])
+def test_an_announced_goal_is_watched_before_its_status_arrives(
+    ros_context: None, silence_s: float, repeats: bool
+) -> None:
+    """The status topic connects on its own, and a runner can die or hang before it has."""
+    node = _result_only_node("deadman_no_status")
+    harness = _ResultOnlyHarness(node, "deadman_no_status")
+    try:
+        msg = harness.announce(1, bound_s=50.0)
+        assert node.watches_a_running_goal()
+        if repeats:
+            harness.repeat(msg, 2.0 * silence_s)
+        else:
+            harness.idle(1.5 * silence_s)
+        assert bool(harness.estop) is not repeats
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("bound_s", [50.0, 1500.0])
+@pytest.mark.parametrize("status_first", [True, False])
+def test_the_announcement_of_a_goal_long_over_opens_nothing(
+    ros_context: None, silence_s: float, status_first: bool, bound_s: float
+) -> None:
+    """A deadman that starts beside an idle runner gets its last announcement (transient local),
+    and a status that no longer lists that goal, in either order."""
+    node = _result_only_node("deadman_old_goal", max_s=1800.0)
+    harness = _ResultOnlyHarness(node, "deadman_old_goal")
+    try:
+        if status_first:
+            harness.arm_pub.publish(_status())
+            harness.idle(0.2)
+        harness.announce(1, bound_s=bound_s, started_s_ago=1000.0)
+        if not status_first:
+            harness.arm_pub.publish(_status())
+            harness.idle(0.2)
+        assert not node.watches_a_running_goal()
+        harness.idle(1.5 * silence_s)
+        assert harness.estop == []
+    finally:
+        harness.close()
+
+
+def test_a_goal_whose_runner_was_replaced_before_its_status_came_is_stopped(
+    ros_context: None, silence_s: float
+) -> None:
+    """The new runner's server never knew goal 1, and its own goal 2 is waited for."""
+    node = _result_only_node("deadman_replaced_early")
+    harness = _ResultOnlyHarness(node, "deadman_replaced_early")
+    try:
+        harness.announce(1, bound_s=50.0)
+        harness.arm_pub.publish(_status())
+        second = harness.announce(2, bound_s=50.0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING, ids=(2,)))
+        harness.repeat(second, 1.5 * silence_s)
+        operations = [json.loads(f.evidence_json)["operation"] for f in harness.failures]
+        assert operations == ["result_only_runner_silent"]
+    finally:
+        harness.close()
+
+
+def test_a_status_from_before_the_goal_does_not_lose_its_announcement(
+    ros_context: None, silence_s: float
+) -> None:
+    node = _result_only_node("deadman_status_late")
+    harness = _ResultOnlyHarness(node, "deadman_status_late")
+    try:
+        harness.announce(2, bound_s=50.0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_SUCCEEDED, ids=(1,)))
+        harness.idle(0.2)
+        both = (GoalStatus.STATUS_SUCCEEDED, GoalStatus.STATUS_EXECUTING)
+        harness.arm_pub.publish(_status(*both, ids=(1, 2)))
+        harness.idle(1.5 * silence_s)
+        operations = [json.loads(f.evidence_json)["operation"] for f in harness.failures]
+        assert operations == ["result_only_runner_silent"]
+    finally:
+        harness.close()
+
+
+def test_a_late_first_repeat_inside_the_limit_is_no_silence(
+    ros_context: None, silence_s: float
+) -> None:
+    node = _result_only_node("deadman_late_first")
+    harness = _ResultOnlyHarness(node, "deadman_late_first")
+    try:
+        msg = harness.announce(1, bound_s=50.0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.idle(0.6 * silence_s)
+        harness.repeat(msg, 2.0 * silence_s)
+        assert harness.estop == []
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("step", [False, True], ids=["ended_before_a_repeat", "a_planning_step"])
+def test_an_announcement_without_a_repeat_that_needs_no_stop(
+    ros_context: None, silence_s: float, step: bool
+) -> None:
+    """A goal that ends at once, and a planning step: nothing repeats that one, by design."""
+    node = _result_only_node("deadman_no_repeat_due")
+    harness = _ResultOnlyHarness(node, "deadman_no_repeat_due")
+    try:
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.announce(1, bound_s=50.0, step=step)
+        harness.idle(0.4 * silence_s)
+        if not step:
+            harness.arm_pub.publish(_status(GoalStatus.STATUS_SUCCEEDED))
+        harness.idle(2.0 * silence_s)
+        assert harness.estop == []
+    finally:
+        harness.close()
+
+
+def test_a_repeat_after_the_goals_end_opens_nothing(ros_context: None, silence_s: float) -> None:
+    node = _result_only_node("deadman_late_repeat")
+    harness = _ResultOnlyHarness(node, "deadman_late_repeat")
+    try:
+        msg = harness.announce(1, bound_s=50.0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.repeat(msg, 0.3)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_SUCCEEDED))
+        harness.idle(0.2)
+        harness.repeat(msg, 0.3)
+        assert not node.watches_a_running_goal()
+        harness.idle(2.0 * silence_s)
+        assert harness.estop == []
+    finally:
+        harness.close()
+
+
+def test_a_status_from_before_the_goal_that_arrives_after_its_start_hides_nothing(
+    ros_context: None, silence_s: float
+) -> None:
+    """CodeRabbit on #926: when it arrived says nothing about when it was sent."""
+    node = _result_only_node("deadman_status_overtaken")
+    harness = _ResultOnlyHarness(node, "deadman_status_overtaken")
+    try:
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_SUCCEEDED, ids=(7,)))
+        harness.idle(0.2)
+        msg = harness.announce(1, bound_s=50.0, started_s_ago=2.0)
+        assert node.watches_a_running_goal()
+        harness.repeat(msg, 1.5 * silence_s)
+        assert harness.estop == []
+        harness.idle(1.5 * silence_s)
+        operations = [json.loads(f.evidence_json)["operation"] for f in harness.failures]
+        assert operations == ["result_only_runner_silent"]
+    finally:
+        harness.close()
+
+
+def test_a_goal_that_looks_long_over_is_watched_from_its_first_repeat_until_it_ends(
+    ros_context: None, silence_s: float
+) -> None:
+    """Only a runner that still waits for the goal repeats it. The kept sample of one that is over
+    can come twice too, on a reconnect, but not within the limit."""
+    node = _result_only_node("deadman_old_but_repeated", max_s=1800.0)
+    harness = _ResultOnlyHarness(node, "deadman_old_but_repeated")
+    try:
+        harness.arm_pub.publish(_status())
+        harness.idle(0.2)
+        msg = harness.announce(1, bound_s=1500.0, started_s_ago=1000.0)
+        harness.idle(1.2 * silence_s)
+        harness.repeat(msg, 0.05)
+        assert not node.watches_a_running_goal(), "the kept sample, sent again"
+        harness.repeat(msg, 0.3)
+        assert node.watches_a_running_goal()
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_SUCCEEDED))
+        harness.idle(0.2)
+        harness.repeat(msg, 0.3)
+        assert not node.watches_a_running_goal(), "a late repeat of an ended goal"
+        harness.idle(1.5 * silence_s)
+        assert harness.estop == []
+    finally:
+        harness.close()
+
+
+def test_a_goal_once_listed_as_ended_is_not_watched_for_a_late_announcement(
+    ros_context: None, silence_s: float
+) -> None:
+    """Also when that is the first this node hears of it, and a newer status no longer lists it."""
+    node = _result_only_node("deadman_ended_unseen")
+    harness = _ResultOnlyHarness(node, "deadman_ended_unseen")
+    try:
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_ABORTED))
+        harness.idle(0.2)
+        harness.arm_pub.publish(_status())  # a new runner's
+        harness.idle(0.2)
+        msg = harness.announce(1, bound_s=50.0, started_s_ago=1.0)
+        harness.repeat(msg, 0.3)
+        assert not node.watches_a_running_goal()
+        harness.idle(1.5 * silence_s)
+        assert harness.estop == []
+    finally:
+        harness.close()
+
+
+def test_the_deadmans_own_pause_is_not_the_runners_silence(
+    ros_context: None, silence_s: float
+) -> None:
+    """A frozen deadman finds the repeats of that time in its queue, after its overdue timer."""
+    node = _result_only_node("deadman_own_pause")
+    harness = _ResultOnlyHarness(node, "deadman_own_pause")
+    try:
+        msg = harness.announce(1, bound_s=50.0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.repeat(msg, 0.3)
+        time.sleep(3.0 * silence_s)
+        harness.repeat(msg, 0.3)
+        assert harness.estop == []
+    finally:
+        harness.close()
+
+
+def test_an_ignored_announcement_stays_ignored_when_repeated(ros_context: None) -> None:
+    """It names a start in the future: its goal keeps the first-chunk window, also once that
+    moment has come."""
+    node = _result_only_node("deadman_ignored_repeat", first_chunk_s=0.8)
+    harness = _ResultOnlyHarness(node, "deadman_ignored_repeat")
+    try:
+        msg = harness.announce(1, bound_s=50.0, started_s_ago=-0.4)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.repeat(msg, 1.5)
+        assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
+        evidence = json.loads(_timeout_failures(harness.failures)[0].evidence_json)
+        assert evidence["operation"] == "first_chunk"
     finally:
         harness.close()
 

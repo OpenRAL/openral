@@ -2911,6 +2911,48 @@ def test_a_goal_that_completes_under_a_latched_estop_is_not_a_success() -> None:
     assert "while a safety stop was latched" in result.failure_reason, result.failure_reason
 
 
+def test_the_runner_lists_an_ended_goal_as_long_as_the_deadman_counts_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deadman takes a goal that is missing sooner for one whose runner was replaced."""
+    import openral_rskill_ros.rskill_runner_node as runner_module
+    from action_msgs.msg import GoalStatusArray
+    from openral_core.exceptions import ROSConfigError
+    from openral_core.stop_epoch import ENDED_GOAL_LISTED_S
+    from openral_msgs.action import ExecuteRskill
+    from openral_safety_watchdog import deadman_watchdog_node
+    from rclpy.qos import qos_profile_action_status_default
+
+    assert deadman_watchdog_node.ENDED_GOAL_LISTED_S == ENDED_GOAL_LISTED_S
+    assert runner_module.ENDED_GOAL_LISTED_S == ENDED_GOAL_LISTED_S
+    listed_s = 2.0  # the same, but short enough to see its end
+    monkeypatch.setattr(runner_module, "ENDED_GOAL_LISTED_S", listed_s)
+
+    def _resolver(*_a: Any, **_k: Any) -> Any:
+        raise ROSConfigError("every goal ends at once")
+
+    goal = ExecuteRskill.Goal(rskill_id="openral/test-none", prompt="go")
+    listed: list[int] = []
+    with _compose_harness(resolver=_resolver) as (executor, runtime, _s, _o):
+        rig = _EstopRig(executor, runtime)
+        try:
+            rig.helper.create_subscription(
+                GoalStatusArray,
+                "/openral/execute_rskill/_action/status",
+                lambda m: listed.append(len(m.status_list)),
+                qos_profile_action_status_default,
+            )
+            for goals in (1, 2):
+                rig.result(rig.send(goal), 10.0)
+                rig.spin_until(lambda n=goals: listed and listed[-1] == n, 1.5, f"{goals} listed")
+            waited = time.monotonic() + listed_s + 0.5
+            rig.spin_until(lambda: time.monotonic() > waited, listed_s + 2.0, "their end")
+            rig.result(rig.send(goal), 10.0)
+            rig.spin_until(lambda: listed[-1] == 1, 1.5, "only the new goal to be listed")
+        finally:
+            rig.close()
+
+
 @pytest.mark.parametrize("busy", ["queued", "loading", "stepping"])
 def test_a_goal_that_was_stopped_never_moves_after_the_reset(
     busy: str, monkeypatch: pytest.MonkeyPatch
@@ -3029,6 +3071,169 @@ def test_a_goal_that_was_stopped_never_moves_after_the_reset(
     assert said.get(busy, "stopped while this goal was running") in result.failure_reason
 
 
+@pytest.mark.parametrize("heard", ["the release", "nothing"])
+def test_a_goal_ends_for_a_stop_and_reset_the_runner_never_heard(heard: str) -> None:
+    """The runner is cut off while the robot is stopped and reset; the goal must not go on.
+
+    The skill is busy in a long step meanwhile, so no dropped action ends the goal.
+
+    Only the kernel's stop count tells it afterwards, on the release or the next status. It
+    must not latch for it either: the kernel is not latched, so no release would free it.
+    """
+    import threading
+
+    from openral_core.schemas import Action, ControlMode
+    from openral_msgs.action import ExecuteRskill
+    from openral_msgs.msg import EstopCleared, SafetyStatus
+    from openral_rskill.base import rSkillBase
+    from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
+    from std_msgs.msg import Empty
+    from std_srvs.srv import Trigger
+
+    busy, go_on = threading.Event(), threading.Event()
+
+    class _EndlessSkill(rSkillBase):
+        def __init__(self) -> None:
+            super().__init__(
+                name="openral/test-endless-skill",
+                version="0.1.0",
+                role="s1",
+                embodiment_tags=["so100_follower"],
+            )
+
+        def _configure_impl(self) -> None:
+            pass
+
+        def _activate_impl(self) -> None:
+            pass
+
+        def _deactivate_impl(self) -> None:
+            pass
+
+        def _shutdown_impl(self) -> None:
+            pass
+
+        def _step_impl(self, _world_state: Any) -> Action:
+            busy.set()
+            go_on.wait(timeout=10.0)
+            return Action(
+                control_mode=ControlMode.JOINT_POSITION,
+                horizon=1,
+                joint_targets=[[0.1, 0.2, 0.3, 0.4, 0.5, 0.6]],
+            )
+
+    def _resolver(*_a: Any, **_k: Any) -> Any:
+        skill = _EndlessSkill()
+        skill.configure()
+        skill.activate()
+        return skill
+
+    goal = ExecuteRskill.Goal()
+    goal.rskill_id = "openral/test-endless-skill"
+    goal.prompt = "go"
+    goal.deadline_s = 20.0
+    reliable = QoSProfile(reliability=QoSReliabilityPolicy.RELIABLE, depth=10)
+    latest = QoSProfile(
+        reliability=QoSReliabilityPolicy.RELIABLE,
+        durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+        depth=1,
+    )
+    with _compose_harness(resolver=_resolver) as (executor, runtime, safety, observed):
+        rig = _EstopRig(executor, runtime)
+        runner = runtime.skill_runner_node
+        try:
+            handle = rig.send(goal)
+            assert handle.accepted
+            rig.spin_until(busy.is_set, 5.0, "the skill to be busy")
+            rig.spin_until(lambda: runner._safety_status is not None, 3.0, "the first status")
+            assert runner._stop_gate.floor > 0, "the kernel's count before the stop"
+
+            # The cut: a subscription that is gone hears nothing, and no copy waits for it.
+            runner.destroy_subscription(runner._estop_sub)
+            runner.destroy_subscription(runner._safety_status_sub)
+            if heard == "nothing":
+                runner.destroy_subscription(runner._estop_reset_sub)
+            rig.estop()
+            rig.spin_until(lambda: safety._status_latched, 3.0, "the safety node's latch")
+            reset = rig.helper.create_client(Trigger, "/openral/estop_reset")
+            assert reset.wait_for_service(timeout_sec=5.0)
+            _spin_for(executor, 0.6)  # the safety node's reset cooldown
+            reset.call_async(Trigger.Request())
+            rig.spin_until(lambda: not safety._status_latched, 3.0, "the reset")
+            assert not runner._estop_latched, "the runner heard the stop"
+            _spin_for(executor, 0.3)
+            if heard == "nothing":  # connected again after the release
+                runner._estop_reset_sub = runner.create_subscription(
+                    EstopCleared, "/openral/estop_cleared", runner._on_estop_cleared, reliable
+                )
+            runner._safety_status_sub = runner.create_subscription(
+                SafetyStatus, "/openral/safety_status", runner._on_safety_status, latest
+            )
+            runner._estop_sub = runner.create_subscription(
+                Empty, "/openral/estop", runner._on_estop, reliable
+            )
+            _spin_for(executor, 0.3)  # the kernel's standing status
+            go_on.set()
+            result = rig.result(handle, 5.0)
+            assert not observed["candidate"], "the stopped goal commanded the robot"
+            assert not runner._estop_latched, "nothing would release this latch"
+            again = rig.send(goal)  # a new goal, after the reset, is a new word
+            assert again.accepted
+            rig.spin_until(lambda: bool(observed["candidate"]), 5.0, "the new goal to move")
+            again.cancel_goal_async()
+            rig.result(again, 10.0)
+        finally:
+            go_on.set()
+            rig.close()
+
+    assert not result.success
+    assert result.failure_kind == ExecuteRskill.Result.FAILURE_SAFETY_ESTOP, result.failure_reason
+    assert "stopped while this goal was running" in result.failure_reason
+
+
+@pytest.mark.parametrize("over", [True, False], ids=["the next goal's", "its own"])
+def test_a_missed_stop_withdraws_only_the_declarations_of_the_goal_it_ends(over: bool) -> None:
+    """CodeRabbit on #926: the runner notes the stop, and before it withdraws the declarations
+    that goal can be over and the next one, accepted after the stop, have armed its own."""
+    import threading
+
+    from openral_core import GraspDeclaration, PlaceDeclaration
+
+    with _compose_harness() as (_executor, runtime, _safety, _seen):
+        node = runtime.skill_runner_node
+        links = list(node._description.hand_links())
+
+        def arm(goal: str) -> None:
+            armed: Any = {"target_id": goal, "timeout_s": 60.0, "stamp_ns": time.time_ns()}
+            node._publish_place_declaration(PlaceDeclaration(**armed))
+            node._publish_grasp_declaration(GraspDeclaration(contact_links=links, **armed))
+
+        epoch = node._stop_gate.floor + 100
+        node._stop_gate.note_status(latched=False, stop_epoch=epoch)
+        node._goal_stops_known = known = node._stops_latched
+        arm("zone:first")
+        missed = threading.Thread(target=node._end_goal_for_missed_stop, args=(epoch + 1,))
+        with node._declaration_lock:  # holds it up between the two
+            missed.start()
+            until = time.monotonic() + 5.0
+            while node._stops_latched == known and time.monotonic() < until:
+                time.sleep(0.005)
+            assert node._stops_latched == known + 1
+            if over:
+                node._goal_stops_known = None
+                node._retract_place_declaration()
+                node._retract_grasp_declaration()
+                node._goal_stops_known = node._stops_latched
+                arm("zone:next")
+        missed.join(5.0)
+        assert not missed.is_alive()
+        in_force = [node._active_place_declaration, node._active_grasp_declaration]
+        assert [d and d.target_id for d in in_force] == (["zone:next"] * 2 if over else [None] * 2)
+        node._retract_place_declaration()
+        node._retract_grasp_declaration()
+        node._goal_stops_known = None
+
+
 def test_a_nav2_goal_longer_than_the_first_chunk_window_is_not_braked() -> None:
     """The runner announces a result-only goal; the deadman bounds it by that, not 0.8 s.
 
@@ -3094,7 +3299,9 @@ def test_a_nav2_goal_longer_than_the_first_chunk_window_is_not_braked() -> None:
     assert estops == [], "the deadman braked a Nav2 goal that was still driving"
     assert result.success, result.failure_reason
     assert outcomes == ["executing", "succeeded"]
-    assert len(announced) == 1
+    # Repeated unchanged while the runner waits, every 0.5 s, for the deadman's silence limit.
+    assert 4 <= len(announced) <= 8
+    assert all(msg == announced[0] for msg in announced)
     assert bytes(announced[0].goal_uuid) == bytes(handle.goal_id.uuid)
     assert announced[0].wall_bound_s == pytest.approx(10.0)
 

@@ -16,11 +16,12 @@ cleanup (``after_cleanup``), with an ERROR after ``FIRST_LOG_S`` and then every 
 A kernel that comes back is therefore latched by the first repeat it receives.
 
 **A signal that ends the node** does not end a stop that is still unconfirmed: ``finish_stop``
-goes on with it for up to ``FINISH_S``, and the node exits that much later. SIGHUP (a closed
-terminal) counts as one, see ``openral_core.ros_signals.hangup_as_terminate``. The finisher starts
-anew: it sends at once and does not wait to hear that the kernel had counted the stop. A reset
-granted while no repeat arrived, which takes longer than the cooldown, is therefore undone. That
-is the safe side: what the ended node knew cannot tell its own stop from another source's.
+goes on with it until ``FINISH_BY_S``, and the node exits that much later. The deadman also
+sends one there when it leaves a running goal unwatched. SIGHUP (a closed terminal) counts as
+such a signal, see ``openral_core.ros_signals.hangup_as_terminate``. The finisher starts anew:
+it sends at once and does not wait to hear that the kernel had counted the stop. A reset granted
+while no repeat arrived, which takes longer than the cooldown, is therefore undone. That is the
+safe side: what the ended node knew cannot tell its own stop from another source's.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from openral_core.ros_signals import stop_through_signals
 from openral_core.stop_epoch import KernelStatus, StopAcknowledgement
 
 __all__ = [
+    "FINISH_BY_S",
     "FINISH_S",
     "FIRST_LOG_S",
     "LOG_PERIOD_S",
@@ -49,8 +51,12 @@ REPEAT_PERIOD_S: Final[float] = 0.2
 #: An already latched kernel answers with its next 1 Hz status, so not sooner than that.
 FIRST_LOG_S: Final[float] = 2.0
 LOG_PERIOD_S: Final[float] = 10.0
-#: With the set-up around it, about the 5 s after which ``ros2 launch`` and ``openral deploy``
-#: follow their SIGINT with a SIGTERM (ignored here), and well before the SIGKILL at 10 s.
+#: A last look and the stop after it end this long after the node's spin: before ``ros2 launch``
+#: and ``docker stop`` send SIGKILL (10 s after the signal; a callback still running then, and the
+#: exit itself, take up to 2 s of those). The SIGTERM of ``ros2 launch`` at 5 s is ignored here.
+#: On a loaded host Fast DDS took up to 4.12 s to connect the finisher with the kernel.
+FINISH_BY_S: Final[float] = 7.5
+#: The stop gets at least this long, also after a last look that hung.
 FINISH_S: Final[float] = 4.0
 #: Who stopped the robot: the recorder, the reasoner and the skill runner read it.
 _EVIDENCE_TOPIC: Final[str] = "/openral/failure/safety"
@@ -70,10 +76,12 @@ _LAST_ACK_S: Final[float] = 0.8
 
 
 class LastPress(NamedTuple):
-    """Why a source that is ending must still stop the robot, though it sent no stop yet."""
+    """Why a source stops the robot, and the report of it that goes out after the stop."""
 
     why: str  # for the log
-    evidence: Callable[[], Any]  # builds the FailureTrigger that says who, after the stop is out
+    #: Builds the FailureTrigger that says who, after the stop is out. ``None``: that has been
+    #: reported, and only the stop goes out.
+    evidence: Callable[[], Any] | None
 
 
 class StopRepeater:
@@ -100,6 +108,11 @@ class StopRepeater:
         self._empty = Empty
         self._status = KernelStatus(0, False, 0)
         self._pending: StopAcknowledgement | None = None
+        #: The kernel's status when the last stop went out, and whether it released since.
+        self._before = self._status
+        self._released = False
+        #: The press behind the pending stop, while its evidence has not gone out.
+        self._untold: LastPress | None = None
         self._sent = 0
         self._skipped = False
         self._since = self._last_tick = self._next_log = 0.0
@@ -123,14 +136,37 @@ class StopRepeater:
         """Whether a stop was sent that the kernel has not confirmed yet."""
         return self._pending is not None
 
-    def stop(self) -> None:
-        """Send a stop now, and again until the kernel confirms this one."""
+    @property
+    def released(self) -> bool:
+        """Whether the kernel released the robot since the last ``stop``, as far as heard here.
+
+        In doubt it says yes: a first status, or a release that was granted before that stop.
+        """
+        return self._released
+
+    def stop(self, press: LastPress | None = None, to: Any = None) -> None:
+        """Send a stop now, and again until the kernel confirms this one.
+
+        Args:
+            press: Why. Its evidence is published once, after the stop. ``None`` for a repeat of
+                a press that has been reported.
+            to: The node's ``FailureTrigger`` publisher, for ``press``. When a signal has closed
+                the ROS context by then, neither goes out and this raises; ``finish_stop`` then
+                sends both.
+        """
+        if press is not None:
+            self._untold = press
+        self._before, self._released = self._status, False
         now = time.monotonic()
         if self._pending is None:
             self._since, self._sent, self._next_log = now, 0, now + FIRST_LOG_S
         self._last_tick = now
         self._pending = StopAcknowledgement(self._status)
         self._publish()
+        if press is not None:
+            if press.evidence is not None:
+                to.publish(press.evidence())
+            self._untold = None
 
     def after_cleanup(self) -> StopRepeater | None:
         """What a node keeps when it is cleaned up: this one until its stop is confirmed.
@@ -187,10 +223,15 @@ class StopRepeater:
         self._status = KernelStatus(
             self._status.received + 1, bool(msg.latched), int(msg.stop_epoch)
         )
+        # An unlatched status like the one before the stop only says that the kernel has not
+        # heard it yet.
+        if not self._status.latched and self._status[1:3] != self._before[1:3]:
+            self._released = True
         if self._pending is not None and self._pending.by(self._status):
             self._settle("confirmed")
 
     def _on_cleared(self, msg: Any) -> None:
+        self._released = True
         if self._pending is not None and self._pending.by_release(int(msg.stop_epoch), msg.reason):
             self._settle("released")
 
@@ -208,7 +249,7 @@ def finish_stop(
     last_look: Callable[[], LastPress | None] | None = None,
     look_interrupted: Callable[[], LastPress | None] = lambda: None,
 ) -> None:
-    """Go on with a stop that is still unconfirmed when its node ends, for up to ``FINISH_S``.
+    """Go on with a stop that is still unconfirmed when its node ends, until ``FINISH_BY_S``.
 
     For the ``finally`` around a stop source's ``spin_until_signal``, inside
     ``openral_core.ros_signals.let_callbacks_finish``. A signal has shut the node's ROS context
@@ -227,6 +268,7 @@ def finish_stop(
     """
     if repeater is None:
         return
+    end_by = time.monotonic() + FINISH_BY_S
     look = last_look
     press: LastPress | None = None
     begun = False
@@ -234,8 +276,8 @@ def finish_stop(
     def finish() -> None:
         nonlocal begun
         begun = True  # signals are held from here on
-        _finish_stop(repeater, args, press)
-        repeater._pending = None  # done: a second call is for a later stop
+        _finish_stop(repeater, args, press, end_by)
+        repeater._pending = repeater._untold = None  # done: a second call is for a later stop
 
     while not begun:
         try:
@@ -244,6 +286,8 @@ def finish_stop(
             look = None
             if press is None and not repeater.pending:
                 return
+            if press is None:
+                press = repeater._untold  # the signal came between its stop and its evidence
             stop_through_signals(finish)
         except KeyboardInterrupt:  # one in 10 s: while it looked, or on the way to the stop
             if look is not None:
@@ -258,7 +302,9 @@ def _evidence_readers(node: Any) -> dict[bytes, str]:
     }
 
 
-def _finish_stop(ended: StopRepeater, args: list[str] | None, press: LastPress | None) -> None:
+def _finish_stop(
+    ended: StopRepeater, args: list[str] | None, press: LastPress | None, end_by: float
+) -> None:
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
 
@@ -272,7 +318,7 @@ def _finish_stop(ended: StopRepeater, args: list[str] | None, press: LastPress |
         executor.add_node(node)
         repeater.stop()
         report = None if press is None else _EvidenceReport(node, press, ended._evidence_readers)
-        deadline = time.monotonic() + FINISH_S
+        deadline = max(end_by, time.monotonic() + FINISH_S)
         while time.monotonic() < deadline:
             confirmed = not repeater.pending
             if (report is None or report.delivered(confirmed=confirmed)) and confirmed:
@@ -305,6 +351,8 @@ class _EvidenceReport:
         self._unmatched = 0  # so many of these DDS had not connected to the publisher
         self._delivered = False
         node.get_logger().error(press.why)
+        if press.evidence is None:
+            return  # reported already
         try:
             from openral_msgs.msg import FailureTrigger
 

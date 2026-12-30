@@ -75,6 +75,12 @@ only on a trusted, isolated network (a robot-only VLAN or a direct cable). `OFF`
 even from each other on one host, so the robot's lifecycle nodes would never
 find one another.
 
+**A stop device on another machine is an addition, never the only one.** While the network is
+out, a press there does nothing: the robot moves on until the connection is back, and only the
+device's own log says that the stop is not confirmed. After the connection returned it took up to
+5 s more with Cyclone DDS without the setting below and up to 1.7 s with Fast DDS (simulated robot,
+cable out for 12 and 25 s, no SROS2). Keep a hardware e-stop wired to the robot within reach.
+
 **After a cut, Cyclone nodes find each other again within a second.** Two processes that hear nothing
 of each other for 10 s (a cable out, a machine that hangs) drop each other and meet again with the
 next announcement, which Cyclone DDS sends every 8 s. An E-STOP pressed in that gap was unheard for

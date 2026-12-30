@@ -185,6 +185,16 @@ class _Graph:
                 depth=1,
             ),
         )
+        #: How many the recorder has worked through: a busy machine needs more turns for one.
+        self.statuses = 0
+        on_status = self.node._on_safety_status
+
+        def counted(msg: SafetyStatus) -> None:
+            on_status(msg)
+            self.statuses += 1
+
+        # Subscribed when it is configured.
+        self.node._on_safety_status = counted  # type: ignore[method-assign]  # reason: a counter
         self.executor = SingleThreadedExecutor()
         self.executor.add_node(self.node)
         self.executor.add_node(self.helper)
@@ -194,13 +204,15 @@ class _Graph:
         assert self.node.trigger_activate() == TransitionCallbackReturn.SUCCESS
         self.executor.spin_once(timeout_sec=0.2)
 
-    def publish_status(self, *, latched: bool, drop_reason: int = SafetyStatus.DROP_NONE) -> None:
-        msg = SafetyStatus()
+    def publish_status(
+        self, *, latched: bool, drop_reason: int = SafetyStatus.DROP_NONE, stop_epoch: int = 0
+    ) -> None:
+        msg = SafetyStatus(stop_epoch=stop_epoch)
         msg.latched = latched
         msg.drop_reason = drop_reason
+        before = self.statuses
         self.status.publish(msg)
-        for _ in range(4):  # the repeated stop's timer can take a turn of its own
-            self.executor.spin_once(timeout_sec=0.1)
+        assert _spin_until(self.executor, lambda: self.statuses > before)
 
     def start_kernel(self, estops: list[Any]) -> None:
         """From now on report every stop heard, as the kernel does: latched, with its count."""
@@ -431,7 +443,7 @@ def test_replayed_latch_and_inactive_node_record_nothing(ros_context: None) -> N
     _EXPORTER.clear()
     g = _Graph("compliance_recorder_replay")
     try:
-        g.publish_status(latched=True, drop_reason=SafetyStatus.KIND_COLLISION)  # durable
+        g.status.publish(SafetyStatus(latched=True, drop_reason=SafetyStatus.KIND_COLLISION))
         assert g.node.trigger_configure() == TransitionCallbackReturn.SUCCESS
         g.executor.spin_once(timeout_sec=0.3)
         g.publish_failure(FailureTrigger.KIND_COLLISION)
@@ -510,15 +522,19 @@ def _announce(
     from openral_compliance.recorder_node import OPERATOR_ACTION_TOPIC
     from openral_msgs.msg import OperatorAction
 
+    def taken() -> int:  # recorded at once, or kept for the reset it explains
+        return len(g.node._actions) + len(_interventions())
+
     pub = g.helper.create_publisher(OperatorAction, OPERATOR_ACTION_TOPIC, 10)
-    g.executor.spin_once(timeout_sec=0.2)
+    assert _spin_until(g.executor, lambda: pub.get_subscription_count() == 1)
     msg = OperatorAction()
     msg.action = action
     msg.channel_label = channel
     msg.actor_id = actor_id
     msg.detail = detail
+    before = taken()
     pub.publish(msg)
-    g.executor.spin_once(timeout_sec=0.2)
+    assert _spin_until(g.executor, lambda: taken() > before)
 
 
 def test_an_announced_reset_is_attributed(ros_context: None) -> None:
@@ -558,6 +574,90 @@ def test_an_unannounced_reset_is_recorded_unattributed(ros_context: None) -> Non
         (reset,) = _interventions()
         assert (reset.channel, reset.legitimate) == ("unknown", None)
         assert reset.actor.channel_label == "unattributed"
+    finally:
+        g.close()
+
+
+@pytest.mark.parametrize("announced", ["before", "after", ""])
+def test_a_stop_and_reset_between_two_statuses_is_recorded(
+    ros_context: None, announced: str
+) -> None:
+    """The recorder missed both; the kernel's stop count tells it. A person's reset too, if said.
+
+    The announcement may come before or after the status. Without one it records only what it
+    knows: the count moved.
+    """
+    from openral_core import pseudonymous_actor_id
+
+    _EXPORTER.clear()
+    g = _Graph(f"compliance_recorder_missed_stop_{announced}")
+    try:
+        g.bring_up()
+        g.publish_status(latched=False, stop_epoch=100)
+        g.publish_status(latched=False, stop_epoch=100)  # the 1 Hz republish
+        assert _stops() == []
+        actor = pseudonymous_actor_id("alice", "deployer-key")
+        if announced == "before":
+            _announce(g, "estop_reset", channel="cli", actor_id=actor)
+        g.node._log_failure_stopped = True  # its own stop may be the one it did not see latch
+        g.publish_failure(FailureTrigger.KIND_COLLISION)  # of the missed stop
+        assert _spin_until(g.executor, lambda: len(g.node._recent) == 1)
+        g.publish_status(latched=False, stop_epoch=103)
+        g.publish_status(latched=False, stop_epoch=103)
+        (stop,) = _stops()
+        assert (stop.latched, stop.drop_reason) == (True, None)
+        assert "from 100 to 103" in stop.detail
+        if announced == "after":
+            _announce(g, "estop_reset", channel="cli", actor_id=actor)
+        _spin_until(g.executor, lambda: False, timeout_s=STOP_EXPLAIN_WINDOW_S + 0.5)
+        resets = [(r.intervention_kind, r.actor.actor_id) for r in _interventions()]
+        assert resets == [("estop_reset", actor)] * bool(announced)
+        assert "restarted" not in stop.detail
+        assert not g.node._log_failure_stopped, "the next lost record must stop the machine again"
+        assert len(_stops()) == 1, "the missed stop is one record"
+        g.publish_status(latched=True, drop_reason=SafetyStatus.KIND_COLLISION, stop_epoch=104)
+        assert _spin_until(
+            g.executor, lambda: len(_stops()) == 2, timeout_s=STOP_EXPLAIN_WINDOW_S + 2.0
+        ), "a stop it does see is still one record"
+        assert _stops()[1].drop_reason == SafetyStatus.KIND_COLLISION
+        assert _stops()[1].parent_record_id is None, "that report belongs to the missed stop"
+    finally:
+        g.close()
+
+
+def test_a_restarted_kernel_is_not_recorded_as_a_latched_stop(ros_context: None) -> None:
+    """Its count starts at its clock, in microseconds: here 5 s after the other one's."""
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_kernel_restart")
+    try:
+        g.bring_up()
+        g.publish_status(latched=False, stop_epoch=100)
+        g.publish_status(latched=False, stop_epoch=5_000_100)
+        (stop,) = _stops()
+        assert not stop.latched
+        assert "restarted" in stop.detail
+    finally:
+        g.close()
+
+
+@pytest.mark.parametrize("same_reason", [False, True])
+def test_a_reset_and_a_second_stop_between_two_latched_statuses(
+    ros_context: None, same_reason: bool
+) -> None:
+    """The kernel keeps a stop's reason until its reset, so another one is another stop. A count
+    that rose under the same reason may only be a repeated stop."""
+    _EXPORTER.clear()
+    g = _Graph(f"compliance_recorder_missed_reset_{same_reason}".lower())
+    first = SafetyStatus.KIND_COLLISION
+    second = first if same_reason else SafetyStatus.KIND_WORKSPACE
+    try:
+        g.bring_up()
+        g.publish_status(latched=False, stop_epoch=100)
+        g.publish_status(latched=True, drop_reason=first, stop_epoch=101)
+        g.publish_status(latched=True, drop_reason=second, stop_epoch=102)
+        _spin_until(g.executor, lambda: False, timeout_s=STOP_EXPLAIN_WINDOW_S + 0.5)
+        assert [s.drop_reason for s in _stops()] == ([first] if same_reason else [first, second])
+        assert len(_interventions()) == (0 if same_reason else 1)
     finally:
         g.close()
 
@@ -737,6 +837,44 @@ def test_deactivating_the_recorder_on_hardware_stops_the_machine(ros_context: No
         assert _quiet(g, estops)
         assert len(ours()) == 1
         assert ControllerEvidence.model_validate_json(ours()[0].evidence_json).state == "inactive"
+    finally:
+        g.close()
+
+
+def test_a_missed_stop_that_cannot_be_logged_stops_the_machine_once(
+    ros_context: None, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recorder hears its own report and cannot log that either: no second stop."""
+    import shutil
+
+    root = tmp_path / "log"
+    monkeypatch.setenv("OPENRAL_COMPLIANCE_DIR", str(root))
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_missed_stop_unlogged")
+    triggers: list[Any] = []
+    g.helper.create_subscription(FailureTrigger, "/openral/failure/safety", triggers.append, 50)
+
+    def reported() -> int:
+        return sum(isinstance(r, FailureRecord) for r in _records())
+
+    try:
+        g.bring_up()
+        g.publish_status(latched=False, stop_epoch=100)
+        assert _spin_until(
+            g.executor,
+            lambda: (
+                g.node._failure_pub is not None
+                and g.node._failure_pub.get_subscription_count() >= 2
+            ),
+            timeout_s=10.0,
+        )
+        shutil.rmtree(root)
+        root.write_text("not a directory")
+        g.publish_status(latched=False, stop_epoch=103)
+        assert _spin_until(g.executor, lambda: reported() >= 1), "it heard its own report"
+        _spin_until(g.executor, lambda: False, timeout_s=0.5)
+        ours = [t for t in triggers if t.kind == FailureTrigger.KIND_CONTROLLER]
+        assert (len(ours), reported()) == (1, 1)
     finally:
         g.close()
 

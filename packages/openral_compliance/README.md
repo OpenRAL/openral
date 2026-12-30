@@ -31,11 +31,16 @@ With `$OPENRAL_COMPLIANCE_DIR` set (always on `deploy run`), each record is also
 the on-robot, hash-chained log as writer `recorder`, and every activation records a
 `SoftwareInventoryRecord` (`docs/reference/compliance-log.md`). Each latch clearing is recorded as an `estop_reset` intervention, attributed by an
 `OperatorAction` on `/openral/operator_action` (published by `openral estop reset` and the
-dashboard) or recorded as unattributed. When a record cannot be written to the log, or the
-disk runs low, the recorder sends `/openral/estop` until the safety kernel confirms it, and for up to 4 s after a
+dashboard) or recorded as unattributed. A stop and reset the recorder never heard (it was cut off)
+show only in the kernel's stop count: the recorder then records one `SafetyStopRecord` that says
+so, when it notices, and the reset when somebody announced it. A kernel that restarted counts much
+higher: then the record says that, with `latched=False`. A reset and a second stop between two
+latched statuses are recorded only when the second stop has another reason; under the same one they
+look like one stop that was sent twice. When a record cannot be written to the log, the
+recorder sends `/openral/estop` until the safety kernel confirms it, and for up to 7.5 s after a
 signal (Ctrl+C, a closed terminal) has ended the recorder, also when the signal arrives in the
-callback that stops. Its `FailureTrigger` is then lost; the reason is in the node's own log
-(`compliance.estop_publish_failed`: that first copy did not go out, the ones after it do)
+callback that stops. Its `FailureTrigger` goes out with it, and the node's own log has the reason
+too (`compliance.estop_published`)
 ([`StopRepeater`](../openral_safety_watchdog/README.md#a-stop-is-repeated-until-the-kernel-has-it),
 hazard-log Entry 070); a low disk only logs a warning; on `deploy run`
 it is a required node.

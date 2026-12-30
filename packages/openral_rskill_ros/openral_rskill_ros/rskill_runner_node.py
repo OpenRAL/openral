@@ -63,6 +63,7 @@ from openral_core.exceptions import ROSConfigError, ROSError, ROSSafetyViolation
 from openral_core.kinematics import hand_half_width_m
 from openral_core.licensing import commercial_deployment_from_env
 from openral_core.schemas import BASE_MOTION_NOT_STATED, ControlMode, JointType
+from openral_core.stop_epoch import ENDED_GOAL_LISTED_S
 from openral_core.success import SuccessJudge
 from openral_observability.failure_bus import drop_reason_label
 from openral_rskill.execution_budget import (
@@ -688,6 +689,10 @@ def ungrounded_target_queries(queries: Any, tracked: Any, key: str) -> list[str]
 _RESULT_ONLY_GOAL_TOPIC = "/openral/result_only_goal"
 """Runner -> deadman watchdog: a goal that publishes no chunks (``ResultOnlyGoal``)."""
 
+_RESULT_ONLY_REPEAT_S = 0.5
+"""How often a result-only goal's announcement is repeated while the runner waits for the wrapped
+goal. The deadman stops the robot when the repeats end (its ``RESULT_ONLY_SILENCE_S``)."""
+
 
 def _failure_kind_for_exception(exc: BaseException) -> int:
     """Map a caught exception onto an ``ExecuteRskill.Result.failure_kind``.
@@ -1066,9 +1071,10 @@ if _ROS2_AVAILABLE:
             self._active_place_declaration: Any = None
             # The grasp-phase declaration currently on the wire, or ``None``.
             self._active_grasp_declaration: Any = None
-            # Serializes extending and retracting it: an extension that read the declaration
-            # before a retraction (an e-stop's) must not republish it active afterwards.
-            self._grasp_declaration_lock = threading.RLock()
+            # Serializes arming, extending and retracting them: an extension that read the
+            # declaration before a retraction (an e-stop's) must not republish it active
+            # afterwards, nor a retraction meant for one goal reach the next one's.
+            self._declaration_lock = threading.RLock()
             # This goal's declaration named another hand than the scene's (appended to the
             # failure reason, so the reasoner can correct the hand on its retry).
             self._grasp_hand_note = ""
@@ -1297,6 +1303,8 @@ if _ROS2_AVAILABLE:
                 handle_accepted_callback=self._accepted_cb,
                 cancel_callback=self._cancel_cb,
                 callback_group=self._action_cb_group,
+                # Said here, not left to rclpy's default: the deadman counts on it.
+                result_timeout=ENDED_GOAL_LISTED_S,
             )
             # move_group's state check (`_hand_in_carrier_clearance`), made now so it is
             # discovered long before a refused move home asks it: created on that first
@@ -2942,8 +2950,9 @@ if _ROS2_AVAILABLE:
                     return None if miss is None else f"{miss.kind}: {miss.detail}"
 
                 skill.stop_check = _goal_ended
+                skill.while_waiting = None
                 if skill.result_only:
-                    self._announce_result_only_goal(
+                    skill.while_waiting = self._announce_result_only_goal(
                         goal_handle,
                         str(skill.name),
                         float(budget.wall_bound_s),
@@ -3782,7 +3791,7 @@ if _ROS2_AVAILABLE:
             *,
             wall_start_ns: int,
             until_next_chunk: bool = False,
-        ) -> None:
+        ) -> Callable[[], None] | None:
             """Tell the deadman watchdog this goal publishes no chunks, and its wall bound.
 
             Without it the watchdog's first-chunk window e-stops every Nav2 goal longer
@@ -3790,9 +3799,13 @@ if _ROS2_AVAILABLE:
             (``ExecutionBudget.wall_bound_s``); a disabled budget announces nothing, so the
             goal keeps the first-chunk window. ``until_next_chunk``: only one blocking
             step publishes none (a MoveIt plan), and the window ends at the next chunk.
+
+            Returns what repeats the announcement, at most every ``_RESULT_ONLY_REPEAT_S``:
+            the wait for the wrapped goal calls it (``ROSActionRskill.while_waiting``), so the
+            repeats end when nobody waits any more. ``None`` when nothing was announced.
             """
             if self._result_only_pub is None or bound_s <= 0.0:
-                return
+                return None
             from openral_msgs.msg import ResultOnlyGoal
 
             msg = ResultOnlyGoal()
@@ -3808,6 +3821,24 @@ if _ROS2_AVAILABLE:
                     + (" until its plan returns" if until_next_chunk else "")
                     + f"; deadman bound {bound_s:.1f} s wall"
                 )
+            publisher, repeated_at = self._result_only_pub, -math.inf
+
+            def _repeat() -> None:
+                nonlocal repeated_at
+                now = time.monotonic()
+                if now - repeated_at < _RESULT_ONLY_REPEAT_S:
+                    return
+                repeated_at = now
+                try:
+                    self._publish_unless_shut_down(publisher, msg, "result-only goal")
+                except (InvalidHandle, RCLError) as exc:
+                    # Never out of the wait: it could not cancel the wrapped goal any more.
+                    self.get_logger().error(
+                        f"rskill_runner.result_only_repeat_failed error={exc!r}: without "
+                        "repeats the deadman stops the robot"
+                    )
+
+            return _repeat
 
         def _publish_episode_marker(self, *, phase: int, task_string: str, success: bool) -> None:
             """Publish one ``openral_msgs/Episode`` boundary marker; bump idx on END."""
@@ -3985,7 +4016,8 @@ if _ROS2_AVAILABLE:
                     "region": None,
                 }
             )
-            self._publish_place_declaration(declaration)
+            with self._declaration_lock:
+                self._publish_place_declaration(declaration)
             self.get_logger().info(
                 f"rskill_runner.place_declaration_armed target={declaration.target_id} "
                 f"object={declaration.object_id or '<carried>'} rskill={rskill_id} "
@@ -4000,13 +4032,15 @@ if _ROS2_AVAILABLE:
             is a no-op, so the repeated E-stop publications the deadman emits by
             design do not spam the bus.
             """
-            declaration = self._active_place_declaration
-            if declaration is None:
-                return
-            if self._publish_place_declaration(declaration.model_copy(update={"active": False})):
-                self.get_logger().info(
-                    f"rskill_runner.place_declaration_retracted target={declaration.target_id}"
-                )
+            with self._declaration_lock:
+                declaration = self._active_place_declaration
+                if declaration is None:
+                    return
+                retracted = declaration.model_copy(update={"active": False})
+                if self._publish_place_declaration(retracted):
+                    self.get_logger().info(
+                        f"rskill_runner.place_declaration_retracted target={declaration.target_id}"
+                    )
 
         def _publish_place_declaration(self, declaration: Any) -> bool:
             """Put one declaration on the wire and remember what is in force.
@@ -5621,7 +5655,8 @@ if _ROS2_AVAILABLE:
                     "workspace_region": None,
                 }
             )
-            self._publish_grasp_declaration(declaration)
+            with self._declaration_lock:
+                self._publish_grasp_declaration(declaration)
             self.get_logger().info(
                 f"rskill_runner.grasp_declaration_armed target={declaration.target_id} "
                 f"links={','.join(declaration.contact_links)} rskill={rskill_id} "
@@ -5639,14 +5674,14 @@ if _ROS2_AVAILABLE:
             ``budget_s`` + the margin from now, capped at ``GraspDeclaration.MAX_TIMEOUT_S``;
             past the cap the goal still ends before it lapses (``declaration_expiry_miss``).
             """
-            with self._grasp_declaration_lock:
+            with self._declaration_lock:
                 decl = self._active_grasp_declaration
                 if decl is None or self._goal_stopped():
                     return  # retracted (or stopping): never re-armed from here
                 self._extend_live_grasp_declaration(decl, budget_s)
 
         def _extend_live_grasp_declaration(self, decl: Any, budget_s: float) -> None:
-            """``_extend_grasp_declaration``'s republish, under ``_grasp_declaration_lock``."""
+            """``_extend_grasp_declaration``'s republish, under ``_declaration_lock``."""
             from openral_core import GraspDeclaration
 
             margin = GraspDeclaration.TIMEOUT_MARGIN_S
@@ -5666,7 +5701,7 @@ if _ROS2_AVAILABLE:
 
         def _retract_grasp_declaration(self) -> None:
             """Retract the grasp declaration in force, if any. Idempotent."""
-            with self._grasp_declaration_lock:
+            with self._declaration_lock:
                 self._retract_grasp_declaration_locked()
 
         def _retract_grasp_declaration_locked(self) -> None:
@@ -5825,8 +5860,8 @@ if _ROS2_AVAILABLE:
         def _on_safety_status(self, msg: object) -> None:
             """Cache the newest ``/openral/safety_status`` (ADR-0096).
 
-            Store-only: the runner takes no action here. The value is read by
-            ``_safety_abort_reason`` when an apply-wait blocks. The
+            The value is read by ``_safety_abort_reason`` when an apply-wait blocks. The
+            stop count can latch the runner or end the running goal (ADR-0140). The
             receipt time is recorded on the monotonic clock alongside the
             message's own ``header.stamp`` so liveness survives a node whose
             ROS clock is sim-time.
@@ -5855,6 +5890,8 @@ if _ROS2_AVAILABLE:
                 self._note_station_epoch(msg)
             if latched:
                 self._forget_commands("kernel latched")
+            if not bool(getattr(msg, "latched", False)):
+                self._end_goal_for_missed_stop(int(getattr(msg, "stop_epoch", 0)))
             # ADR-0140: a latched status names a stop a release must cover, and latches
             # this runner for a stop whose /openral/estop never reached it.
             if self._stop_gate.note_status(
@@ -6386,6 +6423,28 @@ if _ROS2_AVAILABLE:
             self._retract_place_declaration()
             self._retract_grasp_declaration()
 
+        def _end_goal_for_missed_stop(self, stop_epoch: int) -> None:
+            """End the running goal when the kernel's count shows a stop never heard here.
+
+            No latch: the kernel has already released the stop, so nothing would free it.
+            """
+            if self._estop_latched or not self._stop_gate.missed_stop(stop_epoch):
+                return
+            self._forget_commands("missed stop")
+            self._stops_latched += 1  # ``_goal_stopped``: a goal accepted before now ends
+            self.get_logger().error(
+                f"rskill_runner.missed_a_stop stop_epoch={stop_epoch}: the robot was stopped and "
+                "reset, or the safety kernel restarted, while this runner heard nothing; ending "
+                f"the running goal (rskill_id={self._active_skill_id!r}). Send it again."
+            )
+            # That goal may be over by now, and one accepted since keeps its declarations. No such
+            # goal can come between in ``_latch_for_stop``: the runner takes none while latched,
+            # and the release waits in the same callback group.
+            with self._declaration_lock:
+                if self._goal_stops_known is None or self._goal_stopped():
+                    self._retract_place_declaration()
+                    self._retract_grasp_declaration()
+
         def _on_estop_cleared(self, msg: object) -> None:
             """Clear the runner latch on /openral/estop_cleared so a new goal runs.
 
@@ -6395,6 +6454,7 @@ if _ROS2_AVAILABLE:
             cover every stop this runner holds is refused (ADR-0140).
             """
             stop_epoch = int(getattr(msg, "stop_epoch", 0))
+            self._end_goal_for_missed_stop(stop_epoch)
             if not self._stop_gate.accept_release(stop_epoch):
                 self.get_logger().warning(
                     f"rskill_runner.estop_clear_refused stop_epoch={stop_epoch} "

@@ -284,7 +284,7 @@ def test_a_stop_that_no_kernel_confirms_does_not_hold_the_process_for_long() -> 
     before that what is left open."""
     pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
-    from openral_safety_watchdog.stop_repeater import FINISH_S
+    from openral_safety_watchdog.stop_repeater import FINISH_BY_S
 
     source = _start(_source_command("hardware pendant"), 0, "rmw_cyclonedds_cpp")
     with _killed_after([source], 90.0):
@@ -293,7 +293,7 @@ def test_a_stop_that_no_kernel_confirms_does_not_hold_the_process_for_long() -> 
         ended_at = time.monotonic()
         source.send_signal(signal.SIGINT)
         rest, _ = source.communicate(timeout=30)
-        assert FINISH_S - 0.5 < time.monotonic() - ended_at < FINISH_S + 3.0
+        assert FINISH_BY_S - 0.5 < time.monotonic() - ended_at < 10.0
         assert "safety.stop_abandoned" in rest
 
 
@@ -398,14 +398,14 @@ make_node = make
 def make():
     node = make_node()
     send = node._stop.stop
-    def stop():
+    def stop(*press):
         signal.raise_signal({signum})
         until = time.monotonic() + 20.0
         while node.context.ok():  # rclpy closes it on a thread of its own
             if time.monotonic() > until:
                 print("THE SIGNAL NEVER CLOSED THE CONTEXT", flush=True); os._exit(1)
             time.sleep(0.01)
-        send()
+        send(*press)
     node._stop.stop = stop
     return node
 """
@@ -415,9 +415,71 @@ def make():
     )
     for signum, output in zip(signals, said, strict=True):
         assert "safety.stop_abandoned" in output, f"{signum.name}\n{output}"
-        if source == "compliance recorder":  # its report is lost with ROS: the log has the reason
-            assert "compliance.estop_publish_failed (inactive)" in output, output
-            assert "compliance.estop_published" not in output, output
+        if source == "compliance recorder":  # its log names the reason too
+            assert "compliance.estop_published (inactive)" in output, f"{signum.name}\n{output}"
+
+
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+@pytest.mark.parametrize("comes", ["before the stop", "before the report", "after the report"])
+@pytest.mark.parametrize("source", sorted(_SOURCES))
+def test_a_signal_inside_the_callback_that_stops_does_not_lose_who_stopped(
+    source: str, comes: str, rmw: str
+) -> None:
+    """The signal closes the ROS context, and the running callback can publish nothing more. The
+    stop goes on elsewhere; so must the report, and no reader may get it twice."""
+    _skip_without(rmw)
+    signal_comes = f"""
+import os, signal, time
+make_node = make
+def make():
+    node = make_node()
+    def end():
+        signal.raise_signal(signal.SIGTERM)
+        until = time.monotonic() + 20.0
+        while node.context.ok():  # rclpy closes it on a thread of its own
+            if time.monotonic() > until:
+                print("THE SIGNAL NEVER CLOSED THE CONTEXT", flush=True); os._exit(1)
+            time.sleep(0.01)
+    def ending(publish, first):
+        def both(*args):
+            while not node._failure_pub.get_subscription_count(): time.sleep(0.01)
+            time.sleep(0.3)  # the witness must have found this node too
+            if first: end()
+            publish(*args)
+            if not first: end()
+        return both
+    if {comes == "before the stop"}:
+        node._stop.stop = ending(node._stop.stop, True)
+    else:
+        first = {comes == "before the report"}
+        node._failure_pub.publish = ending(node._failure_pub.publish, first)
+    return node
+"""
+    set_up = None
+    if source == "compliance recorder":
+        # Once it has found its readers, the witness and itself: it reads that topic too.
+        # Stopped 0.1 s after its start it may not know them yet, and nobody waits for those.
+        set_up = _SOURCES[source][2].replace(
+            "def deactivate():",
+            """import time
+begun = time.monotonic()
+def deactivate():
+    if time.monotonic() < begun + 1.0 or len(node._stop._evidence_readers) < 2: return
+    stop_recording()
+def stop_recording():""",
+        )
+    with _evidence(rmw) as heard:
+        said = _say([_source_command(source, signal_comes, set_up)], rmw)[0]
+    assert "safety.stop_abandoned" in said, said
+    assert "safety.stop_evidence_lost" not in said, said
+    assert len(heard) == 1, (heard, said)
+    who = json.loads(heard[0].split(maxsplit=2)[2])
+    if source == "deadman watchdog":
+        assert (who["kind"], who["operation"]) == ("timeout", "first_chunk"), who
+    elif source == "compliance recorder":
+        assert (who["kind"], who["state"]) == ("controller", "inactive"), who
+    else:
+        assert who == _WHO_PRESSED[source]
 
 
 #: Sources that are pressed inside a callback of their own, which then holds the node up until
@@ -528,9 +590,53 @@ def test_who_pressed_reaches_a_reader_that_is_found_after_the_others(source: str
     assert [json.loads(line.split(maxsplit=2)[2]) for line in heard] == [_WHO_PRESSED[source]], said
 
 
+#: A person's button in a process of its own; SIGUSR1 presses it.
+_BUTTON = """
+import signal, time, rclpy
+from std_msgs.msg import Empty
+rclpy.init()
+button = rclpy.create_node("button").create_publisher(Empty, "/openral/human_estop", 10)
+signal.signal(signal.SIGUSR1, lambda *_: button.publish(Empty()))
+while not button.get_subscription_count(): time.sleep(0.02)
+time.sleep(1.0)  # both sides have matched
+print("BUTTON READY", flush=True)
+while True: time.sleep(0.1)
+"""
+
+
+@pytest.mark.wall_clock  # when it ends: the quiet lane, after the shards
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+def test_further_signals_neither_end_the_last_look_nor_lose_a_press_found_in_it(rmw: str) -> None:
+    """Ctrl+C twice, a press that arrives 3 s later, then the SIGTERM of ``ros2 launch`` while the
+    stop still goes out. No kernel answers, and yet it ends before launch or docker kills (10 s)."""
+    _skip_without(rmw)
+    source = "human e-stop forwarder"
+    set_up = "node.trigger_configure(); node.trigger_activate()\n"
+    with _evidence(rmw) as heard:
+        forwarder = _start(_source_command(source, set_up=set_up), 0, rmw)
+        button = _start([sys.executable, "-c", _BUTTON], 0, rmw)
+        with _killed_after([forwarder, button], 60.0):
+            assert "BUTTON READY" in _read_until(button, "BUTTON READY")
+            begun = time.monotonic()
+            for at, child, signum in (
+                (0.0, forwarder, signal.SIGINT),
+                (0.5, forwarder, signal.SIGINT),
+                (3.0, button, signal.SIGUSR1),
+                (5.0, forwarder, signal.SIGTERM),
+            ):
+                time.sleep(max(0.0, begun + at - time.monotonic()))
+                child.send_signal(signum)
+            said = _read_until(forwarder, _MAIN_ENDED)
+            took = time.monotonic() - begun
+    assert "safety.human_estop_forwarded while ending" in said, said
+    assert "safety.stop_abandoned" in said, said  # sent to the end, not cut off by SIGTERM
+    assert _MAIN_ENDED in said and took < 10.0, (took, said)
+    assert [json.loads(line.split(maxsplit=2)[2]) for line in heard] == [_WHO_PRESSED[source]], said
+
+
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
 def test_a_forwarder_whose_last_look_is_cut_off_does_not_claim_a_press(rmw: str) -> None:
-    """A signal more than 10 s (here 1 s) after the first ends the last look (0.15 s, here 60 s).
+    """A signal more than 10 s (here 1 s) after the first ends the last look (3.5 s, here 60 s).
     It may have taken a press, so the robot stops, but nobody saw one."""
     _skip_without(rmw)
     long_look = """

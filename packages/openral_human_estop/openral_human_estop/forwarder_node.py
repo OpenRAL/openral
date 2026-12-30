@@ -4,14 +4,17 @@
 Subscribes to ``/openral/human_estop`` (where UI / Slack / voice
 adapters publish), and republishes onto ``/openral/estop``, repeated until the
 safety kernel confirms the stop (``stop_repeater``), plus emits one
-``FailureTrigger(KIND_HUMAN, HumanEvidence(channel=...))`` on
-``/openral/failure/safety``. The C++ safety kernel + HAL both subscribe
-to ``/openral/estop`` independently (defense in depth, CLAUDE.md §1.1).
+``FailureTrigger(KIND_HUMAN, HumanEvidence(channel=...))`` per press on
+``/openral/failure/safety``. An adapter repeats its press until the kernel confirms
+it (see the README): every message stops the robot, the repeats are one press.
+The C++ safety kernel + HAL both subscribe to ``/openral/estop`` independently
+(defense in depth, CLAUDE.md §1.1).
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import time
@@ -25,10 +28,18 @@ from openral_safety_watchdog.transition_guard import refuse_unavailable_transiti
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
-__all__ = ["HumanEstopForwarderNode", "main"]
+__all__ = ["SAME_PRESS_S", "HumanEstopForwarderNode", "main"]
 
-_LAST_LOOK_S: Final[float] = 0.15
-"""How long a forwarder that is ending waits for a press still on its way."""
+_LAST_LOOK_S: Final[float] = 3.5
+"""How long a forwarder that is ending waits for a press still on its way.
+
+Fast DDS delivers a press sent just after the two sides connected late: up to 1.2 s measured, and
+it offers what is unconfirmed again every 3 s. A press ends the wait at once. The wait is part of
+the time that ``finish_stop`` has (``FINISH_BY_S``).
+"""
+
+SAME_PRESS_S: Final[float] = 1.0
+"""A message that comes later than this after the one before it is a new press."""
 
 
 class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untyped
@@ -49,6 +60,7 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
         self.declare_parameter("channel_label", "unknown_human_channel")
 
         self._human_sub: Any = None
+        self._heard_at = -math.inf  # the last message, whichever press it belongs to
         self._stop: StopRepeater | None = None
         self._failure_pub: Any = None
 
@@ -69,6 +81,7 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
             durability=QoSDurabilityPolicy.VOLATILE,
             depth=50,
         )
+        self._heard_at = -math.inf
         self._stop = self._stop or StopRepeater(self)
         self._failure_pub = self.create_publisher(
             FailureTrigger, "/openral/failure/safety", failure_qos
@@ -126,23 +139,40 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
         return trigger
 
     def _on_human_estop(self, _msg: object) -> None:
-        """Stop, repeated until the kernel confirms it, + one HumanEvidence FailureTrigger."""
+        """Stop, repeated until the kernel confirms it, + one HumanEvidence per press.
+
+        Every message stops the robot in full. One that follows another within ``SAME_PRESS_S``,
+        with no release by the kernel in between, repeats that press and is not reported again.
+        """
         assert self._stop is not None and self._failure_pub is not None
-        self._stop.stop()
-        self._failure_pub.publish(self._evidence())
+        if self._repeats_a_press():
+            self._stop.stop()
+            return
+        why = "safety.human_estop_forwarded while ending"
+        self._stop.stop(LastPress(why, self._evidence), self._failure_pub)
         self.get_logger().warning(f"safety.human_estop_forwarded channel={self._channel()!r}")
+
+    def _repeats_a_press(self) -> bool:
+        """Note a message; whether it repeats a press that has been reported."""
+        assert self._stop is not None
+        now = time.monotonic()
+        repeats = now - self._heard_at <= SAME_PRESS_S and not self._stop.released
+        self._heard_at = now
+        return repeats
 
     def last_look(self) -> LastPress | None:
         """For ``finish_stop``: a press that had arrived, or was about to, when the signal came.
 
-        DDS still delivers on a closed ROS context, and the message can still be taken.
+        A repeat of a reported press stops the robot too, and is not reported again. DDS still
+        delivers on a closed ROS context, and the message can still be taken.
         """
         until = time.monotonic() + _LAST_LOOK_S
         while self._human_sub is not None:
             sub = self._human_sub
             with sub.handle:
                 if sub.handle.take_message(sub.msg_type, sub.raw) is not None:
-                    return LastPress("safety.human_estop_forwarded while ending", self._evidence)
+                    evidence = None if self._repeats_a_press() else self._evidence
+                    return LastPress("safety.human_estop_forwarded while ending", evidence)
             if time.monotonic() >= until:
                 break
             time.sleep(0.005)

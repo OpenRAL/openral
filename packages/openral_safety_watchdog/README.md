@@ -25,7 +25,7 @@ lost (matching took up to 4 s on Fast DDS). Both nodes here and the human forwar
 stop through `stop_repeater.StopRepeater`: at once, then every 0.2 s until
 `/openral/safety_status`, received after the stop, says latched with a higher `stop_epoch`
 (`openral_core.stop_epoch.StopAcknowledgement`, the dashboard's rule). The `FailureTrigger` is
-sent once.
+sent once per press.
 
 - **A reset holds.** Repeats end for good at that confirmation. Before it the kernel refuses a
   reset, because each stop it receives restarts `estop_reset_cooldown_s` (0.5 s by default;
@@ -43,20 +43,24 @@ sent once.
   first repeat it receives.
 - **A signal that ends the node** (Ctrl+C, the launch going down, a closed terminal) does not end
   a stop still unconfirmed. ROS is shut down in the process by then, so `stop_repeater.finish_stop` repeats
-  it from a context of its own, ignoring further signals, until the kernel confirms it, for at
-  most 4 s (`ros2 launch` sends SIGTERM 5 s after its SIGINT, and SIGKILL 5 s after that). Then
+  it from a context of its own, ignoring further signals, until the kernel confirms it, until
+  7.5 s after the end began (`ros2 launch` sends SIGTERM 5 s after its SIGINT, and SIGKILL 5 s after
+  that). On a loaded machine Fast DDS needed up to 4.1 s to connect it with the kernel. Then
   `safety.stop_abandoned` is logged at ERROR. The node, and a graph that ends with it, therefore
-  exits up to about 5 s later than without a stop pending. A kernel that comes up later still
+  exits up to about 8.5 s later than without a stop pending. A kernel that comes up later still
   is not latched. The finisher sends at once, without waiting to hear whether the kernel had counted
   the stop: a reset granted in between, which takes a gap longer than the 0.5 s cooldown, is
   undone and must be given again.
 - **A press at the moment of the signal** is not lost either. The signal does not cut off a running
   callback (`openral_core.ros_signals.let_callbacks_finish`), and the pendant bridge and the human
   forwarder look once more for a press whose callback had not started: the bridge reads its device
-  again, the forwarder waits 0.15 s for a message on its way. The finisher sends the
-  `FailureTrigger` for such a stop too. It sends it once, as the recorder and the reasoner would
+  again, the forwarder waits up to 3.5 s of those 7.5 s for a message on its way: Fast DDS can
+  deliver a press sent right after the two had connected that late. Without a press it therefore
+  ends 3.5 s later. The finisher sends the
+  `FailureTrigger` for such a stop too, and the one of a callback that the signal overtook between
+  its stop and its report (every source). It sends it once, as the recorder and the reasoner would
   take a second one for a second stop, and waits for the readers that the ended node knew: until
-  1.5 s after the kernel confirmed the stop, or 4 s in all. It logs `safety.stop_evidence_lost` with
+  1.5 s after the kernel confirmed the stop, or the 7.5 s. It logs `safety.stop_evidence_lost` with
   the names of those that may not have it, also of a reader that DDS lists but never connects (it
   asks for another QoS or type); it does not wait for such a one. When one of them had died, the others can get it more
   than 2 s after the latch (Fast DDS: 7 of 14): the compliance recorder then writes the stop without
@@ -69,9 +73,21 @@ sent once.
   (`EINTR`): a driver needs a timeout of its own there, shorter than 2 s. While ROS runs, a hung read is not noticed.
   The forwarder sends one with `reason='read_interrupted'` when a signal more than 10 s after the
   first cuts off its last look.
-- **A source that ends with no stop pending** ends at once and sends none. Closing the terminal of a
-  deadman started by hand therefore ends its watch, also while a goal runs: the arm goes on and
-  nobody watches it. `nohup` keeps it running. In a deploy the whole graph goes down with it.
+- **A deadman that a signal ends while a goal runs** (Ctrl+C, SIGTERM, a closed terminal) sends a
+  stop, repeated in the same way, because nobody would watch the goal any more. It logs
+  `safety.deadman_ended_during_goal` at ERROR. "While a goal runs" is an open execution window
+  (below; free-running: while the node is active) unless the kernel has already reported the
+  stop. With no goal it ends at once and sends nothing, as do the other sources
+  (the forwarder after its look). Ctrl+C on a
+  whole deploy with a goal running therefore latches the kernel, if it is still there to hear it.
+- **A deadman that is deactivated or shut down while a goal runs** sends the stop too, and logs
+  `safety.deadman_disarmed_during_goal` at ERROR, with a timeout `FailureTrigger` that names it as
+  its operation. The transition does not wait for the kernel: the
+  node goes on repeating the stop until it is confirmed, also after a cleanup.
+- **What sends no stop:** SIGKILL and a crash of the Python interpreter itself. An uncaught Python
+  exception does send it. In a deploy the launch ends the whole graph when the deadman process
+  exits, for any reason. For a deadman started by hand nothing covers these: the kernel still
+  checks each command, but nobody notices when the commands stop.
 
 This needs `openral_core` importable (the workspace venv, as for every deploy); without it the
 nodes do not start, and the deploy refuses to run without its deadman.
@@ -114,7 +130,7 @@ activation would E-stop and latch on every boot, so the node has an explicit gat
 | `result_only_topic` | `/openral/result_only_goal` | `openral_msgs/ResultOnlyGoal` from the rskill runner: a goal that publishes no chunks (a wrapped result-only rSkill, Nav2), with the runner's own wall bound. Gated mode only; empty disables it, so every goal keeps the first-chunk window. |
 | `result_only_grace_s` | `30.0` | Added to an announced bound: the runner's goal-accept wait (up to 15 s, not stoppable) and its cancel of the wrapped goal (up to 5 s + 5 s) can run past its budget. Must be finite and > 0, else configure fails. |
 | `result_only_max_s` | `1800.0` | Ceiling on a result-only window, whatever bound the runner announces; a capped bound is logged as a warning. Must be finite and > 0, else configure fails. |
-| `safety_status_topic` | `/openral/safety_status` | Latched `SafetyStatus`. The post-estop latch is released only on a `latched=True` → `latched=False` **transition** observed after this node latched (see below); a sample older than `SAFETY_STATUS_LIVENESS_S` (3 s, HZ-0096-1) is ignored as unknown. Empty makes the node one-shot per activation. |
+| `safety_status_topic` | `/openral/safety_status` | Latched `SafetyStatus`. The post-estop latch is released on a `latched=True` → `latched=False` **transition** observed after this node latched, or on a `latched=False` that shows a stop and its reset were missed (see below); a sample older than `SAFETY_STATUS_LIVENESS_S` (3 s, HZ-0096-1) is ignored as unknown. Empty makes the node one-shot per activation. |
 
 A `ResultOnlyGoal` with `ends_at_next_chunk` covers one blocking step of a goal, not the whole goal: the runner sends it before each MoveIt plan it makes (the moves home, the approach to a starting pose), with the plan's own bound. The step is held to that bound plus `result_only_grace_s`, and the goal's next chunk ends the window, so the stream deadline applies again (openral-pro#109: planning past 8 s on a loaded host e-stopped a healthy runner). A chunk received within 0.5 s of the announcement (or of a `warming` reopen) was in flight before it and ends neither.
 
@@ -159,11 +175,38 @@ latched message does not open a fresh window; the start is moved to the watchdog
 monotonic clock once, on receipt) and capped by `result_only_max_s`. It
 applies whether or not a chunk was seen (a starting-pose move publishes some before the
 drive), and fires as `operation="result_only_goal"` with the skill in the
-`FailureTrigger`'s `rskill_id`. It stays bounded: a runner that dies mid-goal leaves the
-window open and the bound fires. The runner executes one goal at a time, so a goal queued
+`FailureTrigger`'s `rskill_id`. The runner executes one goal at a time, so a goal queued
 behind a result-only goal gets a fresh first-chunk window when that goal ends. A goal
 never announced, an announcement for another goal id, a non-positive or non-finite bound,
 and a start in the future all keep the first-chunk window. The relaxation is tracked in the hazard log (Entry 076).
+
+**A runner that dies or hangs during such a goal.** Nav2 would drive on, and nobody would cancel
+it. While the runner waits for the wrapped goal it repeats the announcement every 0.5 s, from that
+wait itself, so the repeats show that this goal is waited for and not just that the process lives.
+When they stop for 5 s (`RESULT_ONLY_SILENCE_S`, not a parameter) the deadman stops the robot with
+`operation="result_only_runner_silent"`. The bound above stays as the outer limit.
+
+- A repeat changes no deadline, and one that arrives after the goal's end opens nothing.
+- A pause of the deadman itself counts for at most 0.5 s: the repeats are still in its queue.
+- The announcement alone is enough: the goal counts as running until a status lists it as ended. The
+  status topic can connect later, and a status sent before the goal can arrive after its start. An
+  announcement past its deadline, or 15 minutes old and in no status, can be of a goal long over: that
+  goal is watched from the first repeat, which only a runner that still waits for it sends.
+- The first announcement starts the count, so a runner that dies before its first repeat is covered.
+  **Runner and deadman must be of one release:** an older runner never repeats, and is stopped after
+  5 s of every such goal. The ERROR then says that no repeat was ever heard.
+- After an operator's reset the deadman stops again as long as the silent runner's goal is open:
+  Nav2 may still drive to it. Restart the whole deploy, not only the runner: the action server of a
+  new runner lists only its own goals, and the deadman goes on watching the open goal missing there.
+  Its ERROR says so each time; `openral estop reset` itself reports only that the kernel released.
+- **A false stop** costs the goal: the kernel latches, the base stops hard where it is (an arm whose
+  stop cuts the torque drops), and a person has to reset it.
+- **Not covered:** a runner that goes on repeating but would not cancel Nav2 when it should. If only
+  its ROS callbacks hang, an operator's cancel is not heard while the repeats go on; a stop still
+  works, and the goal's own bound still ends it. A runner that dies or hangs before the deadman is connected
+  to it (the first seconds after a start), and a deadman that is itself restarted after the runner
+  died: the deadman never hears of the goal. A planning step (`ends_at_next_chunk`) is not repeated;
+  the robot stands still during it.
 
 The node also **subscribes** `/openral/estop`: an estop from any other source
 latches its internal `_triggered` flag so it never storms the topic behind the
@@ -173,7 +216,14 @@ transition — i.e. the kernel registered the stop, then the operator's
 kernel republishes its *current* status at 1 Hz as a liveness refresh, and a
 refresh landing between this node's estop reaching the wire and the kernel's
 own estop callback would otherwise release the latch before the stop was even
-registered. Without any release the node would be one-shot: the first estop of a
+registered. A node that was frozen or not connected through the whole stop never sees
+that `latched=True`, and used to watch no goal again, without a word. So a `latched=False`
+also releases the latch, with the warning `safety.deadman_missed_a_stop`, when its `stop_epoch`
+is higher than before the stop: the kernel was stopped and reset since, or is a new one. With
+no such count to compare (the node read the new status before the old stop message, or never
+one before; a kernel restarted with an earlier clock; a publisher without the field) it does so
+2 s after the last `/openral/estop` it heard: a stop the kernel has not taken yet is repeated
+every 0.2 s. Neither applies while its own stop is unconfirmed. Without any release the node would be one-shot: the first estop of a
 deploy, from any source including the dashboard stop button, would silence it
 for the life of the process, unnoticed.
 
@@ -238,8 +288,8 @@ other E-stop sources.
 * `test/test_deadman_watchdog.py` — real lifecycle node + real `openral_msgs`
   IDL: fires on silence, stays quiet under a live chunk stream and while a
   policy is still loading, suppresses itself behind an external estop, bounds
-  the arm→first-chunk wait, re-arms only on a genuine latched→cleared transition
-  (a 1 Hz liveness refresh cannot release it), ignores stale status, and gives a
+  the arm→first-chunk wait, re-arms on a genuine latched→cleared transition or
+  after a stop it missed (a 1 Hz liveness refresh right after the stop cannot release it), ignores stale status, and gives a
   second coalesced goal its own first-chunk budget.
 * `test/test_hardware_estop_node.py` — the not-ready refusals, the rising-edge
   publish through an injected device state source, the fail-closed brake on a
@@ -251,6 +301,9 @@ other E-stop sources.
   the real kernel runs; it latches when it comes up, and a reset then holds (both RMWs). The same with
   the source ended by Ctrl+C or a closed terminal before the kernel can hear it; with no kernel, it
   ends in time.
+* `tests/integration/test_deadman_ends_during_a_goal_live.py` — Ctrl+C, SIGTERM and a closed
+  terminal during a goal latch the real kernel, and a reset then holds; without a goal, after it, or
+  with the robot already stopped nothing is sent (both RMWs).
 * `test/test_parameter_guard.py` — a peer's `set_parameters` on a configured
   deadman is refused over the real service and the deadlines stay put, also
   across cleanup → configure; a failed hardware-estop configure locks too; a

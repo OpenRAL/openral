@@ -289,7 +289,9 @@ a start that comes up latched included; a reset does not make it true again. A n
 reads it to learn of a stop it could not hear. On every
 accepted `/openral/estop_reset` (and an accepted `jog_start`) the kernel itself publishes
 `openral_msgs/EstopCleared` on `/openral/estop_cleared` with that count; a reset that finds nothing
-latched publishes one too (`reason: not_latched`). Only the kernel publishes it (the operator enclave
+latched publishes one too (`reason: not_latched`), which frees a HAL that was cut off during the
+first release. A repeated reset also clears a stop that came in between, so look at the robot, ask who
+pressed, and make sure that no task is running before it. Only the kernel publishes it (the operator enclave
 may not, under SROS2). A HAL or runner counts the stops it receives and refuses a release that does
 not cover them (`openral_core.StopEpochGate`), so a release granted before a newer stop never clears
 it, however late it arrives; a latched status newer than its last release latches it too.

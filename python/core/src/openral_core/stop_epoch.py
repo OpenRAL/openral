@@ -24,6 +24,11 @@ shows a count at least as high. The kernel raises its count to it and latches; i
 anything for it, and an older report changes nothing. The next reset then frees every node.
 This is also how the counts meet again after a kernel restart with the wall clock stepped back.
 
+A node cut off for longer misses a stop and its reset altogether. Only the count, higher on an
+unlatched status or on a release, shows it afterwards (``StopEpochGate.missed_stop``). Latching
+then would be wrong, as the kernel has nothing left to release; what ran before the stop must
+end.
+
 The same count tells whoever publishes a stop whether the kernel acted on it
 (``StopAcknowledgement``): the dashboard's E-STOP, ``openral jog start``, and the sources that
 repeat a stop until the kernel has it (deadman watchdog, hardware pendant, human forwarder).
@@ -34,6 +39,7 @@ from __future__ import annotations
 from typing import Final, NamedTuple
 
 __all__ = [
+    "ENDED_GOAL_LISTED_S",
     "PASSTHROUGH_FRAME_ID",
     "STOP_HELD_PERIOD_S",
     "STOP_HELD_TOPIC",
@@ -41,6 +47,7 @@ __all__ = [
     "StopAcknowledgement",
     "StopEpochGate",
     "UnansweredReset",
+    "restarted_between",
 ]
 
 #: The ``header.frame_id`` in every ``SafetyStatus`` of the Python ``SafetyPassthroughNode``; the
@@ -53,6 +60,11 @@ PASSTHROUGH_FRAME_ID: Final[str] = "safety_passthrough"
 STOP_HELD_TOPIC: Final[str] = "/openral/stop_held"
 #: Shorter than the kernel's reset cooldown (0.5 s): a person's reset comes after the report.
 STOP_HELD_PERIOD_S: Final[float] = 0.2
+
+#: The runner's action server goes on listing an ended ``ExecuteRskill`` goal, as ended, this long.
+#: By it the deadman watchdog tells a goal that is over from one whose runner was replaced: a
+#: younger goal that a status does not list stays watched.
+ENDED_GOAL_LISTED_S: Final[float] = 900.0
 
 
 class StopEpochGate:
@@ -91,6 +103,7 @@ class StopEpochGate:
         self._holds_stop = False  # an /openral/estop received since the last release honoured
         self._honoured = 0  # the epoch of the last release honoured
         self._kernel = 0  # the kernel's newest count, as its last status or release said
+        self._status = 0  # that of its last status; 0: none, or one from before a release
 
     @property
     def floor(self) -> int:
@@ -112,19 +125,35 @@ class StopEpochGate:
         A status without the field (``stop_epoch`` 0) changes nothing. An unlatched status
         moves the base forward only while no stop received here is unreleased: the status may
         predate a stop that reached this node first.
+
+        A release can overtake a status from before its stop. That status lies between the last
+        one and the release, where a restarted kernel's count, a clock in microseconds, does not
+        come to lie. It does not take the count back, or ``missed_stop`` would tell of the released
+        stop. Only one such status is believed: with a second one the stop wins.
         """
         if stop_epoch <= 0:
             return False
         if self._kernel == 0 and self._holds_stop and not latched:
             # Stopped before any kernel was heard, and this kernel does not hold that stop.
             self._floor = max(self._floor, stop_epoch + 1)
-        self._kernel = stop_epoch
+        overtaken = 0 < self._status <= stop_epoch < self._kernel
+        self._status = 0 if overtaken else stop_epoch
+        if not overtaken:
+            self._kernel = stop_epoch
         if latched:
             self._floor = max(self._floor, stop_epoch)
             return stop_epoch > self._honoured
         if not self._holds_stop:
             self._floor = max(self._floor, stop_epoch)
         return False
+
+    def missed_stop(self, stop_epoch: int) -> bool:
+        """Whether a release or an unlatched status shows a stop this node never heard.
+
+        Ask while the node is not latched, and before ``note_status`` or ``accept_release``.
+        The first count heard is only the baseline. A restarted kernel counts higher too.
+        """
+        return 0 < self._kernel < stop_epoch
 
     def accept_release(self, stop_epoch: int) -> bool:
         """Whether to honour a release granted at ``stop_epoch``; records it when honoured."""
@@ -148,6 +177,19 @@ class StopEpochGate:
 #: A kernel's count starts at its wall clock in microseconds and grows by one per stop: one that
 #: is a second's worth further is another kernel's, or the same one's after a new configure.
 _RESTARTED = 1_000_000
+
+
+def restarted_between(known: int, now: int) -> bool:
+    """Whether these two counts are of two kernels, or of one that was configured anew.
+
+    Example:
+        >>> restarted_between(100, 103)  # three stops
+        False
+        >>> restarted_between(100, 5_000_100), restarted_between(100, 99)
+        (True, True)
+    """
+    return not 0 <= now - known < _RESTARTED
+
 
 #: ``SafetyStatus.DROP_JOG_ACTIVE`` and ``DROP_JOG_REFUSED``: someone holds an open jog session.
 _JOG_OPEN: Final[frozenset[int]] = frozenset({112, 113})
@@ -225,7 +267,7 @@ class UnansweredReset:
         if status.received <= self._received:
             return None
         self._received = status.received
-        if not 0 <= status.stop_epoch - self._asked.stop_epoch < _RESTARTED:
+        if restarted_between(self._asked.stop_epoch, status.stop_epoch):
             return None
         if status.drop_reason in _JOG_OPEN:
             return None

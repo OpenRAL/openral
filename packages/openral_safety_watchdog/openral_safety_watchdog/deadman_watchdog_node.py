@@ -31,10 +31,15 @@ goal is live, the window is that bound plus ``result_only_grace_s`` (the runner'
 goal-accept wait and the cancel of the wrapped goal), counted from the goal's announced
 ``wall_start`` and never longer than ``result_only_max_s`` (ADR-0127 Decision 5), whether
 or not a chunk was seen (a starting-pose move publishes some first). Before, every such
-goal longer than ``first_chunk_deadline_s`` was braked. The replacement stays bounded: a
-runner that dies mid-goal leaves the window open, and it fires at that bound. A goal
-queued behind it gets a fresh first-chunk window when the result-only goal ends (the
-runner executes one goal at a time).
+goal longer than ``first_chunk_deadline_s`` was braked. The runner repeats the announcement
+while it waits for the wrapped goal; when it dies or hangs, the window fires
+``RESULT_ONLY_SILENCE_S`` after the last one it sent, the first announcement included, and at
+that bound whatever the runner says. A goal queued behind it gets a fresh first-chunk window
+when the result-only goal ends (the runner executes one goal at a time).
+
+A signal that ends this node while a goal runs (Ctrl+C, SIGTERM, a closed terminal) sends the
+stop as well, and so does a deactivate or shutdown transition: nobody would watch the goal any
+more (``watches_a_running_goal``).
 """
 
 from __future__ import annotations
@@ -43,17 +48,20 @@ import json
 import os
 import sys
 import time
+from dataclasses import dataclass
+from functools import partial
 from typing import Any, Final
 
 import rclpy
 from openral_core import CONTROL_MODE_TO_UINT8, ControlMode
 from openral_core.ros_log_dir import writable_ros_log_dir
 from openral_core.ros_signals import hangup_as_terminate, let_callbacks_finish, spin_until_signal
+from openral_core.stop_epoch import ENDED_GOAL_LISTED_S
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
 from openral_safety_watchdog._param_guard import install_parameter_guard
-from openral_safety_watchdog.stop_repeater import StopRepeater, finish_stop
+from openral_safety_watchdog.stop_repeater import LastPress, StopRepeater, finish_stop
 from openral_safety_watchdog.transition_guard import refuse_unavailable_transitions
 
 __all__ = [
@@ -64,6 +72,7 @@ __all__ = [
     "DEFAULT_RESULT_ONLY_TOPIC",
     "DEFAULT_SAFETY_STATUS_TOPIC",
     "DEFAULT_SAFE_ACTION_DEADLINE_S",
+    "RESULT_ONLY_SILENCE_S",
     "SAFETY_STATUS_LIVENESS_S",
     "DeadmanWatchdogNode",
     "main",
@@ -91,6 +100,28 @@ past its budget, plus margin."""
 DEFAULT_RESULT_ONLY_MAX_S = 1800.0
 """Hard ceiling on a result-only goal's window, whatever bound the runner announces."""
 
+RESULT_ONLY_SILENCE_S = 5.0
+"""A result-only goal is stopped when its runner, which repeats the announcement every 0.5 s while
+it waits for the wrapped goal, has been silent this long: it died or hangs, and Nav2 drives on. The
+first announcement starts the count, so a runner that never repeats is stopped too."""
+
+_RUNNER_GONE = (
+    ": the runner that would cancel this goal died or hangs, and Nav2 may still drive to it. A "
+    "reset does not hold: restart the whole deploy, not only the runner."
+)
+_NEVER_REPEATED = (
+    " The deadman heard only the first announcement of the goal, no repeat: the runner died or "
+    "hung at once, or it is older than this deadman and does not repeat. Both must be of one "
+    "release."
+)
+
+_OWN_GAP_S = 0.5
+"""What one deadline check adds to that silence at most: when this node was itself frozen, the
+repeats of that time are still in its queue, and the time was not the runner's."""
+
+_ENDED_MAX_REMEMBERED = 1024
+"""Ended goals remembered, the newest. One forgotten could only be stopped for a late repeat."""
+
 _RESULT_ONLY_MAX_TRACKED = 16
 #: A chunk received this soon after a "warming" reopen or a planning-step announcement was
 #: in flight before it: chunks reach the deadman one hop later (through the kernel) than the
@@ -101,6 +132,21 @@ _IN_FLIGHT_CHUNK_S = 0.5
 
 _BODY_TWIST: Final[int] = CONTROL_MODE_TO_UINT8[ControlMode.BODY_TWIST]
 
+
+@dataclass
+class _Announced:
+    """A result-only goal's last announcement, and how its runner has repeated it."""
+
+    msg: Any
+    silent_s: float | None
+    """Seconds since the runner last sent it; ``None`` for a planning step, which has no repeats."""
+    repeated: bool = False
+    listed: bool = False
+    """Whether the action server has listed the goal as running."""
+    heard_ns: int = 0
+    """When this node last received it, on the monotonic clock."""
+
+
 DEFAULT_SAFETY_STATUS_TOPIC = "/openral/safety_status"
 """Latched SafetyStatus (ADR-0096) — the recovery signal that releases the
 latch this node sets when it observes an estop."""
@@ -109,6 +155,11 @@ SAFETY_STATUS_LIVENESS_S = 3.0
 """HZ-0096-1: a SafetyStatus whose ``header.stamp`` is older than this is
 UNKNOWN, not safe, and cannot release the latch. Same window the runner
 applies (``rskill_runner_node._SAFETY_STATUS_LIVENESS_S``)."""
+
+_MISSED_LATCH_S = 2.0
+"""A kernel that still says "not latched" this long after the last ``/openral/estop`` this node
+heard was reset while this node could not listen. A stop the kernel has not taken yet is repeated
+every 0.2 s, and at 1 Hz a status that says "latched" would have come."""
 
 # Names of the action_msgs/GoalStatus constants meaning "this goal is still
 # live". Resolved to values off the generated message class at configure time
@@ -212,6 +263,10 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._timer: Any = None
         # goal uuid -> (rskill_id, start ns, deadline ns), monotonic, of result-only goals.
         self._result_only: dict[bytes, tuple[str, int, int]] = {}
+        self._repeats: dict[bytes, _Announced] = {}  # by goal uuid
+        self._status_wall_ns = 0  # wall time of the last goal status, 0: none yet
+        self._ended_goal_ids: dict[bytes, None] = {}  # listed as ended, oldest first
+        self._checked_ns = 0  # monotonic time of the last deadline check
         # Announced windows that end at the goal's next chunk (``ends_at_next_chunk``).
         self._result_only_step: set[bytes] = set()
         self._result_only_grace_s = DEFAULT_RESULT_ONLY_GRACE_S
@@ -235,6 +290,10 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         # Set once the safety layer has confirmed OUR latch (latched=True seen
         # while triggered). Only then does a latched=False mean "reset".
         self._kernel_latched_seen: bool = False
+        self._stop_heard_ns: int = 0
+        # The kernel's stop count: the last one heard, and that from before the stop.
+        self._stop_epoch: int | None = None
+        self._epoch_before_stop: int | None = None
 
     # -- Lifecycle -----------------------------------------------------------
 
@@ -371,20 +430,29 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         return TransitionCallbackReturn.SUCCESS
 
     def on_deactivate(self, state: LifecycleState) -> TransitionCallbackReturn:
-        """Disarm — deadline checks become no-ops until next activate."""
+        """Disarm — deadline checks become no-ops until next activate; a running goal is stopped."""
         del state
-        self._armed = False
+        self._disarm()
         return TransitionCallbackReturn.SUCCESS
 
     def on_cleanup(self, state: LifecycleState) -> TransitionCallbackReturn:
-        """Release all resources; the parameters stay fixed."""
+        """Release all resources; the parameters stay fixed.
+
+        Shutdown comes here from the active state too, so a running goal is stopped. A stop the
+        kernel has not confirmed keeps its ``StopRepeater``, which goes on without waiting here.
+        """
         del state
+        self._disarm()
+        self._window_open = False
         self._params_locked = True
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
         self._result_only.clear()
+        self._repeats.clear()
         self._result_only_step.clear()
+        self._status_wall_ns = 0
+        self._ended_goal_ids.clear()
         self._live_goal_ids = frozenset()
         self._warmed_goal_ids.clear()
         for attr in (
@@ -410,6 +478,44 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         """Force cleanup."""
         return self.on_cleanup(state)
 
+    def watches_a_running_goal(self) -> bool:
+        """Whether a goal would go on unwatched if this node ended now.
+
+        True inside an open window (free-running: while active), unless the kernel has reported
+        the stop behind which this node is latched: the robot is stopped then.
+        """
+        stopped = self._triggered and self._kernel_latched_seen
+        return self._armed and self._window_open and not stopped
+
+    def last_look(self) -> LastPress | None:
+        """For ``finish_stop``: a stop when the process ends during a goal."""
+        if not self.watches_a_running_goal():
+            return None
+        why = (
+            "safety.deadman_ended_during_goal: nobody watches the running goal any more; "
+            "stopping the robot"
+        )
+        return LastPress(why, partial(self._evidence_of_the_end, "deadman_ended_during_goal"))
+
+    def _evidence_of_the_end(self, operation: str) -> Any:
+        """No deadline was missed: it names the watch that ended and the last chunk's age."""
+        age_s = (time.monotonic_ns() - self._last_safe_ns) / 1e9
+        deadline = self.get_parameter("safe_action_deadline_s").get_parameter_value()
+        return self._evidence(age_s, deadline.double_value, operation)
+
+    def _disarm(self) -> None:
+        """Stop watching. A goal that still runs is stopped, repeated until the kernel confirms."""
+        if self.watches_a_running_goal():
+            assert self._stop is not None and self._failure_pub is not None  # armed: configured
+            why = (
+                "safety.deadman_disarmed_during_goal: a transition ended the watch over the "
+                "running goal; stopping the robot"
+            )
+            evidence = partial(self._evidence_of_the_end, "deadman_disarmed_during_goal")
+            self._stop.stop(LastPress(why, evidence), self._failure_pub)
+            self.get_logger().error(why)
+        self._armed = False
+
     # -- Callbacks -----------------------------------------------------------
 
     def _on_safe_action(self, msg: Any) -> None:
@@ -430,6 +536,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._chunk_seen_in_window = True
         for goal in self._result_only_step:
             self._result_only.pop(goal, None)
+            self._repeats.pop(goal, None)
         self._result_only_step.clear()
 
     def _on_arm_feedback(self, msg: Any) -> None:
@@ -464,14 +571,39 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         re-based whenever a goal id that was not live before becomes live, so a
         second goal always gets its own first-chunk budget.
         """
+        self._status_wall_ns = time.time_ns()
         live_ids = frozenset(
             bytes(entry.goal_info.goal_id.uuid)
             for entry in msg.status_list
             if entry.status in self._live_statuses
         )
+        for goal in live_ids & self._repeats.keys():
+            self._repeats[goal].listed = True
+        # The runner lists an ended goal as ended, for `ENDED_GOAL_LISTED_S`. A running or a younger
+        # one that is missing had its runner replaced: nobody waits for it, and Nav2 may still
+        # drive to it. So it stays watched, and its silence counts on.
+        old_ns = time.monotonic_ns() - int(ENDED_GOAL_LISTED_S * 1e9)
+        listed = {bytes(entry.goal_info.goal_id.uuid) for entry in msg.status_list}
+        for goal in listed - live_ids:
+            self._ended_goal_ids.pop(goal, None)  # to the end: the newest are kept
+            self._ended_goal_ids[goal] = None
+        while len(self._ended_goal_ids) > _ENDED_MAX_REMEMBERED:
+            self._ended_goal_ids.pop(next(iter(self._ended_goal_ids)))
+        live_ids |= {
+            goal
+            for goal in self._live_goal_ids - listed
+            if goal in self._repeats
+            and self._repeats[goal].silent_s is not None
+            and (self._repeats[goal].listed or self._result_only[goal][1] > old_ns)
+        }
+        self._watch(live_ids)
+
+    def _watch(self, live_ids: frozenset[bytes]) -> None:
+        """Take ``live_ids`` as the running goals, and open or close the window for them."""
         result_only_ended = False
         for ended in self._live_goal_ids - live_ids:
             result_only_ended |= self._result_only.pop(ended, None) is not None
+            self._repeats.pop(ended, None)
             self._result_only_step.discard(ended)
         if live_ids - self._live_goal_ids or (result_only_ended and live_ids):
             # A new goal, or a goal queued behind a result-only goal that just ended
@@ -492,10 +624,38 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         The deadline is the goal's announced ``wall_start`` plus its wall bound plus
         ``result_only_grace_s``, capped at ``result_only_max_s`` (a capped bound is logged
         as a warning). A non-positive or non-finite bound, or a start in the future, is
-        ignored, so that goal keeps the first-chunk window.
+        ignored, so that goal keeps the first-chunk window. The same message again is the
+        runner's sign that it still waits for the wrapped goal: it changes no deadline.
+
+        The goal counts as running at once, unless a status has listed it as ended: the two topics
+        connect separately, a status from before the goal can arrive after its start, and a runner
+        can die in between. The status then says when it ended. The first announcement of a goal
+        past its deadline, or older than an ended one is listed, can be of one long over: that one
+        counts from its first repeat, which only a runner that still waits for it sends.
         """
         import math
 
+        goal = bytes(msg.goal_uuid)
+        now = time.monotonic_ns()
+        if goal in self._repeats and self._repeats[goal].msg == msg:
+            announced = self._repeats[goal]
+            announced.silent_s = 0.0
+            announced.repeated = True
+            # Longer after the one before it, it can be the kept sample, sent again on a reconnect.
+            waits = now - announced.heard_ns <= int(RESULT_ONLY_SILENCE_S * 1e9)
+            announced.heard_ns = now
+            if waits:
+                self._watch_announced(goal)
+            return
+        before = self._repeats.get(goal)
+        listed = before.listed if before is not None else goal in self._live_goal_ids
+        while len(self._repeats) >= _RESULT_ONLY_MAX_TRACKED:
+            oldest = next(iter(self._repeats))
+            self._result_only_step.discard(oldest)
+            self._result_only.pop(oldest, None)
+            self._repeats.pop(oldest)
+        silent_s = None if msg.ends_at_next_chunk else 0.0
+        self._repeats[goal] = _Announced(msg, silent_s, listed=listed, heard_ns=now)
         bound_s = float(msg.wall_bound_s)
         start_ns = int(msg.wall_start.sec) * 1_000_000_000 + int(msg.wall_start.nanosec)
         # The runner's wall start, moved once to this node's monotonic clock.
@@ -514,10 +674,6 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
                 f"bound {bound_s:.1f} s + grace {grace_s:.1f} s exceeds result_only_max_s; "
                 f"braking at {max_s:.1f} s"
             )
-        while len(self._result_only) >= _RESULT_ONLY_MAX_TRACKED:
-            self._result_only_step.discard(next(iter(self._result_only)))
-            self._result_only.pop(next(iter(self._result_only)))
-        goal = bytes(msg.goal_uuid)
         started_ns = time.monotonic_ns() - age_ns
         self._result_only[goal] = (
             str(msg.rskill_id),
@@ -534,12 +690,44 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             f"(bound {bound_s:.1f} + grace {grace_s:.1f}, max {max_s:.1f})"
             + (" until its next chunk" if msg.ends_at_next_chunk else "")
         )
+        over = time.monotonic_ns() > self._result_only[goal][2]
+        # A runner lists a younger goal that has ended, so one that no status lists has not.
+        young = age_ns < int(ENDED_GOAL_LISTED_S * 1e9)
+        if not over and (young or start_ns > self._status_wall_ns):
+            self._watch_announced(goal)
+
+    def _watch_announced(self, goal: bytes) -> None:
+        """Watch an announced goal that no status lists yet, unless one has listed it as ended."""
+        if (
+            goal in self._result_only
+            and goal not in self._result_only_step
+            and goal not in self._live_goal_ids
+            and goal not in self._ended_goal_ids
+        ):
+            self._watch(self._live_goal_ids | {goal})
+
+    def _most_silent(self, goals: list[bytes], now: int) -> tuple[bytes, float]:
+        """The goal whose runner has not repeated its announcement for the longest, and that time.
+
+        ``(b"", 0.0)`` when none of them is repeated.
+        """
+        passed_s = min((now - self._checked_ns) / 1e9, _OWN_GAP_S)
+        most, longest = b"", 0.0
+        for goal in goals:
+            announced = self._repeats[goal]
+            if announced.silent_s is not None:
+                announced.silent_s += passed_s
+                if announced.silent_s > longest:
+                    most, longest = goal, announced.silent_s
+        return most, longest
 
     def _latch(self) -> None:
         """Enter the post-estop latch; a fresh cycle needs a fresh kernel confirmation."""
+        self._stop_heard_ns = time.monotonic_ns()
         if not self._triggered:
             self._triggered = True
             self._kernel_latched_seen = False
+            self._epoch_before_stop = self._stop_epoch
 
     def _on_external_estop(self, _msg: object) -> None:
         """Latch behind an estop from any source, to avoid double publishes."""
@@ -556,22 +744,38 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         duplicate FailureTrigger per race. Requiring an observed ``True`` first
         means a release is always the operator's reset, never a refresh.
 
+        A node that was frozen or not connected through the whole stop never gets that ``True``
+        (depth 1), and would watch no goal again. A ``False`` with a higher ``stop_epoch`` than
+        before the stop proves that the kernel was stopped and reset, or is a new one. Where
+        there is none to compare, a ``False`` is enough ``_MISSED_LATCH_S`` after the last stop
+        message. Neither counts while this node's own stop is unconfirmed.
+
         Per HZ-0096-1 a sample older than ``SAFETY_STATUS_LIVENESS_S`` is
         UNKNOWN and is ignored — it can neither confirm nor release.
         """
-        if not self._triggered:
-            return
         from rclpy.time import Time
 
         age_s = (self.get_clock().now() - Time.from_msg(msg.header.stamp)).nanoseconds / 1e9
         if age_s > SAFETY_STATUS_LIVENESS_S:
             return
+        self._stop_epoch = int(msg.stop_epoch)
+        if not self._triggered:
+            return
         if msg.latched:
             self._kernel_latched_seen = True
             return
-        if not self._kernel_latched_seen:
-            return
         now = time.monotonic_ns()
+        if not self._kernel_latched_seen:
+            unconfirmed = self._stop is not None and self._stop.pending
+            before = self._epoch_before_stop
+            proven = before is not None and self._stop_epoch > before
+            quiet = now - self._stop_heard_ns >= int(_MISSED_LATCH_S * 1e9)
+            if unconfirmed or not (proven or quiet):
+                return
+            self.get_logger().warning(
+                "safety.deadman_missed_a_stop: the kernel was stopped and reset without this "
+                "node hearing it"
+            )
         self._triggered = False
         self._kernel_latched_seen = False
         self._last_safe_ns = now
@@ -580,26 +784,38 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
 
     def _check_deadline(self) -> None:
         """Timer callback: fire estop if the chunk stream is overdue."""
+        now = time.monotonic_ns()
+        live = [g for g in self._live_goal_ids if g in self._result_only]
+        silent, silent_s = self._most_silent(live, now)
+        self._checked_ns = now
         if not self._armed or self._triggered or not self._window_open:
             return
-        now = time.monotonic_ns()
-        if self._arm_sub is not None:
+        if live:
             # A live goal announced as publishing no chunks is bounded by its own
             # announced deadline instead, chunk or no chunk (a starting-pose move
-            # publishes some first). Bounded too: a dead runner never ends it.
-            announced = [
-                self._result_only[g] for g in self._live_goal_ids if g in self._result_only
-            ]
-            if announced:
-                rskill_id, start_ns, deadline_ns = min(announced, key=lambda entry: entry[2])
-                if now > deadline_ns:
-                    self._fire_estop(
-                        (now - start_ns) / 1e9,
-                        (deadline_ns - start_ns) / 1e9,
-                        "result_only_goal",
-                        rskill_id=rskill_id,
-                    )
+            # publishes some first), and by the silence of a runner that died or hangs.
+            rskill_id, start_ns, deadline_ns = min(
+                (self._result_only[g] for g in live), key=lambda entry: entry[2]
+            )
+            if silent_s > RESULT_ONLY_SILENCE_S:
+                self._fire_estop(
+                    silent_s,
+                    RESULT_ONLY_SILENCE_S,
+                    "result_only_runner_silent",
+                    rskill_id=self._result_only[silent][0],
+                    hint=_RUNNER_GONE + ("" if self._repeats[silent].repeated else _NEVER_REPEATED),
+                )
+            elif now > deadline_ns:
+                self._fire_estop(
+                    (now - start_ns) / 1e9,
+                    (deadline_ns - start_ns) / 1e9,
+                    "result_only_goal",
+                    rskill_id=rskill_id,
+                )
+            listed = any(self._repeats[g].listed for g in live)
+            if self._triggered or listed or len(live) == len(self._live_goal_ids):
                 return
+            # No status lists it, and another goal runs: that one's own deadlines apply too.
         if self._arm_sub is not None and not self._chunk_seen_in_window:
             # Bounded: a goal that never produces a first chunk is a dead
             # actuation path once its load budget is spent.
@@ -617,15 +833,11 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         if age_s > deadline_s:
             self._fire_estop(age_s, deadline_s, "safe_action")
 
-    def _fire_estop(
-        self, age_s: float, deadline_s: float, operation: str, *, rskill_id: str = ""
-    ) -> None:
-        """Stop, repeated until the kernel confirms it, + one FailureTrigger; latch until reset."""
+    def _evidence(
+        self, age_s: float, deadline_s: float, operation: str, rskill_id: str = ""
+    ) -> Any:
+        """The ``FailureTrigger(KIND_TIMEOUT)`` for a stop of this watchdog."""
         from openral_msgs.msg import FailureTrigger
-
-        self._latch()
-        assert self._stop is not None and self._failure_pub is not None
-        self._stop.stop()
 
         trigger = FailureTrigger()
         trigger.header.stamp = self.get_clock().now().to_msg()
@@ -642,10 +854,26 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         )
         trigger.rskill_id = rskill_id
         trigger.trace_id = ""
-        self._failure_pub.publish(trigger)
+        return trigger
+
+    def _fire_estop(
+        self,
+        age_s: float,
+        deadline_s: float,
+        operation: str,
+        *,
+        rskill_id: str = "",
+        hint: str = "",
+    ) -> None:
+        """Stop, repeated until the kernel confirms it, + one FailureTrigger; latch until reset."""
+        self._latch()
+        assert self._stop is not None and self._failure_pub is not None
+        why = f"safety.deadman_fired operation={operation} while ending"
+        evidence = partial(self._evidence, age_s, deadline_s, operation, rskill_id)
+        self._stop.stop(LastPress(why, evidence), self._failure_pub)
         self.get_logger().error(
             f"safety.deadman_fired operation={operation} "
-            f"age_s={age_s:.3f} deadline_s={deadline_s:.3f}"
+            f"age_s={age_s:.3f} deadline_s={deadline_s:.3f}{hint}"
         )
 
 
@@ -664,7 +892,8 @@ def main(args: list[str] | None = None) -> int:
             except (KeyboardInterrupt, ExternalShutdownException):
                 pass  # context already shut down by the SIGINT handler
             finally:
-                finish_stop(node._stop, args)  # the kernel may not have the last stop yet
+                # The kernel may not have the last stop yet; a running goal gets one now.
+                finish_stop(node._stop, args, last_look=node.last_look)
                 node.destroy_node()
         finally:
             rclpy.try_shutdown()  # idempotent — no-op if already shut down

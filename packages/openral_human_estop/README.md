@@ -20,6 +20,11 @@ stuck UI can't wedge the brake path.
 (`std_srvs/Trigger`, served by `openral_safety`'s supervisor node and by the C++
 kernel; CLAUDE.md §1.1, §3).
 
+**An operator UI on another machine is an addition, never the only stop.** While the network is out
+a press there does nothing, and the robot moves on
+([measured](../../docs/reference/ros-graph-security.md)). Keep a hardware e-stop wired to the robot
+within reach.
+
 ## Bringup
 
 Spawned by `packages/openral_rskill_ros/launch/deploy_e2e.launch.py` (the
@@ -37,6 +42,61 @@ dashboard's stop button publishes `/openral/estop` directly, through
 external operator adapters — a UI, a voice channel, a chat bridge — which are
 out of tree; it runs with the graph so such an adapter can attach without a relaunch. Its presence is not evidence that a software stop button is wired.
 
+### An adapter repeats its press until the kernel confirms it
+
+**A press sent before the connection to the forwarder is up is lost, and nothing logs it. So repeat
+it.** The topic is VOLATILE, and DDS took up to about 3 s to connect a new forwarder (measured on Fast
+DDS). A subscriber count does not help: it still includes a forwarder that has crashed. Send the press
+again until the kernel shows a stop that is newer than the press, or has released one, and tell the
+operator while it does not. Without the second, a missed status could undo a person's reset:
+
+```python
+"""One operator stop. A real adapter creates its node at start-up, not at the press."""
+
+import time
+
+import rclpy
+from openral_core.stop_epoch import KernelStatus, StopAcknowledgement
+from openral_msgs.msg import EstopCleared, SafetyStatus
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from std_msgs.msg import Empty
+
+rclpy.init()
+node = rclpy.create_node("my_stop_adapter")
+status = KernelStatus(received=0, latched=False, stop_epoch=0)
+
+
+def on_status(msg: SafetyStatus) -> None:
+    global status
+    status = KernelStatus(status.received + 1, msg.latched, msg.stop_epoch)
+
+
+def on_cleared(msg: EstopCleared) -> None:
+    global released
+    released = released or stop.by_release(msg.stop_epoch, msg.reason)
+
+
+button = node.create_publisher(Empty, "/openral/human_estop", 10)
+durable = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+node.create_subscription(SafetyStatus, "/openral/safety_status", on_status, durable)
+node.create_subscription(EstopCleared, "/openral/estop_cleared", on_cleared, 10)
+
+stop, released = StopAcknowledgement(status), False
+pressed_at = time.monotonic()
+while not (stop.by(status) or released):
+    button.publish(Empty())
+    rclpy.spin_once(node, timeout_sec=0.2)
+    if time.monotonic() - pressed_at > 2.0:
+        print("NOT CONFIRMED: use the hardware E-stop. Still sending.", flush=True)
+print("The safety kernel has stopped the robot.", flush=True)
+```
+
+Every message stops the robot. Messages at most 1 s apart are one press and get one
+`FailureTrigger`; after a release by the kernel, or a longer pause, the next one is a new press.
+
+An adapter without ROS can call the dashboard's `POST /api/actions/estop` instead. It repeats in the
+same way and answers whether the kernel has confirmed the stop.
+
 ## Parameters
 
 | Parameter | Default | Meaning |
@@ -49,5 +109,7 @@ The emitted `evidence_json` is `{"kind": "human", "actor": <channel_label>, "rea
 
 * `test/test_forwarder_node.py` — real lifecycle node + real `openral_msgs` IDL:
   `/openral/human_estop` → `/openral/estop` + `FailureTrigger(KIND_HUMAN)`.
+* `tests/integration/test_human_estop_adapter_live.py` — the adapter above, as printed, against the
+  real forwarder and safety kernel, with its first two messages lost.
 * `tests/integration/test_estop_watchdog_graph_live.py` — the forwarder in a
   real multi-process deploy-shaped graph, alongside the deadman watchdog.

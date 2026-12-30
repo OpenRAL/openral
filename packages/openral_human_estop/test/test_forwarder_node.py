@@ -9,6 +9,7 @@ configured ``channel_label``. No mocks (CLAUDE.md §1.11).
 from __future__ import annotations
 
 import json
+import threading
 import time
 from typing import Any
 
@@ -18,10 +19,11 @@ rclpy = pytest.importorskip("rclpy")
 pytest.importorskip("openral_msgs")
 
 from openral_core import HumanEvidence
-from openral_human_estop.forwarder_node import HumanEstopForwarderNode
-from openral_msgs.msg import FailureTrigger
+from openral_human_estop.forwarder_node import SAME_PRESS_S, HumanEstopForwarderNode
+from openral_msgs.msg import FailureTrigger, SafetyStatus
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.lifecycle import TransitionCallbackReturn
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Empty
 
 
@@ -137,3 +139,161 @@ def test_forwarder_uses_default_channel_label_when_unset(ros_context: None) -> N
         executor.remove_node(helper)
         node.destroy_node()
         helper.destroy_node()
+
+
+def test_repeats_of_one_press_all_stop_the_robot_and_are_reported_once(ros_context: None) -> None:
+    """A release by the kernel, or a pause, makes the next message a press of its own."""
+    node = HumanEstopForwarderNode(node_name="human_estop_repeats")
+    helper = rclpy.create_node("human_estop_repeats_helper")
+    human_pub = helper.create_publisher(Empty, "/openral/human_estop", 10)
+    durable = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    kernel = helper.create_publisher(SafetyStatus, "/openral/safety_status", durable)
+    reports: list[FailureTrigger] = []
+    reader = helper.create_subscription(
+        FailureTrigger, "/openral/failure/safety", reports.append, 50
+    )
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    executor.add_node(helper)
+
+    def humans() -> int:
+        return sum(ft.kind == FailureTrigger.KIND_HUMAN for ft in reports)
+
+    def press() -> None:
+        """One message; it stops the robot at once, whichever press it belongs to."""
+        assert node._stop is not None
+        sent = node._stop._sent if node._stop.pending else 0
+        heard_at = node._heard_at
+        human_pub.publish(Empty())
+        assert _spin_until(executor, lambda: node._heard_at > heard_at, timeout_s=0.5)
+        assert node._stop.pending
+        assert node._stop._sent > sent
+
+    def status(*, latched: bool, epoch: int) -> None:
+        kernel.publish(SafetyStatus(latched=latched, stop_epoch=epoch))
+        assert _spin_until(
+            executor,
+            lambda: node._stop is not None and node._stop._status[1:3] == (latched, epoch),
+        )
+
+    try:
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        assert _spin_until(
+            executor,
+            lambda: (  # both sides of each have matched
+                human_pub.get_subscription_count() >= 1
+                and node._human_sub.get_publisher_count() >= 1
+                and kernel.get_subscription_count() >= 1
+                and node._failure_pub.get_subscription_count() >= 1
+                and reader.get_publisher_count() >= 1
+            ),
+            timeout_s=10.0,
+        )
+        status(latched=False, epoch=100)
+        for _ in range(4):
+            press()
+        status(latched=True, epoch=104)  # confirmed; the adapter has not heard it yet
+        assert not node._stop.pending
+        press()
+        assert _spin_until(executor, lambda: humans() == 1)
+
+        status(latched=True, epoch=105)
+        status(latched=False, epoch=105)  # a person reset the robot
+        press()
+        assert _spin_until(executor, lambda: humans() == 2)
+
+        _spin_until(executor, lambda: False, timeout_s=SAME_PRESS_S + 0.2)
+        press()
+        press()
+        assert _spin_until(executor, lambda: humans() == 3)
+        _spin_until(executor, lambda: False, timeout_s=0.3)
+        assert humans() == 3
+    finally:
+        executor.remove_node(node)
+        executor.remove_node(helper)
+        node.destroy_node()
+        helper.destroy_node()
+
+
+@pytest.mark.parametrize("released", [False, True])
+def test_a_repeat_still_queued_when_the_forwarder_ends_stops_but_is_not_reported_again(
+    released: bool,
+) -> None:
+    """After a reset by a person the same message is a press of its own."""
+    alive = rclpy.Context()
+    alive.init()
+    rclpy.init()
+    node = HumanEstopForwarderNode(node_name="human_estop_queued_repeat")
+    helper = rclpy.create_node("human_estop_queued_repeat_helper", context=alive)
+    human_pub = helper.create_publisher(Empty, "/openral/human_estop", 10)
+    durable = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    kernel = helper.create_publisher(SafetyStatus, "/openral/safety_status", durable)
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+
+    def status(*, latched: bool, epoch: int) -> None:
+        kernel.publish(SafetyStatus(latched=latched, stop_epoch=epoch))
+        assert _spin_until(
+            executor,
+            lambda: node._stop is not None and node._stop._status[1:3] == (latched, epoch),
+        )
+
+    try:
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        assert _spin_until(
+            executor,
+            lambda: (
+                human_pub.get_subscription_count() >= 1
+                and node._human_sub.get_publisher_count() >= 1
+            ),
+            timeout_s=10.0,
+        )
+        status(latched=False, epoch=100)
+        human_pub.publish(Empty())
+        assert _spin_until(executor, lambda: node._stop is not None and node._stop.pending)
+        status(latched=True, epoch=101)
+        assert node._stop is not None and not node._stop.pending
+        if released:
+            status(latched=False, epoch=101)
+        node._heard_at = time.monotonic()  # however slow this machine is
+        human_pub.publish(Empty())  # no callback takes this one any more
+        rclpy.shutdown()  # as a signal does
+        press = node.last_look()
+        assert press is not None, "every message stops the robot"
+        assert (press.evidence is not None) is released
+    finally:
+        helper.destroy_node()
+        node.destroy_node()
+        alive.shutdown()
+        rclpy.try_shutdown()
+
+
+def test_a_press_that_dds_delivers_late_still_stops_the_robot_of_an_ended_forwarder() -> None:
+    """Right after the two sides connect, Fast DDS took up to 1.2 s to deliver a press."""
+    alive = rclpy.Context()
+    alive.init()
+    rclpy.init()
+    node = HumanEstopForwarderNode(node_name="human_estop_late_press")
+    helper = rclpy.create_node("human_estop_late_press_helper", context=alive)
+    human_pub = helper.create_publisher(Empty, "/openral/human_estop", 10)
+    late = threading.Timer(1.3, human_pub.publish, [Empty()])
+    try:
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        deadline = time.monotonic() + 10.0
+        while not human_pub.get_subscription_count() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert human_pub.get_subscription_count()
+        time.sleep(1.0)  # both sides have matched
+        rclpy.shutdown()  # as a signal does
+        late.start()
+        assert node.last_look() is not None
+        assert node.last_look() is None  # one press, one report
+    finally:
+        late.cancel()
+        helper.destroy_node()
+        node.destroy_node()
+        alive.shutdown()
+        rclpy.try_shutdown()
