@@ -57,6 +57,7 @@ from openral_runner.backends.gstreamer.pipeline import (  # noqa: E402
     detect_platform,
     ensure_appsink_name,
     nvmm_reader_missing,
+    packed_rows,
     uses_nvmm,
 )
 
@@ -505,6 +506,7 @@ class GStreamerSensorReader:
         mono_ns = time.monotonic_ns()
         wall_ns = time.time_ns()
         channels = 1 if encoding is FrameEncoding.MONO8 else 3
+        payload = packed_rows(payload, width, height, channels)
         with self._frame_lock:
             self._latest_data = payload
             self._latest_handle = None

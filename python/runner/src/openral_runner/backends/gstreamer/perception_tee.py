@@ -37,6 +37,8 @@ from openral_core import (
     SceneChangeMetadata,
 )
 
+from openral_runner.backends.gstreamer.pipeline import packed_rows
+
 if TYPE_CHECKING:
     from rclpy.node import Node
     from rclpy.publisher import Publisher
@@ -552,7 +554,7 @@ class PerceptionEventPublisher:
             payload = bytes(map_info.data)
         finally:
             buffer.unmap(map_info)
-        return payload, int(width), int(height)
+        return packed_rows(payload, width, height, 3), int(width), int(height)
 
     def _dispatch_detectors(self, payload: bytes, width: int, height: int) -> None:
         """Run every detector on ``payload`` and publish any emitted events."""

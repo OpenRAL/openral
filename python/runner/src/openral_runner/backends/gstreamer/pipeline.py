@@ -42,6 +42,7 @@ __all__ = [
     "leaky_branch",
     "nvmm_convert_element",
     "nvmm_reader_missing",
+    "packed_rows",
 ]
 
 
@@ -658,6 +659,23 @@ def uses_nvmm(spec: PipelineSpec, platform: Platform) -> bool:
     never disagree about which memory the appsink sees.
     """
     return spec.enable_nvmm and platform in (Platform.TEGRA, Platform.NVIDIA_DEEPSTREAM)
+
+
+def packed_rows(data: bytes, width: int, height: int, channels: int) -> bytes:
+    """A mapped 8-bit frame without the bytes that GStreamer fills each row up with.
+
+    A row of ``BGR`` / ``RGB`` / ``GRAY8`` takes a multiple of 4 bytes, so at a width like 854
+    the buffer is longer than the picture, and readers of packed frames refuse it.
+
+    Example:
+        >>> packed_rows(b"abc_def_", 1, 2, 3)
+        b'abcdef'
+    """
+    row = width * channels
+    stride = (row + 3) // 4 * 4
+    if stride == row or len(data) != stride * height:
+        return data
+    return b"".join(data[at : at + row] for at in range(0, len(data), stride))
 
 
 def nvmm_reader_missing() -> str:
