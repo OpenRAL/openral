@@ -25,7 +25,7 @@ rclpy = pytest.importorskip("rclpy")
 pytest.importorskip("openral_msgs")
 
 from action_msgs.msg import GoalStatus, GoalStatusArray
-from openral_core import CONTROL_MODE_TO_UINT8, ControlMode
+from openral_core import CONTROL_MODE_TO_UINT8, ControlMode, TimeoutEvidence
 from openral_msgs.msg import ActionChunk, FailureTrigger, SafetyStatus
 from openral_safety_watchdog.deadman_watchdog_node import (
     DeadmanWatchdogNode,
@@ -1556,6 +1556,16 @@ def _with_stop_sources(node: Any, names: str) -> Any:
     return node
 
 
+def _source_gone_evidence(harness: _Harness) -> TimeoutEvidence:
+    """As the recorder and the reasoner read it: the schema must take it."""
+    assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
+    evidence = TimeoutEvidence.model_validate_json(
+        _timeout_failures(harness.failures)[0].evidence_json
+    )
+    assert evidence.operation == "stop_source_gone"
+    return evidence
+
+
 def test_a_stop_source_that_dies_stops_the_robot_and_again_after_a_reset(
     ros_context: None,
 ) -> None:
@@ -1572,9 +1582,7 @@ def test_a_stop_source_that_dies_stops_the_robot_and_again_after_a_reset(
 
         pendant.destroy_node()
         assert _spin_until(harness.executor, lambda: bool(harness.estop), timeout_s=10.0)
-        assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
-        evidence = json.loads(_timeout_failures(harness.failures)[0].evidence_json)
-        assert evidence["operation"] == "stop_source_gone"
+        assert _source_gone_evidence(harness).elapsed_s > 2.0
 
         harness.kernel_latches(epoch=1)
         harness.idle(0.5)  # repeats sent before the kernel's answer
@@ -1583,6 +1591,53 @@ def test_a_stop_source_that_dies_stops_the_robot_and_again_after_a_reset(
         assert harness.estop == [], "one stop until the reset"
         harness.status_pub.publish(_safety_status(harness.helper, latched=False, epoch=1))
         assert _spin_until(harness.executor, lambda: bool(harness.estop), timeout_s=10.0)
+    finally:
+        harness.close()
+
+
+def test_a_pause_of_the_deadman_is_not_the_time_a_stop_source_is_gone(ros_context: None) -> None:
+    """After the pause the source is rediscovered: one look misses it, then it is there again."""
+    node = _with_stop_sources(_gated_node("deadman_paused"), "a_slow_pendant")
+    harness = _Harness(node, "deadman_paused")
+    pendant = rclpy.create_node("a_slow_pendant")
+    publisher = pendant.create_publisher(Empty, "/openral/estop", 10)
+    try:
+        harness.activate()
+        harness.idle(2.5)
+        pendant.destroy_publisher(publisher)
+        time.sleep(3.0)  # nothing of the deadman runs
+        harness.idle(1.2)
+        pendant.create_publisher(Empty, "/openral/estop", 10)
+        harness.idle(3.5)
+        assert harness.estop == []
+    finally:
+        pendant.destroy_node()
+        harness.close()
+
+
+def test_a_dead_stop_source_does_not_hide_an_unconfirmed_cancel(ros_context: None) -> None:
+    """The stop names the goal that may still drive; the source's own stop follows the reset."""
+    node = _with_stop_sources(_result_only_node("deadman_both"), "a_dead_pendant")
+    harness = _ResultOnlyHarness(node, "deadman_both")
+
+    def operations() -> list[str]:
+        return [
+            json.loads(t.evidence_json)["operation"] for t in _timeout_failures(harness.failures)
+        ]
+
+    try:
+        msg = harness.announce(1, bound_s=50.0)
+        msg.cancel_unconfirmed = True
+        node._on_result_only_goal(msg)  # both between two checks
+        node.note_source_ended()
+        assert _spin_until(harness.executor, lambda: bool(operations()))
+        assert operations() == ["cancel_unconfirmed"]
+        msg.cancel_unconfirmed = False
+        node._on_result_only_goal(msg)
+        harness.kernel_latches(epoch=1)
+        harness.kernel_releases(epoch=1)
+        assert _spin_until(harness.executor, lambda: len(operations()) > 1)
+        assert operations()[1:] == ["stop_source_gone"]
     finally:
         harness.close()
 
@@ -1604,9 +1659,7 @@ def test_the_launchs_word_that_a_stop_source_died_stops_the_robot_at_once(
 
         os.kill(os.getpid(), signal.SIGUSR1)
         assert _spin_until(harness.executor, lambda: bool(harness.estop), timeout_s=1.0)
-        assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
-        evidence = json.loads(_timeout_failures(harness.failures)[0].evidence_json)
-        assert evidence["operation"] == "stop_source_gone"
+        assert _source_gone_evidence(harness).elapsed_s == 0.0
 
         harness.kernel_latches(epoch=1)
         harness.idle(0.5)  # repeats sent before the kernel's answer

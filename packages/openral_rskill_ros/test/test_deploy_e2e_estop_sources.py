@@ -65,15 +65,16 @@ def _compose(
     hal_mode: str,
     hal_params_file: str = "/tmp/openral-test-hal-params.yaml",
     hardware_estop_device: str = "",
+    robot: str = "ur5e",
 ) -> list[Any]:
-    """Run the real launch composition for a plain ur5e deploy."""
+    """Run the real launch composition for a plain deploy of ``robot``."""
     from launch import LaunchContext
     from launch.actions import DeclareLaunchArgument
 
     module = _import_launch_module()
     ctx = LaunchContext()
     cfg = ctx.launch_configurations
-    cfg["robot_yaml"] = str(_REPO_ROOT / "robots" / "ur5e" / "robot.yaml")
+    cfg["robot_yaml"] = str(_REPO_ROOT / "robots" / robot / "robot.yaml")
     cfg["hal_package"] = "openral_hal_node"
     cfg["hal_executable"] = "lifecycle_node.py"
     cfg["hal_node_name"] = "openral_hal_test"
@@ -249,6 +250,79 @@ def test_the_driver_starts_only_after_everything_that_can_stop_it(hal_mode: str)
         assert not started, f"the driver did not wait for {name}"
         started = _handle(entities, _exited(_autostart(entities, name), 0))
     assert _autostart_script_targets(started) == ["/openral_hal_test"]
+
+
+@pytest.mark.parametrize("secured", [False, True])
+def test_a_vendors_driver_waits_for_the_gate_too(
+    secured: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The vendor's ``ros2_control_node`` powers the arms, not the HAL of these robots."""
+    from launch.actions import GroupAction, IncludeLaunchDescription
+    from openral_core.ros_security import ENCLAVE_OVERRIDE_ENV, HAL_ENCLAVE
+
+    # The repo's own bringup package, as an install would show it.
+    share = tmp_path / "share"
+    index = share / "ament_index" / "resource_index" / "packages"
+    index.mkdir(parents=True)
+    (index / "openral_hal_openarm").touch()
+    (share / "openral_hal_openarm").symlink_to(_REPO_ROOT / "packages" / "openral_hal_openarm")
+    monkeypatch.setenv("AMENT_PREFIX_PATH", f"{tmp_path}:{os.environ['AMENT_PREFIX_PATH']}")
+
+    def includes(entities: list[Any]) -> list[str]:
+        parts = [
+            part
+            for entity in entities
+            for part in (entity.get_sub_entities() if isinstance(entity, GroupAction) else [entity])
+        ]
+        return [
+            _text(part.launch_description_source._LaunchDescriptionSource__location)
+            for part in parts
+            if isinstance(part, IncludeLaunchDescription)
+        ]
+
+    module = _import_launch_module()
+    if secured:
+        env = {ENCLAVE_OVERRIDE_ENV: HAL_ENCLAVE}
+        monkeypatch.setattr(module, "_hand_off_enclaves", lambda _context: lambda _enclave: env)
+    monkeypatch.setitem(globals(), "_import_launch_module", lambda: module)
+    entities = _compose("real", robot="openarm")
+    assert not any("openral_hal_openarm" in path for path in includes(entities))
+    started: list[Any] = []
+    for name in (
+        "/openral_safety_kernel",
+        "/openral_deadman_watchdog",
+        "/openral_human_estop_forwarder",
+    ):
+        assert not started, f"the driver did not wait for {name}"
+        started = _handle(entities, _exited(_autostart(entities, name), 0))
+    assert isinstance(started[0], GroupAction) is secured
+    assert [Path(path).name for path in includes(started)] == ["real_bringup.launch.py"]
+    assert _autostart_script_targets(started) == ["/openral_hal_test"]
+
+
+@pytest.mark.parametrize(
+    ("command", "left"), [("ros2_control_node", "exited -11"), ("spawner", "was killed")]
+)
+def test_the_end_of_a_vendors_driver_is_remembered_past_a_ctrl_c(
+    command: str, left: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The graph stays up without it, and a later Ctrl+C must not free the next start."""
+    from launch import LaunchContext
+    from launch.actions import ExecuteProcess, OpaqueFunction
+    from launch.events.process import ProcessExited
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    entities = _compose("real")
+    begin = next(e for e in entities if isinstance(e, OpaqueFunction))
+    begin.execute(LaunchContext())
+    path = f"/opt/ros/jazzy/lib/controller_manager/{command}"
+    vendor = ExecuteProcess(cmd=[path])
+    event = ProcessExited(
+        action=vendor, name="p", cmd=[path], cwd=None, env=None, pid=4242, returncode=-11
+    )
+    assert _handle(entities, event) == []
+    (note,) = (tmp_path / "openral" / "safety").glob("*.unplanned")
+    assert left in note.read_text()
 
 
 @pytest.mark.parametrize("what", ["its autostart fails", "it dies while it starts"])

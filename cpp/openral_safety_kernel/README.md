@@ -241,14 +241,14 @@ starts, deleted only when a person ends the deploy (Ctrl+C: SIGINT to `openral d
 Every other end leaves it, with the reason: a node that ended the deploy, a refused start, an error
 of the launch or of the command, SIGKILL, and also SIGTERM (`docker stop`, `systemctl stop`, a
 computer that restarts) and SIGHUP (a closed terminal, a lost ssh connection). A tool that ends a
-deploy because a person clicked sends SIGINT. The deaths of the kernel, the HAL and the skill runner do not end a real
-deploy, but they too are written down, and a later Ctrl+C does not undo that. The launch passes the
-notes to the next kernel as `unplanned_end_records`. If the note cannot be written, nothing starts.
+deploy because a person clicked sends SIGINT. The deaths of the kernel, the HAL, a vendor's
+`ros2_control_node` and the skill runner do not end a real deploy, but they too are written down, and
+a later Ctrl+C does not undo that. The launch passes the notes to the next kernel as `unplanned_end_records`. If the note cannot be written, nothing starts.
 
 | What ended the last deploy | Next kernel |
 | --- | --- |
 | Ctrl+C, also when a node then ends with an error | as its own record says |
-| The kernel, the HAL or the skill runner had died, then Ctrl+C | latched: "the skill runner exited -11" |
+| The kernel, the robot's driver (the HAL or a vendor's `ros2_control_node`) or the skill runner had died, then Ctrl+C | latched: "the skill runner exited -11" |
 | The deadman, the recorder or any other node that the launch ends the deploy for | latched, with that node and its exit code |
 | SIGKILL, or a SIGTERM to `ros2 launch` itself | latched: "was killed, or the computer went down" |
 | SIGTERM or SIGHUP to `openral deploy run` | latched, with that reason, also if Ctrl+C follows |

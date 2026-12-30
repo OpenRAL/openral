@@ -291,8 +291,9 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._look_timer: Any = None
         self._stop_sources: tuple[str, ...] = ()
         self._source_ended = False  # the launch saw one exit; true until this process ends
-        # Stop source -> when it was last seen (monotonic); only those seen at least once.
-        self._source_seen_ns: dict[str, int] = {}
+        # Stop source -> the first look that missed it (monotonic), None while it is there; only
+        # those seen at least once.
+        self._source_missed_ns: dict[str, int | None] = {}
         self._status_heard_ns: int | None = None  # monotonic, of any status
         self._silence_said_ns = 0
         # goal uuid -> (rskill_id, start ns, deadline ns), monotonic, of result-only goals.
@@ -496,7 +497,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         if self._look_timer is not None:
             self._look_timer.cancel()
             self._look_timer = None
-        self._source_seen_ns.clear()
+        self._source_missed_ns.clear()
         self._status_heard_ns = None
         self._result_only.clear()
         self._repeats.clear()
@@ -872,10 +873,10 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         """
         self._source_ended = True
 
-    def _stop_for_lost_source(self, name: str, gone_s: float = 0.0, limit_s: float = 0.0) -> None:
+    def _stop_for_lost_source(self, name: str, gone_s: float = 0.0) -> None:
         self._fire_estop(
             gone_s,
-            limit_s,
+            _SOURCE_GONE_S,
             "stop_source_gone",
             hint=f": the stop source {name!r} died, so a press on it would do nothing. It is "
             "stopped again after a reset; restart the deploy",
@@ -889,11 +890,14 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         now = time.monotonic_ns()
         for name in self._stop_sources:
             if name in there:
-                self._source_seen_ns[name] = now
-            elif name in self._source_seen_ns and not self._triggered:
-                gone_s = (now - self._source_seen_ns[name]) / 1e9
-                if gone_s > _SOURCE_GONE_S:
-                    self._stop_for_lost_source(name, gone_s, _SOURCE_GONE_S)
+                self._source_missed_ns[name] = None
+            elif name in self._source_missed_ns:
+                # From the first look that misses it: a pause of this node itself is not its.
+                missed_ns = self._source_missed_ns[name] or now
+                self._source_missed_ns[name] = missed_ns
+                gone_s = (now - missed_ns) / 1e9
+                if gone_s > _SOURCE_GONE_S and not self._triggered:
+                    self._stop_for_lost_source(name, gone_s)
         heard = self._status_heard_ns
         if heard is None or now - heard <= int(SAFETY_STATUS_LIVENESS_S * 1e9):
             return

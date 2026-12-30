@@ -2377,8 +2377,8 @@ class _StartGate:
     that nothing here ends the graph: it could drop an arm that holds its pose.
     """
 
-    def __init__(self, then: LaunchDescriptionEntity) -> None:
-        self._then = then
+    def __init__(self, then: list[LaunchDescriptionEntity]) -> None:
+        self._then = then  # may grow until the graph is launched
         self._waits_for: set[str] = set()
 
     @property
@@ -2430,7 +2430,7 @@ class _StartGate:
                 return []
             if event.action is autostart and event.returncode == 0:
                 self._waits_for.discard(name)
-                return [] if self._waits_for else [self._then]
+                return [] if self._waits_for else self._then
             said = errors.get(process) or errors.get(autostart) or "it said nothing"
             raise RuntimeError(
                 f"FATAL: {what} (/{name}) did not start or stay up "
@@ -2469,10 +2469,16 @@ class _EndRecord:
             if not context.is_shutdown:
                 self._keep(f"{needed[event.action]} exited {event.returncode}")
 
+        def vendor_died(event: Any, context: LaunchContext) -> None:
+            # Of a vendor bringup, whose processes this file does not know before they run.
+            if pathlib.Path(event.cmd[0]).name == "ros2_control_node" and not context.is_shutdown:
+                self._keep(f"the robot's driver (ros2_control_node) exited {event.returncode}")
+
         return [
             OpaqueFunction(function=self._begin),
             RegisterEventHandler(OnShutdown(on_shutdown=self._shutdown)),
             *(RegisterEventHandler(OnProcessExit(target_action=p, on_exit=died)) for p in needed),
+            RegisterEventHandler(OnProcessExit(on_exit=vendor_died)),
         ]
 
     def _begin(self, _context: LaunchContext) -> None:
@@ -3769,7 +3775,8 @@ def _build_real_bringup_include(real_bringup: str | None) -> IncludeLaunchDescri
     copy of the CAN interface names through here would create a way for the two
     to disagree without any test noticing.
 
-    The include starts concurrently with the HAL lifecycle node, not before it.
+    The include starts with the HAL's activation, not before it: both wait until everything
+    that can stop the robot is ACTIVE (``_StartGate``), because the vendor's driver powers the arms.
     The HAL's ``connect()`` preflights the CAN links (up regardless of
     controllers) and does not block on ``/joint_states``, so for the few seconds
     the controllers take to spawn it logs ``read_state failed: Joint state is
@@ -5976,7 +5983,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         # service that never appeared) is printed by the autostart, not the HAL.
         output="screen",
     )
-    gate = _StartGate(hal_autostart)
+    # What the gate starts. A vendor's ros2_control bringup, which powers the arms, joins it below.
+    driver: list[LaunchDescriptionEntity] = [hal_autostart]
+    gate = _StartGate(driver)
     autostart += gate.node(
         safety_kernel, "openral_safety_kernel", "the safety kernel", transition_timeout_s=120.0
     )
@@ -6048,8 +6057,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 said_missing.append(True)
                 structlog.get_logger("deploy_e2e").error(
                     "deploy.human_estop_forwarder_missing",
-                    effect="presses on "
-                    "/openral/human_estop do nothing; a real robot would not start",
+                    effect="presses on /openral/human_estop do nothing; a real robot would not "
+                    "start. If it was up before, the deadman watchdog may stop the simulated robot "
+                    "for it, again after each reset, until the deploy is restarted",
                 )
 
         autostart += [
@@ -6252,28 +6262,31 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # single graph with a single /joint_states publisher.
     vendor_owns_robot_description = False
     if hal_mode == "real":
-        hardware_side: list[LaunchDescriptionEntity] = []
-        real_bringup = _build_real_bringup_include(description.hal.real_bringup)
-        if real_bringup is not None:
-            hardware_side.append(real_bringup)
-            vendor_owns_robot_description = True
+
+        def _as_the_hal(side: list[LaunchDescriptionEntity]) -> list[LaunchDescriptionEntity]:
+            # Under SROS2 the vendor stack joins as the HAL (ADR-0130): its broadcaster
+            # publishes /joint_states and its spawners call /controller_manager/*. The
+            # scope covers what starts while the include is visited; a bringup that
+            # defers a process must pin ROS_SECURITY_ENCLAVE_OVERRIDE on it itself
+            # (openral_hal_unitree's switch_controllers step does).
+            # Without SROS2 the includes go in unwrapped, exactly as before.
+            if side and (hal_env := enclave_env(HAL_ENCLAVE)):
+                set_env = [SetEnvironmentVariable(name, value) for name, value in hal_env.items()]
+                return [GroupAction([*set_env, *side], scoped=True)]
+            return side
+
         # Vendor sensor drivers the scene declares (a ZED wrapper, a RealSense
         # node…). Real path only: on the sim path cameras are rendered, not
         # driven. These publish the topics the scene's `ros2_*` sensor bindings
         # read, so they go up with the graph.
         if scene_drivers:
-            hardware_side.extend(_build_driver_includes(scene_drivers, deploy_config))
-        # Under SROS2 the vendor stack joins as the HAL (ADR-0130): its broadcaster
-        # publishes /joint_states and its spawners call /controller_manager/*. The
-        # scope covers what starts while the include is visited; a bringup that
-        # defers a process must pin ROS_SECURITY_ENCLAVE_OVERRIDE on it itself
-        # (openral_hal_unitree's switch_controllers step does).
-        # Without SROS2 the includes go in unwrapped, exactly as before.
-        if hal_env := enclave_env(HAL_ENCLAVE):
-            set_env = [SetEnvironmentVariable(name, value) for name, value in hal_env.items()]
-            extra_nodes.append(GroupAction([*set_env, *hardware_side], scoped=True))
-        else:
-            extra_nodes.extend(hardware_side)
+            extra_nodes += _as_the_hal(list(_build_driver_includes(scene_drivers, deploy_config)))
+        # The vendor's driver powers the arms, so the gate starts it, just before the HAL.
+        # Built here, so that a missing package is refused before anything runs.
+        real_bringup = _build_real_bringup_include(description.hal.real_bringup)
+        if real_bringup is not None:
+            driver[:0] = _as_the_hal([real_bringup])
+            vendor_owns_robot_description = True
 
     robot_description_xml: str | None = None
     robot_mesh_packages: dict[str, pathlib.Path] = {}

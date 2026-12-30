@@ -101,7 +101,10 @@ Both nodes are spawned by `packages/openral_rskill_ros/launch/deploy_e2e.launch.
 
 **The robot's driver starts last.** The launch first brings up everything that can stop the robot:
 the safety kernel, the deadman, the pendant when `hardware_estop_device` is set, and on a real robot
-the human forwarder. Only when all of them are ACTIVE does it configure and activate the HAL. If
+the human forwarder. Only when all of them are ACTIVE does it configure and activate the HAL, and
+start the vendor's `ros2_control` bringup of a robot that has one (OpenArm, the dual Rizon, G1, H2).
+A driver that this deploy does not start, such as a controller already running on the robot, does
+not wait for them. If
 one does not get there, the deploy ends with exit code 1 and one `FATAL` line that names the node
 and repeats its last error. In simulation a missing forwarder, or one that dies before that, is
 only an ERROR (`deploy.human_estop_forwarder_missing`), as nothing real would miss its stop.
@@ -116,7 +119,8 @@ only an ERROR (`deploy.human_estop_forwarder_missing`), as nothing real would mi
 
 The launch tells the deadman at once when the process of a source exits (SIGUSR1). For a source the
 launch did not start, or one on another computer, the deadman waits until DDS drops it: about 10 s on
-Cyclone DDS and 20 s on Fast DDS. It does not notice one that hangs. The parameter `stop_sources` names the nodes; a node
+Cyclone DDS and 20 s on Fast DDS, and 2 s more. The 2 s count from the first look that misses the
+source, so a pause of the deadman itself stops nothing. It does not notice one that hangs. The parameter `stop_sources` names the nodes; a node
 that never appeared does not stop anything.
 
 The pendant is only started when `hardware_estop_device` is set. Without a device its configure
