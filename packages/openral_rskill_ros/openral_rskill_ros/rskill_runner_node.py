@@ -6419,7 +6419,7 @@ if _ROS2_AVAILABLE:
                 return
             refused_s = time.monotonic() - run[0]
             if (
-                refused_s < max(stalled_s - _REFUSED_STALL_SLACK_S, 0.5 * stalled_s)
+                refused_s < max(stalled_s - _REFUSED_STALL_SLACK_S, 0.25 * stalled_s)
                 or self._safety_abort_reason() is not None
             ):
                 return

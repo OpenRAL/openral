@@ -1336,11 +1336,13 @@ def test_a_refusal_that_cannot_have_stopped_the_clock_does_not_explain_it() -> N
         since_the_stall = _reason(9.5)
         late = _reason(0.1)
         late_in_a_short_stall = _reason(0.1, 2.0)
+        after_a_pause = _reason(1.25, 3.05)  # the idle hold waits 2 s after the last slot
         clock_never_started = _reason(9.5, 0.0)
         runner._latch_for_stop()
         stopped = _reason(9.5)
 
     assert since_the_stall.startswith("command_refused:"), since_the_stall
+    assert after_a_pause.startswith("command_refused:"), after_a_pause
     assert "payload_world" in since_the_stall and "voxel" not in since_the_stall
     assert late == late_in_a_short_stall == clock_never_started == stopped == "clock_stalled: x"
 
