@@ -2915,7 +2915,7 @@ def _listener(executor: Any, kind: str) -> Iterator[Any]:
         node.destroy_node()
 
 
-@pytest.mark.parametrize("listener", ["active", "inactive", "recorder", "nobody"])
+@pytest.mark.parametrize("listener", ["active", "stop lost", "inactive", "recorder", "nobody"])
 def test_an_unconfirmed_cancel_does_not_claim_a_stop_that_nobody_makes(
     listener: str, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -2925,9 +2925,12 @@ def test_an_unconfirmed_cancel_does_not_claim_a_stop_that_nobody_makes(
 
     with (
         _compose_harness() as (executor, runtime, _s, _o),
-        _listener(executor, listener),
+        _listener(executor, "active" if listener == "stop lost" else listener),
     ):
         runner = runtime.skill_runner_node
+        if listener == "stop lost":
+            runner.destroy_subscription(runner._estop_sub)
+            runner.destroy_subscription(runner._safety_status_sub)
         deadline = time.monotonic() + 10.0
         while listener != "nobody" and not runner._result_only_pub.get_subscription_count():
             assert time.monotonic() < deadline
@@ -2943,7 +2946,8 @@ def test_an_unconfirmed_cancel_does_not_claim_a_stop_that_nobody_makes(
         said = capfd.readouterr().err
     assert "rskill_runner.cancel_unconfirmed" in said
     assert ("the deadman stops it" in said) == (listener == "active"), said
-    assert ("NOTHING STOPS IT" in said) != (listener == "active"), said
+    assert ("NO STOP HAS BEEN SEEN" in said) == (listener == "stop lost"), said
+    assert ("NOTHING STOPS IT" in said) == (listener not in ("active", "stop lost")), said
 
 
 @pytest.mark.parametrize(

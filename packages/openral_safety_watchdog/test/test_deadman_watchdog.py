@@ -965,6 +965,15 @@ def test_the_confirmed_end_of_a_cancel_heard_twice_opens_no_watch(ros_context: N
             harness.result_only_pub.publish(msg)
             harness.idle(0.2)
         assert not node._live_goal_ids
+        # From before the end: the two topics arrive in any order.
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_CANCELING))
+        harness.idle(0.2)
+        assert not node._live_goal_ids
+        # Any other goal is watched whenever a status lists it as running, ended before or not.
+        for status in (GoalStatus.STATUS_ABORTED, GoalStatus.STATUS_EXECUTING):
+            harness.arm_pub.publish(_status(status, ids=(2,)))
+            harness.idle(0.2)
+        assert node._live_goal_ids == {(2).to_bytes(16, "big")}
     finally:
         harness.close()
 

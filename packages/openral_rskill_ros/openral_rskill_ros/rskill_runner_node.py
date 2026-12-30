@@ -4005,12 +4005,18 @@ if _ROS2_AVAILABLE:
                     self._is_watched(msg, sent_at) and self._goal_stopped()
                 ):
                     time.sleep(0.02)
-                stops = (
-                    "the deadman stops it, again after every reset"
-                    if self._is_watched(msg, sent_at)
-                    else "NOTHING STOPS IT: no active deadman watchdog has answered on "
-                    f"{_GOAL_WATCHED_TOPIC}. Press the E-stop"
-                )
+                if not self._is_watched(msg, sent_at):
+                    stops = (
+                        "NOTHING STOPS IT: no active deadman watchdog has answered on "
+                        f"{_GOAL_WATCHED_TOPIC}. Press the E-stop"
+                    )
+                elif self._goal_stopped():
+                    stops = "the deadman stops it, again after every reset"
+                else:
+                    stops = (
+                        "the deadman has heard of it, but NO STOP HAS BEEN SEEN within "
+                        f"{_DEADMAN_STOPS_S:g} s. Press the E-stop if the robot still moves"
+                    )
                 self.get_logger().error(
                     f"rskill_runner.cancel_unconfirmed: the server of {name!r} refused the cancel "
                     "or has not confirmed that the goal ended, and may still drive the robot; "

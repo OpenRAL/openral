@@ -293,6 +293,7 @@ def test_a_runner_that_dies_after_its_navigation_goal_stops_nothing(rmw: str) ->
 
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
 def test_a_deadman_that_hangs_as_the_runner_finds_it_confirms_nothing(rmw: str) -> None:
+    _skip_without(rmw)
     ran = subprocess.run(
         [sys.executable, "-c", _FROZEN_READER],
         env={**os.environ, "RMW_IMPLEMENTATION": rmw, "SELF": _FROZEN_READER},
