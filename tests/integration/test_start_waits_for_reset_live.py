@@ -128,7 +128,8 @@ def _deploy(folder: Path, vendor: Path) -> Iterator[tuple[subprocess.Popen[bytes
     try:
         yield deploy, log
     finally:
-        deploy.send_signal(signal.SIGINT)
+        if deploy.poll() is None:
+            deploy.send_signal(signal.SIGINT)
         try:
             deploy.wait(40.0)
         except subprocess.TimeoutExpired:
@@ -210,3 +211,18 @@ def test_no_arm_is_powered_before_the_reset_and_one_reset_frees_the_robot(tmp_pa
         assert not statuses[-1].latched, statuses[-1].detail
         assert "openral_hal.estop" not in log.read_text(), "the HAL never saw the old stop"
         assert log.read_text().count("WAITING: the robot's driver") <= 2, "said every 30 s"
+
+
+def test_ctrl_c_while_the_driver_waits_is_a_planned_end(tmp_path: Path) -> None:
+    """In a terminal it reaches every process at once, the one that waits too."""
+    vendor, _controllers = _vendor_overlay(tmp_path)
+    with _deploy(tmp_path, vendor) as (deploy, log):
+        until = time.monotonic() + 120.0
+        while "WAITING: the robot's driver" not in log.read_text():
+            assert time.monotonic() < until and deploy.poll() is None, log.read_text()[-6000:]
+            time.sleep(0.2)
+        os.killpg(deploy.pid, signal.SIGINT)
+        assert deploy.wait(40.0) == 0, log.read_text()[-6000:]
+        assert "FATAL" not in log.read_text()
+        assert not re.search(r"ros2_control_node|spawner", log.read_text())
+    assert not list((tmp_path / "openral/safety").glob("*.unplanned"))
