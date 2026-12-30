@@ -154,10 +154,11 @@ class ROSPublishingHAL:
             apply-timeout (CLAUDE.md §1.4). Must be non-blocking — it is
             called while the adapter's applied-condition lock is held.
         drop_reason_getter: Called with the monotonic time the tick's first slot was
-            published; returns the newest NON-latching kernel drop (``/openral/safety_status``
-            ``DROP_*``, e.g. ``voxel_stale``, ``place_advisory``) seen since then as
-            ``(reason, exception type)``, or ``None``. A dropped chunk is never applied, and a
-            tick missing one of its slots is never acknowledged, so the apply-wait ends at the
+            published and the tick's index; returns the NON-latching kernel drop
+            (``/openral/safety_status`` ``DROP_*``, e.g. ``voxel_stale``, ``place_advisory``)
+            of that tick as ``(reason, exception type)``, or ``None``. A dropped chunk is
+            never applied, and a tick missing one of its slots is never acknowledged, so the
+            apply-wait ends at the
             drop instead of running out its timeout (Spark ``bkB_on_rs_08``, 2026-11-02: an
             advisory place refusal stalled the goal 8 s). It raises that type
             (``ROSPerceptionStale`` for a stale kernel input) with the reason appended, so the
@@ -189,8 +190,8 @@ class ROSPublishingHAL:
         candidate_action_topic: str = "/openral/candidate_action",
         action_applied_topic: str = "/openral/action_applied",
         safety_abort_getter: Callable[[], str | None] = lambda: None,
-        drop_reason_getter: Callable[[float], tuple[str, type[Exception] | None] | None] = (
-            lambda _since: None
+        drop_reason_getter: Callable[[float, int], tuple[str, type[Exception] | None] | None] = (
+            lambda _since, _tick: None
         ),
         action_applied_timeout_s: float = 5.0,
         joint_state_staleness_limit_s: float = 0.5,
@@ -446,7 +447,7 @@ class ROSPublishingHAL:
                         f"ROSPublishingHAL: safety stop latched ({safety_reason}) while "
                         f"waiting for {tick_label} {tick} to be applied"
                     )
-                dropped = self._drop_reason_getter(published_at)
+                dropped = self._drop_reason_getter(published_at, tick)
                 if dropped is not None:
                     reason, exc_type = dropped
                     if exc_type is None:
