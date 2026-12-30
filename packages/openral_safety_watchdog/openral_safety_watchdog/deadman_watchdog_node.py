@@ -306,7 +306,8 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._result_only: dict[bytes, tuple[str, int, int]] = {}
         self._repeats: dict[bytes, _Announced] = {}  # by goal uuid
         self._status_wall_ns = 0  # wall time of the last goal status, 0: none yet
-        self._ended_goal_ids: dict[bytes, None] = {}  # listed as ended, oldest first
+        # Listed as ended, oldest first. True: its unconfirmed cancel was confirmed.
+        self._ended_goal_ids: dict[bytes, bool] = {}
         self._checked_ns = 0  # monotonic time of the last deadline check
         # Announced windows that end at the goal's next chunk (``ends_at_next_chunk``).
         self._result_only_step: set[bytes] = set()
@@ -649,8 +650,8 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         old_ns = time.monotonic_ns() - int(ENDED_GOAL_LISTED_S * 1e9)
         listed = {bytes(entry.goal_info.goal_id.uuid) for entry in msg.status_list}
         for goal in listed - live_ids:
-            self._ended_goal_ids.pop(goal, None)  # to the end: the newest are kept
-            self._ended_goal_ids[goal] = None
+            # To the end: the newest are kept.
+            self._ended_goal_ids[goal] = self._ended_goal_ids.pop(goal, False)
         while len(self._ended_goal_ids) > _ENDED_MAX_REMEMBERED:
             self._ended_goal_ids.pop(next(iter(self._ended_goal_ids)))
         live_ids |= {
@@ -660,7 +661,8 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             and self._repeats[goal].silent_s is not None
             and (self._repeats[goal].listed or self._result_only[goal][1] > old_ns)
         }
-        self._watch(live_ids)
+        # After a confirmed cancel, a status that lists the goal as running is an older one.
+        self._watch(frozenset(g for g in live_ids if not self._ended_goal_ids.get(g)))
 
     def _watch(self, live_ids: frozenset[bytes]) -> None:
         """Take ``live_ids`` as the running goals, and open or close the window for them."""
@@ -810,7 +812,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
                 )
                 # A runner that was cleaned up sends no status that says so. Its own goal was
                 # stopped, and moves nothing after that.
-                self._ended_goal_ids[goal] = None  # nor does a late repeat of it open anything
+                self._ended_goal_ids[goal] = True  # nor does a late repeat of it open anything
                 self._watch(self._live_goal_ids - {goal})
             return ended is not None
         if goal not in self._cancel_unconfirmed:
