@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping
 from importlib.metadata import EntryPoint, entry_points
 from types import FrameType
@@ -50,6 +51,10 @@ F = TypeVar("F", bound=Callable[..., object])
 #: How long a lookup waits for another thread's plugin import before it is refused. The
 #: limit is for two threads that wait for each other's import, which would never end.
 _PLUGIN_WAIT_S = 120.0
+
+# How long a plugin's ``temporary`` error is remembered before it is asked again
+# (as in ``openral_rskill.backend_registry``).
+_ASK_AGAIN_S = 60.0
 
 
 def _importing_module() -> str | None:
@@ -78,9 +83,12 @@ class _Registry(Generic[T]):
         self._entry_point_group = entry_point_group
         # The group's entry points still to import; ``None`` until the first lookup.
         self._pending_plugins: list[EntryPoint] | None = None
-        # Entry-point name -> why its module did not load. Kept for the process: a
-        # broken plugin is imported and logged once, and every later lookup reads this.
-        self._failed_plugins: dict[str, str] = {}
+        # Entry point (name and value: two packages can share a name) -> why its module did not
+        # load. Kept for the process: a broken plugin is imported and logged once, and every
+        # later lookup reads this.
+        self._failed_plugins: dict[tuple[str, str], str] = {}
+        # Entry point -> when it failed with a ``temporary`` error (``time.monotonic``).
+        self._failed_at: dict[tuple[str, str], float] = {}
         # Held while plugins are imported: another thread's lookup waits. Re-entrant,
         # because a plugin may look ids up while it is imported.
         self._plugin_lock = threading.RLock()
@@ -210,6 +218,9 @@ class _Registry(Generic[T]):
     def _load_plugins(self, group: str) -> None:
         """Import each installed plugin of ``group`` once and remember those that fail.
 
+        One whose error is ``temporary`` (``openral_rskill.backend_registry``) stays pending:
+        the first lookup of an id nobody else has after ``_ASK_AGAIN_S`` asks it again.
+
         A second thread waits here until the first one is done.
 
         Raises:
@@ -232,34 +243,47 @@ class _Registry(Generic[T]):
         """The body of ``_load_plugins``, with the lock held."""
         if self._pending_plugins is None:
             self._pending_plugins = list(entry_points(group=group))
+        ask_again: list[EntryPoint] = []
         while self._pending_plugins:
             # Taken off the list first: a plugin that looks an id up while it is
             # imported must not start its own import again.
             ep = self._pending_plugins.pop(0)
+            failed_at = self._failed_at.get((ep.name, ep.value))
+            if failed_at is not None and time.monotonic() - failed_at < _ASK_AGAIN_S:
+                ask_again.append(ep)
+                continue
             before = set(self._items)
             self._importing.append(ep.name)
             try:
                 ep.load()
             except (ROSSafetyViolation, KeyboardInterrupt):
                 self._forget_failed(set(self._items) - before)
-                self._pending_plugins.insert(0, ep)
+                self._pending_plugins = [ep, *self._pending_plugins, *ask_again]
                 raise
             except (Exception, SystemExit) as exc:
                 # reason: one broken plugin must not hide the others
                 self._forget_failed(set(self._items) - before)
                 reason = f"{type(exc).__name__}: {exc}"
-                self._failed_plugins[ep.name] = reason
-                _log.error(
-                    "registry.plugin_unusable",
-                    kind=self._kind,
-                    entry_point=ep.name,
-                    module=ep.value,
-                    error=reason,
-                )
+                known = self._failed_plugins.get((ep.name, ep.value))
+                self._failed_plugins[ep.name, ep.value] = reason
+                if getattr(exc, "temporary", False):  # as in openral_rskill.backend_registry
+                    ask_again.append(ep)
+                    self._failed_at[ep.name, ep.value] = time.monotonic()
+                if reason != known:
+                    _log.error(
+                        "registry.plugin_unusable",
+                        kind=self._kind,
+                        entry_point=ep.name,
+                        module=ep.value,
+                        error=reason,
+                    )
+            else:
+                self._failed_plugins.pop((ep.name, ep.value), None)
             finally:
                 self._importing.pop()
             if not self._importing:
                 self._unsettled.clear()
+        self._pending_plugins = ask_again
 
     def _forget_failed(self, new: set[str]) -> None:
         """Unregister the ids in ``new``, which appeared during a plugin import that failed.
@@ -306,7 +330,7 @@ class _Registry(Generic[T]):
             return None
         errors = [
             f"installed plugin {plugin!r} did not load ({reason})"
-            for plugin, reason in sorted(self._failed_plugins.items())
+            for (plugin, _), reason in sorted(self._failed_plugins.items())
         ]
         errors += [f"installed plugin {plugin!r} is being imported" for plugin in self._importing]
         return "; ".join(errors) or None

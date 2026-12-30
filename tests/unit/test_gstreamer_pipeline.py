@@ -312,6 +312,21 @@ def test_build_pipeline_string_ros_tee_emits_tee_with_two_branches() -> None:
     assert result.count(f"{TEE_NAME}. ! {LEAKY_BRANCH_QUEUE}") == 2
 
 
+@pytest.mark.parametrize("platform", [Platform.TEGRA, Platform.NVIDIA_DEEPSTREAM])
+def test_tee_legs_do_not_feed_system_memory_bgr_to_a_nvidia_converter(platform: Platform) -> None:
+    """Without zero-copy frames the tee carries BGR, which ``nvvidconv`` does not take."""
+    legs = {"enable_ros_tee": True, "enable_event_tee": True}
+    copied = PipelineSpec(source=Source.USB, device=0, enable_nvmm=False, **legs)
+    source, *branches = build_pipeline_string(copied, platform=platform).split(f"{TEE_NAME}. ! ")
+    assert "format=BGR," in source and len(branches) == 3
+    assert not [b for b in branches if "nvvid" in b]
+    assert sum("! videoconvert !" in b for b in branches) == 2
+    # Zero-copy frames still need the platform's converter.
+    zero_copy = PipelineSpec(source=Source.USB, device=0, **legs)
+    _, *branches = build_pipeline_string(zero_copy, platform=platform).split(f"{TEE_NAME}. ! ")
+    assert sum("nvvid" in b for b in branches) == 2
+
+
 def test_leaky_branch_builds_isolated_tee_branch() -> None:
     """``leaky_branch`` prefixes a branch body with the named tee + leaky queue.
 
