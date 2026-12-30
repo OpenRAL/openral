@@ -541,6 +541,11 @@ def reflect_on_failure(
     if timed_out is None:
         timed_out = "timeout" in detail.lower() or "deadline" in detail.lower()
     if timed_out:
+        evidence = _decode_evidence(evidence_json)
+        if isinstance(evidence, ControllerEvidence):  # the runner knows what held it up
+            known = _CONTROLLER_STATE_REFLECTIONS.get(evidence.state)
+            if known is not None:
+                return known
         return (
             "the robot / simulation clock stopped advancing — the stack is stalled, not "
             "the skill; do not substitute skills, report it and wait for the clock to resume."

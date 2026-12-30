@@ -226,6 +226,7 @@ class ROSPublishingHAL:
         self._applied_subscription: Any = None
         self._applied_condition = threading.Condition()
         self._last_applied_tick: int = 0
+        self._refused_run: tuple[float, int] | None = None
         self._published_group_tick: int | None = None
         self._published_group_count: int = 0
         self._tick_published_at: float = 0.0  # monotonic, the current tick's first slot
@@ -369,7 +370,8 @@ class ROSPublishingHAL:
             self._held.applied(self._sent_actions, self._sent_epoch)
 
     def begin_goal(self) -> None:
-        """Reset goal-local partial-group state."""
+        """Reset goal-local partial-group and refusal state."""
+        self._refused_run = None
         self._published_group_tick = None
         self._published_group_count = 0
         if self._held is not None:
@@ -452,6 +454,9 @@ class ROSPublishingHAL:
                     reason, exc_type = dropped
                     if exc_type is None:
                         log.warning("ros_publishing_hal.tick_refused", tick=tick, reason=reason)
+                        if group_size > 1:
+                            since = self._refused_run[0] if self._refused_run else published_at
+                            self._refused_run = (since, tick)
                         return False
                     raise exc_type(
                         f"ROSPublishingHAL: {tick_label} {tick} was not applied "
@@ -467,7 +472,18 @@ class ROSPublishingHAL:
                         "says why) or is not running"
                     )
                 self._applied_condition.wait(timeout=min(remaining, _SAFETY_ABORT_POLL_S))
+        self._refused_run = None
         return True
+
+    @property
+    def refused_run(self) -> tuple[float, int] | None:
+        """The slot groups refused in a row up to now: (monotonic start, newest tick).
+
+        ``None`` once a tick is applied, at a goal's start, and for ungrouped actions. Only a
+        group can lose one slot and have the rest forwarded: the HAL then waits for the lost
+        slot, and a simulated one steps neither the group nor its idle hold.
+        """
+        return self._refused_run
 
     def _on_action_applied(self, msg: Any) -> None:  # noqa: ANN401  # reason: ROS message untyped
         tick = int(msg.data)

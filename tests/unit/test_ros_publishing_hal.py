@@ -427,6 +427,42 @@ def test_a_refusal_the_goal_outlives_skips_the_tick() -> None:
     assert time.monotonic() - t0 < 1.0, "not the 30 s timeout"
 
 
+def test_a_run_of_refused_slot_groups_is_known_until_a_tick_is_applied() -> None:
+    """Only a group can lose one slot and leave a simulated HAL waiting (openral-pro#131)."""
+    from types import SimpleNamespace
+
+    hal = ROSPublishingHAL(
+        node=SimpleNamespace(),
+        description=_so100_like_description(),
+        action_applied_timeout_s=30.0,
+        drop_reason_getter=lambda _since, _tick: ("payload_world", None),
+    )
+
+    def _tick(tick: int, slots: int) -> None:
+        hal._tick_published_at = float(tick)
+        for _ in range(slots):
+            hal._wait_for_group_applied(
+                Action(
+                    control_mode=ControlMode.JOINT_POSITION,
+                    joint_targets=[[0.0] * 6],
+                    tick_index=tick,
+                    tick_group_size=slots,
+                )
+            )
+
+    _tick(1, 1)
+    assert hal.refused_run is None
+    _tick(2, 2)
+    _tick(3, 2)
+    assert hal.refused_run == (2.0, 3), "from the first refused group to the newest"
+    hal._on_action_applied(SimpleNamespace(data=4))
+    _tick(4, 2)
+    assert hal.refused_run is None
+    _tick(5, 2)
+    hal.begin_goal()
+    assert hal.refused_run is None
+
+
 def test_with_no_drop_reported_the_apply_wait_times_out_as_a_runtime_error() -> None:
     class _StubNode:
         pass

@@ -583,6 +583,10 @@ _SAFETY_EVIDENCE_WAIT_S = 1.0
 # it only arms once a status has actually been seen, so a graph with no
 # SafetyStatus publisher at all behaves exactly as it did before ADR-0096.
 _SAFETY_STATUS_LIVENESS_S = 3.0
+# How much later than the clock's last step the refusals behind a stall may begin: the simulated
+# HAL's idle hold moves the clock again 2 s after the last accepted
+# slot (``SimSensorBridge.idle_hold_s``).
+_REFUSED_STALL_SLACK_S = 2.0
 # How long after the first status the second one of a live kernel has come: its 1 s period plus
 # half of one.
 _SAFETY_STATUS_SECOND_S = 1.5
@@ -2634,6 +2638,8 @@ if _ROS2_AVAILABLE:
                             else f"deadline_exceeded: elapsed=?s budget={deadline_s:.1f}s"
                         )
                         result.failure_kind = ExecuteRskill.Result.FAILURE_DEADLINE_MISSED
+                        if _miss is not None and _miss.kind == "clock_stalled":
+                            self._name_refused_stall(result, _miss.stalled_s)
                         self._finalize_goal(goal_handle, "abort", result)
                         self._reset_active_goal()
                         return result
@@ -6387,6 +6393,41 @@ if _ROS2_AVAILABLE:
             if drop[2] is not None:  # a refusal the goal outlives explains no failure
                 self._explained_drop = (drop[3], drop[1])
             return drop[1], drop[2]
+
+        def _name_refused_stall(self, result: Any, stalled_s: float) -> None:  # reason: ROS message
+            """Give a ``clock_stalled`` result its cause when refused commands stopped the clock.
+
+            A refusal the goal outlives (``payload_world``: a carried object would touch the
+            scene) of one slot of a group leaves the simulated HAL waiting for that slot, so it
+            steps neither the group nor its idle hold and ``/clock`` stands still
+            (openral-pro#131). When such refusals (``ROSPublishingHAL.refused_run``) lasted as
+            long as the stall, the reason names them and the evidence is the drop's
+            ``ControllerEvidence``. The kind stays ``FAILURE_DEADLINE_MISSED``. Any other stall,
+            or one with a stop latched, is unchanged.
+            """
+            from openral_core import ControllerEvidence
+
+            run = self._hal.refused_run if self._hal is not None else None
+            drop = self._last_drop
+            if (
+                run is None
+                or drop is None
+                or time.monotonic() - run[0] < stalled_s - _REFUSED_STALL_SLACK_S
+                or self._safety_abort_reason() is not None
+            ):
+                return
+            result.failure_reason = (
+                f"command_refused: the safety kernel refused part of every command for "
+                f"{time.monotonic() - run[0]:.1f}s, up to tick {run[1]} ({drop[1]}), so the "
+                f"simulation stood still [{result.failure_reason}]"
+            )
+            self._goal_evidence = (
+                int(result.failure_kind),
+                ControllerEvidence(
+                    controller_name="safety_kernel", state=drop[3], detail=drop[1][:480]
+                ).model_dump_json(),
+            )
+            self.get_logger().warning(f"rskill_runner.{result.failure_reason}")
 
         def _on_safety_failure(self, msg: Any) -> None:  # reason: ROS message untyped
             """Cache the newest ``/openral/failure/safety`` evidence per kind (store-only).
