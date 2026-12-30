@@ -18,6 +18,7 @@ from openral_core import (
     ObjectRole,
     PlaceRegion,
     Pose6D,
+    RobotDescription,
     TrackedObject,
     TrackedObjectSet,
     TrackStatus,
@@ -26,12 +27,15 @@ from openral_core.perception_geometry import VoxelLattice
 from openral_world_state.object_tracker import (
     CameraFrame,
     ObjectTracker,
+    TrackerParams,
     TrackerRequest,
     TrackerResult,
 )
 from openral_world_state.object_tracker.prompt_turns import PromptTurns
+from openral_world_state.object_tracker.session import TrackerSession
 
 from tests.unit._tracker_scenes import (
+    RES,
     Solid,
     answer,
     box,
@@ -423,15 +427,35 @@ def test_a_querys_only_confirmed_object_is_never_displaced() -> None:
     assert watch.track(1) is not None
 
 
-def test_a_refused_fit_displaces_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Room is made for a track that is minted, after every other refusal."""
+def test_a_refused_fit_displaces_nothing() -> None:
+    """Room is made for a track that is minted, after every other refusal.
+
+    A second tin is wanted and the only one known is 1 cm wide: a 4 cm "tin" is implausible.
+    """
     watch, _ = _full_table(TrackedObjectSet.MAX_OBJECTS)
-    monkeypatch.setattr(ObjectTracker, "_implausible_box", lambda *_a, **_k: True)
-    before = {t.object_id for t in watch.tr.store.all() if t.object_id != "trk:1"}
-    watch.tr.open_query("goal", "q1", _query("tin"), "obj:tin@0", stamp_ns=3 * _NS)
+    last = watch.tr.store.all()[-1]
+    small = last.box.model_copy(update={"half_extents": (0.005, 0.005, 0.01)})
+    seen = {"last_fit_stamp_ns": 3 * _NS, "last_confirmed_stamp_ns": 3 * _NS}
+    watch.tr.store.replace(last.model_copy(update={"label": "tin", "box": small, **seen}))
+    before = {t.object_id for t in watch.tr.store.all()}
+    two = _query("tin").model_copy(update={"count": "all", "min_instances": 2})
+    watch.tr.open_query("goal", "q1", two, "obj:tin@0", stamp_ns=3 * _NS)
     step(watch.tr, _RIG, watch.cartons, stamp_ns=31 * _NS // 10, wall_s=9.0)
     assert watch.tr.refusal_counts[(f"tin@{_RIG.name}", "oversize_mint")] >= 1
-    assert before <= {t.object_id for t in watch.tr.store.all()}
+    assert {t.object_id for t in watch.tr.store.all()} == before
+
+
+def test_a_late_answer_leaves_no_memory_of_a_closed_goal() -> None:
+    watch = _Watch(2)
+    robot = np.zeros(watch.depth.shape, np.uint8)
+    frame = CameraFrame(_RIG.name, _NS, watch.depth, _RIG.k, _RIG.t, robot)
+    out = watch.tr.feed(frame, grid=watch.grid, grid_stamp_ns=_NS, wall_s=1.0)
+    [req] = out.requests
+    assert req.service == "locate_in_view" and req.query_key is not None
+    watch.tr.close_goal(req.query_key[0])
+    late = [answer(req, watch.labels)]
+    watch.tr.feed(frame, grid=watch.grid, grid_stamp_ns=_NS, wall_s=1.1, results=late)
+    assert len(watch.tr.turns) == 0
 
 
 def test_a_request_that_never_answers_was_a_turn_too() -> None:
@@ -449,11 +473,39 @@ def test_an_approached_object_is_displaced_last() -> None:
 
 
 def test_what_no_goal_asks_for_is_displaced_first() -> None:
+    """The deploy's own standing query, as the session opens it, is no goal's ask."""
     watch, grid = _full_table(TrackedObjectSet.MAX_OBJECTS)
-    last = watch.tr.store.all()[-1]
-    watch.tr.store.replace(last.model_copy(update={"label": "tin"}))
+    droid = RobotDescription.from_yaml("robots/droid_franka_robotiq/robot.yaml")
+    session = TrackerSession(
+        droid, cell_m=RES, grounding_wait_s=3.0, params=TrackerParams(), require_hands=True
+    )
+    session.open_standing_queries([_query("tin")])
+    session.on_grid(watch.grid, 3 * _NS)
+    [standing] = session.tracker.queries.queries
+    watch.tr.close_goal("deploy")
+    watch.tr.open_query(standing.goal_id, "q0", _query("tin"), "deploy@0", stamp_ns=3 * _NS)
+    watch.tr.open_query("grasp:carton@0", "q0", _query(), "carton@0", stamp_ns=3 * _NS)
+    tins = [t.model_copy(update={"label": "tin"}) for t in watch.tr.store.all()[-2:]]
+    for tin in tins:
+        watch.tr.store.replace(tin)
     assert watch.tr._make_room(grid, [])
-    assert watch.tr.store.get(last.object_id) is None
+    assert watch.tr.store.get(tins[0].object_id) is None
+
+
+def test_a_candidate_in_another_goals_region_keeps_its_row() -> None:
+    watch, grid = _full_table(TrackedObjectSet.MAX_OBJECTS)
+    tin = watch.tr.store.all()[-1].model_copy(
+        update={"label": "tin", "status": TrackStatus.TENTATIVE}
+    )
+    watch.tr.store.replace(tin)
+    region = tin.box.model_copy(update={"half_extents": (0.1, 0.1, 0.1)})
+    watch.tr.open_query("goal", "q1", _query("tin"), "obj:tin@0", stamp_ns=3 * _NS)
+    watch.tr.open_query("place", "q0", _query("tin"), "obj:tin@1", stamp_ns=3 * _NS, within=region)
+    req = TrackerRequest(
+        "segment_in_view", _RIG.name, 3 * _NS, 1, 0, "tin", query_key=("goal", "q1")
+    )
+    assert watch.tr._room_for(req, tin.box, grid, [])
+    assert watch.tr.store.get(tin.object_id) is not None
 
 
 def test_unconfirmed_candidates_cost_a_full_table_one_row() -> None:
@@ -484,6 +536,9 @@ def test_an_object_that_keeps_moving_is_refitted_every_time() -> None:
         watch.depth, watch.labels = render(watch.cartons, _RIG)
         watch.grid = grid_from_depth(watch.depth, _RIG)
         watch.run(8.0 + k / 10)
+        track = watch.track(1)
+        if track is not None and not watch.tr._disagree.get(track.object_id):
+            assert track.object_id not in watch.tr._urgent_ns, "confirmed: urgent again"
     watch.run(11.3)
     moved = watch.track(1)
     assert moved is not None and moved.status is TrackStatus.CONFIRMED

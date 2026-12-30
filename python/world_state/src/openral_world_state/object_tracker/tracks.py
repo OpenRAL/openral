@@ -110,7 +110,12 @@ class TrackStore:
 
     @property
     def free(self) -> int:
-        """Rows ``mint`` can still add: a LOST row makes way, any other keeps its place."""
+        """Rows ``mint`` can still add: a LOST row makes way, any other keeps its place.
+
+        Example:
+            >>> TrackStore("base").free == TrackedObjectSet.MAX_OBJECTS
+            True
+        """
         live = sum(t.status is not TrackStatus.LOST for t in self._rows.values())
         return TrackedObjectSet.MAX_OBJECTS - live
 

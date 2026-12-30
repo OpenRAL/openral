@@ -54,7 +54,8 @@ log = structlog.get_logger(__name__)
 
 _NS = 1_000_000_000
 _SIGNS = np.array([[i, j, k] for i in (-1, 1) for j in (-1, 1) for k in (-1, 1)], float)
-#: The goal id of the deploy's standing queries; any other goal is a live grasp or place.
+#: The kind (a goal id is ``kind:declaration``) of the deploy's standing queries; any other goal
+#: is a live grasp or place.
 DEPLOY_GOAL = "deploy"
 COUNTED = frozenset({TrackStatus.CONFIRMED, TrackStatus.OCCLUDED, TrackStatus.BOUND})
 _PENDING = frozenset({TrackStatus.TENTATIVE})

@@ -911,8 +911,11 @@ class ObjectTracker:
                         frame=frame,
                     )
                 scores = res.box_scores or (None,) * len(res.boxes_xyxy)
-                assert req.query_key is not None
-                since = self.turns.seen(req.query_key, req.camera, res.boxes_xyxy, self._now_ns)
+                owners = self._live_keys(req)
+                if not owners:
+                    continue  # its goal closed meanwhile: nobody waits for these boxes
+                req = replace(req, query_key=owners[0], shared_keys=owners[1:])
+                since = self.turns.seen(owners[0], req.camera, res.boxes_xyxy, self._now_ns)
                 for b, sc, waits in zip(res.boxes_xyxy, scores, since, strict=True):
                     seg = self._robot_box_reprompt(
                         replace(
@@ -944,12 +947,13 @@ class ObjectTracker:
                         break
                 self._remember_refused(req, frame, tried, self._result_refusals)
                 self._result_refusals = None
-                # A refit that left the refuted box where it was did not help: not its turn yet.
                 kept = self.store.get(asked.object_id) if asked is not None else None
-                self._note_turn(
-                    req,
-                    failed=asked is not None and kept is not None and kept.box == asked.box,
-                )
+                if asked is None or kept is None:
+                    self._note_turn(req)
+                elif kept.last_confirmed_stamp_ns <= asked.last_confirmed_stamp_ns:
+                    # Confirmed by its own refit it is urgent again; else that was its turn,
+                    # unless the refuted box stayed where it was.
+                    self._note_turn(req, failed=kept.box == asked.box)
                 if isinstance(bound, tuple):
                     bound_fits.append(bound)
         if grid is not None and grid_stamp_ns > self._grid_ns:
@@ -1049,6 +1053,10 @@ class ObjectTracker:
         if score is not None and score < LOW_PROMPT_SCORE:
             self._low_score[object_id] = score
 
+    def _live_keys(self, req: TrackerRequest) -> tuple[tuple[str, str], ...]:
+        """The queries ``req`` serves whose goal is still open."""
+        return tuple(k for k in req.query_keys if self.queries.get(*k) is not None)
+
     def _note_turn(self, req: TrackerRequest, *, failed: bool = False) -> None:
         """A segment request came back: its detector box or its refuted track had its turn.
 
@@ -1064,8 +1072,8 @@ class ObjectTracker:
             else:
                 self._urgent_failures.pop(req.object_id, None)
                 self._urgent_ns[req.object_id] = self._now_ns
-        elif req.query_key is not None and req.seed_cell is None and box is not None:
-            self.turns.served(req.query_key, req.camera, box, self._now_ns, failed=failed)
+        elif req.seed_cell is None and box is not None and (owners := self._live_keys(req)):
+            self.turns.served(owners[0], req.camera, box, self._now_ns, failed=failed)
 
     def _robot_box_reprompt(
         self, req: TrackerRequest, frame: CameraFrame, grid: VoxelLattice | None
@@ -1633,6 +1641,7 @@ class ObjectTracker:
             if not let_go and q.within is not None and not centre_within(box, q.within):
                 continue
             mine = [t for t in tracks if q.matches(t)]
+            counted = [t for t in tracks if t.status in COUNTED]
             found = sum(t.status in COUNTED for t in mine)
             if not let_go and found >= q.query.min_instances:
                 continue
@@ -1642,12 +1651,27 @@ class ObjectTracker:
                 if t.status in (TrackStatus.TENTATIVE, TrackStatus.SPLIT)
                 and t.object_id not in self.held_ids
                 and not hand_touches(t.box, hands, grid.resolution)
+                and not self._needed(t, counted, besides=req.query_keys)
             ]
             if open_ and found + len(open_) >= q.query.min_instances:
                 self._displace(min(open_, key=lambda t: t.last_fit_stamp_ns))
                 return True
             return self._make_room(grid, hands)
         return False
+
+    def _needed(
+        self,
+        track: TrackedObject,
+        found: Sequence[TrackedObject],
+        besides: Sequence[tuple[str, str]] = (),
+    ) -> bool:
+        """Whether a query (not ``besides``) is scoped to ``track`` or unresolved without it."""
+        return any(
+            q.within is not None
+            or sum(q.matches(o) for o in found if o is not track) < q.query.min_instances
+            for q in self.queries.queries
+            if q.key not in besides and q.matches(track)
+        )
 
     def _displace(self, track: TrackedObject) -> None:
         self.store.drop(track.object_id)
@@ -1669,16 +1693,11 @@ class ObjectTracker:
             if t.status not in (TrackStatus.BOUND, TrackStatus.RELEASED, TrackStatus.LOST)
             and t.object_id not in self.held_ids
             and not hand_touches(t.box, hands, grid.resolution)
-            and all(
-                q.within is None
-                and sum(q.matches(o) for o in found if o is not t) >= q.query.min_instances
-                for q in self.queries.queries
-                if q.matches(t)
-            )
+            and not self._needed(t, found)
         ]
         if not surplus:
             return False
-        goals = [q for q in self.queries.queries if q.goal_id != DEPLOY_GOAL]
+        goals = [q for q in self.queries.queries if q.goal_id.partition(":")[0] != DEPLOY_GOAL]
         self._displace(
             min(
                 surplus,
