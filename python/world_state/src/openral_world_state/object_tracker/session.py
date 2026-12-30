@@ -91,7 +91,7 @@ from openral_world_state.object_tracker.binding import (
     _pinch_holds,  # reason: same package; the candidate rule a late bind must share
 )
 from openral_world_state.object_tracker.cover import Cell
-from openral_world_state.object_tracker.grounding import centre_within, in_scope
+from openral_world_state.object_tracker.grounding import DEPLOY_GOAL, centre_within, in_scope
 from openral_world_state.object_tracker.pinch import HandModel
 from openral_world_state.object_tracker.release import JawReleaseMonitor, release_track
 from openral_world_state.object_tracker.stall import JawStallDetector
@@ -781,7 +781,7 @@ class TrackerSession:
         place declaration still grounds its plate); a declaration's own goal re-keys the
         tracks its queries match.
         """
-        self._set_goal("deploy", "deploy", 0, True, queries)
+        self._set_goal("deploy", DEPLOY_GOAL, 0, True, queries)
 
     def on_instance_cells(
         self,

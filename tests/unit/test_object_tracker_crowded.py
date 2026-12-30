@@ -160,14 +160,16 @@ def _status(tr: ObjectTracker, goal: str, query: str) -> ObjectQueryStatus:
 class _Watch:
     """The tracker watching ``n`` still cartons at 10 fps, wall clock at source speed.
 
-    ``unsegmentable``: cartons whose every request fails. ``jitter_px``: noise on every
-    detector box. ``false_boxes``: extra boxes per search at new
-    places on the bare table. ``fails_until_s``: the segmenter fails until then. ``hand_from_s``:
-    a hand stands at the first carton from then on. ``wanted``: a goal scoped to that carton.
+    ``unsegmentable``: cartons whose every request fails; ``hangs``: the one whose requests are
+    never answered. ``jitter_px``: noise on every detector box. ``false_boxes``: extra boxes per
+    search at new places on the bare table. ``fails_until_s``: the segmenter fails until then.
+    ``hand_from_s``: a hand stands at the first carton from then on. ``wanted``: a goal scoped to
+    that carton.
     """
 
     n: int
     unsegmentable: frozenset[int] = frozenset()
+    hangs: int = 0
     jitter_px: float = 0.0
     false_boxes: int = 0
     fails_until_s: float = 0.0
@@ -199,12 +201,14 @@ class _Watch:
         near = (t for t in self.tr.store.all() if _gap(t, x, y) < 0.03)
         return next(near, None)
 
-    def _answer(self, req: TrackerRequest, now_s: float) -> TrackerResult:
+    def _answer(self, req: TrackerRequest, now_s: float) -> TrackerResult | None:
         res = answer(req, self.labels)
         if req.service == "segment_in_view":
             if now_s < self.fails_until_s:
                 return TrackerResult(req.request_id, failure_reason="segmenter_unavailable")
             carton = 0 if res.mask is None else int(self.labels[res.mask][0])
+            if carton == self.hangs != 0:
+                return None
             if carton in self.unsegmentable:
                 return TrackerResult(req.request_id, failure_reason="segment_prompt_unprojectable")
             if carton:
@@ -234,7 +238,10 @@ class _Watch:
                 )  # fmt: skip
                 if not out.requests:
                     break
-                results = [self._answer(out.requests[0], now_s)]
+                res = self._answer(out.requests[0], now_s)
+                if res is None:
+                    break
+                results = [res]
             first = self.track(1)
             self.ages.append(
                 float("inf") if first is None else (now - first.last_fit_stamp_ns) / _NS
@@ -425,3 +432,58 @@ def test_a_refused_fit_displaces_nothing(monkeypatch: pytest.MonkeyPatch) -> Non
     step(watch.tr, _RIG, watch.cartons, stamp_ns=31 * _NS // 10, wall_s=9.0)
     assert watch.tr.refusal_counts[(f"tin@{_RIG.name}", "oversize_mint")] >= 1
     assert before <= {t.object_id for t in watch.tr.store.all()}
+
+
+def test_a_request_that_never_answers_was_a_turn_too() -> None:
+    """Each one blocks the slot for the whole budget, so the others need every turn left."""
+    watch = _Watch(6, hangs=5).run(75.0)
+    assert set(watch.sent) == {1, 2, 3, 4, 6}
+
+
+def test_an_approached_object_is_displaced_last() -> None:
+    """The hand is 12 cm above carton 1, whose evidence is the oldest."""
+    watch, grid = _full_table(TrackedObjectSet.MAX_OBJECTS)
+    for _ in range(20):
+        assert watch.tr._make_room(grid, [watch.region(1, 0.12, (0.02, 0.02, 0.02))])
+    assert watch.track(1) is not None
+
+
+def test_what_no_goal_asks_for_is_displaced_first() -> None:
+    watch, grid = _full_table(TrackedObjectSet.MAX_OBJECTS)
+    last = watch.tr.store.all()[-1]
+    watch.tr.store.replace(last.model_copy(update={"label": "crate"}))
+    assert watch.tr._make_room(grid, [])
+    assert watch.tr.store.get(last.object_id) is None
+
+
+def test_unconfirmed_candidates_cost_a_full_table_one_row() -> None:
+    """One tin wanted, one minted and not confirmed yet: the next tin takes that tin's row."""
+    watch, grid = _full_table(TrackedObjectSet.MAX_OBJECTS)
+    cartons = {t.object_id for t in watch.tr.store.all()[:-1]}
+    tin = watch.tr.store.all()[-1].model_copy(
+        update={"label": "tin", "status": TrackStatus.TENTATIVE}
+    )
+    watch.tr.store.replace(tin)
+    watch.tr.open_query("goal", "q1", _query("tin"), "obj:tin@0", stamp_ns=3 * _NS)
+    req = TrackerRequest(
+        "segment_in_view", _RIG.name, 3 * _NS, 1, 0, "tin", query_key=("goal", "q1")
+    )
+    assert watch.tr._room_for(req, tin.box, grid, [])
+    assert {t.object_id for t in watch.tr.store.all()} == cartons
+    # With no tin of its own to give up, the query takes a surplus carton's row.
+    assert watch.tr._room_for(req, tin.box, grid, [])
+    assert len(watch.tr.store.all()) == len(cartons) - 1
+
+
+def test_an_object_that_keeps_moving_is_refitted_every_time() -> None:
+    """Pushed 5 cm/s for 2.5 s with no hand at it: each refit the map confirms earns the next."""
+    watch = _Watch(4).run(8.0)
+    x, y, z, *rest = watch.cartons[0][1]
+    for k in range(1, 26):
+        watch.cartons[0] = ("box", (x, y - 0.005 * k, z, *rest))
+        watch.depth, watch.labels = render(watch.cartons, _RIG)
+        watch.grid = grid_from_depth(watch.depth, _RIG)
+        watch.run(8.0 + k / 10)
+    watch.run(11.3)
+    moved = watch.track(1)
+    assert moved is not None and moved.status is TrackStatus.CONFIRMED

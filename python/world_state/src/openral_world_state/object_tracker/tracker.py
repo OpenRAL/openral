@@ -75,6 +75,7 @@ from openral_world_state.object_tracker.fit import (
 )
 from openral_world_state.object_tracker.grounding import (
     COUNTED,
+    DEPLOY_GOAL,
     QueryBook,
     QueryEscalation,
     StandingQuery,
@@ -926,11 +927,11 @@ class ObjectTracker:
                         located.append(seg)
             elif usable and (res.mask is None or grid is None):
                 if grid is not None:
-                    self._note_turn(req)
+                    self._note_turn(req, failed=req.object_id is not None)
                 why = "no_mask" if res.mask is None else "no_grid"
                 self._refuse(f"{req.label}@{req.camera}", why, req=req, frame=frame)
             elif usable and res.mask is not None and grid is not None:
-                self._note_turn(req)
+                asked = self.store.get(req.object_id) if req.object_id else None
                 masks = (res.mask, *res.alternatives)
                 self._result_refusals = []
                 tried = 0
@@ -943,6 +944,12 @@ class ObjectTracker:
                         break
                 self._remember_refused(req, frame, tried, self._result_refusals)
                 self._result_refusals = None
+                # A refit that left the refuted box where it was did not help: not its turn yet.
+                kept = self.store.get(asked.object_id) if asked is not None else None
+                self._note_turn(
+                    req,
+                    failed=asked is not None and kept is not None and kept.box == asked.box,
+                )
                 if isinstance(bound, tuple):
                     bound_fits.append(bound)
         if grid is not None and grid_stamp_ns > self._grid_ns:
@@ -1024,6 +1031,8 @@ class ObjectTracker:
                 and (r.query_key, r.box_xyxy, r.within_xyxy) in fresh
             ]
         issued = self._sched.next(candidates, wall_s=wall_s, refresh_waiting=refresh_waiting)
+        if (lapsed := self._sched.take_timed_out()) is not None:
+            self._note_turn(lapsed, failed=True)  # a call that never answers failed too
         if issued is not None:
             self._mark_served(issued)
         return TrackerOutput(
@@ -1602,27 +1611,55 @@ class ObjectTracker:
                      track=dup[0], iou=round(dup[1], 2))  # fmt: skip
         return True
 
-    def _still_missing(self, req: TrackerRequest, box: PlaceRegion) -> bool:
-        """Whether a query ``req`` serves still lacks an object that ``box`` would be."""
-        found = [t for t in self.store.all() if t.status in COUNTED]
+    def _room_for(
+        self,
+        req: TrackerRequest,
+        box: PlaceRegion,
+        grid: VoxelLattice,
+        hands: Sequence[PlaceRegion],
+    ) -> bool:
+        """Free a row of a full table for ``box`` if a query ``req`` serves still lacks it.
+
+        A query whose missing objects all have an unconfirmed track already gives up the oldest
+        of those instead of another surplus one, so candidates the map never confirms cost the
+        table no more than the query's ``min_instances`` rows.
+        """
+        tracks = self.store.all()
         for key in req.query_keys:
             q = self.queries.get(*key)
             if q is None:
                 continue
-            if q.prior is not None and centre_within(box, _grown(q.prior, PRIOR_MARGIN_M)):
-                return True  # the released object, where it was let go
-            if q.within is not None and not centre_within(box, q.within):
+            let_go = q.prior is not None and centre_within(box, _grown(q.prior, PRIOR_MARGIN_M))
+            if not let_go and q.within is not None and not centre_within(box, q.within):
                 continue
-            if sum(q.matches(t) for t in found) < q.query.min_instances:
+            mine = [t for t in tracks if q.matches(t)]
+            found = sum(t.status in COUNTED for t in mine)
+            if not let_go and found >= q.query.min_instances:
+                continue
+            open_ = [
+                t
+                for t in mine
+                if t.status in (TrackStatus.TENTATIVE, TrackStatus.SPLIT)
+                and t.object_id not in self.held_ids
+                and not hand_touches(t.box, hands, grid.resolution)
+            ]
+            if open_ and found + len(open_) >= q.query.min_instances:
+                self._displace(min(open_, key=lambda t: t.last_fit_stamp_ns))
                 return True
+            return self._make_room(grid, hands)
         return False
+
+    def _displace(self, track: TrackedObject) -> None:
+        self.store.drop(track.object_id)
+        log.info("object_tracker.track_displaced", object_id=track.object_id, label=track.label)
 
     def _make_room(self, grid: VoxelLattice, hands: Sequence[PlaceRegion]) -> bool:
         """Drop one surplus track from a full table; ``False`` when every row is needed.
 
         Surplus: not held, bound or released, touched by no hand, in no goal's ``within``, and
         every query it matches stays resolved without it. CONTEXT tracks go first, then
-        unconfirmed ones, then the one the camera or the map saw longest ago.
+        unconfirmed ones, then those no live goal asks for, then the one farthest from every
+        hand (the goal's target may be any of its class), then the one seen longest ago.
         """
         tracks = self.store.all()
         found = [t for t in tracks if t.status in COUNTED]
@@ -1641,16 +1678,19 @@ class ObjectTracker:
         ]
         if not surplus:
             return False
-        out = min(
-            surplus,
-            key=lambda t: (
-                t.role is not ObjectRole.CONTEXT,
-                t.status in COUNTED,
-                max(t.last_fit_stamp_ns, t.last_confirmed_stamp_ns),
-            ),
+        goals = [q for q in self.queries.queries if q.goal_id != DEPLOY_GOAL]
+        self._displace(
+            min(
+                surplus,
+                key=lambda t: (
+                    t.role is not ObjectRole.CONTEXT,
+                    t.status in COUNTED,
+                    any(q.matches(t) for q in goals),
+                    -min((math.dist(t.box.pose.xyz, h.pose.xyz) for h in hands), default=0.0),
+                    max(t.last_fit_stamp_ns, t.last_confirmed_stamp_ns),
+                ),
+            )
         )
-        self.store.drop(out.object_id)
-        log.info("object_tracker.track_displaced", object_id=out.object_id, label=out.label)
         return True
 
     def _mint_track(
@@ -1689,9 +1729,7 @@ class ObjectTracker:
                          conflict=hit)  # fmt: skip
             return None
         if self.store.free <= 0 and not (
-            fit.box is not None
-            and self._still_missing(req, fit.box)
-            and self._make_room(grid, hands)
+            fit.box is not None and self._room_for(req, fit.box, grid, hands)
         ):
             # Refused like any other fit: ``mint`` raises on a full table, and nothing between
             # here and the node's camera callback catches it.
@@ -2330,6 +2368,7 @@ class ObjectTracker:
         if not v.kind:
             self._disagree.pop(t.object_id, None)
             self._disagree_ns.pop(t.object_id, None)
+            self._urgent_ns.pop(t.object_id, None)  # the map can confirm it: urgent again
             if status is TrackStatus.SPLIT:
                 return  # ineligible until a camera re-fit
             update = {
@@ -3275,16 +3314,21 @@ class ObjectTracker:
     def _urgent(self, t: TrackedObject) -> bool:
         """Whether a track the map refutes may go ahead of the refreshes once more.
 
-        Once per confirmation, then every ``max_age_s`` while it is not LOST. A track the map can
-        never confirm (an object in view past the voxel grid's edge) was refuted, refitted and
-        refuted again, and took every request; it now waits for its box's turn. Not asked for a
-        track at the hand: the hand hides its cells, and the grasp needs its fit fresh.
+        Once per confirmation (the refit's own included: an object that keeps moving), then
+        every ``max_age_s`` for ``lost_s`` after the last one. A track the map can never confirm
+        (an object in view past the voxel grid's edge) was refuted, refitted and refuted again,
+        and took every request; it now waits for its box's turn. Not asked for a track at the
+        hand: the hand hides its cells, and the grasp needs its fit fresh.
         """
         last = self._urgent_ns.get(t.object_id)
-        if last is None or t.last_confirmed_stamp_ns > last:
+        if last is None:
             return True
-        waited = self._now_ns - last >= int(self.params.max_age_s * _NS)
-        return waited and t.last_confirmed_stamp_ns > 0 and t.status is not TrackStatus.LOST
+        confirmed = t.last_confirmed_stamp_ns
+        return (
+            self._now_ns - last >= int(self.params.max_age_s * _NS)
+            and confirmed > 0
+            and self._now_ns - confirmed <= int(self.params.lost_s * _NS)
+        )
 
     def _searching(self, q: StandingQuery) -> bool:
         """Whether ``q`` still competes at query priority.

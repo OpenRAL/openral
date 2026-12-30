@@ -131,6 +131,7 @@ class Scheduler:
         self._issued_s = -float("inf")
         self._next_id = 1
         self._refresh_owed = False
+        self._timed_out: TrackerRequest | None = None
 
     @property
     def in_flight(self) -> TrackerRequest | None:
@@ -144,6 +145,11 @@ class Scheduler:
             log.warning("object_tracker.unexpected_result", request_id=request_id)
             return None
         self._in_flight = None
+        return req
+
+    def take_timed_out(self) -> TrackerRequest | None:
+        """The request ``next`` last gave up on past its budget, once."""
+        req, self._timed_out = self._timed_out, None
         return req
 
     def abandon(self) -> None:
@@ -172,6 +178,7 @@ class Scheduler:
                 request_id=self._in_flight.request_id,
                 budget_wall_s=self._budget_s,
             )
+            self._timed_out = self._in_flight
             self._in_flight = None
         if not candidates or wall_s - self._issued_s < self._period_s:
             return None
