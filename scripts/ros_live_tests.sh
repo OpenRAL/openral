@@ -36,6 +36,10 @@ TARGETS=(
     tests/integration/test_startup_prompt_live.py
     # A real robot's runner refuses every goal until a live, unstopped kernel is heard.
     tests/integration/test_runner_needs_kernel_live.py
+    # A launch that hangs with every pipe full: a press and a violation still stop the robot.
+    tests/integration/test_full_pipe_live.py
+    # `kill -9` of the launch: the kernel stops the robot; a normal end leaves no stop behind.
+    tests/integration/test_orphaned_kernel_live.py
     tests/integration/test_parameters_fixed_after_configure_live.py
     # The multi-threaded nodes do not busy-loop under Fast DDS either.
     tests/integration/test_multi_threaded_executor_live.py

@@ -4409,6 +4409,16 @@ public:
   LogCapture(LogCapture&&) = delete;
   LogCapture& operator=(LogCapture&&) = delete;
 
+  /// Index of the first line holding `needle`; past the end when there is none.
+  std::size_t first(const std::string& needle) const {
+    const std::lock_guard<std::mutex> lock(g_log_mutex);
+    const auto it =
+        std::find_if(g_log_lines.begin(), g_log_lines.end(), [&needle](const auto& line) {
+          return line.second.find(needle) != std::string::npos;
+        });
+    return static_cast<std::size_t>(std::distance(g_log_lines.begin(), it));
+  }
+
   std::size_t count(const std::string& needle) const {
     const std::lock_guard<std::mutex> lock(g_log_mutex);
     std::size_t n = 0;
@@ -4869,6 +4879,8 @@ TEST_F(LifecycleKernelTest, AContactForceGateStopPublishesParseableEvidence) {
   // The log line offline tools read says "not evaluated" (`nan`), never `inf`: a parser would
   // take `inf` for an unbounded clearance, a stop with nothing near it.
   EXPECT_GE(logs.count("safety.collision kind="), 1U);
+  EXPECT_LT(logs.first("safety.collision kind="), logs.first("safety.contact_force_gate"))
+      << "the stop is out before any line about it";
   EXPECT_GE(logs.count("min_distance_m=nan"), 1U);
   EXPECT_EQ(logs.count("min_distance_m=inf"), 0U);
   EXPECT_EQ(logs.count("min_distance_m=-inf"), 0U);
@@ -13057,6 +13069,110 @@ TEST_F(LifecycleKernelTest, AJogNeedsAStopAndAnIdleSessionReLatches) {
   }
   EXPECT_TRUE(rig.node->fault_latched()) << "an idle jog session re-latches";
   EXPECT_FALSE(rig.node->jog_active());
+}
+
+// ── A log line that is held up (a full pipe) holds up no stop ──────────────
+namespace {
+
+std::function<void()> g_on_line;
+std::string g_on_line_needle;
+
+void on_line_handler(const rcutils_log_location_t* /*where*/, int /*severity*/,
+                     const char* /*name*/, rcutils_time_point_value_t /*stamp*/, const char* format,
+                     va_list* /*args*/) {
+  if (g_on_line && std::string(format).find(g_on_line_needle) != std::string::npos) {
+    std::exchange(g_on_line, nullptr)();
+  }
+}
+
+// While the kernel is inside its first log line holding `needle`: what has the rest of the
+// graph heard by then? `status` is the last one heard, `estop` whether /openral/estop came.
+class HeldUpLine {
+public:
+  explicit HeldUpLine(const std::string& needle)
+      : previous_(rcutils_logging_get_output_handler()), graph_("held_up_line"), status_(graph_) {
+    rclcpp::QoS qos(rclcpp::KeepLast(10));
+    estop_sub_ = graph_.create_subscription<std_msgs::msg::Empty>(
+        "/openral/estop", qos, [this](std_msgs::msg::Empty::SharedPtr) { estop = true; });
+    exec_.add_node(graph_.get_node_base_interface());
+    spin_until(exec_, [this] { return !status_.empty(); });
+    g_on_line_needle = needle;
+    g_on_line = [this] {
+      reached = true;
+      spin_until(
+          exec_, [this] { return status_.latest().latched && estop; },
+          std::chrono::milliseconds(700));
+      latched = status_.latest().latched;
+    };
+    rcutils_logging_set_output_handler(on_line_handler);
+  }
+  ~HeldUpLine() {
+    rcutils_logging_set_output_handler(previous_);
+    g_on_line = nullptr;
+  }
+  HeldUpLine(const HeldUpLine&) = delete;
+  HeldUpLine& operator=(const HeldUpLine&) = delete;
+  HeldUpLine(HeldUpLine&&) = delete;
+  HeldUpLine& operator=(HeldUpLine&&) = delete;
+
+  bool reached{false};
+  bool latched{false};
+  bool estop{false};
+
+private:
+  rcutils_logging_output_handler_t previous_;
+  rclcpp::Node graph_;
+  StatusSpy status_;
+  rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr estop_sub_;
+  rclcpp::executors::SingleThreadedExecutor exec_;
+};
+
+}  // namespace
+
+TEST_F(LifecycleKernelTest, AReportedStopIsLatchedBeforeItsLogLine) {
+  JogRig rig("kernel_held_up_report", jog_params());
+  ASSERT_TRUE(rig.activate());
+  auto held = rig.helper->create_publisher<std_msgs::msg::UInt64>("/openral/stop_held", 10);
+  spin_until(rig.exec, [&] { return held->get_subscription_count() > 0; });
+  HeldUpLine line("safety.stop_held_reported");
+  std_msgs::msg::UInt64 count;
+  count.data = std::uint64_t{1} << 62U;
+  held->publish(count);
+  spin_until(rig.exec, [&] { return line.reached; });
+  ASSERT_TRUE(line.reached);
+  EXPECT_TRUE(line.latched);
+}
+
+TEST_F(LifecycleKernelTest, AStopDuringAJogIsLatchedBeforeTheSessionsLogLine) {
+  JogRig rig("kernel_held_up_jog", jog_params());
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.1), feed));
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  auto estop = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  spin_until(rig.exec, [&] { return estop->get_subscription_count() > 0; });
+  HeldUpLine line("safety.jog_ended");
+  estop->publish(std_msgs::msg::Empty{});
+  spin_until(rig.exec, [&] { return line.reached; });
+  ASSERT_TRUE(line.reached);
+  EXPECT_TRUE(line.latched);
+}
+
+TEST_F(LifecycleKernelTest, AnIdleJogReLatchesAndStopsBeforeItsLogLine) {
+  JogRig rig("kernel_held_up_idle", jog_params(1.0));
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.1), feed));
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  HeldUpLine line("safety.jog_ended");
+  spin_until(rig.exec, [&] { return line.reached; }, std::chrono::milliseconds(4000));
+  ASSERT_TRUE(line.reached);
+  EXPECT_TRUE(line.latched);
+  EXPECT_TRUE(line.estop);
 }
 
 // A gripper closed on an object measures open of its command. A jog row holds every

@@ -77,6 +77,7 @@ add_library(${PROJECT_NAME} SHARED
   src/force_observer.cpp
   src/lifecycle_kernel.cpp
   src/stop_record.cpp
+  src/output.cpp
   src/otel.cpp
 )
 target_include_directories(${PROJECT_NAME}
@@ -176,6 +177,8 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_otel_headers test/test_otel_headers.cpp)
   target_link_libraries(test_otel_headers ${PROJECT_NAME})
+  ament_add_gtest(test_output test/test_output.cpp)
+  target_link_libraries(test_output ${PROJECT_NAME})
 
   # Node-level #373 cases: real lifecycle kernel + /joint_states, ~3 s.
   ament_add_gtest(test_force_observer_kernel test/test_force_observer_kernel.cpp TIMEOUT 120)

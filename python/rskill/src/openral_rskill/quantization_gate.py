@@ -485,8 +485,12 @@ def _cached_snapshot(
 
     ``None`` when the cache has no file list of the repo, so a part looks like the whole.
     """
-    from huggingface_hub import snapshot_download  # noqa: PLC0415  # reason: optional at import
+    from huggingface_hub import (  # noqa: PLC0415  # reason: optional at import
+        get_cached_repo_tree,
+        snapshot_download,
+    )
     from huggingface_hub.errors import (  # noqa: PLC0415  # reason: optional at import
+        CachedRepoTreeNotFoundError,
         HFValidationError,
         LocalEntryNotFoundError,
     )
@@ -502,15 +506,6 @@ def _cached_snapshot(
         root = Path(partial)
     except (HFValidationError, OSError):
         return None, None
-    try:
-        from huggingface_hub import (  # noqa: PLC0415  # reason: absent from older clients
-            get_cached_repo_tree,
-        )
-        from huggingface_hub.errors import (  # noqa: PLC0415  # reason: as above
-            CachedRepoTreeNotFoundError,
-        )
-    except ImportError:
-        return root, None
     try:
         listed = [entry.path for entry in get_cached_repo_tree(repo, revision=revision)]
     except CachedRepoTreeNotFoundError:
@@ -554,15 +549,14 @@ def checkpoint_at_commit(source: str) -> str | None:
         log.warning("quantization.checkpoint_unchecked", source=source, reason="no huggingface_hub")
         return None
     api = HfApi()
-    # Not an ``OSError``; absent from older clients.
-    unresolved: type[Exception] = getattr(errors, "RevisionResolutionError", OSError)
-    commit: str | None
-    try:
-        if hasattr(api, "resolve_revision"):  # it also notes the commit for an offline start
-            commit = api.resolve_revision(repo, revision=revision or None).resolved
-        else:  # an older client
-            commit = api.model_info(repo, revision=revision or None).sha
-    except (httpx.HTTPError, errors.HFValidationError, OSError, unresolved) as exc:
+    try:  # it also notes the commit for an offline start
+        commit = api.resolve_revision(repo, revision=revision or None).resolved
+    except (
+        httpx.HTTPError,
+        errors.HFValidationError,
+        errors.RevisionResolutionError,  # not an ``OSError``
+        OSError,
+    ) as exc:
         cached, _ = _cached_snapshot(repo, revision or None, "", loader="transformers")
         if cached is None:
             if isinstance(exc, errors.HfHubHTTPError):

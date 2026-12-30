@@ -2917,7 +2917,7 @@ dependencies = [
 requires-dist = [
     { name = "click", specifier = ">=8.1" },
     { name = "fastapi", specifier = ">=0.110" },
-    { name = "huggingface-hub", specifier = ">=1.0" },
+    { name = "huggingface-hub", specifier = ">=1.27.0" },
     { name = "msgpack", specifier = ">=1" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "opencv-python-headless", specifier = ">=4.9,<5" },
@@ -3185,7 +3185,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "huggingface-hub", specifier = ">=1.0" },
+    { name = "huggingface-hub", specifier = ">=1.27.0" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "openral-core", editable = "python/core" },
     { name = "openral-observability", editable = "python/observability" },
@@ -3286,7 +3286,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "huggingface-hub", specifier = ">=1.0" },
+    { name = "huggingface-hub", specifier = ">=1.27.0" },
     { name = "imageio", extras = ["ffmpeg"], specifier = ">=2.34" },
     { name = "lerobot", specifier = ">=0.7.0" },
     { name = "numpy", specifier = ">=1.26" },

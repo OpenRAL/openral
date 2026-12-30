@@ -4,12 +4,18 @@
 // dispatch would only add latency.
 
 #include "openral_safety_kernel/lifecycle_kernel.hpp"
+#include "openral_safety_kernel/output.hpp"
 
+#include <cstdio>
 #include <memory>
 
 #include <rclcpp/rclcpp.hpp>
 
 int main(int argc, char** argv) {
+  if (!openral_safety_kernel::never_block_on_output()) {
+    std::fputs("safety.output_can_block: a hung reader of this output could stop the kernel\n",
+               stderr);
+  }
   rclcpp::init(argc, argv);
   rclcpp::executors::SingleThreadedExecutor executor;
   auto node = std::make_shared<openral_safety_kernel::SafetyKernelLifecycleNode>();

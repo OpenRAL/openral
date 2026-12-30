@@ -21,6 +21,7 @@ One ASGI app, served by up to two listeners (``remote_auth``):
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import base64
 import binascii
@@ -656,6 +657,16 @@ async def _released_without_an_answer(asked: KernelStatus, store: Any) -> bool |
     return None
 
 
+_TRIGGER_MESSAGE = re.compile(r"""message=('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")""")
+
+
+def _reset_refusal(stdout: str) -> str:
+    """Why the kernel refused a reset, in its own words (``ros2 service call`` prints the repr)."""
+    match = _TRIGGER_MESSAGE.search(stdout.rpartition("response:")[2])
+    why = str(ast.literal_eval(match.group(1))) if match else ""
+    return "the kernel refused the reset" + (f": {why}" if why else "")
+
+
 async def _estop_reset_response(
     estop: Any = None, store: Any = None, generation: int | None = None, stopped_by: str = ""
 ) -> JSONResponse:
@@ -666,7 +677,8 @@ async def _estop_reset_response(
     prompt does anything until the latch is cleared. The reset itself is a
     ``ros2 service call`` (a service is request/response, so no discovery race).
     The kernel enforces a post-estop cooldown; an early call returns
-    ``success=false`` (HTTP 409) so the operator can retry. On success the kernel itself
+    ``success=false`` (HTTP 409, ``error`` carries the kernel's own reason: a cooldown passes,
+    a kernel whose launch is gone needs a new deploy). On success the kernel itself
     releases the HAL and runner on ``/openral/estop_cleared``, naming the newest stop it
     covers (ADR-0140). Re-prompt once this succeeds. With ``generation`` (read from
     ``store.estop_generation`` before the call), a stop recorded while the call was awaited
@@ -726,7 +738,7 @@ async def _estop_reset_response(
             "accepted": accepted,
             "stopped_by": "" if _NOTHING_TO_RESET in stdout else stopped_by,
             "stdout": stdout,
-            **({} if accepted else {"error": "the kernel refused the reset (cooldown?)"}),
+            **({} if accepted else {"error": _reset_refusal(stdout)}),
         },
         status_code=200 if accepted else 409,
     )

@@ -213,7 +213,8 @@ class SafetyStateRecord(BaseModel):
 
     Attributes:
         latched: A fault is latched; only an operator ``/openral/estop_reset``
-            clears it, so no skill can move the robot until then.
+            clears it, so no skill can move the robot until then (``drop_output_gone``:
+            only a new deploy).
         reason: ``drop_reason`` name (``openral_observability.failure_bus.drop_reason_label``),
             ``""`` when clear.
         stamp_ns: When the reasoner received it, on the renderer's own clock
@@ -396,6 +397,11 @@ _CONTROLLER_STATE_REFLECTIONS: dict[str, str] = {
 }
 
 
+#: The one latch no reset releases (``SafetyStatus.DROP_OUTPUT_GONE``, as ``drop_reason_label``
+#: names it): the kernel outlived its launch and refuses every reset.
+_LAUNCH_GONE = "drop_output_gone"
+
+
 #: Payload sources that are a conservative stand-in, not a measured shape
 #: (``AttachmentEvidenceKind``): a stop against one may be the bound, not the object.
 _UNMEASURED_PAYLOAD_KINDS = frozenset({"pinch_fallback", "gripper_closure"})
@@ -415,6 +421,23 @@ def _is_clock_stall(evidence_json: str) -> bool:
     """Whether a deadline miss is the runner's ``clock_stalled`` (the graph clock stopped)."""
     evidence = _decode_evidence(evidence_json)
     return isinstance(evidence, TimeoutEvidence) and evidence.operation.endswith(":clock_stalled")
+
+
+def _reflect_on_timeout(evidence_json: str) -> str:
+    """The hint for a goal that ran out of time: what held it up, when the evidence knows."""
+    evidence = _decode_evidence(evidence_json)
+    if isinstance(evidence, ControllerEvidence) and evidence.state in _CONTROLLER_STATE_REFLECTIONS:
+        return _CONTROLLER_STATE_REFLECTIONS[evidence.state]
+    return (
+        "the robot / simulation clock stopped advancing — the stack is stalled, not "
+        "the skill; do not substitute skills, report it and wait for the clock to resume."
+        if _is_clock_stall(evidence_json)
+        else "the skill timed out on its time budget (a learned policy never ends by itself, "
+        "so this is its usual end; task_outcome, if any, is the verdict). Before "
+        "retrying, look at why: ask query_scene where the object is now (where it "
+        "started, in the hand, fallen, misplaced). Retry the same prompt only if the "
+        "scene is back to where the skill can start; otherwise fix that first or move on."
+    )
 
 
 def _reflect_on_safety_stop(evidence_json: str) -> str:
@@ -541,20 +564,12 @@ def reflect_on_failure(
     if timed_out is None:
         timed_out = "timeout" in detail.lower() or "deadline" in detail.lower()
     if timed_out:
-        evidence = _decode_evidence(evidence_json)
-        if isinstance(evidence, ControllerEvidence):  # the runner knows what held it up
-            known = _CONTROLLER_STATE_REFLECTIONS.get(evidence.state)
-            if known is not None:
-                return known
+        return _reflect_on_timeout(evidence_json)
+    if failure_kind == "FAILURE_SAFETY_ESTOP" and _LAUNCH_GONE in detail:
         return (
-            "the robot / simulation clock stopped advancing — the stack is stalled, not "
-            "the skill; do not substitute skills, report it and wait for the clock to resume."
-            if _is_clock_stall(evidence_json)
-            else "the skill timed out on its time budget (a learned policy never ends by itself, "
-            "so this is its usual end; task_outcome, if any, is the verdict). Before "
-            "retrying, look at why: ask query_scene where the object is now (where it "
-            "started, in the hand, fallen, misplaced). Retry the same prompt only if the "
-            "scene is back to where the skill can start; otherwise fix that first or move on."
+            "the launch that started the robot is gone, so the safety kernel stopped it and "
+            "refuses every reset — do not retry anything; tell the operator to end the deploy "
+            "and start it again."
         )
     typed = _reflect_on_kind(failure_kind, evidence_json)
     if typed is not None:
@@ -1262,6 +1277,12 @@ class ContextRenderer:
         return self._safety is not None and self._safety.latched
 
     @property
+    def safety_needs_restart(self) -> bool:
+        """True while the latched stop is one the kernel never resets: its launch is gone."""
+        st = self._safety
+        return st is not None and st.latched and st.reason.startswith(_LAUNCH_GONE)
+
+    @property
     def inflight_skill(self) -> str | None:
         """rskill_id of the goal currently in flight on the action server, or None."""
         return self._inflight[0] if self._inflight is not None else None
@@ -1612,6 +1633,13 @@ class ContextRenderer:
             return (
                 f"UNKNOWN — {quiet}; treat the robot as stopped and tell the operator "
                 "rather than dispatching motion."
+            )
+        if self.safety_needs_restart:
+            return (
+                f"LATCHED reason={st.reason}{self._age(st.stamp_ns)} — the launch that started "
+                "the robot is gone; the safety kernel refuses every motion and every reset. Do "
+                "not dispatch skills and do not ask for a reset; tell the operator to end the "
+                "deploy and start it again, and wait(until='operator')."
             )
         if st.latched:
             return (

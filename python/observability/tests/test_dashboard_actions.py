@@ -87,16 +87,25 @@ async def _with_manifest(client: httpx.AsyncClient) -> None:
     assert resp.status_code == 200, resp.text
 
 
+_REFUSALS = {
+    "reset_cooldown": "cooldown not elapsed (0.2s < 0.5s)",
+    "reset_orphaned": "whoever started this kernel is gone and nobody reads its output: "
+    "end this deploy and start it again",
+    "reset_quoted": 'can\'t write the stop record: "/x\\y"',  # a repr with escapes
+}
+_ANSWERS = {**_REFUSALS, "reset_nothing": "no estop to reset"}
+
+
 @pytest.fixture
 def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Path]:
     """Put a `ros2` on PATH that appends its argv to a log and answers like ROS would.
 
     ``mode`` picks the answer to ``action send_goal`` / ``service call``: ``accepted``,
     ``rejected``, ``slow`` (no answer for 5 s), ``reset_ok``, ``slow_ok`` (``reset_ok`` after
-    1 s), ``reset_nothing`` (accepted, but nothing was stopped), ``reset_cooldown``,
-    ``no_robot`` (``/openral/estop`` has subscribers, but neither the
-    kernel nor a HAL among them) or ``hal_only`` (a HAL, no kernel). Each call is logged before
-    it answers, so a test can wait for one to be pending.
+    1 s), ``reset_nothing`` (accepted, but nothing was stopped), any mode of ``_REFUSALS``
+    (refused, with the kernel's reason), ``no_robot`` (``/openral/estop`` has subscribers, but
+    neither the kernel nor a HAL among them) or ``hal_only`` (a HAL, no kernel). Each call is
+    logged before it answers, so a test can wait for one to be pending.
     """
 
     def install(mode: str) -> Path:
@@ -151,8 +160,11 @@ def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Pat
             '        print(f"openral_msgs.srv.JogSession_Response(success={ok}, "\n'
             "              f\"message='', session_id='{sid}')\", flush=True)\n"
             "    else:\n"
-            "        said = 'no estop to reset' if mode == 'reset_nothing' else ''\n"
-            '        print(f"response: success={ok}, message={said!r}", flush=True)\n'
+            # Like ros2cli: the repr of the response.
+            f"        said = {_ANSWERS!r}.get(mode, '')\n"
+            "        print('requester: making request: std_srvs.srv.Trigger_Request()\\n')\n"
+            "        print('response:\\nstd_srvs.srv.Trigger_Response('\n"
+            "              f'success={ok}, message={said!r})', flush=True)\n"
         )
         shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
         monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
@@ -677,7 +689,14 @@ async def test_unknown_action_is_404() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("mode", "status", "latched"), [("reset_ok", 200, False), ("reset_cooldown", 409, True)]
+    ("mode", "status", "latched"),
+    [
+        ("reset_ok", 200, False),
+        ("reset_cooldown", 409, True),
+        ("reset_orphaned", 409, True),
+        ("reset_quoted", 409, True),
+        ("reset_unexplained", 409, True),
+    ],
 )
 async def test_estop_reset(
     ros2: Callable[[str], Path], mode: str, status: int, latched: bool
@@ -699,6 +718,10 @@ async def test_estop_reset(
         resp = await client.post("/api/actions/estop_reset", json={"args": {}})
     assert resp.status_code == status, resp.text
     assert resp.json()["stopped_by"] == "drop_external_estop: latched at start: no stop record"
+    # The kernel's own reason, never a guess: waiting helps for a cooldown only.
+    why = _REFUSALS.get(mode)
+    refused = "the kernel refused the reset" + (f": {why}" if why else "")
+    assert resp.json().get("error") == (None if status == 200 else refused)
     assert store.snapshot()["topics"]["safety"]["estopped"] is latched
     assert [a["action"] for a in _announced(log)] == ["estop_reset"]
 
