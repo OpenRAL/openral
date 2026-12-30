@@ -1043,6 +1043,7 @@ if _ROS2_AVAILABLE:
             self._safety_status_sub: Any = None
             self._safety_status: Any = None
             self._safety_status_recv_monotonic: float = 0.0
+            self._safety_status_sent: Any = None
             # When the kernel last sent one newer than the one before it, None until then.
             self._kernel_alive_monotonic: float | None = None
             # Newest NON-latching kernel drop (DROP_* + detail) and when it arrived.
@@ -1449,7 +1450,7 @@ if _ROS2_AVAILABLE:
                 depth=16,
             )
             self._safety_status_sub = self.create_subscription(
-                SafetyStatus, _SAFETY_STATUS_TOPIC, self._on_safety_status, status_qos
+                SafetyStatus, _SAFETY_STATUS_TOPIC, self._on_status_sent, status_qos
             )
             # The kernel's FailureTrigger evidence (CollisionEvidence on a stop,
             # PerceptionStaleEvidence on a freshness drop), forwarded into the
@@ -6025,7 +6026,10 @@ if _ROS2_AVAILABLE:
             # Reward-gate signal: nothing executing now.
             self._publish_active_task("")
 
-        def _on_safety_status(self, msg: object) -> None:
+        def _on_status_sent(self, msg: object, info: Any) -> None:  # reason: rclpy's info dict
+            self._on_safety_status(msg, sent_ns=int(info["source_timestamp"]))
+
+        def _on_safety_status(self, msg: object, sent_ns: int = 0) -> None:
             """Cache the newest ``/openral/safety_status`` (ADR-0096).
 
             The value is read by ``_safety_abort_reason`` when an apply-wait blocks. The
@@ -6044,12 +6048,18 @@ if _ROS2_AVAILABLE:
             with self._safety_evidence_cv:
                 before = self._safety_status
                 kernel_heard = before is not None and before.header.frame_id != PASSTHROUGH_FRAME_ID
+                # What tells a new status from the one that DDS keeps. A simulated kernel stamps
+                # with /clock, which stands still while the robot is stopped: there it is the
+                # time at which the middleware sent it, which a kept one repeats as well.
+                by_send_time = sent_ns > 0 and self.get_parameter("hal_mode").value == "sim"
+                sent = sent_ns if by_send_time else msg.header.stamp  # type: ignore[attr-defined]  # reason: untyped ROS message
                 beside_kernel = passthrough and kernel_heard
                 if not beside_kernel:
                     self._safety_status = msg
                     self._safety_status_recv_monotonic = time.monotonic()
-                    if kernel_heard and before.header.stamp != msg.header.stamp:  # type: ignore[attr-defined]  # reason: untyped ROS message
+                    if kernel_heard and self._safety_status_sent != sent:
                         self._kernel_alive_monotonic = self._safety_status_recv_monotonic
+                    self._safety_status_sent = sent
                     self._safety_evidence_cv.notify_all()
             latched = bool(getattr(msg, "latched", False))
             if beside_kernel and not latched:
@@ -6410,8 +6420,9 @@ if _ROS2_AVAILABLE:
             than the one before it: the kernel publishes one every second while active. The
             first one a new runner gets proves nothing, because DDS keeps it for late readers
             also after the kernel was deactivated; a goal that comes that early waits for the
-            next. Its stamp is only ever compared with the kernel's own, so the clocks of two
-            computers may differ. The Python pass-through, which checks less, does not count
+            next. Its stamp (in a simulation its send time: ``/clock`` can stand still) is only ever
+            compared with the kernel's own, so the clocks of two computers may differ. The Python
+            pass-through, which checks less, does not count
             (``PASSTHROUGH_FRAME_ID``). A latched one refuses the goal in ``_goal_cb`` already.
 
             Raises:

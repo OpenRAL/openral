@@ -162,8 +162,8 @@ class _Rig:
         subscription = self.runner._safety_status_sub
         handle = subscription.callback
 
-        def note(msg: Any) -> None:
-            handle(msg)
+        def note(msg: Any, info: Any) -> None:
+            handle(msg, info)
             passthrough = msg.header.frame_id == PASSTHROUGH_FRAME_ID
             self.handled.append("pass-through" if passthrough else "kernel")
             if not passthrough:
@@ -196,13 +196,13 @@ class _Rig:
             self._executor.spin_once(timeout_sec=0.02)
         assert done() or not required, "timed out"
 
-    def start_kernel(self) -> None:
+    def start_kernel(self, **more: Any) -> None:
         """A kernel comes up on this robot's stop record (none yet: it comes up latched)."""
         from tests.sim.safety._kernel_subprocess import activate_kernel_node, start_kernel
 
         name = f"runner_needs_kernel_{uuid.uuid4().hex[:8]}"
         log = self._tmp / "kernel.log"
-        params = {**_KERNEL_PARAMS, "stop_record_file": str(self._tmp / "robot.stop")}
+        params = {**_KERNEL_PARAMS, "stop_record_file": str(self._tmp / "robot.stop"), **more}
         self._kernel = start_kernel(params, name, log_path=log)
         assert activate_kernel_node(
             name, self._kernel_helper, service_timeout_s=30.0, transition_timeout_s=30.0
@@ -502,6 +502,23 @@ def test_a_simulation_that_has_a_kernel_needs_it_too(rig: Callable[..., _Rig]) -
     for skill in r.skills:
         _assert_refused_for_no_kernel(r.run(skill))
     assert (r.loads, r.reached_robot, r.drives) == ([], [], [])
+
+
+def test_a_simulated_kernel_is_heard_while_its_clock_stands_still(rig: Callable[..., _Rig]) -> None:
+    """``/clock`` stops with the physics, so also while the robot is stopped (here: none at all)."""
+    from openral_core.exceptions import ROSRuntimeError
+
+    r = rig("sim", graph_has_kernel=True)
+    r.start_kernel(use_sim_time=True)
+    r.reset()
+    r.spin(4.0)  # longer than a kernel counts as alive after its last word
+    stamp = r.runner._safety_status.header.stamp
+    assert (stamp.sec, stamp.nanosec) == (0, 0)
+    r.runner._require_kernel()
+    r.kill_kernel()
+    r.spin(4.0)
+    with pytest.raises(ROSRuntimeError, match="safety kernel"):
+        r.runner._require_kernel()
 
 
 def test_a_simulation_composed_without_a_kernel_needs_none(rig: Callable[..., _Rig]) -> None:

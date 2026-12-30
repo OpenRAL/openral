@@ -384,6 +384,23 @@ def _fire_exit(actions: list[object], context: object, target: object, returncod
     return ran
 
 
+def _started_by_the_gate(actions: list[object], context: object) -> list[object]:
+    """What starts once the safety kernel is found free: the robot's driver, the HAL autostart."""
+    from launch.actions import ExecuteProcess, RegisterEventHandler
+    from launch.events.process import ProcessExited
+
+    for h in (a.event_handler for a in actions if isinstance(a, RegisterEventHandler)):
+        wait = getattr(h, "_OnActionEventBase__action_matcher", None)
+        if type(wait) is ExecuteProcess and "wait_for_free_kernel.py" in str(
+            [s.perform(context) for part in wait.cmd for s in part]
+        ):
+            event = ProcessExited(
+                action=wait, name="p", cmd=["p"], cwd=None, env=None, pid=1, returncode=0
+            )
+            return list(h._OnActionEventBase__on_event(event, context))
+    raise AssertionError("nothing waits for a free safety kernel")
+
+
 def test_a_sim_hal_that_never_activates_or_dies_ends_the_graph_non_zero(
     launch_module: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -406,7 +423,7 @@ def test_a_sim_hal_that_never_activates_or_dies_ends_the_graph_non_zero(
 
     (hal_autostart,) = [
         a
-        for a in actions
+        for a in _started_by_the_gate(actions, context)
         if type(a) is ExecuteProcess  # a launch_ros Node subclasses it
         and "lifecycle_autostart.py" in cmd(a)
         and "--node /openral_hal_" in cmd(a)
@@ -449,9 +466,10 @@ def test_a_real_hal_that_never_activates_leaves_the_graph_to_the_operator(
 
     (hal_autostart,) = [
         a
-        for a in actions
+        for a in _started_by_the_gate(actions, context)
         if type(a) is ExecuteProcess
         and "lifecycle_autostart.py" in cmd(a)
         and "--node /openral_hal_" in cmd(a)
     ]
-    assert _fire_exit(actions, context, hal_autostart, 1) == 0
+    # The one that looks at every exit, for a vendor's driver: it only takes a note.
+    assert _fire_exit(actions, context, hal_autostart, 1) == 1
