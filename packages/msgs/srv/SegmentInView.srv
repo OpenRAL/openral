@@ -21,6 +21,11 @@
 #   stamp            — attach instant being asked about. CALLER-owned, not
 #                      server-stamped, so a trace replays against the frame
 #                      captured at that instant (CLAUDE.md §1.8).
+#   exact_stamp      — true: serve only the frame stamped exactly `stamp`, else
+#                      refuse (ROSPerceptionStale) without running the model.
+#                      For a caller that refuses any other frame's mask (the
+#                      object tracker, issue #887). false: the nearest frame
+#                      within the node's skew bound. Ignored for a zero stamp.
 #   camera           — camera selector. Empty = perception node's
 #                      primary/default camera; else one of its configured
 #                      camera ids. NOT a hardcoded name.
@@ -79,6 +84,7 @@ geometry_msgs/Point[] negative_points
 # camera's image pixels. box_valid false = point prompts only, as before.
 bool box_valid
 float32[4] box_xyxy
+bool exact_stamp
 ---
 bool ok
 string camera

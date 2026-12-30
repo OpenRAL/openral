@@ -113,6 +113,9 @@ class TrackerRig:
         )
 
         def segment(req: Any, res: Any) -> Any:  # the ray-cast's own label under the prompt
+            if not req.exact_stamp:  # the real node could answer from another frame (#887)
+                res.failure_reason = "test peer: the tracker must ask for the exact frame"
+                return res
             p = req.tcp_point
             uv = project_point((p.x, p.y, p.z), np.eye(4) if req.frame_id == OPTICAL else rig.t, k)
             n = 0 if uv is None else int(labels[int(uv[1]), int(uv[0])])

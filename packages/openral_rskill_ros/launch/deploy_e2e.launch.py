@@ -7194,8 +7194,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 cast("float", hal_file_params.get("vision_attachment_deadline_s", 0.25))
             ),
             # The tracker's cameras wait for a trailing RGB frame on the tracker's
-            # budget, not the HAL's, and accept a frame two 0.1 s ticks off: a 1080p
-            # BEST_EFFORT stream loses frames under load. A camera the HAL shares too
+            # budget, not the HAL's. The tracker itself asks for the exact frame
+            # (``exact_stamp``); any other request on them accepts one two 0.1 s ticks off:
+            # a 1080p BEST_EFFORT stream loses frames under load. A camera the HAL shares too
             # (restock's head camera) takes them as well: the HAL still drops a reply past
             # its own deadline and re-checks the mask-depth skew itself. *Calibration
             # points.*

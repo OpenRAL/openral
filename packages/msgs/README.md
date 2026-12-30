@@ -62,7 +62,7 @@ Instantaneous queries; none actuates.
 | `QueryScene` | Reasoner's `query_scene`: ask a scene VLM an open-ended question about the current view; returns free text. |
 | `QueryTaskProgress` | Reasoner's `query_task_progress`: ask the reward monitor for windowed progress/success over the co-active VLA's recent frames. Advisory. |
 | `JogSession` | Opens (`/openral/jog_start`) or ends (`/openral/jog_stop`) an operator jog session on the safety kernel (#847). Start returns the session's id, the only key that steps or ends it; it is refused while another session is open (an E-STOP ends any). Served only by the kernel. |
-| `SegmentInView` | HAL attachment-evidence producer asks a promptable segmenter (SAM 2.1) which wrist-frame pixels are the grasped payload. Geometric prompt (a 3-D TCP point) in; raw `mono8` `sensor_msgs/Image[]` candidate masks plus parallel `mask_scores_advisory` out. Plural because only the HAL, which holds the depth frame, can choose between nested hypotheses; scores are trace-only. |
+| `SegmentInView` | HAL attachment-evidence producer asks a promptable segmenter (SAM 2.1) which wrist-frame pixels are the grasped payload. Geometric prompt (a 3-D TCP point) in; raw `mono8` `sensor_msgs/Image[]` candidate masks plus parallel `mask_scores_advisory` out. Plural because only the HAL, which holds the depth frame, can choose between nested hypotheses; scores are trace-only. `exact_stamp` (the object tracker sets it) serves only the frame stamped exactly `stamp`, else refuses without running the model. |
 
 ## Action (`action/`)
 

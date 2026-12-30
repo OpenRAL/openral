@@ -621,6 +621,20 @@ def test_a_zed_bgra8_frame_is_cached_as_bgr_without_the_model() -> None:
         assert (w, h, frame_id) == (width, height, _CAMERA_FRAME)
         assert np.array_equal(np.frombuffer(bgr, np.uint8).reshape(h, w, 3), rgb[..., ::-1])
         assert "top" not in node._frames, "an unsupported encoding must never be cached"
+
+        # Issue #887: a request 50 ms off the cached frame takes it by default (0.1 s skew),
+        # never with ``exact_stamp``.
+        frame.header.stamp.sec = 1
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline and node._frames["wrist"][-1][0] != 1_000_000_000:
+            wrist_pub.publish(frame)
+            time.sleep(0.1)
+        near, exact = type(frame.header.stamp)(sec=1, nanosec=50_000_000), frame.header.stamp
+        node._request_started = time.perf_counter()
+        assert node._frame_for("wrist", near)[0] is not None
+        assert node._frame_for("wrist", exact, exact=True)[0] is not None
+        refused, reason = node._frame_for("wrist", near, exact=True)
+        assert refused is None and reason.startswith("ROSPerceptionStale:")
     finally:
         stop.set()
         if spinner is not None:
