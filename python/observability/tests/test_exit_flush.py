@@ -44,7 +44,8 @@ metrics.get_meter("m").create_counter("c").add(1)
 for i in range(int(sys.argv[2])):
     trace.get_tracer("t").start_span(f"span {i}").end()
 structlog.get_logger("x").warning("last.log")
-print(time.time(), flush=True)
+# One write: ``print`` writes its newline apart, and an exporter's stderr line fell between them.
+sys.stdout.write(f"{time.time()}\\n")
 """
 
 
@@ -215,7 +216,7 @@ threading.Thread(target=work, daemon=True).start()
 configure_observability(service_name="x", endpoint=sys.argv[1].replace("localhost", "127.0.0.1"))
 began = time.monotonic()
 shutdown_observability()
-print("took", time.monotonic() - began < 13.0, flush=True)
+print(f"took {time.monotonic() - began < 13.0}", flush=True)
 os._exit(0)
 """
     with _collector(answers_after_s=0.05) as collector:
