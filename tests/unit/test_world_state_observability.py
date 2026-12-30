@@ -31,6 +31,7 @@ from opentelemetry import metrics
 from opentelemetry.sdk.metrics.export import (
     HistogramDataPoint,
     InMemoryMetricReader,
+    NumberDataPoint,
 )
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
@@ -280,4 +281,5 @@ def test_components_stale_gauge(
             for metric in scope_metric.metrics
             if metric.name == semconv.METRIC_WORLD_STATE_COMPONENTS_STALE
             for point in metric.data.data_points
+            if isinstance(point, NumberDataPoint)
         ] == [1]
