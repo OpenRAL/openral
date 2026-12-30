@@ -3975,15 +3975,16 @@ def _end_by_hand(launches: Iterable[int], drivers: Iterable[int], last: str) -> 
 
     The safety kernel gets no SIGINT, which it records as a normal end, and the next start would
     be free. So the launch, which would pass one on, is halted before the ``drivers`` get theirs.
-    ``last`` ends the rest once they are gone, and one that does not end.
+    ``last`` ends the rest once they are gone, and one that does not end. ``ps -L`` shows each
+    thread: a driver can go on in one after its main thread, and so its process, is <defunct>.
     """
     if not drivers:
         return last
     halt = f"kill -STOP {_pids(launches)}; " if launches else ""
     return (
         f"{halt}kill -INT {_pids(drivers)}\nand once "
-        f"`ps -o pid,stat,args -p {_pids(drivers).replace(' ', ',')}` shows them gone or "
-        "<defunct> (if not after 15 s, use the robot's hardware stop first):\n"
+        f"`ps -L -o pid,stat,args -p {_pids(drivers).replace(' ', ',')}` shows no line, or only "
+        "<defunct> ones (if not after 15 s, use the robot's hardware stop first):\n"
         f"  {last}"
     )
 
@@ -4495,14 +4496,22 @@ def _in_group(pgid: int) -> list[int]:
 def _by_reality(processes: list[_GraphProcess]) -> list[list[_GraphProcess]]:
     """``processes`` of one robot, those of a simulation apart from those that may be real.
 
-    One script can start both. Beside a simulation, a process whose environment cannot be read,
-    or that is no driver, launch or stop node, is taken for the simulation's.
+    One script can start both. Beside a simulation, a process that is no driver, launch or stop
+    node is taken for the simulation's, and so is one whose environment cannot be read, unless it
+    is a launch or driver that no simulation's launch started.
     """
     if not any(p.sim for p in processes):
         return [processes]
-    real = [
-        p for p in processes if not p.sim and p.env is not None and (p.hal or p.launch or p.stops)
-    ]
+
+    def may_be_real(p: _GraphProcess) -> bool:
+        if p.sim or not (p.hal or p.launch or p.stops):
+            return False
+        if p.env is not None:
+            return True
+        above = _launch_above(p.pid)
+        return (p.hal or p.launch) and not (above is not None and above.sim)
+
+    real = [p for p in processes if may_be_real(p)]
     return [part for part in ([p for p in processes if p not in real], real) if part]
 
 
