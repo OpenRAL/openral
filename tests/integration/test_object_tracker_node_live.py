@@ -314,6 +314,33 @@ def test_service_answers_are_fed_on_the_process_timer_never_from_their_callback(
             node.destroy_node()
 
 
+def test_slow_segment_replies_never_pin_the_node_to_one_frame() -> None:
+    """#887: with every reply later than the 2 Hz request period, the node kept asking about the
+    frame it had just been answered on (21 times in a row on a Spark GB10), until the segmenter
+    had dropped it. It now moves on to the newest frame, and still confirms the track."""
+    pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs")
+    from collections import Counter
+
+    with tracker_rig() as rig:
+        rig.segment_delay_s = 1.3
+        node = rig.tracker("tracking")
+        try:
+            rig.declare()
+            assert rig.ground()
+
+            def five_asked() -> bool:
+                rig.frame()
+                time.sleep(0.2)
+                return len(rig.segment_stamps) >= 5
+
+            assert wait(five_asked), rig.segment_stamps
+            per_frame = Counter(rig.segment_stamps)
+            assert max(per_frame.values()) == 1, per_frame
+        finally:
+            node.destroy_node()
+
+
 def test_an_abandoned_service_call_is_removed_from_its_client_at_the_next_issue() -> None:
     """Review finding (#421): the scheduler abandons a request past
     ``segment_budget_wall_s`` and issues the next, but the abandoned call's future stayed in
