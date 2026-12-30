@@ -2049,11 +2049,16 @@ if _ROS2_AVAILABLE:
             """Latch the HAL's own e-stop and publish /openral/estop for ``fault`` (if any)."""
             if fault is None or self._estopped:
                 return
+            unheard: list[str] = []
+            if self._ros_control_transport is not None:
+                unheard = self._ros_control_transport.unheard_topics()
+            cause = f"no controller listens on {', '.join(unheard)}; or " if unheard else ""
             self.get_logger().error(
                 f"hal.tracking_fault joint={fault.joint} target={fault.target:.4f} "
                 f"measured={fault.measured:.4f} error={fault.error:.4f} "
                 f"progress={fault.progress:.4f} window_s={fault.window_s:.2f}: the joint does not "
-                "follow its command (drives not producing torque, or blocked); raising e-stop"
+                f"follow its command ({cause}drives not producing torque, or blocked); raising "
+                "e-stop"
             )
             from std_msgs.msg import Empty
 

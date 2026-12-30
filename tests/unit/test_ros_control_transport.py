@@ -539,6 +539,65 @@ def test_transport_publishes_the_chunks_last_step_to_the_named_controller() -> N
 
 
 @requires_rclpy
+def test_a_command_no_controller_listens_to_is_reported_once_a_second() -> None:
+    """It is sent once and not kept: with no controller on the topic the arm stands still, and
+    nothing said why."""
+    import rclpy
+    from openral_hal.ros_control_transport import RosControlTransport
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.node import Node
+    from structlog.testing import capture_logs
+    from trajectory_msgs.msg import JointTrajectory
+
+    ctx = rclpy.Context()
+    ctx.init()
+    node, controller = Node("t_unheard", context=ctx), Node("t_controller", context=ctx)
+    executor = SingleThreadedExecutor(context=ctx)
+    executor.add_node(controller)
+    topics = ["/left/joint_trajectory", "/right/joint_trajectory"]
+    received: list[JointTrajectory] = []
+    try:
+        tr = RosControlTransport(
+            node, command_topics=topics, joint_names=["j0"], controller_names=["left", "right"]
+        )
+
+        def command() -> list[tuple[str, str]]:
+            with capture_logs() as logs:
+                for topic in topics:
+                    tr.publish(topic, {"joint_targets": [[0.1]], "time_from_start_s": 0.1})
+            said = [entry for entry in logs if entry["event"] == "hal.command_unheard"]
+            assert all(entry["controllers"] == ["left", "right"] for entry in said)
+            return [(entry["log_level"], entry["topic"]) for entry in said]
+
+        controller.create_subscription(JointTrajectory, topics[0], received.append, 10)
+        deadline = time.monotonic() + 10.0
+        while node.count_subscribers(topics[0]) == 0 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        while not received and time.monotonic() < deadline:
+            command()
+            executor.spin_once(timeout_sec=0.05)
+        assert received
+        time.sleep(1.1)
+        said = [entry for _ in range(20) for entry in command()]
+        assert said == [("error", topics[1])], "only the topic without a controller, once"
+        assert tr.unheard_topics() == [topics[1]]
+        time.sleep(1.1)
+        assert command() == [("error", topics[1])], "said again after a second"
+        controller.create_subscription(JointTrajectory, topics[1], received.append, 10)
+        deadline = time.monotonic() + 10.0
+        while tr.unheard_topics() and time.monotonic() < deadline:
+            command()
+            time.sleep(0.02)
+        assert tr.unheard_topics() == []
+        assert command() == []
+    finally:
+        executor.shutdown()
+        controller.destroy_node()
+        node.destroy_node()
+        ctx.shutdown()
+
+
+@requires_rclpy
 def test_transport_rejects_a_topic_the_hal_never_declared() -> None:
     """Contract drift between HAL and transport must be loud, not a dropped command."""
     import rclpy

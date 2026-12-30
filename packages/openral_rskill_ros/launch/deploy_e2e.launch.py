@@ -5573,6 +5573,8 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 ),
                 # The runner refuses every goal on "real" until it hears a live kernel.
                 "hal_mode": hal_mode,
+                # `deadman_watchdog` above always runs: no Nav2 goal before it has heard of it.
+                "needs_deadman": True,
                 # Opt-in object-memory persistence (issue #636); "" = off.
                 "object_memory_path": LaunchConfiguration("object_memory_path").perform(context),
                 # 512 px RoboCasa renders can arrive at ~0.6 Hz wall time while

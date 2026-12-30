@@ -17,7 +17,7 @@ and every non-literal `failure_bus.topic_for(<source>)` is `{source}`, a `Failur
 Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 `just lint` and pre-commit fail when this page is stale.
 
-## Topics (67)
+## Topics (68)
 
 | Name | Type | Publishers | Subscribers |
 |---|---|---|---|
@@ -62,6 +62,7 @@ Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 | `/openral/prompt` | `openral_msgs/PromptStamped` | packages/openral_prompt_router/openral_prompt_router/prompt_router_node.py (PromptRouterNode.on_configure)<br>packages/openral_reasoner_ros/openral_reasoner_ros/reasoner_node.py (ReasonerNode.on_configure) | packages/openral_reasoner_ros/openral_reasoner_ros/reasoner_node.py (ReasonerNode.on_configure) |
 | `/openral/prompt_in/dashboard` | `openral_msgs/PromptStamped` | python/observability/src/openral_observability/dashboard/estop_publisher.py (EstopPublisher._start) | — |
 | `/openral/result_only_goal` | `openral_msgs/ResultOnlyGoal` | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure) | packages/openral_safety_watchdog/openral_safety_watchdog/deadman_watchdog_node.py (DeadmanWatchdogNode.on_configure) [param `result_only_topic`] |
+| `/openral/result_only_goal_watched` | `action_msgs/GoalInfo` | packages/openral_safety_watchdog/openral_safety_watchdog/deadman_watchdog_node.py (DeadmanWatchdogNode.on_configure) | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure) |
 | `/openral/reward/active_task` | `std_msgs/String` | packages/openral_reasoner_ros/openral_reasoner_ros/reasoner_node.py (ReasonerNode.on_configure)<br>packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure) | packages/openral_perception_ros/openral_perception_ros/reward_monitor_node.py (main.RewardMonitorNode.__init__)<br>packages/openral_reasoner_ros/openral_reasoner_ros/completion_check_node.py (CompletionCheckNode.__init__)<br>python/hal/src/openral_hal/lifecycle.py (ManifestHALLifecycleNode._subscribe_active_task) |
 | `/openral/safe_action` | `openral_msgs/ActionChunk` | cpp/openral_safety_kernel/src/lifecycle_kernel.cpp<br>packages/openral_safety/openral_safety/supervisor_node.py (SafetyPassthroughNode.on_configure) | packages/openral_safety_watchdog/openral_safety_watchdog/deadman_watchdog_node.py (DeadmanWatchdogNode.on_configure)<br>packages/world_state/openral_world_state_ros/object_tracker_node.py (make_object_tracker_node.ObjectTrackerNode._subscribe)<br>python/hal/src/openral_hal/lifecycle.py (HALLifecycleNodeBase.on_activate) |
 | `/openral/safety/external_torque` | `sensor_msgs/JointState` | cpp/openral_safety_kernel/src/lifecycle_kernel.cpp | — |

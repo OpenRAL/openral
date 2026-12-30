@@ -130,6 +130,9 @@ log = structlog.get_logger(__name__)
 #: trajectory that arrives late is worse than one that is dropped and resent.
 _COMMAND_DEPTH = 1
 
+#: At most one `hal.command_unheard` per topic in this time, while nobody listens on it.
+_UNHEARD_LOG_PERIOD_S = 1.0
+
 #: State QoS. `joint_state_broadcaster` publishes RELIABLE, and a BEST_EFFORT
 #: subscriber is compatible with a RELIABLE publisher, so this reads a live
 #: broadcaster while still tolerating a lossy link.
@@ -240,6 +243,9 @@ class RosControlTransport:
             topic: node.create_publisher(_message_type(self._kinds[topic]), topic, command_qos)
             for topic in command_topics
         }
+
+        # Topic -> `time.monotonic()` of its last `hal.command_unheard`, while nobody listens.
+        self._unheard: dict[str, float] = {}
 
         state_qos = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -398,7 +404,7 @@ class RosControlTransport:
             # check above is therefore the only guard available.
             command = Float64MultiArray()
             command.data = [float(v) for v in last_step]
-            publisher.publish(command)
+            self._send(publisher, topic, command)
             return
 
         from trajectory_msgs.msg import (  # noqa: PLC0415  # reason: ROS-only dep
@@ -429,7 +435,36 @@ class RosControlTransport:
             point.time_from_start.sec = int(seconds)
             point.time_from_start.nanosec = int((seconds - int(seconds)) * 1e9)
             traj.points.append(point)
-        publisher.publish(traj)
+        self._send(publisher, topic, traj)
+
+    def _send(
+        self,
+        publisher: Any,  # noqa: ANN401  # reason: rclpy publisher is untyped without a ROS install
+        topic: str,
+        message: Any,  # noqa: ANN401  # reason: a ROS message of the topic's type
+    ) -> None:
+        """Publish one command, and say so when no controller can hear it.
+
+        A command is sent once and not kept (VOLATILE). No subscriber is certain loss; a
+        subscriber proves nothing: DDS counts a killed controller for up to 20 s.
+        """
+        if publisher.get_subscription_count() > 0:
+            self._unheard.pop(topic, None)
+        else:
+            now = time.monotonic()
+            if now - self._unheard.get(topic, -math.inf) >= _UNHEARD_LOG_PERIOD_S:
+                self._unheard[topic] = now
+                log.error(
+                    "hal.command_unheard",
+                    topic=topic,
+                    controllers=list(self._controller_names),
+                    detail="no controller listens on this topic: the command is lost",
+                )
+        publisher.publish(message)
+
+    def unheard_topics(self) -> list[str]:
+        """Command topics on which nobody listened when the newest command was sent."""
+        return sorted(self._unheard)
 
     def state(self) -> dict[str, object]:
         """Return the newest joint state of the joints heard so far, in the HAL's order.
@@ -701,7 +736,7 @@ class RosControlTransport:
         twist = Twist()
         twist.linear.x, twist.linear.y, twist.linear.z = values[0], values[1], values[2]
         twist.angular.x, twist.angular.y, twist.angular.z = values[3], values[4], values[5]
-        publisher.publish(twist)
+        self._send(publisher, topic, twist)
 
     def _publish_joint_command_trajectory(
         self,
@@ -758,7 +793,7 @@ class RosControlTransport:
         traj.names = list(names)
         traj.position = [v for row in rows for v in row]
         traj.horizon = len(rows)
-        publisher.publish(traj)
+        self._send(publisher, topic, traj)
 
     # ── Introspection ─────────────────────────────────────────────────────────
 

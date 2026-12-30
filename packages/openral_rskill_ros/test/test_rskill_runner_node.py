@@ -2791,12 +2791,21 @@ def test_an_estop_ends_an_in_flight_wrapped_nav2_goal(accept_cancel: bool) -> No
     pytest.importorskip("nav2_msgs")
     import rclpy
     from openral_msgs.action import ExecuteRskill
+    from openral_msgs.msg import ResultOnlyGoal
+    from rclpy.qos import QoSDurabilityPolicy, QoSProfile
 
     from tests.integration.fakes.action_servers import held_navigate_to_pose_server
 
     outcomes: list[str] = []
+    told: list[bool] = []  # the deadman, about an unconfirmed cancel
     with _compose_harness(resolver=_nav2_skill_resolver()) as (executor, runtime, _s, _o):
         nav2_side = rclpy.create_node("openral_test_nav2_held")
+        nav2_side.create_subscription(
+            ResultOnlyGoal,
+            "/openral/result_only_goal",
+            lambda msg: told.append(msg.cancel_unconfirmed),
+            QoSProfile(depth=10, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL),
+        )
         server = held_navigate_to_pose_server(
             nav2_side, outcomes, accept_cancel=accept_cancel, hold_s=30.0
         )
@@ -2809,7 +2818,9 @@ def test_an_estop_ends_an_in_flight_wrapped_nav2_goal(accept_cancel: bool) -> No
             rig.estop()
             result = rig.result(handle, 11.0)
             ended_when_reported = list(outcomes)
+            rig.spin_until(lambda: any(told) is not accept_cancel, 3.0, "the deadman to be told")
             if not accept_cancel:
+                assert told[-1], "the deadman must hold the robot: Nav2 may still drive it"
                 # The stopped goal may still be driving: a reset must not let a new one in.
                 rig.estop_cleared()
                 rig.spin_until(
@@ -2818,6 +2829,7 @@ def test_an_estop_ends_an_in_flight_wrapped_nav2_goal(accept_cancel: bool) -> No
                 assert not rig.send(_nav2_goal(60.0)).accepted
                 server.release()  # the held goal ends at its server
                 rig.spin_until(lambda: "succeeded" in outcomes, 3.0, "the held goal to end")
+                rig.spin_until(lambda: not told[-1], 3.0, "the deadman to be told of the end")
                 _spin_for(executor, 0.3)  # its result reaches the runner's client
                 assert rig.send(_nav2_goal(60.0)).accepted
         finally:
@@ -2835,6 +2847,335 @@ def test_an_estop_ends_an_in_flight_wrapped_nav2_goal(accept_cancel: bool) -> No
     else:
         assert "may still be running" in result.failure_reason
         assert ended_when_reported == ["executing"], "the held goal should still be running"
+
+
+@contextmanager
+def _listener(executor: Any, kind: str) -> Iterator[Any]:
+    """Who reads the announcements: an ``active`` or ``inactive`` deadman, a ``recorder``, or
+    ``nobody``. Yields the node."""
+    import rclpy
+    from openral_msgs.msg import ResultOnlyGoal
+    from openral_safety_watchdog.deadman_watchdog_node import DeadmanWatchdogNode
+    from rclpy.qos import QoSDurabilityPolicy, QoSProfile
+
+    if kind == "recorder":  # as `ros2 bag record -a` subscribes
+        node: Any = rclpy.create_node("openral_test_recorder")
+        latest = QoSProfile(depth=1, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
+        node.create_subscription(
+            ResultOnlyGoal, "/openral/result_only_goal", lambda _: None, latest
+        )
+    elif kind == "nobody":
+        yield None
+        return
+    else:
+        node = DeadmanWatchdogNode()
+        status = "/openral/execute_rskill/_action/status"  # as the deploy sets it
+        node.set_parameters([rclpy.parameter.Parameter("arm_status_topic", value=status)])
+        node.trigger_configure()
+        if kind == "active":
+            node.trigger_activate()
+    executor.add_node(node)
+    try:
+        yield node
+    finally:
+        executor.remove_node(node)
+        node.destroy_node()
+
+
+@pytest.mark.parametrize("listener", ["active", "inactive", "recorder", "nobody"])
+def test_an_unconfirmed_cancel_does_not_claim_a_stop_that_nobody_makes(
+    listener: str, capfd: pytest.CaptureFixture[str]
+) -> None:
+    import threading
+
+    from openral_msgs.msg import ResultOnlyGoal
+
+    with (
+        _compose_harness() as (executor, runtime, _s, _o),
+        _listener(executor, listener),
+    ):
+        runner = runtime.skill_runner_node
+        deadline = time.monotonic() + 10.0
+        while listener != "nobody" and not runner._result_only_pub.get_subscription_count():
+            assert time.monotonic() < deadline
+            executor.spin_once(timeout_sec=0.05)
+        _spin_for(executor, 1.0)  # the answer's topic has connected too
+        capfd.readouterr()
+        report = threading.Thread(
+            target=runner._report_unconfirmed_cancel, args=(ResultOnlyGoal(rskill_id="nav"), True)
+        )
+        report.start()
+        while report.is_alive():
+            executor.spin_once(timeout_sec=0.02)
+        said = capfd.readouterr().err
+    assert "rskill_runner.cancel_unconfirmed" in said
+    assert ("the deadman stops it" in said) == (listener == "active"), said
+    assert ("NOTHING STOPS IT" in said) != (listener == "active"), said
+
+
+@pytest.mark.parametrize(
+    ("needs", "listener"),
+    [
+        (True, "active"),
+        (True, "inactive"),
+        (True, "recorder"),
+        (True, "nobody"),
+        (False, "nobody"),
+    ],
+)
+def test_nav2_gets_no_goal_that_no_active_deadman_watches(needs: bool, listener: str) -> None:
+    """Otherwise nothing stops the robot when the runner dies in the first seconds."""
+    pytest.importorskip("nav2_msgs")
+    import rclpy
+    from openral_core import ControllerEvidence
+    from openral_msgs.action import ExecuteRskill
+
+    from tests.integration.fakes.action_servers import held_navigate_to_pose_server
+
+    drives: list[str] = []
+    with (
+        _compose_harness(
+            resolver=_nav2_skill_resolver(), runner_parameters={"needs_deadman": needs}
+        ) as (executor, runtime, _s, _o),
+        _listener(executor, listener),
+    ):
+        nav2_side = rclpy.create_node("openral_test_nav2_deadman")
+        server = held_navigate_to_pose_server(nav2_side, drives, hold_s=0.2)
+        executor.add_node(nav2_side)
+        rig = _EstopRig(executor, runtime)
+        try:
+            result = rig.result(rig.send(_nav2_goal(60.0)), 15.0)
+        finally:
+            rig.close()
+            server.destroy()
+            executor.remove_node(nav2_side)
+            nav2_side.destroy_node()
+
+    if needs and listener != "active":
+        assert result.failure_kind == ExecuteRskill.Result.FAILURE_RUNTIME_ERROR
+        evidence = ControllerEvidence.model_validate_json(result.evidence_json)
+        assert (evidence.controller_name, evidence.state) == ("deadman_watchdog", "deadman_absent")
+        assert "send the goal again" in result.failure_reason
+        assert drives == []
+    else:
+        assert result.success, result.failure_reason
+        assert "succeeded" in drives
+
+
+def test_a_stop_while_a_nav2_goal_waits_for_the_deadman_ends_it_as_stopped() -> None:
+    """Not as a fault that the reasoner tries again."""
+    pytest.importorskip("nav2_msgs")
+    import rclpy
+    from openral_msgs.action import ExecuteRskill
+
+    from tests.integration.fakes.action_servers import held_navigate_to_pose_server
+
+    drives: list[str] = []
+    with _compose_harness(
+        resolver=_nav2_skill_resolver(), runner_parameters={"needs_deadman": True}
+    ) as (executor, runtime, _s, _o):
+        nav2_side = rclpy.create_node("openral_test_nav2_waiting")
+        server = held_navigate_to_pose_server(nav2_side, drives, hold_s=0.2)
+        executor.add_node(nav2_side)
+        rig = _EstopRig(executor, runtime)
+        runner = runtime.skill_runner_node
+        asked: list[float] = []
+        ask = runner._publish_unless_shut_down
+
+        def _ask(publisher: Any, msg: Any, what: str) -> bool:
+            if publisher is runner._result_only_pub:
+                asked.append(time.monotonic())
+            return bool(ask(publisher, msg, what))
+
+        runner._publish_unless_shut_down = _ask
+        try:
+            handle = rig.send(_nav2_goal(60.0))
+            rig.spin_until(lambda: len(asked) >= 2, 15.0, "the runner to wait for the deadman")
+            rig.estop()
+            result = rig.result(handle, 10.0)
+        finally:
+            rig.close()
+            server.destroy()
+            executor.remove_node(nav2_side)
+            nav2_side.destroy_node()
+    assert result.failure_kind == ExecuteRskill.Result.FAILURE_SAFETY_ESTOP, result.failure_reason
+    assert drives == []
+
+
+def test_a_cancel_that_nav2_refuses_ends_as_the_deadmans_stop_and_is_settled_after_a_cleanup() -> (
+    None
+):
+    """A person has to reset the robot: "cancelled" would have the reasoner send the next goal.
+
+    The runner is cleaned up while Nav2 still drives. When Nav2 ends, the deadman hears it, and the
+    next reset holds.
+    """
+    pytest.importorskip("nav2_msgs")
+    import rclpy
+    from openral_msgs.action import ExecuteRskill
+
+    from tests.integration.fakes.action_servers import held_navigate_to_pose_server
+
+    drives: list[str] = []
+    with (
+        _compose_harness(
+            resolver=_nav2_skill_resolver(), runner_parameters={"needs_deadman": True}
+        ) as (executor, runtime, _s, _o),
+        _listener(executor, "active") as deadman,
+    ):
+        nav2_side = rclpy.create_node("openral_test_nav2_refuses")
+        server = held_navigate_to_pose_server(nav2_side, drives, accept_cancel=False, hold_s=30.0)
+        executor.add_node(nav2_side)
+        rig = _EstopRig(executor, runtime)
+        try:
+            handle = rig.send(_nav2_goal(60.0))
+            rig.spin_until(lambda: "executing" in drives, 15.0, "Nav2 to start the goal")
+            handle.cancel_goal_async()
+            result = rig.result(handle, 11.0)
+            assert deadman._cancel_unconfirmed
+            runner = runtime.skill_runner_node
+            runner.trigger_deactivate()
+            runner.trigger_cleanup()
+            _spin_for(executor, 0.3)
+            assert deadman._cancel_unconfirmed, "Nav2 still drives"
+            server.release()
+            rig.spin_until(
+                lambda: not deadman._cancel_unconfirmed, 5.0, "the deadman to hear of the end"
+            )
+        finally:
+            server.release()
+            rig.close()
+            server.destroy()
+            executor.remove_node(nav2_side)
+            nav2_side.destroy_node()
+    assert result.failure_kind == ExecuteRskill.Result.FAILURE_SAFETY_ESTOP, result.failure_reason
+    assert "may still be running" in result.failure_reason
+
+
+def _hears_a_reset(deadman: Any) -> None:
+    """The kernel stops, and a person resets it."""
+    from openral_msgs.msg import SafetyStatus
+
+    for latched in (True, False):
+        status = SafetyStatus(latched=latched)
+        status.header.stamp = deadman.get_clock().now().to_msg()
+        deadman._on_safety_status(status)
+
+
+@contextmanager
+def _driving(executor: Any, runtime: Any, **server: Any) -> Iterator[tuple[_EstopRig, Any, Any]]:
+    """Nav2 drives for the runner, and refuses a cancel; yields the rig, its goal and Nav2."""
+    import rclpy
+
+    from tests.integration.fakes.action_servers import held_navigate_to_pose_server
+
+    drives: list[str] = []
+    nav2_side = rclpy.create_node("openral_test_nav2_drives")
+    nav2 = held_navigate_to_pose_server(nav2_side, drives, accept_cancel=False, **server)
+    executor.add_node(nav2_side)
+    rig = _EstopRig(executor, runtime)
+    try:
+        handle = rig.send(_nav2_goal(60.0))
+        rig.spin_until(lambda: "executing" in drives, 15.0, "Nav2 to start the goal")
+        yield rig, handle, nav2
+    finally:
+        nav2.release()
+        rig.close()
+        nav2.destroy()
+        executor.remove_node(nav2_side)
+        nav2_side.destroy_node()
+
+
+def test_a_cleanup_during_the_cancel_does_not_lose_the_goals_end() -> None:
+    """The cleanup took the wrapped client away while its goal was open: the deadman was told that
+    the cancel is unconfirmed, and never that the goal has ended."""
+    pytest.importorskip("nav2_msgs")
+    with (
+        _compose_harness(
+            resolver=_nav2_skill_resolver(), runner_parameters={"needs_deadman": True}
+        ) as (executor, runtime, _s, _o),
+        _listener(executor, "active") as deadman,
+        _driving(executor, runtime) as (rig, _handle, nav2),
+    ):
+        runner = runtime.skill_runner_node
+        runner.trigger_deactivate()
+        runner.trigger_cleanup()
+        rig.spin_until(lambda: deadman._cancel_unconfirmed, 5.0, "the deadman to be told")
+        nav2.release()
+        rig.spin_until(lambda: not deadman._cancel_unconfirmed, 5.0, "it to hear of the end")
+        rig.spin_until(lambda: runner._active_goal is None, 10.0, "the runner's goal to end")
+        with _listener(executor, "active") as later:
+            rig.spin_until(
+                lambda: later._result_only_sub.get_publisher_count() > 0, 10.0, "the runner"
+            )
+            _spin_for(executor, 1.0)
+            assert not later._live_goal_ids and not later._cancel_unconfirmed
+        _hears_a_reset(deadman)
+        assert not deadman._triggered
+        _spin_for(executor, 7.0)  # longer than the 5 s after which a silent runner is dead
+        assert not deadman._triggered, "the reset does not hold"
+
+
+def test_shutting_the_runner_down_while_it_drives_cancels_nav2s_goal() -> None:
+    """It heard no stop any more, and its repeats kept the deadman from stopping the robot."""
+    pytest.importorskip("nav2_msgs")
+    with (
+        _compose_harness(
+            resolver=_nav2_skill_resolver(), runner_parameters={"needs_deadman": True}
+        ) as (executor, runtime, _s, _o),
+        _listener(executor, "active") as deadman,
+        _driving(executor, runtime) as (rig, _handle, _nav2),
+    ):
+        runtime.skill_runner_node.trigger_shutdown()
+        rig.spin_until(lambda: deadman._cancel_unconfirmed, 5.0, "the cancel, which is refused")
+
+
+def test_a_deadman_that_starts_after_the_runners_cleanup_watches_no_old_goal() -> None:
+    """DDS keeps the last announcement for it, and no status says any more that the goal ended:
+    it stopped the robot after 5 s, and again after every reset."""
+    pytest.importorskip("nav2_msgs")
+    with (
+        _compose_harness(resolver=_nav2_skill_resolver()) as (executor, runtime, _s, _o),
+        _driving(executor, runtime, hold_s=0.2) as (rig, handle, _nav2),
+    ):
+        assert rig.result(handle, 15.0).success
+        runtime.skill_runner_node.trigger_deactivate()
+        runtime.skill_runner_node.trigger_cleanup()
+        with _listener(executor, "active") as deadman:
+            rig.spin_until(
+                lambda: deadman._result_only_sub.get_publisher_count() > 0, 10.0, "the runner"
+            )
+            _spin_for(executor, 1.0)
+            assert not deadman._live_goal_ids
+
+
+def test_a_deadman_that_missed_the_end_of_a_goal_hears_it_after_its_next_stop() -> None:
+    """The end is sent once, and the next goal's announcement replaces it for a deadman that was
+    frozen: it stopped the robot after every reset, until the deploy was restarted."""
+    pytest.importorskip("nav2_msgs")
+    from openral_msgs.msg import ResultOnlyGoal
+
+    with (
+        _compose_harness(
+            resolver=_nav2_skill_resolver(), runner_parameters={"needs_deadman": True}
+        ) as (executor, runtime, _s, _o),
+        _listener(executor, "active") as deadman,
+        _driving(executor, runtime) as (rig, handle, nav2),
+    ):
+        handle.cancel_goal_async()
+        rig.result(handle, 11.0)
+        assert deadman._cancel_unconfirmed
+        executor.remove_node(deadman)  # it is frozen
+        nav2.release()
+        runner = runtime.skill_runner_node
+        _spin_for(executor, 2.0)  # the runner hears of the end, and says so
+        runner._result_only_pub.publish(ResultOnlyGoal(goal_uuid=[7] * 16, rskill_id="next"))
+        _spin_for(executor, 0.5)
+        executor.add_node(deadman)
+        _spin_for(executor, 0.5)
+        assert deadman._cancel_unconfirmed, "the premise: it has missed the end"
+        _hears_a_reset(deadman)
+        rig.spin_until(lambda: not deadman._cancel_unconfirmed, 5.0, "it to hear of the end")
 
 
 def test_a_goal_that_completes_under_a_latched_estop_is_not_a_success() -> None:

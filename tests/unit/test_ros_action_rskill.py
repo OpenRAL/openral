@@ -1135,6 +1135,7 @@ def fibonacci_server() -> Any:
         )
         return node, name, terminal
 
+    start.stop = stop  # type: ignore[attr-defined]  # reason: lets a test end the held goals
     spin = threading.Thread(target=executor.spin, daemon=True)
     spin.start()
     try:
@@ -1227,6 +1228,74 @@ def test_cancel_without_a_terminal_result_is_bounded(
     with pytest.raises(ROSRuntimeError, match="not confirmed terminated"):
         skill._send_action_goal_and_await_result()
     assert time.monotonic() - t0 < 3.0
+
+
+@pytest.mark.parametrize(
+    ("policy", "after_s"),
+    [("accept", None), ("reject", 0.5), ("ignore", 0.5)],
+    ids=["confirmed", "refused", "no-end-reported"],
+)
+def test_an_unconfirmed_cancel_is_reported_until_the_server_ends_the_goal(
+    fibonacci_server: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    policy: _CancelPolicy,
+    after_s: float | None,
+) -> None:
+    """The server may still drive the robot. The runner has it stopped long before the wait for
+    the confirmation is over, and it stays reported until the server says that the goal ended."""
+    from openral_core.exceptions import ROSRuntimeError
+    from openral_rskill import ros_action_rskill
+
+    monkeypatch.setattr(ros_action_rskill, "_CANCEL_UNCONFIRMED_S", 0.5)
+    monkeypatch.setattr(ros_action_rskill, "_CANCEL_CONFIRM_TIMEOUT_S", 1.5)
+    node, name, terminal = fibonacci_server(policy)
+    skill = _skill_on_real_server(node, name)
+    asked: list[float] = []
+    reports: list[tuple[bool, float]] = []
+
+    def stop() -> str:
+        asked.append(time.monotonic())
+        return "cancel requested"
+
+    skill.stop_check = stop
+    skill.report_unconfirmed_cancel = lambda open_: reports.append((open_, time.monotonic()))
+    with pytest.raises(ROSDeadlineMissed if after_s is None else ROSRuntimeError):
+        skill._send_action_goal_and_await_result()
+    if after_s is None:
+        assert reports == []
+        return
+    assert [open_ for open_, _ in reports] == [True], "reported once, and not as ended"
+    assert after_s <= reports[0][1] - asked[0] < after_s + 0.7
+    fibonacci_server.stop.set()  # the server ends the goal at last
+    deadline = time.monotonic() + 5.0
+    while len(reports) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert [open_ for open_, _ in reports] == [True, False]
+    assert terminal == ["aborted"]
+
+
+def test_a_refused_cancel_of_a_goal_that_ends_at_that_moment_is_not_reported(
+    fibonacci_server: Any,
+) -> None:
+    """A server refuses the cancel of a goal that has just ended, and its result comes a moment
+    later. The robot was stopped for it, and a person had to reset it."""
+    import threading
+
+    node, name, terminal = fibonacci_server("reject")
+    skill = _skill_on_real_server(node, name)
+    reports: list[bool] = []
+
+    def stop() -> str:
+        threading.Timer(0.2, fibonacci_server.stop.set).start()
+        return "cancel requested"
+
+    skill.stop_check = stop
+    skill.report_unconfirmed_cancel = reports.append
+    with pytest.raises(ROSDeadlineMissed, match="cancel requested"):
+        skill._send_action_goal_and_await_result()
+    assert terminal == ["aborted"]
+    assert reports == []
+    assert skill.unterminated_result_future is None, "the runner would refuse the next goal"
 
 
 # ── rejected goals name the server's lifecycle state ─────────────────────────
@@ -1383,6 +1452,7 @@ def test_a_waypoint_not_yet_commanded_is_never_taken_as_reached() -> None:
 
 def test_a_retired_action_client_is_destroyed_despite_jazzys_second_removal() -> None:
     """Jazzy's ``ActionClient.destroy`` removes the waitable we already removed: ValueError."""
+    import threading
     from types import SimpleNamespace
 
     from openral_rskill import ros_action_rskill as mod
@@ -1399,6 +1469,8 @@ def test_a_retired_action_client_is_destroyed_despite_jazzys_second_removal() ->
     fake = SimpleNamespace(
         _client=fresh,
         _interface_kind="action",
+        _client_lock=threading.Lock(),
+        _client_waits=False,
         _node=SimpleNamespace(remove_waitable=removed.append),
         unterminated_result_future=None,
     )
@@ -1415,6 +1487,7 @@ def test_a_retired_action_client_is_destroyed_despite_jazzys_second_removal() ->
 
 def test_a_client_whose_goal_never_confirmed_ended_stays_in_the_wait_set() -> None:
     """The runner refuses goals until that result future completes: it must be able to."""
+    import threading
     from types import SimpleNamespace
 
     from openral_rskill import ros_action_rskill as mod
@@ -1423,6 +1496,8 @@ def test_a_client_whose_goal_never_confirmed_ended_stays_in_the_wait_set() -> No
     fake = SimpleNamespace(
         _client=object(),
         _interface_kind="action",
+        _client_lock=threading.Lock(),
+        _client_waits=False,
         _node=SimpleNamespace(remove_waitable=removed.append),
         unterminated_result_future=SimpleNamespace(done=lambda: False),
     )
@@ -1438,6 +1513,8 @@ def test_a_client_whose_goal_never_confirmed_ended_stays_in_the_wait_set() -> No
     nxt = SimpleNamespace(
         _client=object(),
         _interface_kind="action",
+        _client_lock=threading.Lock(),
+        _client_waits=False,
         _node=SimpleNamespace(remove_waitable=removed.append),
         unterminated_result_future=None,
     )

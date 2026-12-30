@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import threading
 import time
 from bisect import bisect_right
 from collections.abc import Callable, Mapping, Sequence
@@ -107,6 +108,12 @@ _FUTURE_POLL_INTERVAL_S = 0.02
 # cancel response, then the terminal result). Past it the enclosing goal fails with
 # ROSRuntimeError naming the possibly still-running wrapped goal, never silently.
 _CANCEL_CONFIRM_TIMEOUT_S = 5.0
+
+# So long after it asked for the cancel, without the end confirmed, the robot is stopped: the
+# wrapped server may still drive it. The waits above go on, for a late confirmation.
+_CANCEL_UNCONFIRMED_S = 2.0
+# A server also refuses the cancel of a goal that has just ended: its result may be on its way.
+_REFUSED_CANCEL_ENDS_S = 0.5
 
 # action_msgs/srv/CancelGoal.Response return codes.
 _CANCEL_ERROR_NONE = 0
@@ -567,6 +574,9 @@ class ROSActionRskill(rSkillBase):
         self._interface_kind: str = ""  # "action" | "service"
         self._interface_type: type | None = None
         self._client: Any = None
+        # Whether a thread waits for its action goal, and a shutdown came meanwhile.
+        self._client_lock = threading.Lock()
+        self._client_waits = self._shutdown_after_wait = False
         self._goal_dict: dict[str, Any] = {}
         # Worst per-joint error that counts as arrived (goal key ``arrival_tolerance_rad``).
         self._arrival_tol: float = _FINAL_WAYPOINT_TOL_RAD
@@ -617,6 +627,10 @@ class ROSActionRskill(rSkillBase):
         # Set by the runner: called on every poll of a wrapped wait, also one that cannot be
         # stopped (the goal's acceptance, its cancel). It shows that this goal is waited for.
         self.while_waiting: Callable[[], None] | None = None
+        # Set by the runner for a wrapped goal that drives the robot: called with ``True`` when
+        # its server refused the cancel or has not confirmed the end for a while, and then with
+        # ``False`` once the server has reported the end, however late (from the node's executor).
+        self.report_unconfirmed_cancel: Callable[[bool], None] | None = None
         # The result future of a wrapped goal whose cancel the server rejected or never
         # confirmed: it may still be driving the robot. The runner refuses new goals until
         # it is done.
@@ -765,7 +779,14 @@ class ROSActionRskill(rSkillBase):
         its current wait set took its pending feedback from a freed handle and the runner
         process died before the goal's result went out (aisle m26: the drive succeeded, the
         reasoner waited 25 min on it).
+
+        While a goal runs, the thread that waits for it does this when it is done: without the
+        client nobody hears that the goal was accepted, was cancelled or has ended.
         """
+        with self._client_lock:
+            if self._client_waits:
+                self._shutdown_after_wait = True
+                return
         if self._client is None:
             return
         try:
@@ -1139,6 +1160,19 @@ class ROSActionRskill(rSkillBase):
         )
 
     def _send_action_goal_and_await_result(self) -> Any:  # noqa: ANN401  # reason: arbitrary IDL result type
+        """Send the cached goal and wait for its end; a shutdown meanwhile follows it."""
+        with self._client_lock:
+            self._client_waits = True
+        try:
+            return self._run_action_goal()
+        finally:
+            with self._client_lock:
+                self._client_waits, shut_down = False, self._shutdown_after_wait
+                self._shutdown_after_wait = False
+            if shut_down:
+                self._shutdown_impl()
+
+    def _run_action_goal(self) -> Any:  # noqa: ANN401  # reason: arbitrary IDL result type
         """Send the cached goal, poll the goal handle + result futures."""
         assert self._interface_type is not None
         goal_msg = self._interface_type.Goal()  # type: ignore[attr-defined]  # reason: dynamically imported action IDL class — every rosidl action type carries a Goal nested class
@@ -1307,12 +1341,29 @@ class ROSActionRskill(rSkillBase):
         The enclosing goal keeps ownership until the wrapped server confirms the
         goal ended, so the runner cannot accept a new goal while the old one still
         drives the robot. Both waits are wall clock, not stoppable, and bounded by
-        ``_CANCEL_CONFIRM_TIMEOUT_S``.
+        ``_CANCEL_CONFIRM_TIMEOUT_S``. A refused cancel with no end within
+        ``_REFUSED_CANCEL_ENDS_S``, or no end within ``_CANCEL_UNCONFIRMED_S`` of asking, goes
+        to ``report_unconfirmed_cancel``.
 
         Raises:
             ROSRuntimeError: The server rejected the cancel, or no terminal result
                 arrived within the bound — the wrapped goal may still be running.
         """
+        report = self.report_unconfirmed_cancel
+        asked_at, reported = time.monotonic(), False
+
+        def unconfirmed() -> None:
+            nonlocal reported
+            if report is None or reported or result_future.done():
+                return
+            reported = True
+            report(True)
+            result_future.add_done_callback(lambda _: report(False))
+
+        def watch_the_time() -> None:
+            if time.monotonic() - asked_at >= _CANCEL_UNCONFIRMED_S:
+                unconfirmed()
+
         try:
             cancel_future = goal_handle.cancel_goal_async()
             self._poll_future(
@@ -1321,6 +1372,7 @@ class ROSActionRskill(rSkillBase):
                 what="cancel-response",
                 graph_clock=False,
                 stoppable=False,
+                on_poll=watch_the_time,
             )
             response = cancel_future.result()
             code = getattr(response, "return_code", None)
@@ -1328,20 +1380,34 @@ class ROSActionRskill(rSkillBase):
             # missing from goals_canceling, not as ERROR_REJECTED.
             dropped = code == _CANCEL_ERROR_NONE and not getattr(response, "goals_canceling", [])
             if code == _CANCEL_ERROR_REJECTED or dropped:
-                self.unterminated_result_future = result_future
-                raise ROSRuntimeError(
-                    f"ROSActionRskill({self.name!r}): wrapped server rejected the cancel; "
-                    "the wrapped goal may still be running."
-                )
+                try:
+                    self._poll_future(
+                        result_future,
+                        deadline_s=_REFUSED_CANCEL_ENDS_S,
+                        what="refused-cancel result",
+                        graph_clock=False,
+                        stoppable=False,
+                        on_poll=watch_the_time,
+                    )
+                except ROSDeadlineMissed as exc:
+                    self.unterminated_result_future = result_future
+                    unconfirmed()
+                    raise ROSRuntimeError(
+                        f"ROSActionRskill({self.name!r}): wrapped server rejected the cancel; "
+                        "the wrapped goal may still be running."
+                    ) from exc
+                return
             self._poll_future(
                 result_future,
                 deadline_s=_CANCEL_CONFIRM_TIMEOUT_S,
                 what="cancelled-goal result",
                 graph_clock=False,
                 stoppable=False,
+                on_poll=watch_the_time,
             )
         except ROSDeadlineMissed as exc:
             self.unterminated_result_future = result_future
+            unconfirmed()
             raise ROSRuntimeError(
                 f"ROSActionRskill({self.name!r}): wrapped goal not confirmed terminated "
                 f"after cancel ({exc}); it may still be running."
@@ -1489,6 +1555,7 @@ class ROSActionRskill(rSkillBase):
         what: str,
         graph_clock: bool = True,
         stoppable: bool = True,
+        on_poll: Callable[[], None] | None = None,
     ) -> None:
         """Block (without spinning) until ``future.done()`` or deadline.
 
@@ -1516,6 +1583,8 @@ class ROSActionRskill(rSkillBase):
         while not future.done():
             if self.while_waiting is not None:
                 self.while_waiting()
+            if on_poll is not None:
+                on_poll()
             stopped = self.stop_check() if stoppable and self.stop_check is not None else None
             if stopped is not None:
                 raise ROSDeadlineMissed(

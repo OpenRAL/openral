@@ -190,6 +190,10 @@ class _Harness:
         self.status_pub.publish(_safety_status(self.helper, latched=True, epoch=epoch))
         assert _spin_until(self.executor, lambda: self.node._kernel_latched_seen, timeout_s=10.0)
 
+    def kernel_releases(self, epoch: int) -> None:
+        """A person has reset the robot."""
+        self.status_pub.publish(_safety_status(self.helper, latched=False, epoch=epoch))
+
     def close(self) -> None:
         """Tear down both nodes."""
         self.executor.remove_node(self.node)
@@ -809,6 +813,68 @@ def test_a_result_only_goal_is_bounded_by_its_announced_bound_not_the_first_chun
         harness.close()
 
 
+def _answers(harness: _ResultOnlyHarness) -> list[int]:
+    """The goals (as ``_status`` ids) for which the deadman tells the runner that it watches."""
+    from action_msgs.msg import GoalInfo
+
+    heard: list[int] = []
+    topic = "/openral/result_only_goal_watched"
+    sub = harness.helper.create_subscription(
+        GoalInfo, topic, lambda m: heard.append(int.from_bytes(bytes(m.goal_id.uuid), "big")), 10
+    )
+    assert _spin_until(harness.executor, lambda: sub.get_publisher_count() > 0)
+    harness.idle(0.3)  # matched on the deadman's side too
+    return heard
+
+
+@pytest.mark.parametrize("after", ["a start", "a stop", "its reset", "an unconfirmed cancel"])
+def test_the_deadman_answers_only_while_it_can_stop_the_robot(
+    ros_context: None, after: str
+) -> None:
+    """The runner starts a goal on its answer. Behind a stop whose reset it has not heard it sends
+    no other. The runner asks every 0.2 s and gives up after 2 s: a healthy start is no refusal."""
+    harness = _ResultOnlyHarness(_result_only_node("deadman_answers"), "deadman_answers")
+    try:
+        answers = _answers(harness)
+        if after != "a start":
+            harness.foreign_stop_source().publish(Empty())
+            assert _spin_until(harness.executor, lambda: harness.node._triggered)
+        if after == "its reset":
+            harness.kernel_latches(epoch=1)
+            harness.kernel_releases(epoch=1)
+        if after == "an unconfirmed cancel":
+            msg = harness.announce(1, bound_s=60.0)
+            assert answers == []
+            msg.cancel_unconfirmed = True
+        else:
+            msg = harness.announce(1, bound_s=60.0)
+        until = time.monotonic() + 1.8
+        while not answers and time.monotonic() < until:
+            harness.result_only_pub.publish(msg)
+            harness.idle(0.2)
+        assert set(answers) == (set() if after == "a stop" else {1})
+    finally:
+        harness.close()
+
+
+def test_a_goal_without_a_bound_is_answered_once_its_status_is_there(ros_context: None) -> None:
+    """Its budget is off: only the first-chunk window of its goal status watches it."""
+    harness = _ResultOnlyHarness(
+        _result_only_node("deadman_no_bound", first_chunk_s=5.0), "deadman_no_bound"
+    )
+    try:
+        answers = _answers(harness)
+        msg = harness.announce(1, bound_s=0.0)
+        harness.repeat(msg, 0.5)
+        assert answers == []
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        assert _spin_until(harness.executor, lambda: harness.node._window_open)
+        harness.repeat(msg, 0.2)
+        assert set(answers) == {1}
+    finally:
+        harness.close()
+
+
 @pytest.fixture
 def silence_s(monkeypatch: pytest.MonkeyPatch) -> float:
     """A shorter limit than the real 5 s, which the live test uses."""
@@ -836,6 +902,70 @@ def test_a_result_only_goal_is_stopped_when_its_runner_falls_silent(
         trigger = _timeout_failures(harness.failures)[0]
         assert json.loads(trigger.evidence_json)["operation"] == "result_only_runner_silent"
         assert trigger.rskill_id == _NAV2
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("announced", [True, False], ids=["announced", "budget-off"])
+def test_a_goal_whose_cancel_is_unconfirmed_is_stopped_again_after_every_reset(
+    ros_context: None, announced: bool
+) -> None:
+    """Nav2 may still drive. The runner's goal has ended, so no window is open any more; the hold
+    ends only when the runner reports the end, and that releases no stop."""
+    node = _result_only_node("deadman_cancel_unconfirmed")
+    harness = _ResultOnlyHarness(node, "deadman_cancel_unconfirmed")
+
+    def stopped() -> bool:
+        return len(harness.estop) > 0
+
+    try:
+        msg = harness.announce(1, bound_s=50.0 if announced else 0.0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.repeat(msg, 0.3)
+        msg.cancel_unconfirmed = True
+        harness.result_only_pub.publish(msg)
+        assert _spin_until(harness.executor, stopped, timeout_s=2.0), "the robot was not stopped"
+        assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
+        trigger = _timeout_failures(harness.failures)[0]
+        assert json.loads(trigger.evidence_json)["operation"] == "cancel_unconfirmed"
+        assert json.loads(trigger.evidence_json)["deadline_s"] > 0.0
+        assert trigger.rskill_id == _NAV2
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_ABORTED))
+        for epoch in (1, 3):
+            harness.kernel_latches(epoch=epoch)
+            harness.estop.clear()
+            harness.kernel_releases(epoch=epoch)  # a person resets the robot
+            assert _spin_until(harness.executor, stopped, timeout_s=2.0), "a reset freed Nav2"
+        msg.cancel_unconfirmed = False
+        harness.result_only_pub.publish(msg)
+        harness.idle(0.3)
+        assert node._triggered, "the end of the goal released the stop"
+        harness.kernel_latches(epoch=5)
+        harness.estop.clear()
+        harness.kernel_releases(epoch=5)
+        harness.idle(0.5)
+        assert not harness.estop, "stopped again although the goal had ended"
+    finally:
+        harness.close()
+
+
+def test_a_deadman_that_ends_with_an_unconfirmed_cancel_open_stops_the_robot(
+    ros_context: None,
+) -> None:
+    """Between a reset and the next stop nobody else would hold Nav2 back."""
+    node = _result_only_node("deadman_ends_cancel_open")
+    harness = _ResultOnlyHarness(node, "deadman_ends_cancel_open")
+    try:
+        assert not node.watches_a_running_goal()
+        msg = harness.announce(1, bound_s=50.0)
+        msg.cancel_unconfirmed = True
+        harness.result_only_pub.publish(msg)
+        assert _spin_until(harness.executor, lambda: len(harness.estop) > 0)
+        assert node.watches_a_running_goal(), "not confirmed by the kernel yet"
+        harness.kernel_latches(epoch=1)
+        assert not node.watches_a_running_goal(), "the robot is stopped"
+        harness.kernel_releases(epoch=1)
+        assert _spin_until(harness.executor, node.watches_a_running_goal)
     finally:
         harness.close()
 
