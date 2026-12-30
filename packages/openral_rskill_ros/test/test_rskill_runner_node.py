@@ -3897,7 +3897,8 @@ def test_a_plan_after_an_abandoned_one_starts_from_the_state_of_then(
             return snapshot()
 
         def heard(msg: Any) -> None:
-            announced.append(msg)
+            if any(msg.goal_uuid):  # a runner that is cleaned up says that it has no goal
+                announced.append(msg)
             announce(msg)
 
         monkeypatch.setattr(runner._aggregator, "snapshot", state)
