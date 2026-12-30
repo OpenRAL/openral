@@ -155,89 +155,90 @@ _Per-backend `SensorReader` implementations. Default `OpenCVThreadSensorReader` 
 ### `python/runner/src/openral_runner/backends/gstreamer/pipeline.py`
 _GStreamer pipeline-string builder + platform detection. Pure-Python — does **not** import `gi` at module load._
 
-- `TEE_NAME: Final[str]` (L58) — `"openral_cam_tee"`. Name of the per-camera `tee` — the perception-bus attach point `TeeManager` uses to add pads for reasoner-activated consumers at runtime.
-- `LEAKY_BRANCH_QUEUE: Final[str]` (L65) — `"queue leaky=downstream max-size-buffers=2"`. The single definition of the per-branch isolation policy, shared by the static builder and the runtime `TeeManager`.
-- `leaky_branch(elements, *, tee_name=TEE_NAME) -> str` (L68) — Returns one `tee` branch `<tee>. ! <leaky queue> ! <elements>`. The shared branch-construction primitive so the static builder and the dynamic `TeeManager` build branches identically.
-- module constant `_DEFAULT_APPSINK_NAME: Final[str] = "bh_sink"` (L50) — default name attached to the trailing appsink so the reader can look it up via `Gst.Bin.get_by_name`.
-- module constant `_GST_INSPECT_TIMEOUT_S: Final[float] = 5.0` (L95) — timeout for the `gst-inspect-1.0` probe.
-- module constant `_NVVIDEOCONVERT: Final[str] = "nvvideoconvert"` (L99) — the DeepStream NVMM colour-convert element.
-- module constant `_NVVIDCONV: Final[str] = "nvvidconv"` (L100) — the Tegra / L4T multimedia-stack NVMM colour-convert element.
-- module constant `_VIDEOCONVERT: Final[str] = "videoconvert"` (L101) — the stock system-memory / CPU colour-convert element.
-- module constant `_NVVIDCONV_BGR_BRIDGE_FORMAT: Final[str] = "BGRx"` (L105) — the closest packed format `nvvidconv` advertises; bridged to `BGR` via `bgr_convert_chain`.
-- `class PipelineSpec(BaseModel)` (L165) — Validated description of a GStreamer ingest pipeline; `jpeg` (MJPG UVC, USB-only) is exclusive with `encoded`, and `event_appsink_name` is validated as a legal GStreamer element name. `_validate_device` refuses a string `device` that is empty or holds whitespace, `!`, quotes or backslashes (it is spliced into `parse_launch` syntax); a CSI `device` must be an integer sensor-id.
-- `class Platform(str, Enum)` (L108) — GStreamer platform tier: `TEGRA` / `NVIDIA_DEEPSTREAM` / `NVIDIA_DESKTOP` / `CPU_ONLY`. `NVIDIA_DEEPSTREAM` is the x86 `ds-on` image, decoding and converting NVMM-native on GPU.
-- `class Source(str, Enum)` (L141) — `USB | CSI | RTSP | FILE | TESTSRC`.
-- `detect_platform() -> Platform` (L285) — Cached; detects the platform via `openral_core.is_tegra_host()` then probing `gst-inspect-1.0` for DeepStream/nvcodec elements.
-- `inspect_element_present(element_name) -> bool` (L320) — Generic `gst-inspect-1.0 --exists` probe with timeout.
-- `nvmm_convert_element() -> str | None` (L350) — Probes for the host's NVMM colour-convert element: `nvvideoconvert` (DeepStream/x86) preferred, else `nvvidconv` (Tegra/L4T), else `None`.
-- `bgr_convert_chain(convert) -> str` (L370) — Bridges a converter element to system-memory `BGR`: passthrough for `nvvideoconvert`/`videoconvert`, but `nvvidconv` needs a `BGRx`→`videoconvert` bridge since pinning `format=BGR` on it fails to link on a plain-L4T Jetson.
-- `ensure_appsink_name(pipeline, name) -> str` (L414) — Rewrites a trailing `appsink` to carry `name=<name>`.
-- `build_pipeline_string(spec, platform=None) -> str` (L466) — Builds the pipeline string, adding a `tee` leg per enabled `ros`/`event` branch via `leaky_branch` so a stalled observability or detector branch never backpressures the policy leg.
-- `_build_event_tee_branch(spec, platform) -> str` (L761) — Returns the event leg of the `tee`: lifts NVMM to system memory, pins `format=BGR`, rate-caps via `videorate` to `event_rate_hz`, terminates in `appsink name=event_sink`.
-- `_build_ros_tee_branch(spec, platform) -> str` (L745) — Returns the observability leg (system memory BGR `appsink name=ros_sink`).
-- `_platform_convert_element(platform) -> str` (L628) — The bare colour-convert element for a platform: `nvvidconv` (Tegra) / `nvvideoconvert` (DeepStream) / `videoconvert` (else). Shared by the policy leg and the tee legs.
-- `uses_nvmm(spec, platform) -> bool` (L652) — Single definition of "does the policy leg negotiate `memory:NVMM`", shared by `_build_convert` and `_build_caps` so converter and caps can never disagree.
-- `_build_convert(spec, platform) -> str` (L683) — The policy leg's conversion stage: the bare element on the NVMM path (`NV12`/`RGBA` are on its own src template), `bgr_convert_chain(...)` on the system-memory `BGR` path.
-- `_lift_convert(spec, platform) -> str` (L786) — The chain a tee leg uses to lift NVMM → system-memory BGR: `_platform_convert_element` passed through `bgr_convert_chain`, so Tegra legs bridge via `BGRx` while DeepStream legs stay direct-to-`BGR`. Plain `videoconvert` when the policy leg is in system memory: the tee then carries `BGR`, which `nvvidconv` does not take.
-- `nvmm_reader_missing() -> str` (L663) — Why nothing here can read `memory:NVMM` frames, or `""`: OpenRAL Pro's `nvbufsurface` module is absent, does not import, or does not open its vendor library (`load()`). Asked by `_readable_spec` and `select_detector_tier`.
+- `TEE_NAME: Final[str]` (L59) — `"openral_cam_tee"`. Name of the per-camera `tee` — the perception-bus attach point `TeeManager` uses to add pads for reasoner-activated consumers at runtime.
+- `LEAKY_BRANCH_QUEUE: Final[str]` (L66) — `"queue leaky=downstream max-size-buffers=2"`. The single definition of the per-branch isolation policy, shared by the static builder and the runtime `TeeManager`.
+- `leaky_branch(elements, *, tee_name=TEE_NAME) -> str` (L69) — Returns one `tee` branch `<tee>. ! <leaky queue> ! <elements>`. The shared branch-construction primitive so the static builder and the dynamic `TeeManager` build branches identically.
+- module constant `_DEFAULT_APPSINK_NAME: Final[str] = "bh_sink"` (L51) — default name attached to the trailing appsink so the reader can look it up via `Gst.Bin.get_by_name`.
+- module constant `_GST_INSPECT_TIMEOUT_S: Final[float] = 5.0` (L96) — timeout for the `gst-inspect-1.0` probe.
+- module constant `_NVVIDEOCONVERT: Final[str] = "nvvideoconvert"` (L100) — the DeepStream NVMM colour-convert element.
+- module constant `_NVVIDCONV: Final[str] = "nvvidconv"` (L101) — the Tegra / L4T multimedia-stack NVMM colour-convert element.
+- module constant `_VIDEOCONVERT: Final[str] = "videoconvert"` (L102) — the stock system-memory / CPU colour-convert element.
+- module constant `_NVVIDCONV_BGR_BRIDGE_FORMAT: Final[str] = "BGRx"` (L106) — the closest packed format `nvvidconv` advertises; bridged to `BGR` via `bgr_convert_chain`.
+- `class PipelineSpec(BaseModel)` (L166) — Validated description of a GStreamer ingest pipeline; `jpeg` (MJPG UVC, USB-only) is exclusive with `encoded`, and `event_appsink_name` is validated as a legal GStreamer element name. `_validate_device` refuses a string `device` that is empty or holds whitespace, `!`, quotes or backslashes (it is spliced into `parse_launch` syntax); a CSI `device` must be an integer sensor-id.
+- `class Platform(str, Enum)` (L109) — GStreamer platform tier: `TEGRA` / `NVIDIA_DEEPSTREAM` / `NVIDIA_DESKTOP` / `CPU_ONLY`. `NVIDIA_DEEPSTREAM` is the x86 `ds-on` image, decoding and converting NVMM-native on GPU.
+- `class Source(str, Enum)` (L142) — `USB | CSI | RTSP | FILE | TESTSRC`.
+- `detect_platform() -> Platform` (L286) — Cached; detects the platform via `openral_core.is_tegra_host()` then probing `gst-inspect-1.0` for DeepStream/nvcodec elements.
+- `inspect_element_present(element_name) -> bool` (L321) — Generic `gst-inspect-1.0 --exists` probe with timeout.
+- `nvmm_convert_element() -> str | None` (L351) — Probes for the host's NVMM colour-convert element: `nvvideoconvert` (DeepStream/x86) preferred, else `nvvidconv` (Tegra/L4T), else `None`.
+- `bgr_convert_chain(convert) -> str` (L371) — Bridges a converter element to system-memory `BGR`: passthrough for `nvvideoconvert`/`videoconvert`, but `nvvidconv` needs a `BGRx`→`videoconvert` bridge since pinning `format=BGR` on it fails to link on a plain-L4T Jetson.
+- `ensure_appsink_name(pipeline, name) -> str` (L415) — Rewrites a trailing `appsink` to carry `name=<name>`.
+- `build_pipeline_string(spec, platform=None) -> str` (L467) — Builds the pipeline string, adding a `tee` leg per enabled `ros`/`event` branch via `leaky_branch` so a stalled observability or detector branch never backpressures the policy leg.
+- `_build_event_tee_branch(spec, platform) -> str` (L779) — Returns the event leg of the `tee`: lifts NVMM to system memory, pins `format=BGR`, rate-caps via `videorate` to `event_rate_hz`, terminates in `appsink name=event_sink`.
+- `_build_ros_tee_branch(spec, platform) -> str` (L763) — Returns the observability leg (system memory BGR `appsink name=ros_sink`).
+- `_platform_convert_element(platform) -> str` (L629) — The bare colour-convert element for a platform: `nvvidconv` (Tegra) / `nvvideoconvert` (DeepStream) / `videoconvert` (else). Shared by the policy leg and the tee legs.
+- `uses_nvmm(spec, platform) -> bool` (L653) — Single definition of "does the policy leg negotiate `memory:NVMM`", shared by `_build_convert` and `_build_caps` so converter and caps can never disagree.
+- `packed_rows(data, width, height, channels) -> bytes` (L664) — A mapped 8-bit frame without the bytes GStreamer fills each row up with to a multiple of 4 (a width like 854); every system-memory reader of the backend uses it.
+- `_build_convert(spec, platform) -> str` (L701) — The policy leg's conversion stage: the bare element on the NVMM path (`NV12`/`RGBA` are on its own src template), `bgr_convert_chain(...)` on the system-memory `BGR` path.
+- `_lift_convert(spec, platform) -> str` (L804) — The chain a tee leg uses to lift NVMM → system-memory BGR: `_platform_convert_element` passed through `bgr_convert_chain`, so Tegra legs bridge via `BGRx` while DeepStream legs stay direct-to-`BGR`. Plain `videoconvert` when the policy leg is in system memory: the tee then carries `BGR`, which `nvvidconv` does not take.
+- `nvmm_reader_missing() -> str` (L681) — Why nothing here can read `memory:NVMM` frames, or `""`: OpenRAL Pro's `nvbufsurface` module is absent, does not import, or does not open its vendor library (`load()`). Asked by `_readable_spec` and `select_detector_tier`.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/reader.py`
 _GStreamer-backed `SensorReader` (CPU appsink path + NVMM zero-copy path). Mirrors the latest-only contract of `OpenCVThreadSensorReader`. `Gst.init` runs immediately after the `gi` import, before anything else, to avoid a Fast-DDS/GStreamer thread-init SIGSEGV._
 
-- module constant `_BUS_POLL_TIMEOUT_NS: Final[int] = 100_000_000` (L74) — bus poll timeout (100 ms) when listening for ERROR / EOS.
-- module constant `_DEFAULT_MAX_AGE_MS: Final[int] = 100` (L77) — default staleness budget; matches the OpenCV reader default.
-- module constant `_GST_FORMAT_TO_ENCODING: Final[dict[str, FrameEncoding]]` (L83) — maps GStreamer caps `format=...` (`BGR`/`RGB`/`GRAY8`) to `FrameEncoding` for the CPU path; NV12 is deliberately absent (handled by the NVMM path instead).
-- `class GStreamerSensorReader` (L90) — `SensorReader` backed by a GStreamer pipeline; construct from an explicit `pipeline=` string or a generated `spec=` (`PipelineSpec`). CPU path delivers `SensorFrame(data=bytes)`; NVMM/CUDA zero-copy populates `handle` + `encoding` ∈ `{CUDA_NV12, CUDA_RGBA}`. `ros_topic` / `ros_rate_hz` / `ros_frame_id` / `ros_camera_info` configure the optional ROS tee (`RosImagePublisher`).
-  - `open() -> None` (L215) — Initialise GStreamer, parse the pipeline, start the ROS tee (if enabled) and the bus-drain thread, transition to PLAYING. Idempotent.
-  - `close() -> None` (L321) — Stop the ROS publisher (if any), tear down the pipeline, join the bus thread, release the latched frame/handle. Idempotent.
-  - `__enter__() / __exit__()` (L353) — Context-manager sugar; calls `open` / `close`.
-  - `read_latest(max_age_ms: int | None = None) -> SensorFrame` (L369) — Non-blocking snapshot of the latched frame; raises `ROSRuntimeError` on a bus-reported error, `ROSPerceptionStale` on no-frame-yet or staleness, `RuntimeError` on a closed reader.
-  - `_start_ros_publisher()` (L281) — Look up the `ros_sink` appsink and start a `RosImagePublisher`; tears the pipeline back down with an actionable `ROSConfigError` if `rclpy` is unavailable.
-  - `_on_new_sample(appsink) -> int` (L450) — Streaming-thread callback; branches on `memory:NVMM` caps features to the zero-copy or CPU handler.
-  - `_handle_cpu_buffer(buffer, structure) -> int` (L479) — Map → copy → latch `data`; unsupported format latches a bus error.
-  - `_handle_nvmm_buffer(buffer, structure) -> int` (L542) — Map → wrap as an `NvBufSurfaceHandle` (lazy `openral_pro_trt.nvbufsurface` import) → DtoD-mirror into a reader-owned `StableSurfaceMirror` → latch `handle`; an absent/unloadable NVMM backend latches a bus error rather than silently falling back.
-  - `_bus_loop()` (L632) — Background thread draining the GStreamer bus for ERROR / EOS.
-  - `_teardown_pipeline()` (L664) — Drop the pipeline and join the bus thread; shared by `close()` and `open()`'s rollback path.
-  - `_wrap_in_pipeline(element) -> Gst.Pipeline` (L676) [@staticmethod] — Wraps a bare `Gst.Element` from `Gst.parse_launch` in a `Pipeline` bin (single-element strings only).
-- module constant `_GST_INIT_LOCK` (L689) — one-shot-init guard lock.
-- module constant `_GST_INITIALISED` (L690) — one-shot-init guard flag.
-- `_readable_spec(spec, platform, sensor_id) -> PipelineSpec` (L693) — `spec`, or a copy with `enable_nvmm=False` (logged as `gstreamer_reader.nvmm_fallback`) when NVMM frames would come out but nothing can read them (`nvmm_reader_missing`).
-- `_ensure_gst_initialised() -> None` (L713) — Calls `Gst.init` exactly once per process, thread-safely.
+- module constant `_BUS_POLL_TIMEOUT_NS: Final[int] = 100_000_000` (L75) — bus poll timeout (100 ms) when listening for ERROR / EOS.
+- module constant `_DEFAULT_MAX_AGE_MS: Final[int] = 100` (L78) — default staleness budget; matches the OpenCV reader default.
+- module constant `_GST_FORMAT_TO_ENCODING: Final[dict[str, FrameEncoding]]` (L84) — maps GStreamer caps `format=...` (`BGR`/`RGB`/`GRAY8`) to `FrameEncoding` for the CPU path; NV12 is deliberately absent (handled by the NVMM path instead).
+- `class GStreamerSensorReader` (L91) — `SensorReader` backed by a GStreamer pipeline; construct from an explicit `pipeline=` string or a generated `spec=` (`PipelineSpec`). CPU path delivers `SensorFrame(data=bytes)`; NVMM/CUDA zero-copy populates `handle` + `encoding` ∈ `{CUDA_NV12, CUDA_RGBA}`. `ros_topic` / `ros_rate_hz` / `ros_frame_id` / `ros_camera_info` configure the optional ROS tee (`RosImagePublisher`).
+  - `open() -> None` (L216) — Initialise GStreamer, parse the pipeline, start the ROS tee (if enabled) and the bus-drain thread, transition to PLAYING. Idempotent.
+  - `close() -> None` (L322) — Stop the ROS publisher (if any), tear down the pipeline, join the bus thread, release the latched frame/handle. Idempotent.
+  - `__enter__() / __exit__()` (L354) — Context-manager sugar; calls `open` / `close`.
+  - `read_latest(max_age_ms: int | None = None) -> SensorFrame` (L370) — Non-blocking snapshot of the latched frame; raises `ROSRuntimeError` on a bus-reported error, `ROSPerceptionStale` on no-frame-yet or staleness, `RuntimeError` on a closed reader.
+  - `_start_ros_publisher()` (L282) — Look up the `ros_sink` appsink and start a `RosImagePublisher`; tears the pipeline back down with an actionable `ROSConfigError` if `rclpy` is unavailable.
+  - `_on_new_sample(appsink) -> int` (L451) — Streaming-thread callback; branches on `memory:NVMM` caps features to the zero-copy or CPU handler.
+  - `_handle_cpu_buffer(buffer, structure) -> int` (L480) — Map → copy → latch `data`; unsupported format latches a bus error.
+  - `_handle_nvmm_buffer(buffer, structure) -> int` (L544) — Map → wrap as an `NvBufSurfaceHandle` (lazy `openral_pro_trt.nvbufsurface` import) → DtoD-mirror into a reader-owned `StableSurfaceMirror` → latch `handle`; an absent/unloadable NVMM backend latches a bus error rather than silently falling back.
+  - `_bus_loop()` (L634) — Background thread draining the GStreamer bus for ERROR / EOS.
+  - `_teardown_pipeline()` (L666) — Drop the pipeline and join the bus thread; shared by `close()` and `open()`'s rollback path.
+  - `_wrap_in_pipeline(element) -> Gst.Pipeline` (L678) [@staticmethod] — Wraps a bare `Gst.Element` from `Gst.parse_launch` in a `Pipeline` bin (single-element strings only).
+- module constant `_GST_INIT_LOCK` (L691) — one-shot-init guard lock.
+- module constant `_GST_INITIALISED` (L692) — one-shot-init guard flag.
+- `_readable_spec(spec, platform, sensor_id) -> PipelineSpec` (L695) — `spec`, or a copy with `enable_nvmm=False` (logged as `gstreamer_reader.nvmm_fallback`) when NVMM frames would come out but nothing can read them (`nvmm_reader_missing`).
+- `_ensure_gst_initialised() -> None` (L715) — Calls `Gst.init` exactly once per process, thread-safely.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/ros_tee.py`
 _ROS 2 image-publisher tee for `GStreamerSensorReader`. Republishes the `ros_sink` appsink branch as `sensor_msgs/Image` on a configurable topic, independently rate-limited from the inference loop, plus — when manifest intrinsics are supplied — a companion `sensor_msgs/CameraInfo` on the sibling topic built by `openral_sensors.ros_publisher.build_camera_info_msg`. `rclpy` is lazy-imported inside `start()` so the module is import-safe without a sourced ROS env._
 
-- module constant `_DEFAULT_QOS_DEPTH: Final[int] = 5` (L52) — default QoS depth for the image publisher (mirrors gscam2's shallow, `BEST_EFFORT`-friendly default).
-- `class RosImagePublisher` (L55) — `__init__(*, sensor_id, appsink, topic, rate_hz=None, node_name=None, qos_depth=_DEFAULT_QOS_DEPTH, frame_id=None, camera_info=None)` — `frame_id` (default `sensor_id`) stamps both headers; `camera_info` enables the `CameraInfo` companion on `camera_info_topic_for(topic)`. Validates `topic` is absolute and `rate_hz` is positive or `None`; no ROS I/O until `start`.
-  - `is_started` [@property] (L128) — `True` between `start` and `stop`.
-  - `start() -> None` (L132) — Initialise rclpy (if needed), create the `sensor_msgs/Image` publisher (`BEST_EFFORT`+`VOLATILE`+`KEEP_LAST`), plus a `CameraInfo` publisher (`RELIABLE`+`VOLATILE`+`KEEP_LAST=1`) when `camera_info` is set, hook the appsink; raises `RuntimeError` if `rclpy` is unavailable.
-  - `stop() -> None` (L206) — Disconnect the signal, destroy the publisher, shut down rclpy if this instance initialised it. Idempotent.
-  - `_on_new_sample(appsink) -> int` (L244) — Rate-gate → map → build `sensor_msgs/Image` → publish, then the matching `CameraInfo` (frame width/height, same stamp) when enabled.
-  - `_claim_rate_slot() -> bool` (L313) — Monotonic-clock token gate enforcing `rate_hz`.
-  - `_extract_image_payload(appsink, gst) -> tuple[bytes, int, int, str] | None` (L328) — Pull the latest sample; `None` on malformed sample / unsupported format / map failure.
-- `_gst_format_to_ros_encoding(gst_format) -> str | None` (L370) — Maps a GStreamer caps `format` (`BGR`/`RGB`/`GRAY8`) to a ROS `Image.encoding` (`bgr8`/`rgb8`/`mono8`).
+- module constant `_DEFAULT_QOS_DEPTH: Final[int] = 5` (L54) — default QoS depth for the image publisher (mirrors gscam2's shallow, `BEST_EFFORT`-friendly default).
+- `class RosImagePublisher` (L57) — `__init__(*, sensor_id, appsink, topic, rate_hz=None, node_name=None, qos_depth=_DEFAULT_QOS_DEPTH, frame_id=None, camera_info=None)` — `frame_id` (default `sensor_id`) stamps both headers; `camera_info` enables the `CameraInfo` companion on `camera_info_topic_for(topic)`. Validates `topic` is absolute and `rate_hz` is positive or `None`; no ROS I/O until `start`.
+  - `is_started` [@property] (L130) — `True` between `start` and `stop`.
+  - `start() -> None` (L134) — Initialise rclpy (if needed), create the `sensor_msgs/Image` publisher (`BEST_EFFORT`+`VOLATILE`+`KEEP_LAST`), plus a `CameraInfo` publisher (`RELIABLE`+`VOLATILE`+`KEEP_LAST=1`) when `camera_info` is set, hook the appsink; raises `RuntimeError` if `rclpy` is unavailable.
+  - `stop() -> None` (L208) — Disconnect the signal, destroy the publisher, shut down rclpy if this instance initialised it. Idempotent.
+  - `_on_new_sample(appsink) -> int` (L246) — Rate-gate → map → build `sensor_msgs/Image` → publish, then the matching `CameraInfo` (frame width/height, same stamp) when enabled.
+  - `_claim_rate_slot() -> bool` (L315) — Monotonic-clock token gate enforcing `rate_hz`.
+  - `_extract_image_payload(appsink, gst) -> tuple[bytes, int, int, str] | None` (L330) — Pull the latest sample; `None` on malformed sample / unsupported format / map failure.
+- `_gst_format_to_ros_encoding(gst_format) -> str | None` (L373) — Maps a GStreamer caps `format` (`BGR`/`RGB`/`GRAY8`) to a ROS `Image.encoding` (`bgr8`/`rgb8`/`mono8`).
 
 ### `python/runner/src/openral_runner/backends/gstreamer/perception_tee.py`
 _Perception event tee for `GStreamerSensorReader`. Pulls frames from the event leg's `appsink`, runs `EventDetector`s, publishes `openral_msgs/PromptStamped` on `/openral/perception/<kind>`. `rclpy` lazy-imported in `start()` so the module stays import-safe on hosts without a sourced ROS env._
 
-- module constant `TOPIC_PREFIX: Final[str] = "/openral/perception"` (L56) — Fixed value; full topic is `f"{TOPIC_PREFIX}/{detector.kind}"`.
-- module constant `_DEFAULT_QOS_DEPTH: Final[int] = 10` (L61) — default QoS depth for the per-kind `PromptStamped` publisher (`BEST_EFFORT`+`VOLATILE`+`KEEP_LAST`).
-- module constant `_DEFAULT_RATE_HZ: Final[float] = 5.0` (L66) — default per-detector token-bucket rate cap.
-- `class EventDetector(Protocol)` (L69) — `kind: str`.
-  - `detect(frame_bgr, width, height, sensor_id) -> PerceptionEventMetadata | None` (L88) — Run one detection pass; `None` means no event this frame.
-  - `summarise(metadata) -> str` (L97) — Human-readable `PromptStamped.text` for `metadata`.
-- `class MotionDetector` (L101) — Pure-Python frame-diff motion detector over a BGR appsink (BT.601 luma, mean abs delta). Numpy lazy-imported in `detect`. `__init__(*, threshold=0.02, downsample=1)`.
-  - `detect(frame_bgr, width, height, sensor_id) -> PerceptionEventMetadata | None` (L139) — Mean abs luma delta vs the previous frame; emits `MotionMetadata` on threshold cross, with a tight axis-aligned bbox around moving pixels.
-  - `summarise(metadata) -> str` (L195) — One-line motion-event summary.
-- `class SceneChangeDetector` (L209) — Grayscale-histogram scene-change detector (`chisqr_alt` distance, 32 bins). `__init__(*, threshold=0.5)`.
-  - `detect(frame_bgr, width, height, sensor_id) -> PerceptionEventMetadata | None` (L243) — Chi-square-alt distance between consecutive 32-bin grayscale histograms; emits `SceneChangeMetadata` on threshold cross.
-  - `summarise(metadata) -> str` (L286) — One-line scene-change-event summary.
-- `class _TokenBucket` (L296) — Per-`(sensor, kind)` rate-limit primitive; mirrors `openral_observability.failure_bus._TokenBucket` but independently implemented to keep the runner free of an observability-package dep.
-- `class PerceptionEventPublisher` (L328) — Owns one event-sink appsink for one sensor; fans out to one `Publisher` per detector kind. Constructor enforces unique `kind`s, absolute `topic_prefix`, positive `rate_hz`. QoS: `BEST_EFFORT + VOLATILE + KEEP_LAST=10`.
-  - `is_started` [@property] (L418) — `True` between `start` and `stop`.
-  - `dropped_counts` [@property] (L423) — Per-kind count of detections suppressed by the rate-limit gate.
-  - `start() -> None` (L427) — Initialise rclpy (if needed), create one publisher per detector kind, hook the appsink.
-  - `stop() -> None` (L482) — Disconnect the signal, destroy publishers, shut down rclpy (if this instance owns it). Idempotent.
+- module constant `TOPIC_PREFIX: Final[str] = "/openral/perception"` (L58) — Fixed value; full topic is `f"{TOPIC_PREFIX}/{detector.kind}"`.
+- module constant `_DEFAULT_QOS_DEPTH: Final[int] = 10` (L63) — default QoS depth for the per-kind `PromptStamped` publisher (`BEST_EFFORT`+`VOLATILE`+`KEEP_LAST`).
+- module constant `_DEFAULT_RATE_HZ: Final[float] = 5.0` (L68) — default per-detector token-bucket rate cap.
+- `class EventDetector(Protocol)` (L71) — `kind: str`.
+  - `detect(frame_bgr, width, height, sensor_id) -> PerceptionEventMetadata | None` (L90) — Run one detection pass; `None` means no event this frame.
+  - `summarise(metadata) -> str` (L99) — Human-readable `PromptStamped.text` for `metadata`.
+- `class MotionDetector` (L103) — Pure-Python frame-diff motion detector over a BGR appsink (BT.601 luma, mean abs delta). Numpy lazy-imported in `detect`. `__init__(*, threshold=0.02, downsample=1)`.
+  - `detect(frame_bgr, width, height, sensor_id) -> PerceptionEventMetadata | None` (L141) — Mean abs luma delta vs the previous frame; emits `MotionMetadata` on threshold cross, with a tight axis-aligned bbox around moving pixels.
+  - `summarise(metadata) -> str` (L197) — One-line motion-event summary.
+- `class SceneChangeDetector` (L211) — Grayscale-histogram scene-change detector (`chisqr_alt` distance, 32 bins). `__init__(*, threshold=0.5)`.
+  - `detect(frame_bgr, width, height, sensor_id) -> PerceptionEventMetadata | None` (L245) — Chi-square-alt distance between consecutive 32-bin grayscale histograms; emits `SceneChangeMetadata` on threshold cross.
+  - `summarise(metadata) -> str` (L288) — One-line scene-change-event summary.
+- `class _TokenBucket` (L298) — Per-`(sensor, kind)` rate-limit primitive; mirrors `openral_observability.failure_bus._TokenBucket` but independently implemented to keep the runner free of an observability-package dep.
+- `class PerceptionEventPublisher` (L330) — Owns one event-sink appsink for one sensor; fans out to one `Publisher` per detector kind. Constructor enforces unique `kind`s, absolute `topic_prefix`, positive `rate_hz`. QoS: `BEST_EFFORT + VOLATILE + KEEP_LAST=10`.
+  - `is_started` [@property] (L420) — `True` between `start` and `stop`.
+  - `dropped_counts` [@property] (L425) — Per-kind count of detections suppressed by the rate-limit gate.
+  - `start() -> None` (L429) — Initialise rclpy (if needed), create one publisher per detector kind, hook the appsink.
+  - `stop() -> None` (L484) — Disconnect the signal, destroy publishers, shut down rclpy (if this instance owns it). Idempotent.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/tee_manager.py`
 _Runtime tee-branch manager for the GStreamer perception bus. Attaches / detaches consumer branches on a running pipeline's named `tee` (`pipeline.TEE_NAME`) via dynamic pad add/remove — the mechanism the S2 reasoner drives through `ExecuteRskill`. Imports `gi` at load (requires the `gstreamer` extra)._
@@ -417,11 +418,11 @@ _In-process TOPReward (arXiv 2602.19313) reward monitor — a zero-shot reward r
 ### `python/runner/src/openral_runner/backends/gstreamer/detector_runner.py`
 _Runtime glue that wires a ``kind: detector`` rSkill to a live camera pipeline — loads the `DetectorContract`, delegates backend construction to `build_manifest_detector` (ONNX CPU/NVMM tiers or the `VLM_SIDECAR` open-vocab tier), attaches the appropriate branch to the bus tee via `TeeManager`, and fires the `on_detection` callback for each non-`None` `ObjectsMetadata`. Imports `gi` + `DetectorTier`/`build_manifest_detector` + `nvmm_convert_element` eagerly at load._
 
-- `class DetectorRunner` (L73) — `__init__(pipeline, manifest, *, onnx_path=None, sensor_id, on_detection, tee_name=TEE_NAME, tier=None)` — validates `manifest.kind == "detector"`, caches NVMM caps dims from `DetectorContract.input_size`, delegates backend construction to `build_manifest_detector`, runs the backend's `check_weights`, and creates a `TeeManager`.
-  - `start() -> None` (L178) — Attaches the tee branch matching the tier: `NVMM_AGGREGATOR` gets the NVMM RGBA appsink, every other tier a BGR appsink; raises `ROSRuntimeError` if the appsink isn't found after attach, or if the NVMM tier's Pro `nvbufsurface` module is absent or broken (resolved once here, not per frame).
-  - `_on_sample_bgr(appsink) -> int` (L247) — pulls BGR sample, format assert, buffer.map/unmap, calls `detector.detect`, fires `on_detection` on non-`None`; an error in either is logged, never raised in the streaming thread.
-  - `_on_sample_nvmm(appsink) -> int` (L310) — pulls NVMM sample, `wrap_buffer` (from the Pro `nvbufsurface` module `start` resolved), calls the entry-point-resolved NVMM detector's `detect_nvmm`, fires `on_detection`; always unmaps; errors guarded.
-  - `stop() -> None` (L363) — disconnects signal + detaches branch + calls `detector.close()` if present; idempotent.
+- `class DetectorRunner` (L74) — `__init__(pipeline, manifest, *, onnx_path=None, sensor_id, on_detection, tee_name=TEE_NAME, tier=None)` — validates `manifest.kind == "detector"`, caches NVMM caps dims from `DetectorContract.input_size`, delegates backend construction to `build_manifest_detector`, runs the backend's `check_weights`, and creates a `TeeManager`.
+  - `start() -> None` (L179) — Attaches the tee branch matching the tier: `NVMM_AGGREGATOR` gets the NVMM RGBA appsink, every other tier a BGR appsink; raises `ROSRuntimeError` if the appsink isn't found after attach, or if the NVMM tier's Pro `nvbufsurface` module is absent or broken (resolved once here, not per frame).
+  - `_on_sample_bgr(appsink) -> int` (L248) — pulls BGR sample, format assert, buffer.map/unmap, calls `detector.detect`, fires `on_detection` on non-`None`; an error in either is logged, never raised in the streaming thread.
+  - `_on_sample_nvmm(appsink) -> int` (L312) — pulls NVMM sample, `wrap_buffer` (from the Pro `nvbufsurface` module `start` resolved), calls the entry-point-resolved NVMM detector's `detect_nvmm`, fires `on_detection`; always unmaps; errors guarded.
+  - `stop() -> None` (L365) — disconnects signal + detaches branch + calls `detector.close()` if present; idempotent.
 
 ### `python/runner/src/openral_runner/__init__.py`
 _Public surface of the inference runner. Imports are PEP 562 lazy: heavy symbols (`InferenceRunnerBase`, `factory.*`, `ROSPublishingHAL`) are resolved on first attribute access so importing any subpackage does not eagerly drag in torch or trigger downstream glib conflicts._

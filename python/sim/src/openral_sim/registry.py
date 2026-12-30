@@ -83,11 +83,12 @@ class _Registry(Generic[T]):
         self._entry_point_group = entry_point_group
         # The group's entry points still to import; ``None`` until the first lookup.
         self._pending_plugins: list[EntryPoint] | None = None
-        # Entry-point name -> why its module did not load. Kept for the process: a
-        # broken plugin is imported and logged once, and every later lookup reads this.
-        self._failed_plugins: dict[str, str] = {}
-        # Entry-point name -> when it failed with a ``temporary`` error (``time.monotonic``).
-        self._failed_at: dict[str, float] = {}
+        # Entry point (name and value: two packages can share a name) -> why its module did not
+        # load. Kept for the process: a broken plugin is imported and logged once, and every
+        # later lookup reads this.
+        self._failed_plugins: dict[tuple[str, str], str] = {}
+        # Entry point -> when it failed with a ``temporary`` error (``time.monotonic``).
+        self._failed_at: dict[tuple[str, str], float] = {}
         # Held while plugins are imported: another thread's lookup waits. Re-entrant,
         # because a plugin may look ids up while it is imported.
         self._plugin_lock = threading.RLock()
@@ -247,7 +248,7 @@ class _Registry(Generic[T]):
             # Taken off the list first: a plugin that looks an id up while it is
             # imported must not start its own import again.
             ep = self._pending_plugins.pop(0)
-            failed_at = self._failed_at.get(ep.name)
+            failed_at = self._failed_at.get((ep.name, ep.value))
             if failed_at is not None and time.monotonic() - failed_at < _ASK_AGAIN_S:
                 ask_again.append(ep)
                 continue
@@ -263,11 +264,11 @@ class _Registry(Generic[T]):
                 # reason: one broken plugin must not hide the others
                 self._forget_failed(set(self._items) - before)
                 reason = f"{type(exc).__name__}: {exc}"
-                known = self._failed_plugins.get(ep.name)
-                self._failed_plugins[ep.name] = reason
+                known = self._failed_plugins.get((ep.name, ep.value))
+                self._failed_plugins[ep.name, ep.value] = reason
                 if getattr(exc, "temporary", False):  # as in openral_rskill.backend_registry
                     ask_again.append(ep)
-                    self._failed_at[ep.name] = time.monotonic()
+                    self._failed_at[ep.name, ep.value] = time.monotonic()
                 if reason != known:
                     _log.error(
                         "registry.plugin_unusable",
@@ -277,7 +278,7 @@ class _Registry(Generic[T]):
                         error=reason,
                     )
             else:
-                self._failed_plugins.pop(ep.name, None)
+                self._failed_plugins.pop((ep.name, ep.value), None)
             finally:
                 self._importing.pop()
             if not self._importing:
@@ -329,7 +330,7 @@ class _Registry(Generic[T]):
             return None
         errors = [
             f"installed plugin {plugin!r} did not load ({reason})"
-            for plugin, reason in sorted(self._failed_plugins.items())
+            for (plugin, _), reason in sorted(self._failed_plugins.items())
         ]
         errors += [f"installed plugin {plugin!r} is being imported" for plugin in self._importing]
         return "; ".join(errors) or None

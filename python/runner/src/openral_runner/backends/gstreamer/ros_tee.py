@@ -38,6 +38,8 @@ from typing import TYPE_CHECKING, Any, Final
 import structlog
 from openral_sensors.ros_publisher import build_camera_info_msg, camera_info_topic_for
 
+from openral_runner.backends.gstreamer.pipeline import packed_rows
+
 if TYPE_CHECKING:
     from openral_core import IntrinsicsPinhole
     from rclpy.node import Node
@@ -364,7 +366,8 @@ class RosImagePublisher:
             payload = bytes(map_info.data)
         finally:
             buffer.unmap(map_info)
-        return payload, int(width), int(height), encoding
+        channels = 1 if encoding == "mono8" else 3
+        return packed_rows(payload, width, height, channels), int(width), int(height), encoding
 
 
 def _gst_format_to_ros_encoding(gst_format: str) -> str | None:

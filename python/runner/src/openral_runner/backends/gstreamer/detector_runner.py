@@ -46,6 +46,7 @@ from openral_runner.backends.gstreamer.objects_detector import DetectorTier  # n
 from openral_runner.backends.gstreamer.pipeline import (  # noqa: E402
     TEE_NAME,
     nvmm_convert_element,
+    packed_rows,
 )
 from openral_runner.backends.gstreamer.tee_manager import BranchHandle, TeeManager  # noqa: E402
 
@@ -289,6 +290,7 @@ class DetectorRunner:
             payload = bytes(map_info.data)
         finally:
             buffer.unmap(map_info)
+        payload = packed_rows(payload, width, height, 3)
 
         md = None
         try:

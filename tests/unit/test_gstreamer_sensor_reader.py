@@ -124,6 +124,22 @@ def test_reader_videotestsrc_yields_real_frames() -> None:
         assert second.stamp_monotonic_ns >= first_mono
 
 
+@pytest.mark.parametrize("fmt", ["BGR", "GRAY8"])
+def test_reader_strips_the_bytes_that_fill_up_a_row(fmt: str) -> None:
+    """At a width like 854 each row was longer than the picture, and every frame was refused."""
+    reader = GStreamerSensorReader(
+        sensor_id="cam0",
+        pipeline=f"videotestsrc pattern=white ! video/x-raw,format={fmt},width=854,height=12 "
+        "! appsink name=bh_sink",
+    )
+    with reader:
+        _wait_for_frame(reader)
+        frame = reader.read_latest(max_age_ms=10_000)
+        assert frame.data is not None
+        assert len(frame.data) == 854 * 12 * frame.channels
+        assert min(frame.data) > 200  # white: a fill byte is 0
+
+
 def test_reader_read_latest_staleness_raises() -> None:
     """A finite-source EOS pipeline goes stale after max_age_ms elapses."""
     reader = GStreamerSensorReader(

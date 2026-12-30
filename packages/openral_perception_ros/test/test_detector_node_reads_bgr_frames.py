@@ -53,6 +53,12 @@ def test_on_a_jetson_with_the_zero_copy_tier_the_node_still_reads_bgr(
     )
     monkeypatch.setattr(objects_detector, "detect_platform", lambda: Platform.TEGRA)
     monkeypatch.setattr(objects_detector, "entry_points", lambda group: (tier,))
+    (tmp_path / "nvbuf_loads.py").write_text("def load(): pass\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    nvbuf = EntryPoint(name="nvbufsurface", value="nvbuf_loads", group="openral.pro_modules")
+    monkeypatch.setattr("openral_rskill.backend_registry.entry_points", lambda group: (nvbuf,))
+    zero_copy = objects_detector.DetectorTier.NVMM_AGGREGATOR
+    assert objects_detector.select_detector_tier() is zero_copy  # what the node must not take
     model = tmp_path / "model.onnx"
     _write_rtdetr_like_onnx(model)
     rclpy.init()
