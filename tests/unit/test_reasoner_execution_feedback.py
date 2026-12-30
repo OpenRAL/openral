@@ -237,6 +237,18 @@ def test_a_stalled_clock_is_not_reported_as_a_stuck_skill() -> None:
     )
 
 
+def test_a_timeout_held_up_by_a_refused_payload_names_the_payload() -> None:
+    """The runner's ``command_refused``: a deadline miss whose evidence names its cause."""
+    evidence = ControllerEvidence(controller_name="safety_kernel", state="drop_payload_world")
+    hint = reflect_on_failure(
+        "aborted",
+        "command_refused: ...",
+        timed_out=True,
+        evidence_json=evidence.model_dump_json(),
+    )
+    assert "place or release it" in hint and "clock stopped" not in hint
+
+
 def test_a_runtime_fault_with_a_known_cause_does_not_say_retry() -> None:
     """``ControllerEvidence.state`` names a cause no retry fixes: OOM, a kernel overflow, ..."""
 

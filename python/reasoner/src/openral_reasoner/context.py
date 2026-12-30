@@ -423,6 +423,23 @@ def _is_clock_stall(evidence_json: str) -> bool:
     return isinstance(evidence, TimeoutEvidence) and evidence.operation.endswith(":clock_stalled")
 
 
+def _reflect_on_timeout(evidence_json: str) -> str:
+    """The hint for a goal that ran out of time: what held it up, when the evidence knows."""
+    evidence = _decode_evidence(evidence_json)
+    if isinstance(evidence, ControllerEvidence) and evidence.state in _CONTROLLER_STATE_REFLECTIONS:
+        return _CONTROLLER_STATE_REFLECTIONS[evidence.state]
+    return (
+        "the robot / simulation clock stopped advancing — the stack is stalled, not "
+        "the skill; do not substitute skills, report it and wait for the clock to resume."
+        if _is_clock_stall(evidence_json)
+        else "the skill timed out on its time budget (a learned policy never ends by itself, "
+        "so this is its usual end; task_outcome, if any, is the verdict). Before "
+        "retrying, look at why: ask query_scene where the object is now (where it "
+        "started, in the hand, fallen, misplaced). Retry the same prompt only if the "
+        "scene is back to where the skill can start; otherwise fix that first or move on."
+    )
+
+
 def _reflect_on_safety_stop(evidence_json: str) -> str:
     """Strategy hint for a ``FAILURE_SAFETY_ESTOP``, picked by the stop's evidence."""
     evidence = _decode_evidence(evidence_json)
@@ -547,16 +564,7 @@ def reflect_on_failure(
     if timed_out is None:
         timed_out = "timeout" in detail.lower() or "deadline" in detail.lower()
     if timed_out:
-        return (
-            "the robot / simulation clock stopped advancing — the stack is stalled, not "
-            "the skill; do not substitute skills, report it and wait for the clock to resume."
-            if _is_clock_stall(evidence_json)
-            else "the skill timed out on its time budget (a learned policy never ends by itself, "
-            "so this is its usual end; task_outcome, if any, is the verdict). Before "
-            "retrying, look at why: ask query_scene where the object is now (where it "
-            "started, in the hand, fallen, misplaced). Retry the same prompt only if the "
-            "scene is back to where the skill can start; otherwise fix that first or move on."
-        )
+        return _reflect_on_timeout(evidence_json)
     if failure_kind == "FAILURE_SAFETY_ESTOP" and _LAUNCH_GONE in detail:
         return (
             "the launch that started the robot is gone, so the safety kernel stopped it and "

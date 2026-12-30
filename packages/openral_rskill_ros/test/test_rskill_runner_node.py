@@ -1218,6 +1218,135 @@ def test_every_refused_tick_is_seen_and_only_that_tick() -> None:
     assert overwritten[0].endswith("drop_voxel_unavailable"), "no detail of the other slot"
 
 
+@pytest.mark.parametrize("grouped", [True, False])
+def test_a_clock_stopped_by_refused_slots_names_the_refusal(grouped: bool) -> None:
+    """openral-pro#131: a simulated HAL that gets one slot of a group waits for the other, and
+    its clock stands still. Such a goal names the refusal. An ungrouped refusal reaches no HAL,
+    which idles on, so a stopped clock is then the simulator's own fault: ``clock_stalled``.
+
+    A node plays the simulator and the safety kernel over their real topics: it moves /clock
+    only when it applies a tick, applies two, then refuses each tick's last slot."""
+    from openral_core import ControllerEvidence
+    from openral_msgs.action import ExecuteRskill
+    from openral_msgs.msg import ActionChunk, SafetyStatus
+    from openral_reasoner.context import reflect_on_failure
+    from rclpy.action import ActionClient
+    from rosgraph_msgs.msg import Clock
+    from std_msgs.msg import UInt64
+
+    parameters = {"use_sim_time": True, "graph_clock_stall_s": 3.0}
+    make_skill = _make_grouped_violating_skill if grouped else _make_constant_skill
+    with _compose_harness(resolver=lambda **_k: make_skill(), runner_parameters=parameters) as (
+        executor,
+        runtime,
+        safety,
+        _seen,
+    ):
+        import rclpy
+
+        runner = runtime.skill_runner_node
+        safety.trigger_deactivate()
+        safety.trigger_cleanup()  # deactivated only, it still forwards every tick
+        cell = rclpy.create_node("openral_test_sim_and_kernel")
+        executor.add_node(cell)
+        clock_pub = cell.create_publisher(Clock, "/clock", 10)
+        applied_pub = cell.create_publisher(UInt64, "/openral/action_applied", 10)
+        status_pub = cell.create_publisher(
+            SafetyStatus, "/openral/safety_status", runner._safety_status_sub.qos_profile
+        )
+        clock, status = Clock(), SafetyStatus()
+        slots: dict[int, int] = {}
+        clock.clock.sec = 100
+        status.drop_reason = SafetyStatus.DROP_NONE
+        status.header.frame_id = "openral_safety_kernel"
+
+        def _publish_state() -> None:
+            clock_pub.publish(clock)
+            status.header.stamp = cell.get_clock().now().to_msg()
+            status_pub.publish(status)
+
+        def _on_candidate(msg: ActionChunk) -> None:
+            slots[msg.tick_index] = slots.get(msg.tick_index, 0) + 1
+            if slots[msg.tick_index] < max(1, msg.tick_group_size):
+                return
+            if len(slots) <= 2:
+                clock.clock.nanosec += 33_000_000
+                clock_pub.publish(clock)
+                applied_pub.publish(UInt64(data=msg.tick_index))
+                return
+            status.drop_reason = status.refused_reason = SafetyStatus.DROP_PAYLOAD_WORLD
+            status.detail = "payload_world_contact"
+            status.refused_tick_index = msg.tick_index
+            status.refused_runner_session_id = msg.runner_session_id
+            _publish_state()
+
+        cell.create_subscription(ActionChunk, "/openral/candidate_action", _on_candidate, 10)
+        cell.create_timer(0.1, _publish_state)
+        client = ActionClient(runner, ExecuteRskill, "/openral/execute_rskill")
+        _spin_for(executor, 0.5)
+        assert client.wait_for_server(timeout_sec=2.0)
+        handle = _send_goal(client, executor, prompt="place the box", deadline_s=30.0)
+        result = _await_result(handle, executor, timeout_s=30.0).result
+        executor.remove_node(cell)
+        cell.destroy_node()
+
+    assert len(slots) > 3 and not result.success, "the goal outlives each refusal"
+    # Still a goal that ran out of time: the reasoner asks whether the task was done.
+    assert result.failure_kind == ExecuteRskill.Result.FAILURE_DEADLINE_MISSED
+    hint = reflect_on_failure(
+        "aborted", result.failure_reason, timed_out=True, evidence_json=result.evidence_json
+    )
+    if not grouped:
+        assert result.failure_reason.startswith("clock_stalled:"), result.failure_reason
+        assert "clock stopped" in hint
+        return
+    assert result.failure_reason.startswith("command_refused:"), result.failure_reason
+    assert "drop_payload_world" in result.failure_reason
+    assert "clock_stalled" in result.failure_reason, "what was seen is still quoted"
+    evidence = ControllerEvidence.model_validate_json(result.evidence_json)
+    assert evidence.state == "drop_payload_world"
+    assert "nothing is latched" in hint and "place or release it" in hint
+
+
+def test_a_refusal_that_cannot_have_stopped_the_clock_does_not_explain_it() -> None:
+    """The clock stood still long before the first refusal or never ran, or a stop is latched."""
+    from openral_msgs.action import ExecuteRskill
+    from openral_msgs.msg import SafetyStatus
+
+    with _compose_harness(resolver=lambda **_k: _make_constant_skill()) as (_e, runtime, _s, _o):
+        runner = runtime.skill_runner_node
+        msg = SafetyStatus()
+        msg.drop_reason = msg.refused_reason = SafetyStatus.DROP_PAYLOAD_WORLD
+        msg.refused_tick_index = 5
+        msg.refused_runner_session_id = runner._runner_session_id
+        runner._on_safety_status(msg)
+        assert runner._safety_drop_reason(0.0, 5) is not None  # as the apply-wait asks
+        msg.drop_reason = msg.refused_reason = SafetyStatus.DROP_VOXEL_UNAVAILABLE
+        msg.refused_tick_index = 6
+        runner._on_safety_status(msg)  # another command's drop, after the last one skipped
+
+        def _reason(refused_for_s: float, stalled_s: float = 10.0) -> str:
+            runner._hal._refused_run = (time.monotonic() - refused_for_s, 5)
+            result = ExecuteRskill.Result()
+            result.failure_reason = "clock_stalled: x"
+            result.failure_kind = ExecuteRskill.Result.FAILURE_DEADLINE_MISSED
+            runner._name_refused_stall(result, stalled_s)
+            return str(result.failure_reason)
+
+        since_the_stall = _reason(9.5)
+        late = _reason(0.1)
+        late_in_a_short_stall = _reason(0.1, 2.0)
+        after_a_pause = _reason(1.25, 3.05)  # the idle hold waits 2 s after the last slot
+        clock_never_started = _reason(9.5, 0.0)
+        runner._latch_for_stop()
+        stopped = _reason(9.5)
+
+    assert since_the_stall.startswith("command_refused:"), since_the_stall
+    assert after_a_pause.startswith("command_refused:"), after_a_pause
+    assert "payload_world" in since_the_stall and "voxel" not in since_the_stall
+    assert late == late_in_a_short_stall == clock_never_started == stopped == "clock_stalled: x"
+
+
 def test_the_safety_status_subscription_keeps_every_transition() -> None:
     """A slot group's refused slot and the next slot's DROP_NONE arrive back to back: at
     depth 1 the drop was overwritten before the callback ran (aisle m56)."""
