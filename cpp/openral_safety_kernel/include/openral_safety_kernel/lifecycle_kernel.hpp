@@ -282,8 +282,9 @@ private:
   /// did. Checked before a step, a Done or a played row takes effect, not only at 1 Hz.
   bool end_jog_if_idle();
   /// Open `stop_record_file` and come up latched unless the last kernel exited cleanly and
-  /// unlatched, none of `other_stop_records` says otherwise and this kernel can write its own
-  /// record. False (configure fails) only when another running kernel holds the record.
+  /// unlatched, none of `other_stop_records` says otherwise, no `unplanned_end_records` exist
+  /// and this kernel can write its own record. False (configure fails) only when another running
+  /// kernel holds the record.
   bool restore_stop();
   /// Make the record say "running", and nothing more, which this kernel must have on disk before
   /// it is unlatched, at every reset: a disk can fail later. A kernel that configures stopped notes
@@ -1358,7 +1359,7 @@ private:
   std::uint64_t steps_over_limit_{0};
   std::uint64_t step_starts_over_limit_{0};
   StopRecord stop_record_;
-  std::vector<std::string> other_stops_;  ///< records of other names, forgotten at the reset
+  std::vector<std::string> other_stops_;  ///< records and notes that a reset deletes
   std::string latched_by_;  ///< what latched the present stop first, in any process; "" if none
   std::string restored_detail_;  ///< why an earlier process's stop is latched; "" otherwise
   std::chrono::steady_clock::time_point last_estop_at_{};

@@ -37,6 +37,12 @@ while it waits for the wrapped goal; when it dies or hangs, the window fires
 that bound whatever the runner says. A goal queued behind it gets a fresh first-chunk window
 when the result-only goal ends (the runner executes one goal at a time).
 
+It also watches its neighbours (``_look_around``), because the launch cannot send a stop. A stop
+source of ``stop_sources`` (a declared pendant, the human forwarder) that was there and is gone
+stops the robot, and again after each reset until the deploy is restarted; the launch's SIGUSR1
+says so at once when it sees such a process exit (``note_source_ended``). A silent safety kernel
+is said at ERROR every ``KERNEL_SILENT_REPORT_S``; no command passes without it.
+
 A signal that ends this node while a goal runs (Ctrl+C, SIGTERM, a closed terminal) sends the
 stop as well, and so does a deactivate or shutdown transition: nobody would watch the goal any
 more (``watches_a_running_goal``).
@@ -46,6 +52,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
 import time
 from dataclasses import dataclass
@@ -72,6 +79,7 @@ __all__ = [
     "DEFAULT_RESULT_ONLY_TOPIC",
     "DEFAULT_SAFETY_STATUS_TOPIC",
     "DEFAULT_SAFE_ACTION_DEADLINE_S",
+    "KERNEL_SILENT_REPORT_S",
     "RESULT_ONLY_SILENCE_S",
     "SAFETY_STATUS_LIVENESS_S",
     "DeadmanWatchdogNode",
@@ -107,6 +115,14 @@ RESULT_ONLY_SILENCE_S = 5.0
 """A result-only goal is stopped when its runner, which repeats the announcement every 0.5 s while
 it waits for the wrapped goal, has been silent this long: it died or hangs, and Nav2 drives on. The
 first announcement starts the count, so a runner that never repeats is stopped too."""
+
+KERNEL_SILENT_REPORT_S = 5.0
+"""How often a silent safety kernel is reported."""
+
+_LOOK_AROUND_S = 1.0
+_SOURCE_GONE_S = 2.0
+"""A stop source missing from ``/openral/estop`` this long is gone, not just being rediscovered.
+DDS itself drops a killed process only when its lease ends (Cyclone 10 s, Fast DDS 20 s)."""
 
 _RUNNER_GONE = (
     ": the runner that would cancel this goal died or hangs, and Nav2 may still drive to it. A "
@@ -221,6 +237,8 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             sample older than ``SAFETY_STATUS_LIVENESS_S`` is ignored as
             unknown. Empty disables re-arming, leaving the node one-shot per
             activation.
+        ``stop_sources``: Comma-separated names of the nodes that must stay able to stop the
+            robot. One that published on ``/openral/estop`` and is gone fires.
 
     Every parameter is fixed from the first ``on_configure`` on, including
     after a failed configure or a cleanup (the C++ kernel's guard, issue
@@ -235,7 +253,9 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         >>> rclpy.shutdown()
     """
 
-    def __init__(self, node_name: str = "openral_deadman_watchdog") -> None:
+    def __init__(  # noqa: PLR0915  # reason: a flat list of parameters and fields
+        self, node_name: str = "openral_deadman_watchdog"
+    ) -> None:
         """Declare parameters; resources open at on_configure."""
         super().__init__(node_name)
         # An id-only change_state the current state lacks (a repeated activate) is refused,
@@ -249,6 +269,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self.declare_parameter("result_only_topic", DEFAULT_RESULT_ONLY_TOPIC)
         self.declare_parameter("result_only_grace_s", DEFAULT_RESULT_ONLY_GRACE_S)
         self.declare_parameter("result_only_max_s", DEFAULT_RESULT_ONLY_MAX_S)
+        self.declare_parameter("stop_sources", "")
         # Fixed from the first configure on (issue #546, as the kernel): the
         # deadlines are read every tick, so a peer's `ros2 param set` would
         # otherwise widen them on a running node.
@@ -267,6 +288,13 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._result_only_sub: Any = None
         self._goal_watched_pub: Any = None
         self._timer: Any = None
+        self._look_timer: Any = None
+        self._stop_sources: tuple[str, ...] = ()
+        self._source_ended = False  # the launch saw one exit; true until this process ends
+        # Stop source -> when it was last seen (monotonic); only those seen at least once.
+        self._source_seen_ns: dict[str, int] = {}
+        self._status_heard_ns: int | None = None  # monotonic, of any status
+        self._silence_said_ns = 0
         # goal uuid -> (rskill_id, start ns, deadline ns), monotonic, of result-only goals.
         self._result_only: dict[bytes, tuple[str, int, int]] = {}
         self._repeats: dict[bytes, _Announced] = {}  # by goal uuid
@@ -426,6 +454,9 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
 
         period = self.get_parameter("check_period_s").get_parameter_value().double_value
         self._timer = self.create_timer(period, self._check_deadline)
+        names = self.get_parameter("stop_sources").get_parameter_value().string_value
+        self._stop_sources = tuple(name.strip() for name in names.split(",") if name.strip())
+        self._look_timer = self.create_timer(_LOOK_AROUND_S, self._look_around)
         return TransitionCallbackReturn.SUCCESS
 
     def on_activate(self, state: LifecycleState) -> TransitionCallbackReturn:
@@ -462,6 +493,11 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
+        if self._look_timer is not None:
+            self._look_timer.cancel()
+            self._look_timer = None
+        self._source_seen_ns.clear()
+        self._status_heard_ns = None
         self._result_only.clear()
         self._repeats.clear()
         self._result_only_step.clear()
@@ -800,6 +836,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         """
         from rclpy.time import Time
 
+        self._status_heard_ns = time.monotonic_ns()
         age_s = (self.get_clock().now() - Time.from_msg(msg.header.stamp)).nanoseconds / 1e9
         if age_s > SAFETY_STATUS_LIVENESS_S:
             return
@@ -827,6 +864,47 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._window_opened_ns = now
         self.get_logger().info("safety.deadman_rearmed after /openral/safety_status recovery")
 
+    def note_source_ended(self, *_: object) -> None:
+        """SIGUSR1 handler: the launch saw the process of a stop source exit.
+
+        The next deadline check stops the robot. Without it the stop waits until DDS drops the
+        dead process (``_look_around``), which stays the net for a source on another computer.
+        """
+        self._source_ended = True
+
+    def _stop_for_lost_source(self, name: str, gone_s: float = 0.0, limit_s: float = 0.0) -> None:
+        self._fire_estop(
+            gone_s,
+            limit_s,
+            "stop_source_gone",
+            hint=f": the stop source {name!r} died, so a press on it would do nothing. It is "
+            "stopped again after a reset; restart the deploy",
+        )
+
+    def _look_around(self) -> None:
+        """Timer callback: stop when a stop source is gone, report a silent kernel."""
+        if not self._armed:
+            return
+        there = {info.node_name for info in self.get_publishers_info_by_topic("/openral/estop")}
+        now = time.monotonic_ns()
+        for name in self._stop_sources:
+            if name in there:
+                self._source_seen_ns[name] = now
+            elif name in self._source_seen_ns and not self._triggered:
+                gone_s = (now - self._source_seen_ns[name]) / 1e9
+                if gone_s > _SOURCE_GONE_S:
+                    self._stop_for_lost_source(name, gone_s, _SOURCE_GONE_S)
+        heard = self._status_heard_ns
+        if heard is None or now - heard <= int(SAFETY_STATUS_LIVENESS_S * 1e9):
+            return
+        if now - self._silence_said_ns >= int(KERNEL_SILENT_REPORT_S * 1e9):
+            self._silence_said_ns = now
+            self.get_logger().error(
+                f"safety.kernel_silent silent_s={(now - heard) / 1e9:.0f}: the safety kernel is "
+                "gone or hangs. No command passes any more, and nothing restarts it by itself: "
+                "restart the deploy"
+            )
+
     def _check_deadline(self) -> None:
         """Timer callback: fire estop if the chunk stream is overdue."""
         now = time.monotonic_ns()
@@ -847,6 +925,9 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             )
             # Should the goal have ended without this node hearing it, the runner says so again.
             self._say_watched(goal)
+            return
+        if self._source_ended:
+            self._stop_for_lost_source(" or ".join(self._stop_sources))
             return
         if not self._window_open:
             return
@@ -947,6 +1028,7 @@ def main(args: list[str] | None = None) -> int:
         rclpy_handles_signals()
         try:
             node = DeadmanWatchdogNode()
+            signal.signal(signal.SIGUSR1, node.note_source_ended)
             try:
                 spin_until_signal(node)
             except (KeyboardInterrupt, ExternalShutdownException):

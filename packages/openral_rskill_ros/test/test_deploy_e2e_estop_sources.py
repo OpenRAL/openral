@@ -62,7 +62,9 @@ def _import_launch_module() -> Any:
 
 
 def _compose(
-    hal_mode: str, hal_params_file: str = "/tmp/openral-test-hal-params.yaml"
+    hal_mode: str,
+    hal_params_file: str = "/tmp/openral-test-hal-params.yaml",
+    hardware_estop_device: str = "",
 ) -> list[Any]:
     """Run the real launch composition for a plain ur5e deploy."""
     from launch import LaunchContext
@@ -80,6 +82,7 @@ def _compose(
         if isinstance(entity, DeclareLaunchArgument):
             entity.execute(ctx)
     cfg["hal_mode"] = hal_mode
+    cfg["hardware_estop_device"] = hardware_estop_device
     cfg["enable_slam"] = "false"
     cfg["enable_nav2"] = "false"
     cfg["enable_octomap"] = "false"
@@ -192,78 +195,168 @@ def test_estop_sources_autostart_via_the_poll_based_script(hal_mode: str) -> Non
         )
 
 
-@pytest.mark.parametrize("hal_mode", ["sim", "real"])
-def test_the_deadman_autostart_is_required_and_shuts_the_graph_down_on_failure(
-    hal_mode: str,
-) -> None:
-    """A deploy that cannot arm its only independent watchdog must not run.
-
-    Two halves, and both are needed. ``--required`` makes an absent node a
-    non-zero exit — by default ``lifecycle_autostart.py`` treats "the service
-    never appeared" as informational and exits 0, so a colcon overlay built
-    without ``openral_safety_watchdog`` would deploy with no out-of-band E-stop
-    and one stderr line as evidence. The ``OnProcessExit`` handler is what
-    turns that exit code into a refusal to run.
-    """
-    from launch.actions import ExecuteProcess, RegisterEventHandler
-    from launch.event_handlers import OnProcessExit
-
-    entities = _compose(hal_mode)
-    argv = _autostart_invocations(entities)["/openral_deadman_watchdog"]
-    assert "--required" in argv, (
-        "the deadman autostart is not --required, so an absent watchdog exits 0 and the "
-        "graph comes up with no independent E-stop source"
-    )
-    # Find the handler that actually watches the deadman autostart and drive it
-    # both ways, through launch's public matches()/handle() API. "Some handler
-    # exists" would pass on a handler wired to a different process, or one that
-    # logs the failure and lets the graph run on unprotected.
-    from launch import LaunchContext
-    from launch.actions import Shutdown
+def _exited(action: Any, returncode: int) -> Any:
     from launch.events.process import ProcessExited
 
-    deadman_action = next(
+    return ProcessExited(
+        action=action, name="p", cmd=["p"], cwd=None, env=None, pid=4242, returncode=returncode
+    )
+
+
+def _handle(entities: list[Any], event: Any, context: Any = None) -> list[Any]:
+    """What the composed graph does on ``event`` (through launch's own matches/handle)."""
+    from launch import LaunchContext
+    from launch.actions import RegisterEventHandler
+
+    done: list[Any] = []
+    for entity in entities:
+        if isinstance(entity, RegisterEventHandler) and entity.event_handler.matches(event):
+            result = entity.event_handler.handle(event, context or LaunchContext())
+            done += result if isinstance(result, list) else [result] if result else []
+    return done
+
+
+def _autostart(entities: list[Any], node: str) -> Any:
+    from launch.actions import ExecuteProcess
+
+    return next(
         e
         for e in entities
         if isinstance(e, ExecuteProcess)
-        and "/openral_deadman_watchdog"
-        in [sub.text for group in e.cmd for sub in group if hasattr(sub, "text")]
+        and node in [sub.text for group in e.cmd for sub in group if hasattr(sub, "text")]
     )
 
-    def _exit_event(returncode: int) -> Any:
-        return ProcessExited(
-            action=deadman_action,
-            name="openral_deadman_autostart",
-            cmd=["lifecycle_autostart.py"],
-            cwd=None,
-            env=None,
-            pid=4242,
-            returncode=returncode,
-        )
 
-    handlers = [
-        e.event_handler
-        for e in entities
-        if isinstance(e, RegisterEventHandler)
-        and isinstance(getattr(e, "event_handler", None), OnProcessExit)
+_MUST_BE_ACTIVE = ["/openral_safety_kernel", "/openral_deadman_watchdog", "/openral_hardware_estop"]
+
+
+def _gate_of(hal_mode: str) -> tuple[list[Any], list[str]]:
+    """A deploy with a declared pendant, and the nodes that hold the HAL back."""
+    names = list(_MUST_BE_ACTIVE)
+    if hal_mode == "real":
+        names.append("/openral_human_estop_forwarder")
+    return _compose(hal_mode, hardware_estop_device="/dev/openral-test-pendant"), names
+
+
+@pytest.mark.parametrize("hal_mode", ["sim", "real"])
+def test_the_driver_starts_only_after_everything_that_can_stop_it(hal_mode: str) -> None:
+    entities, names = _gate_of(hal_mode)
+    assert "/openral_hal_test" not in _autostart_script_targets(entities)
+    for name in names:
+        assert "--required" in _autostart_invocations(entities)[name]
+    started: list[Any] = []
+    for name in names:
+        assert not started, f"the driver did not wait for {name}"
+        started = _handle(entities, _exited(_autostart(entities, name), 0))
+    assert _autostart_script_targets(started) == ["/openral_hal_test"]
+
+
+@pytest.mark.parametrize("what", ["its autostart fails", "it dies while it starts"])
+@pytest.mark.parametrize("hal_mode", ["sim", "real"])
+def test_a_deploy_ends_when_something_that_can_stop_the_robot_does_not_start(
+    hal_mode: str, what: str
+) -> None:
+    """The line names the node and repeats its own error; launch then exits 1."""
+    from launch.events.process import ProcessStderr
+
+    entities, names = _gate_of(hal_mode)
+    for name in names:
+        node = _lifecycle_nodes(entities)[name.lstrip("/")]
+        said = ProcessStderr(
+            text=b"[ERROR] [1.2] [n]: envelope refused: no limits\n[INFO] shutting down\n",
+            action=node, name="p", cmd=["p"], cwd=None, env=None, pid=4242,
+        )  # fmt: skip
+        _handle(entities, said)
+        ended = node if what == "it dies while it starts" else _autostart(entities, name)
+        with pytest.raises(RuntimeError, match=rf"^FATAL: .*{name}.*envelope refused: no limits"):
+            _handle(entities, _exited(ended, 1))
+
+
+@pytest.mark.parametrize("hal_mode", ["sim", "real"])
+def test_a_deploy_ends_when_one_that_was_up_dies_before_the_driver_starts(hal_mode: str) -> None:
+    entities, names = _gate_of(hal_mode)
+    _handle(entities, _exited(_autostart(entities, names[0]), 0))
+    with pytest.raises(RuntimeError, match=rf"^FATAL: .*{names[0]}"):
+        _handle(entities, _exited(_lifecycle_nodes(entities)[names[0].lstrip("/")], -9))
+
+
+def test_a_simulated_deploy_says_once_that_its_forwarder_is_missing() -> None:
+    """Its autostart fails, or it was up and died before the gate opened, or both."""
+    import structlog
+    from launch import LaunchContext
+
+    def said(*exits: tuple[str, int], context: Any = None) -> list[Any]:
+        entities, names = _gate_of("sim")
+        with structlog.testing.capture_logs() as logs:
+            for who, returncode in exits:
+                if who == "gate":
+                    for name in names:
+                        _handle(entities, _exited(_autostart(entities, name), 0))
+                    continue
+                node = _lifecycle_nodes(entities)["openral_human_estop_forwarder"]
+                autostart = _autostart(entities, "/openral_human_estop_forwarder")
+                _handle(
+                    entities, _exited(node if who == "node" else autostart, returncode), context
+                )
+        return [entry["log_level"] for entry in logs if entry["event"].endswith("der_missing")]
+
+    assert said(("autostart", 1)) == ["error"]
+    assert said(("autostart", 0), ("node", -9)) == ["error"]
+    assert said(("autostart", 0), ("node", 0)) == ["error"], "nobody asked it to end"
+    assert said(("node", 1), ("autostart", 1)) == ["error"]
+    assert said(("autostart", 0), ("gate", 0)) == []
+    assert said(("autostart", 0), ("gate", 0), ("node", -9)) == [], "the deadman's stop says so"
+    stopping = LaunchContext()
+    stopping._set_is_shutdown(True)
+    assert said(("node", -2), ("autostart", 1), context=stopping) == []
+
+
+@pytest.mark.parametrize("returncode", [0, -9])
+@pytest.mark.parametrize("name", ["openral_human_estop_forwarder", "openral_hardware_estop"])
+@pytest.mark.parametrize("hal_mode", ["sim", "real"])
+def test_the_deadman_is_told_at_once_when_a_stop_source_exits(
+    hal_mode: str, name: str, returncode: int
+) -> None:
+    """DDS would show it the dead process only 10 to 20 s later."""
+    import signal
+
+    from launch import LaunchContext
+    from launch.actions import EmitEvent
+    from launch.events.process import SignalProcess
+
+    entities, names = _gate_of(hal_mode)
+    for gated in names:
+        _handle(entities, _exited(_autostart(entities, gated), 0))
+    nodes = _lifecycle_nodes(entities)
+    event = _exited(nodes[name], returncode)
+    (told,) = [a.event for a in _handle(entities, event) if isinstance(a, EmitEvent)]
+    assert isinstance(told, SignalProcess)
+    assert told.signal == signal.SIGUSR1
+    assert [n for n, node in nodes.items() if told.process_matcher(node)] == [
+        "openral_deadman_watchdog"
     ]
-    watching = [h for h in handlers if h.matches(_exit_event(1))]
-    assert watching, (
-        "no OnProcessExit handler watches the deadman autostart process, so a watchdog that "
-        "never activated would leave the graph running with no independent E-stop source"
-    )
-    handler = watching[0]
 
-    failed = handler.handle(_exit_event(1), LaunchContext()) or []
-    assert any(isinstance(a, Shutdown) for a in failed), (
-        "a deadman autostart that exited non-zero did not shut the graph down; the deploy "
-        "would come up unprotected"
-    )
+    stopping = LaunchContext()
+    stopping._set_is_shutdown(True)
+    assert _handle(entities, event, stopping) == []
 
-    ok = handler.handle(_exit_event(0), LaunchContext()) or []
-    assert not any(isinstance(a, Shutdown) for a in ok), (
-        "a successful deadman autostart shut the graph down"
-    )
+
+@pytest.mark.parametrize("hal_mode", ["sim", "real"])
+def test_a_deploy_does_not_end_when_the_kernel_or_a_stop_source_dies_later(
+    hal_mode: str,
+) -> None:
+    """Ending it could drop an arm. The deadman stops the robot when a stop source dies."""
+    from launch.actions import Shutdown
+
+    entities, names = _gate_of(hal_mode)
+    for name in names:
+        _handle(entities, _exited(_autostart(entities, name), 0))
+    for name in names:
+        if name != "/openral_deadman_watchdog":  # its own rule, below
+            node = _lifecycle_nodes(entities)[name.lstrip("/")]
+            assert not any(isinstance(a, Shutdown) for a in _handle(entities, _exited(node, -9)))
+    deadman = _params(_lifecycle_nodes(entities)["openral_deadman_watchdog"])
+    assert deadman["stop_sources"] == "openral_human_estop_forwarder,openral_hardware_estop"
 
 
 @pytest.mark.parametrize("returncode", [0, 1, -2, -9])
@@ -276,37 +369,19 @@ def test_the_graph_does_not_outlive_its_deadman(hal_mode: str, returncode: int) 
     is expected and adds nothing.
     """
     from launch import LaunchContext
-    from launch.actions import RegisterEventHandler, Shutdown
-    from launch.event_handlers import OnProcessExit
-    from launch.events.process import ProcessExited
+    from launch.actions import Shutdown
 
-    entities = _compose(hal_mode)
-    event = ProcessExited(
-        action=_lifecycle_nodes(entities)["openral_deadman_watchdog"],
-        name="openral_deadman_watchdog",
-        cmd=["deadman_watchdog_node"],
-        cwd=None,
-        env=None,
-        pid=4243,
-        returncode=returncode,
-    )
-    handlers = [
-        e.event_handler
-        for e in entities
-        if isinstance(e, RegisterEventHandler)
-        and isinstance(getattr(e, "event_handler", None), OnProcessExit)
-        and e.event_handler.matches(event)
-    ]
-    assert len(handlers) == 1
-
-    running = handlers[0].handle(event, LaunchContext()) or []
-    assert any(isinstance(a, Shutdown) for a in running), (
+    entities, names = _gate_of(hal_mode)
+    event = _exited(_lifecycle_nodes(entities)["openral_deadman_watchdog"], returncode)
+    for name in names:
+        _handle(entities, _exited(_autostart(entities, name), 0))
+    assert any(isinstance(a, Shutdown) for a in _handle(entities, event)), (
         f"the deadman exited {returncode} and the graph kept running"
     )
 
     stopping = LaunchContext()
     stopping._set_is_shutdown(True)
-    assert not handlers[0].handle(event, stopping)
+    assert _handle(entities, event, stopping) == []
 
 
 def test_the_pendant_is_not_autostarted_when_no_device_is_declared() -> None:

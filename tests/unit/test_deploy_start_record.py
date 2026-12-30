@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import fcntl
 import os
 import pty
 import signal
@@ -15,7 +16,7 @@ from pathlib import Path
 import pytest
 from openral_cli import deploy_sim
 from openral_core import start_record
-from openral_core.start_record import StartRecord, start_record_path
+from openral_core.start_record import StartRecord, UnplannedEndRecord, start_record_path
 
 _ASK = (
     "import sys; from openral_core.start_record import started_by_a_person; "
@@ -118,7 +119,7 @@ def test_a_go_never_used_is_not_kept_for_the_next_start(tmp_path: Path) -> None:
     ("graph", "sig", "clean"),
     [
         ("ends unlatched when asked", signal.SIGINT, True),
-        ("ends unlatched when asked", signal.SIGTERM, True),
+        ("ends unlatched when asked", signal.SIGTERM, False),  # docker, systemd, a shutdown
         ("ends unlatched when asked", signal.SIGHUP, False),  # the session dropped
         ("ends without a word", signal.SIGINT, False),  # crashed, killed, or still latched
         ("its reasoner was gone before", signal.SIGINT, False),
@@ -188,6 +189,9 @@ def test_deploy_run_hands_the_launch_its_record(
         )
         assert run_launch_invocation(invocation, run_preflight=False) == 0
     real, sim = ran
+    [note] = [a.partition(":=")[2] for a in real if a.startswith("unplanned_end_file:=")]
+    assert Path(note).match("openral/safety/so100_follower@unit-7.stop.*.unplanned")
+    assert not any(a.startswith("unplanned_end_file") for a in sim)
     [record] = [a for a in real if a.startswith("start_record_file:=")]
     path = Path(record.split(":=")[1])
     assert path == tmp_path / "openral" / "deploy" / "so100_follower@unit-7.start"
@@ -283,6 +287,115 @@ def test_a_stop_under_the_robots_other_name_counts(
     assert not start_record.kernel_ended_stopped("so101", serial)
     mine.unlink()  # no record of its own: stopped anyway
     assert start_record.kernel_ended_stopped("so101", serial)
+
+
+def test_only_a_deploy_that_a_person_ended_leaves_nothing_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kernel of a deploy whose skill runner crashed ends clean: only the deploy knows."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    folder = tmp_path / "openral" / "safety"
+    folder.mkdir(parents=True)
+    for clear in ("so101", "so101@A1", "so101@B2", "so101_bench"):
+        (folder / f"{clear}.stop").write_text(_CLEAR)
+
+    asked = UnplannedEndRecord("so101", "A1")
+    asked.begin()
+    assert start_record.unplanned_ends("so101", "A1") == [asked.path], "killed from here on"
+    with asked.path.open() as running, pytest.raises(BlockingIOError):
+        fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)  # what the kernel's reset asks
+    asked.ended_as_asked()
+    assert not start_record.kernel_ended_stopped("so101", "A1")
+
+    crashed = UnplannedEndRecord("so101", "A1")
+    crashed.begin()
+    crashed.note("the skill runner\nexited -11 \u2013 " + "x" * 300)
+    crashed.note("Ctrl+C")
+    crashed.ended_as_asked()
+    (line,) = crashed.path.read_text(encoding="ascii").splitlines()
+    assert line.startswith("the skill runner exited -11 ? xxx")
+    assert len(line) < 200
+    unnamed = UnplannedEndRecord("so101", None)
+    unnamed.begin()
+    # Under both names, the oldest first; no other robot is stopped for it.
+    assert start_record.unplanned_ends("so101", "A1") == [crashed.path, unnamed.path]
+    assert start_record.unplanned_ends("so101", None) == [crashed.path, unnamed.path]
+    assert start_record.unplanned_ends("so101", "B2") == [unnamed.path]
+    assert start_record.unplanned_ends("so101_bench", None) == []
+    assert start_record.kernel_ended_stopped("so101", "A1")
+    for note in (crashed.path, unnamed.path):
+        note.unlink()  # what the kernel does with them when a person resets the robot
+    assert not start_record.kernel_ended_stopped("so101", "A1")
+
+
+def test_no_stop_waits_for_the_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The launch writes the reason of a crash before it ends the graph, on any slow disk."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    notes = [UnplannedEndRecord("so101", serial) for serial in ("A1", "B2")]
+    for note in notes:
+        note.begin()
+
+    def _slow_disk(_fd: int) -> None:
+        raise AssertionError("a disk that hangs would keep the robot running")
+
+    monkeypatch.setattr(os, "fsync", _slow_disk)
+    notes[0].note("the deadman exited -11")
+    start_record.end_unplanned(notes[1].path, "the terminal was closed")
+    assert "deadman" in notes[0].path.read_text()
+
+
+@pytest.mark.parametrize("before", ["nothing", "the note", "a crash"])
+def test_a_note_outlasts_the_launch_that_would_delete_it(
+    before: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    launch = UnplannedEndRecord("so101", "A1")
+    if before != "nothing":
+        launch.begin()
+    if before == "a crash":
+        launch.note("the skill runner exited -11")
+    start_record.end_unplanned(launch.path, "ended by SIGTERM")
+    launch.ended_as_asked()
+    [note] = start_record.unplanned_ends("so101", "A1")
+    assert ("runner" if before == "a crash" else "SIGTERM") in note.read_text()
+
+
+def test_an_error_of_the_cli_is_no_planned_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It ends the launch with SIGINT, as Ctrl+C does."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("OPENRAL_SKIP_ORPHAN_REAP", "1")
+    note = UnplannedEndRecord("so101", "A1").path
+    up = tmp_path / "up"
+    launch = (
+        "import pathlib, time\nfrom openral_core.start_record import UnplannedEndRecord\n"
+        f"record = UnplannedEndRecord('so101', 'A1', path={str(note)!r})\nrecord.begin()\n"
+        f"pathlib.Path({str(up)!r}).touch()\n"
+        "try:\n    time.sleep(60)\nexcept KeyboardInterrupt:\n    record.ended_as_asked()\n"
+    )
+
+    def _fails(_pid: int, _tag: str) -> None:
+        while not up.exists():
+            time.sleep(0.01)
+        raise RuntimeError("no more processes")
+
+    monkeypatch.setattr(deploy_sim, "_spawn_orphan_guard", _fails)
+    with pytest.raises(RuntimeError):
+        deploy_sim._run_launch(
+            [sys.executable, "-c", launch], dict(os.environ), orphan_guard=True, end_note=note
+        )
+    [kept] = start_record.unplanned_ends("so101", "A1")
+    assert kept.read_text() == "openral deploy run failed: RuntimeError: no more processes\n"
+
+
+def test_a_deploy_that_cannot_keep_its_note_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    (tmp_path / "openral").write_text("a file where the folder belongs")
+    with pytest.raises(OSError):
+        UnplannedEndRecord("so101", "A1").begin()
 
 
 @pytest.mark.parametrize("serial", ["A1", None], ids=["own record", "record of the other name"])

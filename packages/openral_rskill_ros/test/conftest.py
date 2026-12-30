@@ -22,6 +22,12 @@ if str(_TEST_DIR) not in sys.path:
     sys.path.insert(0, str(_TEST_DIR))
 
 
+@pytest.fixture(autouse=True)
+def _own_state_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A walked real launch keeps its records here, not in those of a robot on this computer."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+
 @pytest.fixture
 def host_confined_ros_graph(monkeypatch: pytest.MonkeyPatch) -> None:
     """The ROS scope ``openral deploy run`` gives a real robot: discovery on this host only.

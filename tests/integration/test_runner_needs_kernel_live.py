@@ -103,7 +103,7 @@ def _nav2_skill(ros_node: Any, goal_params_json: str) -> Any:
 class _Rig:
     """The composed runner, a kernel the test starts and kills, and a Nav2 server."""
 
-    def __init__(self, tmp_path: Path, hal_mode: str | None) -> None:
+    def __init__(self, tmp_path: Path, hal_mode: str | None, **params: Any) -> None:
         import rclpy
         from openral_msgs.action import ExecuteRskill
         from openral_msgs.msg import ActionChunk
@@ -123,10 +123,7 @@ class _Rig:
         self.handled: list[str] = []
         self.after_a_kernel_status: Callable[[], None] = lambda: None
         self.runtime = compose_so100_runtime(skill_resolver=self._resolve)
-        params: dict[str, float | str] = {
-            "joint_state_staleness_limit_s": 0.5,
-            "base_motion_refusal": "",
-        }
+        params |= {"joint_state_staleness_limit_s": 0.5, "base_motion_refusal": ""}
         if hal_mode is not None:
             params["hal_mode"] = hal_mode
         self.runner = self.runtime.skill_runner_node
@@ -307,8 +304,8 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..
     rclpy.init()
     rigs: list[_Rig] = []
 
-    def _build(hal_mode: str | None = "real") -> _Rig:
-        rigs.append(_Rig(tmp_path, hal_mode))
+    def _build(hal_mode: str | None = "real", **params: Any) -> _Rig:
+        rigs.append(_Rig(tmp_path, hal_mode, **params))
         return rigs[-1]
 
     yield _build
@@ -499,7 +496,15 @@ def test_a_kernel_that_dies_mid_drive_ends_the_drive(rig: Callable[..., _Rig]) -
     assert not pending.result().result.success
 
 
-def test_a_simulation_needs_no_kernel(rig: Callable[..., _Rig]) -> None:
+def test_a_simulation_that_has_a_kernel_needs_it_too(rig: Callable[..., _Rig]) -> None:
+    """Every simulated deploy has one; without it the policy would run on a frozen picture."""
+    r = rig("sim", graph_has_kernel=True)
+    for skill in r.skills:
+        _assert_refused_for_no_kernel(r.run(skill))
+    assert (r.loads, r.reached_robot, r.drives) == ([], [], [])
+
+
+def test_a_simulation_composed_without_a_kernel_needs_none(rig: Callable[..., _Rig]) -> None:
     pytest.importorskip("nav2_msgs")
     r = rig("sim")
     pending = r.send(_NAV2_SKILL, deadline_s=60.0)

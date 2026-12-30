@@ -126,6 +126,8 @@ TARGETS=(
     tests/integration/test_jog_start_interrupted_live.py
     # One reset frees kernel, HAL and runner after a stop whose copies the kernel missed.
     tests/integration/test_stop_counts_meet_live.py
+    # A real deploy that a crash ended starts stopped the next time; one ended by Ctrl+C is free.
+    tests/integration/test_unplanned_end_live.py
     # A stop goes out when ROS has no log folder and the disk is full.
     tests/integration/test_stop_without_a_log_folder_live.py
     tests/integration/test_safety_status_latched_topic.py
@@ -306,6 +308,7 @@ ISOLATED_TARGETS=(
     packages/openral_rskill_ros/test/test_deploy_e2e_clock_domain.py
     packages/openral_rskill_ros/test/test_deploy_e2e_detector_available.py
     packages/openral_rskill_ros/test/test_deploy_e2e_estop_sources.py
+    packages/openral_rskill_ros/test/test_deploy_e2e_end_record.py
     packages/openral_rskill_ros/test/test_deploy_e2e_joint_states_topic.py
     packages/openral_rskill_ros/test/test_deploy_e2e_octomap_frames.py
     # #793: a peer's scene carrier reaches the composed peer_voxels node.

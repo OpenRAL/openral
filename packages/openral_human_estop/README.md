@@ -30,9 +30,9 @@ within reach.
 Spawned by `packages/openral_rskill_ros/launch/deploy_e2e.launch.py` (the
 launch behind `openral deploy sim|run`) in both `hal_mode:=sim` and
 `hal_mode:=real`, as `/openral_human_estop_forwarder`, and
-driven to ACTIVE by `tools/lifecycle_autostart.py` (the poll-based path the
-safety kernel uses, so a dropped `ACTIVATE` cannot leave an E-stop source
-sitting in INACTIVE).
+driven to ACTIVE by `tools/lifecycle_autostart.py`. A real robot's driver starts only after it, and
+the deploy ends if it does not start; in simulation that is an ERROR. If it dies later, the deadman
+stops the robot ([what happens when one dies](../openral_safety_watchdog/README.md#bringup)).
 
 ## Producers
 
