@@ -1435,6 +1435,14 @@ TEST_F(LifecycleKernelTest, OnlyAnActiveKernelForwardsACandidate) {
   rclcpp::executors::SingleThreadedExecutor exec;
   exec.add_node(node->get_node_base_interface());
   exec.add_node(helper.get_node_base_interface());
+  const auto matched = [&]() {
+    return cand_pub->get_subscription_count() > 0 && safe_sub->get_publisher_count() > 0;
+  };
+  const auto match_by = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (!matched() && std::chrono::steady_clock::now() < match_by) {
+    exec.spin_some(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(matched()) << "a chunk published before the match would be lost";
 
   openral_msgs::msg::ActionChunk chunk;
   chunk.horizon = 1;
