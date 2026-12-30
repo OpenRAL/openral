@@ -32,7 +32,7 @@ _DURATIONS = _REPO_ROOT / "scripts" / "ros_live_durations.txt"
 #: How a test file says it needs ROS 2: each of these skips on the test-selective runner.
 _ROS_GATE = re.compile(
     r"""OPENRAL_TEST_ROS_LIVE|ROS_DISTRO|_openral_pcl_registration|which\("ros2"\)"""
-    r"""|ros_pkg_available\(|(?:importorskip|find_spec)\(\s*"(?:rclpy|launch|launch_ros|\w+_msgs|\w+_interfaces)\b"""
+    r"""|ros_pkg_available\(|hardware_interface|\bsros2_env\b|(?:importorskip|find_spec)\(\s*"(?:rclpy|launch|launch_ros|\w+_msgs|\w+_interfaces)\b"""
 )
 
 #: ROS-gated files docker-build cannot run, and why. Not a place for a red test: fix it.

@@ -317,6 +317,21 @@ def test_init_works_with_the_cryptography_openral_installs(
     assert require_secure_ros_graph(_secured(keystore, "43")) == keystore
 
 
+def test_without_cryptography_the_missing_ros2_part_is_named() -> None:
+    """cryptography comes with sros2; its absence must not hide what ros2 says itself."""
+    import sys
+
+    from openral_cli.security import _ROS2_WITH_CURVE_FIX
+
+    done = subprocess.run(  # -S: a Python without any installed package
+        [sys.executable, "-S", "-E", "-c", _ROS2_WITH_CURVE_FIX, "security"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "No module named 'ros2cli'" in done.stderr, done.stderr
+
+
 def test_init_names_the_missing_openssl_before_it_makes_a_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

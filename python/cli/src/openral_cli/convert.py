@@ -449,10 +449,23 @@ def _write_in_place(fd: int, original: bytes, content: bytes, path: Path) -> Non
     try:
         _overwrite(fd, content)
     except OSError as exc:
-        # Not written back: somebody may have saved the file since.
-        raise ConvertError(
-            f"writing failed ({exc}); the file may be half written; the original is {backup}."
-        ) from exc
+        try:
+            now = os.pread(fd, len(original) + len(content) + 1, 0)
+            if not _is_partly_written(now, original, content):
+                raise OSError("somebody saved the file since")  # keep what they wrote
+            _overwrite(fd, original)
+        except OSError:
+            raise ConvertError(
+                f"writing failed ({exc}); the file may be half written; the original is {backup}."
+            ) from exc
+        backup.unlink()  # a second run needs the name
+        raise
+
+
+def _is_partly_written(now: bytes, original: bytes, content: bytes) -> bool:
+    """Whether ``now`` is ``original`` with only the first bytes of ``content`` written over it."""
+    written = len(os.path.commonprefix([now, content]))
+    return now[written:] == original[written:]
 
 
 def _write_backup(path: Path, content: bytes, *, like: os.stat_result) -> None:

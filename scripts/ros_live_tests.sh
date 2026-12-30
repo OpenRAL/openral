@@ -273,6 +273,14 @@ TARGETS=(
 # MUJOCO_GL=osmesa (the image ships libosmesa6). A ROS-gated file that cannot run
 # here is named with its reason in tests/unit/test_ros_live_targets.py, NOT_IN_THE_LIVE_SUITE.
 ISOLATED_TARGETS=(
+    # Builds the patched OpenArm driver from its pinned sources: the arms hold still at start.
+    tests/integration/test_openarm_holds_on_activate.py
+    # Starts processes with a real SROS2 keystore and looks for them; no node.
+    tests/unit/test_operator_cli_robot_scope.py
+    # A deploy's domain and SROS2 keystore checks, against a real keystore.
+    tests/unit/test_dds_scope_guard.py
+    # The OpenArm HAL drives a real controller_manager over ros2_control's mock hardware.
+    tests/sim/test_openarm_hal_ros2_control.py
     # Both assert on who publishes a shared topic (/openral/attachment_state
     # publisher count; the camera mount on /tf_static), so a node an earlier
     # test in the shared interpreter left behind fails them (docker-build

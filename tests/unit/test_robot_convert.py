@@ -11,6 +11,7 @@ import pytest
 import yaml
 from openral_cli.convert import (
     ConvertError,
+    _is_partly_written,
     convert_file,
     convert_text,
 )
@@ -253,7 +254,7 @@ def test_a_private_file_stays_private_and_a_link_a_link(tmp_path: Path) -> None:
     ]
 
 
-def test_a_write_that_fails_names_the_copy(tmp_path: Path) -> None:
+def test_a_write_that_fails_puts_the_original_back(tmp_path: Path) -> None:
     """A full disk, by the file size limit: the longer new file does not fit, the backup does."""
     path = tmp_path / "robot.yaml"
     original = _with_dead_fields(_OPENARM_01).encode("utf-8")
@@ -264,11 +265,24 @@ def test_a_write_that_fails_names_the_copy(tmp_path: Path) -> None:
         resource.setrlimit(resource.RLIMIT_FSIZE, (len(original), len(original)))
         try:
             convert_file(path, write=True)
-        except ConvertError as exc:
-            os._exit(7 if f"the original is {path}.bak" in str(exc) else 1)
+        except OSError:
+            os._exit(7)
+        except BaseException:
+            os._exit(1)
         os._exit(0)
     assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 7
-    assert (tmp_path / "robot.yaml.bak").read_bytes() == original
+    assert path.read_bytes() == original
+    assert not (tmp_path / "robot.yaml.bak").exists(), "a second run would refuse"
+
+
+def test_only_a_half_written_file_is_put_back() -> None:
+    """What somebody saved after the failed write stays."""
+    original = _with_dead_fields(_OPENARM_01).encode("utf-8")
+    content = _OPENARM_01.read_bytes()
+    for written in (0, 1, len(content) // 2, len(content)):
+        now = content[:written] + original[written:]
+        assert _is_partly_written(now, original, content)
+        assert not _is_partly_written(now + b"# mine\n", original, content)
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="only root can give a file to another user")

@@ -254,7 +254,7 @@ jobs:
           # %P, the host PID: the shards' containers each count PIDs from 1.
           sudo sysctl -w kernel.core_pattern=/cores/core.%E.%P
           # The ros-* listing first: the apt layer is unpinned, so diff it between a
-          # crashing run and a clean one. Three sets are added for this run only, never
+          # crashing run and a clean one. Four sets are added for this run only, never
           # baked, and committed as openral:x86-live:
           #   Fast DDS (5 packages, no upgrades): the image ships Cyclone, and the
           #     ADR-0130 enclave test's Fast DDS lane is where a reply-side keystore gap
@@ -262,6 +262,8 @@ jobs:
           #   ros2_control + ros2_controllers: the vendor's bringup brings them to a real
           #     robot. test_real_hal_estop_ros2_control_live.py stops a real
           #     controller_manager over mock hardware, and skipped without them.
+          #   cmake, make, g++: test_openarm_holds_on_activate.py builds the patched
+          #     OpenArm driver against ros2_control.
           #   example_interfaces: the action tests in tests/unit/test_ros_action_rskill.py.
           docker run --name openral-live-base --entrypoint bash openral:x86 -ec '
             echo "--- runtime ros-*:"; cat /opt/openral/ros-jazzy-versions.txt
@@ -269,7 +271,8 @@ jobs:
             cat /opt/openral/ros-jazzy-versions.builder.txt
             apt-get update -qq
             apt-get install -y -qq --no-install-recommends ros-jazzy-rmw-fastrtps-cpp \
-              ros-jazzy-ros2-control ros-jazzy-ros2-controllers ros-jazzy-example-interfaces
+              ros-jazzy-ros2-control ros-jazzy-ros2-controllers ros-jazzy-example-interfaces \
+              cmake make g++
             echo "--- test-time ros-* (unpinned, like the apt layer):"
             dpkg-query -W ros-jazzy-rmw-fastrtps-cpp ros-jazzy-fastrtps \
               ros-jazzy-controller-manager ros-jazzy-joint-trajectory-controller

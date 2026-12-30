@@ -51,10 +51,14 @@ def default_keystore(robot_id: str) -> Path:
 #: has no ``-P``, and this helper runs with the keystore's keys (``without_current_folder``).
 _ROS2_WITH_CURVE_FIX: Final[str] = """
 import sys; sys.path[:] = [entry for entry in sys.path if entry]
-from cryptography.hazmat.primitives.asymmetric import ec
-make = ec.generate_private_key
-ec.generate_private_key = lambda curve, *rest: make(
-    curve() if isinstance(curve, type) else curve, *rest)
+try:
+    from cryptography.hazmat.primitives.asymmetric import ec
+except ImportError:  # it comes with sros2: without both, ros2 itself says what is missing
+    pass
+else:
+    make = ec.generate_private_key
+    ec.generate_private_key = lambda curve, *rest: make(
+        curve() if isinstance(curve, type) else curve, *rest)
 from ros2cli.cli import main
 sys.argv[0] = "ros2"
 sys.exit(main())
