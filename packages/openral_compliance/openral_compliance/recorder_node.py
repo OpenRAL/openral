@@ -607,7 +607,8 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
 
         A stop count that rose with no latch seen is one too: the stop and its reset both
         happened while this node heard nothing. So is a latch with a higher count and another
-        reason than the one before: a kernel keeps its reason until it is reset.
+        reason than the one before: a kernel keeps its reason until it is reset. Except when its
+        launch dies while it is latched: the same stop then gets a new reason and says so.
         """
         held_up = self._held_up()
         was_latched, self._latched = self._latched, bool(msg.latched)
@@ -626,6 +627,10 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
             counted_on
             and latched
             and reason != msg.drop_reason
+            and not (
+                msg.drop_reason == SafetyStatus.DROP_OUTPUT_GONE
+                and "stopped before that: " in msg.detail
+            )
             and not restarted_between(known, int(msg.stop_epoch))
         )
         if not self._active or (was_latched == latched and not missed and not another):
