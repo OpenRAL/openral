@@ -109,11 +109,7 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
         ) from exc
     from openral_rskill import split_repo_revision_or_main  # noqa: PLC0415
 
-    if device == "auto":
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-    if device == "cuda":
-        # One cache key per physical GPU: "cuda" and "cuda:0" must share a model.
-        device = f"cuda:{torch.cuda.current_device()}"
+    device = _resolve_device(torch, device)
     key = (weights_source, device)
     with _CACHE_LOCK:
         entry = _CACHE.get(key)
@@ -123,6 +119,9 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
             key = (require_finished_check(weights_source, what="SAM 3"), device)
             entry = _CACHE.get(key)
         repo, revision = split_repo_revision_or_main(key[0], what="SAM 3")
+        if tracker:
+            # Before the detector is read: a retried activation must not load it for nothing.
+            _raise_if_refused(Sam3TrackerModel, repo, revision)
         dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
         if entry is None:
             try:
@@ -167,6 +166,29 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
         return entry
 
 
+def _resolve_device(
+    torch: Any,  # noqa: ANN401  # reason: the torch module, imported lazily
+    device: str,
+) -> str:
+    """``auto`` / ``cuda`` as the concrete device a model is cached under."""
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    if device == "cuda":
+        # One cache key per physical GPU: "cuda" and "cuda:0" must share a model.
+        device = f"cuda:{torch.cuda.current_device()}"
+    return device
+
+
+def _raise_if_refused(
+    model_cls: Any,  # noqa: ANN401  # reason: a transformers class, imported lazily
+    repo: str,
+    revision: str,
+) -> None:
+    """Raise the remembered ``ROSRuntimeError`` of a model ``_load_complete`` refused before."""
+    if reason := _REFUSED.get((model_cls.__name__, repo, revision)):
+        raise ROSRuntimeError(reason)
+
+
 def _load_complete(
     model_cls: Any,  # noqa: ANN401  # reason: a transformers class, imported lazily
     repo: str,
@@ -186,9 +208,7 @@ def _load_complete(
     """
     import transformers  # noqa: PLC0415 — lazy: keep transformers off the module import path
 
-    key = (model_cls.__name__, repo, revision)
-    if key in _REFUSED:
-        raise ROSRuntimeError(_REFUSED[key])
+    _raise_if_refused(model_cls, repo, revision)
     model, info = model_cls.from_pretrained(
         repo, revision=revision, dtype=dtype, output_loading_info=True
     )
@@ -201,7 +221,7 @@ def _load_complete(
             f"{_TRANSFORMERS_PIN}, install the pinned one: just sync --group omdet."
         )
         if not os.path.exists(repo):
-            _REFUSED[key] = reason
+            _REFUSED[model_cls.__name__, repo, revision] = reason
         raise ROSRuntimeError(reason)
     return model
 

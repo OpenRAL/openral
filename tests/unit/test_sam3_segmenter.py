@@ -265,9 +265,11 @@ def test_no_model_reaches_the_device_before_both_are_known_whole(
     import transformers
 
     monkeypatch.setattr(transformers.Sam3TrackerModel, "missing", {"mask_decoder.a"})
-    with pytest.raises(ROSRuntimeError):
-        acquire_sam3(_SAM3, "cpu", tracker=True)
+    for _ in range(2):  # the retry of an activation reads neither model again
+        with pytest.raises(ROSRuntimeError, match=r"mask_decoder\.a"):
+            acquire_sam3(_SAM3, "cpu", tracker=True)
     assert _Loaded.moved == []
+    assert fake_transformers == [f"Sam3Model:{_SAM3}", f"Sam3TrackerModel:{_SAM3}"]
 
 
 def test_a_refused_model_is_not_read_again_on_every_detection(
