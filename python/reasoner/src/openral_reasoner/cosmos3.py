@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from openral_core.exceptions import ROSConfigError
+from openral_core.unread_output import blocking_output
 
 from openral_reasoner.tool_use import (
     DEFAULT_SYSTEM_PROMPT,
@@ -318,7 +319,10 @@ class Cosmos3ToolUseClient(OpenAICompatibleToolUseClient):
         if self._child is None or self._child.poll() is not None:
             argv = self._spawn_argv()
             print(f"[cosmos3] spawning reasoner server: {' '.join(argv)}", flush=True)
-            self._child = subprocess.Popen(argv)
+            with blocking_output() as ours:
+                self._child = subprocess.Popen(
+                    argv, stdout=ours.get("stdout"), stderr=ours.get("stderr")
+                )
             atexit.register(self.close)
         else:
             print("[cosmos3] previous sidecar still provisioning; waiting on it", flush=True)

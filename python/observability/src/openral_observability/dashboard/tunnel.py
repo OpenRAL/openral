@@ -25,6 +25,7 @@ from pathlib import Path
 
 import structlog
 from openral_core import enrolment_path
+from openral_core.unread_output import blocking_output
 
 from openral_observability.dashboard.ui_assets import PinnedAsset, _cache_root, _download
 
@@ -222,6 +223,10 @@ def start_tunnel(remote_port: int) -> subprocess.Popen[bytes] | None:
         _logger.warning("dashboard.tunnel_unavailable", reason="no cloudflared for this machine")
         return None
     env = {**os.environ, "TUNNEL_TOKEN": token}
-    return subprocess.Popen(  # pinned binary, fixed argv; the token rides in env
-        [str(exe), "tunnel", "--no-autoupdate", "run"], env=env
-    )
+    with blocking_output() as ours:
+        return subprocess.Popen(  # pinned binary, fixed argv; the token rides in env
+            [str(exe), "tunnel", "--no-autoupdate", "run"],
+            env=env,
+            stdout=ours.get("stdout"),
+            stderr=ours.get("stderr"),
+        )

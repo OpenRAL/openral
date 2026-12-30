@@ -46,6 +46,7 @@ import structlog
 from numpy.typing import NDArray
 from openral_core.exceptions import ROSConfigError, ROSError, ROSRuntimeError
 from openral_core.sidecar_identity import SIDECAR_INSTANCE_ENV, require_sidecar_identity
+from openral_core.unread_output import blocking_output
 
 from openral_sim._sidecar_common import sidecar_env
 from openral_sim.rollout import StepResult
@@ -685,14 +686,15 @@ class SidecarClient:
             out = self.log_path.open("ab")
             _log.info("sidecar_output_to_file", sidecar=self.name, path=str(self.log_path))
         try:
-            self._child = subprocess.Popen(
-                self.launch_argv,
-                stdout=out,
-                stderr=subprocess.STDOUT if out is not None else None,
-                stdin=subprocess.DEVNULL,
-                start_new_session=True,
-                env=child_env,
-            )
+            with blocking_output() as ours:
+                self._child = subprocess.Popen(
+                    self.launch_argv,
+                    stdout=ours.get("stdout") if out is None else out,
+                    stderr=ours.get("stderr") if out is None else subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    start_new_session=True,
+                    env=child_env,
+                )
         finally:
             if out is not None:
                 out.close()  # the child holds its own copy of the descriptor

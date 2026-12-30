@@ -66,6 +66,7 @@ from openral_core.ros_signals import (
     spin_until_signal,
 )
 from openral_core.stop_epoch import restarted_between
+from openral_core.unread_output import never_block_on_output
 from openral_msgs.msg import FailureTrigger, OperatorAction, SafetyStatus
 from openral_observability import configure_observability
 from openral_observability.compliance import ComplianceEmitter, software_inventory
@@ -378,10 +379,12 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
     def _on_log_error(self, record: ComplianceRecord, error: OSError) -> None:
         """A record went out over OTLP but not into the on-robot log: stop the machine."""
         self._write_failed = True
-        self.get_logger().error(
-            f"compliance.log_write_failed {record.kind} {record.record_id}: {error}"
-        )
-        self._stop_for_lost_evidence(str(error))
+        try:
+            self._stop_for_lost_evidence(str(error))
+        finally:  # after the stop: a log line can wait for a reader
+            self.get_logger().error(
+                f"compliance.log_write_failed {record.kind} {record.record_id}: {error}"
+            )
 
     def _stop_for_lost_evidence(self, detail: str, state: str = "log_write_failed") -> None:
         """Latch the machine: one that cannot keep its safety evidence does not move.
@@ -421,8 +424,10 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
         except OSError as exc:
             # The log's filesystem is gone (unmounted, removed): the evidence cannot be kept,
             # so stop with that cause rather than let the exception end the node.
-            self.get_logger().error(f"compliance.log_unavailable: {exc}")
-            self._stop_for_lost_evidence(str(exc), "log_unavailable")
+            try:
+                self._stop_for_lost_evidence(str(exc), "log_unavailable")
+            finally:  # after the stop: a log line can wait for a reader
+                self.get_logger().error(f"compliance.log_unavailable: {exc}")
             return
         low = usage.free / usage.total < DISK_WARN_FREE_FRACTION
         if low and not self._disk_low:
@@ -731,8 +736,9 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
 
 def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_compliance recorder_node.py``."""
-    configure_observability(service_name="openral.compliance")
     os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
+    never_block_on_output()  # nor may a log line that nobody reads hold up its stop
+    configure_observability(service_name="openral.compliance")
     hangup_as_terminate()  # a closed terminal: finish the stop, as after SIGTERM
     # A signal must not cut off the callback that sends a stop, nor a second one the finisher.
     with let_callbacks_finish() as rclpy_handles_signals:

@@ -255,7 +255,10 @@ def test_the_hal_node_raises_estop_on_a_fault(capfd: pytest.CaptureFixture[str])
             rclpy.spin_once(listener, timeout_sec=0.05)
         assert got, "no /openral/estop after a tracking fault"
         assert node._estopped, "the HAL did not latch its own e-stop"
-        assert "no controller listens on /left/commands" in capfd.readouterr().err
+        said = capfd.readouterr().err
+        assert "no controller listens on /left/commands" in said
+        # The stop first: a log line can wait for a reader.
+        assert said.index("estop_received") < said.index("hal.tracking_fault"), said
     finally:
         listener.destroy_node()
         node.destroy_node()

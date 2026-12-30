@@ -64,6 +64,7 @@ from openral_core import CONTROL_MODE_TO_UINT8, ControlMode
 from openral_core.ros_log_dir import writable_ros_log_dir
 from openral_core.ros_signals import hangup_as_terminate, let_callbacks_finish, spin_until_signal
 from openral_core.stop_epoch import ENDED_GOAL_LISTED_S
+from openral_core.unread_output import never_block_on_output
 from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
@@ -1076,6 +1077,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
 def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_safety_watchdog deadman_watchdog_node``."""
     os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
+    never_block_on_output()  # nor may a log line that nobody reads hold up its stop
     hangup_as_terminate()  # a closed terminal: finish the stop, as after SIGTERM
     # A signal must not cut off the callback that sends a stop, nor a second one the finisher.
     with let_callbacks_finish() as rclpy_handles_signals:

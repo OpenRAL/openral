@@ -82,6 +82,7 @@ import numpy as np
 import structlog
 from numpy.typing import NDArray
 from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRuntimeError
+from openral_core.unread_output import blocking_output
 from openral_observability import inference_span
 from openral_rskill._vla_core import manifest_camera_slots, resolve_camera_keys
 
@@ -997,13 +998,15 @@ class _Gr00tFamilySidecarAdapter:
         # to openral doesn't propagate down to the in-flight bootstrap.
         # We forward stdout/stderr to the openral process's streams so
         # the user can watch the boot progress without extra plumbing.
-        self._child = subprocess.Popen(
-            cmd,
-            stdout=sys.stderr,
-            stderr=sys.stderr,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        with blocking_output() as ours:
+            stderr = ours.get("stderr", sys.stderr)
+            self._child = subprocess.Popen(
+                cmd,
+                stdout=stderr,
+                stderr=stderr,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
         _register_spawned_child(self._child)  # ended with this process, if close() never runs
 
     def _wait_for_boot(self) -> bool:

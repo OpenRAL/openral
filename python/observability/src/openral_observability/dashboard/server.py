@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from openral_core import RobotManifest
 from openral_core.exceptions import ROSConfigError
+from openral_core.unread_output import blocking_output, never_block_on_output
 
 from openral_observability.otlp import credential_variables
 
@@ -144,6 +145,8 @@ def run_dashboard(  # noqa: PLR0915, PLR0912  # reason: linear bootstrap (app + 
         ValueError: ``remote_port`` was given but the robot is not linked, or the
             enrolment file is invalid.
     """
+    never_block_on_output()  # a log line that nobody reads must not hold up its E-STOP
+
     import uvicorn  # local import: heavy enough to defer until invocation
 
     from openral_observability.dashboard.app import (
@@ -438,4 +441,7 @@ def _spawn_child(cmd: list[str], *, host: str, port: int) -> subprocess.Popen[by
     env["OTEL_EXPORTER_OTLP_ENDPOINT"] = f"http://{child_host}:{port}"
     env["OTEL_EXPORTER_OTLP_PROTOCOL"] = "http/protobuf"
     _LOG.info("openral dashboard spawning child: %s", cmd)
-    return subprocess.Popen([exe, *cmd[1:]], env=env, stdout=sys.stdout, stderr=sys.stderr)
+    with blocking_output() as ours:  # none of the child's lines is lost
+        return subprocess.Popen(
+            [exe, *cmd[1:]], env=env, stdout=ours.get("stdout"), stderr=ours.get("stderr")
+        )

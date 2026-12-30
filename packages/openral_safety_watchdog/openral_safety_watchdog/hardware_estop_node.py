@@ -42,6 +42,7 @@ from typing import Any
 import rclpy
 from openral_core.ros_log_dir import writable_ros_log_dir
 from openral_core.ros_signals import hangup_as_terminate, let_callbacks_finish, spin_until_signal
+from openral_core.unread_output import never_block_on_output
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
@@ -279,11 +280,13 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
             pressed = self._read_pressed_or_end()
         except Exception as exc:  # reason: any driver fault -> unknown -> fail closed
             self._read_failed = True
-            self.get_logger().error(
-                f"safety.hardware_estop_read_failed error={exc!r} — pendant state is "
-                "unknown, braking and latching; reactivate the node to retry"
-            )
-            self._fire_estop(reason="read_failed")
+            try:
+                self._fire_estop(reason="read_failed")
+            finally:  # after the stop: a log line can wait for a reader
+                self.get_logger().error(
+                    f"safety.hardware_estop_read_failed error={exc!r} — pendant state is "
+                    "unknown, braking and latching; reactivate the node to retry"
+                )
             return
         # Rising-edge: only publish on the first press, not while held.
         if pressed and not self._last_pressed:
@@ -340,6 +343,7 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
 def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_safety_watchdog hardware_estop_node``."""
     os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
+    never_block_on_output()  # nor may a log line that nobody reads hold up its stop
     hangup_as_terminate()  # a closed terminal: finish the stop, as after SIGTERM
     node: HardwareEstopNode | None = None
     # A signal must not cut off the callback that sends a stop, nor a second one the finisher.

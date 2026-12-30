@@ -1013,7 +1013,7 @@ def _estop_confirmed(receivers: list[str], ack: _EstopAck) -> JSONResponse:
     )
 
 
-async def _send_estop(
+async def _send_estop(  # noqa: PLR0912  # reason: one stop, sent and then waited for
     estop: Any = None, robot_hal: str | None = None, store: TelemetryStore | None = None
 ) -> JSONResponse:
     """Publish ``/openral/estop`` and answer 200 only when the safety kernel acknowledged it.
@@ -1031,14 +1031,19 @@ async def _send_estop(
     """
     ack = _EstopAck(store)  # a lock-free read
     sent = False
+    failed: str | None = None
     if estop is not None and estop.available:
         try:
             sent = estop.trigger()
         except Exception as exc:  # reason: rclpy raises untyped RCLErrors; a stop has a fallback
-            with contextlib.suppress(Exception):  # a full disk under stdout: the stop goes on
-                _logger.error("dashboard.estop_publish_failed", error=str(exc))
+            failed = str(exc)
     if not sent:
-        return await _estop_trigger_response(robot_hal, ack)
+        try:
+            return await _estop_trigger_response(robot_hal, ack)
+        finally:  # after the stop, never before
+            if failed is not None:
+                with contextlib.suppress(Exception):  # a full disk under stdout
+                    _logger.error("dashboard.estop_publish_failed", error=failed)
     deadline = time.monotonic() + _ESTOP_CONFIRM_S
     try:
         while True:

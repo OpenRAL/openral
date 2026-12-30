@@ -23,6 +23,7 @@ from typing import Any, Final
 import rclpy
 from openral_core.ros_log_dir import writable_ros_log_dir
 from openral_core.ros_signals import hangup_as_terminate, let_callbacks_finish, spin_until_signal
+from openral_core.unread_output import never_block_on_output
 from openral_safety_watchdog.stop_repeater import LastPress, StopRepeater, finish_stop
 from openral_safety_watchdog.transition_guard import refuse_unavailable_transitions
 from rclpy.executors import ExternalShutdownException
@@ -192,6 +193,7 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
 def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_human_estop forwarder_node``."""
     os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
+    never_block_on_output()  # nor may a log line that nobody reads hold up its stop
     hangup_as_terminate()  # a closed terminal: finish the stop, as after SIGTERM
     # A signal must not cut off the callback that sends a stop, nor a second one the finisher.
     with let_callbacks_finish() as rclpy_handles_signals:
