@@ -89,6 +89,10 @@ forward pass in the process (locator and segmenter) holds one lock, so their
 activation peaks never stack. Releasing the segmenter (a lifecycle deactivate
 between skills) only drops its reference; the locator keeps the backbone.
 
+A load that leaves any parameter unfilled raises `ROSRuntimeError` instead of
+serving. transformers 5.4.0 to 5.5.4 do not map this checkpoint's tracker keys and
+would leave the mask decoder and prompt encoder random.
+
 `deploy_e2e` hosts this segmenter in the locator's process
 (`sam3_perception_node.py`) when the continuous detector and the object
 tracker's locator are both SAM 3 on the same weights and this manifest is the

@@ -1,4 +1,4 @@
-"""A perception node that may not load its weights says so and stays inactive.
+"""A perception node that may not, or cannot, load its weights says so and stays inactive.
 
 rclpy turns an error raised in a lifecycle callback into an unlogged ``ERROR``: the
 operator saw a node die with no reason.
@@ -116,3 +116,49 @@ def test_a_detector_with_refused_weights_does_not_become_active(
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+
+def test_a_segmenter_with_an_incomplete_model_never_becomes_active(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Issue #886: a checkpoint that leaves the mask decoder random loads without an error."""
+    pytest.importorskip("torch")
+    pytest.importorskip("transformers")
+    import rclpy
+    from openral_core import RSkillManifest
+    from openral_perception_ros.segmenter_node import make_segmenter_node
+    from rclpy.lifecycle import TransitionCallbackReturn
+    from rclpy.parameter import Parameter
+
+    from tests.unit.fakes.fake_hub import fake_hub, use_hub
+    from tests.unit.fakes.tiny_sam3 import tiny_sam3_files
+
+    manifest = _REPO_ROOT / "rskills" / "sam3-grasped-object-mask" / "rskill.yaml"
+    commit = str(RSkillManifest.from_yaml(str(manifest)).weights_uri).partition("@")[2]
+    with fake_hub("facebook/sam3", commit, tiny_sam3_files(drop="mask_decoder.")) as hub:
+        use_hub(hub.url, tmp_path / "hub", monkeypatch)
+        rclpy.init()
+        node = make_segmenter_node("test_incomplete_model")
+        try:
+            node.set_parameters(
+                [
+                    Parameter("manifest_path", value=str(manifest)),
+                    Parameter(
+                        "robot_yaml",
+                        value=str(_REPO_ROOT / "robots" / "so101_follower" / "robot.yaml"),
+                    ),
+                    Parameter("cameras", value=["wrist=/test_incomplete/wrist/image"]),
+                    Parameter("device", value="cpu"),
+                ]
+            )
+            assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+            # Twice: a retry must not find a backend kept from the failed attempt.
+            for _ in range(2):
+                capfd.readouterr()
+                assert node.trigger_activate() == TransitionCallbackReturn.FAILURE
+                assert node._segmenter is None
+                captured = capfd.readouterr()
+                assert "Sam3Model from facebook/sam3" in captured.out + captured.err
+        finally:
+            node.destroy_node()
+            rclpy.shutdown()
