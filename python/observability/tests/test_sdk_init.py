@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import os
 from collections.abc import Iterator
 
 import pytest
@@ -48,29 +50,110 @@ def test_endpoint_arg_overrides_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert configure_observability(service_name="test-env", endpoint=None) is True
 
 
+def test_a_call_without_an_endpoint_does_not_lift_the_consent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first call's providers still export to the public host."""
+    from openral_observability.compliance import free_text_may_leave_host, images_may_leave_host
+
+    for name in ("OTEL_EXPORTER_OTLP_ENDPOINT", "OPENRAL_TELEMETRY_IMAGE_CONSENT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("OPENRAL_TELEMETRY_TEXT_CONSENT", raising=False)
+    # On this machine, where nothing listens: only the name is public.
+    assert configure_observability(service_name="test-a", endpoint="http://127.0.0.1:9") is True
+    public = dataclasses.replace(_sdk._pipelines.pop(), endpoint="https://otlp.example.com")
+    monkeypatch.setattr(_sdk, "_pipelines", [public])
+    monkeypatch.setattr(_sdk, "_endpoint", public.endpoint)
+
+    assert configure_observability(service_name="test-later") is False
+    assert not images_may_leave_host()
+    assert not free_text_may_leave_host()
+
+    # Nor does a second collector on this machine.
+    monkeypatch.setattr(_sdk, "_endpoint", "http://127.0.0.1:4318")
+    assert not images_may_leave_host()
+
+
+def test_a_later_collector_sees_no_credentials_of_the_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    names = (
+        "OTEL_EXPORTER_OTLP_HEADERS",
+        "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+        "OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER",
+    )
+    for name in names:
+        monkeypatch.setenv(name, "x")
+    with _sdk._env_headers(wanted=False):
+        assert not [name for name in names if name in os.environ]
+    assert [os.environ[name] for name in names] == ["x"] * len(names)
+
+
+def test_a_timeout_in_milliseconds_does_not_hold_the_exit_for_hours(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The OTLP specification has milliseconds, OpenTelemetry's Python exporters read seconds."""
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "10000")
+    assert configure_observability(service_name="test-ms", endpoint="http://127.0.0.1:9")
+    retries = _sdk._pipelines[-1].parts["traces"][1]
+    assert isinstance(retries, _sdk._Retries)
+    retries.begin()
+    retries._accepted_at -= 59.0
+    assert not retries.given_up
+    retries._accepted_at -= 2.0
+    assert retries.given_up
+
+
+def test_a_token_for_https_is_not_for_http() -> None:
+    https, http = "https://otlp.example.com:4317", "http://otlp.example.com:4317"
+    assert _sdk._place(https) != _sdk._place(http)
+    assert _sdk._place(http) == _sdk._place("otlp.example.com:4317")  # gRPC's usual form
+    assert _sdk._place("https://h") == _sdk._place("https://h:443/")
+    assert _sdk._place("http://localhost") == _sdk._place("http://127.0.0.1")
+    # Two programs can listen on one port of these two.
+    assert _sdk._place("http://127.0.0.1") != _sdk._place("http://127.0.0.2")
+    assert _sdk._place("ipv4:8.8.8.8:4317") != _sdk._place("ipv4:8.8.4.4:4317")
+
+
 def test_shutdown_is_safe_when_unconfigured() -> None:
     """shutdown_observability() must be a no-op if no exporter was installed."""
     shutdown_observability()
     shutdown_observability()  # idempotent
 
 
-def test_shutdown_flushes_and_clears_providers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """After shutdown the module-level providers are cleared and shutdown() ran."""
+def test_shutdown_ends_every_exporter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After shutdown nothing is left to end, and shutdown() ran."""
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317")
     assert configure_observability(service_name="test-shutdown") is True
 
-    tracer = _sdk._tracer_provider
-    meter = _sdk._meter_provider
-    logger = _sdk._logger_provider
-    assert tracer is not None and meter is not None and logger is not None
+    (pipeline,) = _sdk._pipelines
 
     shutdown_observability()
 
-    assert _sdk._tracer_provider is None
-    assert _sdk._meter_provider is None
-    assert _sdk._logger_provider is None
+    assert _sdk._pipelines == []
+    for _, retries in pipeline.parts.values():  # the exporters are closed
+        assert isinstance(retries, _sdk._Retries)
+        assert retries.is_set()
     # Calling shutdown again is harmless.
     shutdown_observability()
+
+
+def test_a_closed_collector_counts_no_more(unused_tcp_port: int) -> None:
+    """Each set-up left its reader behind, which went on adding up every later measurement."""
+    provider = None
+    for _ in range(3):
+        configure_observability(
+            service_name="test-cycle", endpoint=f"http://127.0.0.1:{unused_tcp_port}"
+        )
+        provider = _sdk._meter_provider
+        assert provider is not None
+        ((reader, _),) = [p.parts["metrics"] for p in _sdk._pipelines]
+        assert list(provider._measurement_consumer._reader_storages) == [reader]
+        shutdown_observability()
+
+    assert provider is not None
+    assert not provider._measurement_consumer._reader_storages
+    assert not provider._sdk_config.metric_readers
 
 
 def test_configure_starts_system_metrics_collector(monkeypatch: pytest.MonkeyPatch) -> None:

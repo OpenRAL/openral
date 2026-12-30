@@ -115,34 +115,6 @@ def _probe_availability() -> tuple[bool, bool]:
     return cpu_ok, gpu_ok
 
 
-def _set_abs(
-    instrument: Any,
-    prev: dict[str, float],
-    key: str,
-    value: float,
-    attrs: dict[str, Any] | None = None,
-) -> None:
-    """Record an absolute reading on an UpDownCounter via deltas.
-
-    UpDownCounters accept *delta* arguments; we keep the previous
-    absolute and emit ``value - prev`` so the cumulative on the wire
-    matches the sampled absolute. The first sample for a key is emitted
-    unconditionally — even when ``value == 0`` — so the SDK has an
-    aggregator entry to export. Skipping it left the instrument
-    untouched, the export round produced no data point, and the
-    dashboard's System health card stayed empty until a non-zero delta
-    finally fired.
-    """
-    if key not in prev:
-        instrument.add(value, attributes=attrs or {})
-        prev[key] = value
-        return
-    delta = value - prev[key]
-    if delta != 0.0:
-        instrument.add(delta, attributes=attrs or {})
-    prev[key] = value
-
-
 def _nvml_query(read: Callable[[], Any], what: str, gpu_index: int) -> Any | None:
     """Run one NVML read, returning ``None`` when the device does not support it.
 
@@ -182,14 +154,13 @@ def _sample_once(
     psutil_mod: Any,
     pynvml_mod: Any,
     instruments: dict[str, Any],
-    prev: dict[str, float],
 ) -> None:
-    """One sampling tick: read host + GPU and emit deltas. Exceptions are swallowed."""
+    """One sampling tick: read host + GPU and record them. Exceptions are swallowed."""
     if psutil_mod is not None:
-        _set_abs(instruments["cpu_util"], prev, "cpu", float(psutil_mod.cpu_percent(interval=None)))
+        instruments["cpu_util"].set(float(psutil_mod.cpu_percent(interval=None)))
         vm = psutil_mod.virtual_memory()
-        _set_abs(instruments["ram_used"], prev, "ram_used", vm.used / (1024 * 1024))
-        _set_abs(instruments["ram_total"], prev, "ram_total", vm.total / (1024 * 1024))
+        instruments["ram_used"].set(vm.used / (1024 * 1024))
+        instruments["ram_total"].set(vm.total / (1024 * 1024))
     if pynvml_mod is None:
         return
     for i in range(pynvml_mod.nvmlDeviceGetCount()):
@@ -203,18 +174,10 @@ def _sample_once(
         util = _nvml_query(partial(pynvml_mod.nvmlDeviceGetUtilizationRates, handle), "util", i)
         mem = _nvml_query(partial(pynvml_mod.nvmlDeviceGetMemoryInfo, handle), "memory", i)
         if util is not None:
-            _set_abs(instruments["gpu_util"], prev, f"gpu_util.{i}", float(util.gpu), labels)
+            instruments["gpu_util"].set(float(util.gpu), labels)
         if mem is not None:
-            _set_abs(
-                instruments["gpu_mem_used"], prev, f"gpu_used.{i}", mem.used / (1024 * 1024), labels
-            )
-            _set_abs(
-                instruments["gpu_mem_total"],
-                prev,
-                f"gpu_total.{i}",
-                mem.total / (1024 * 1024),
-                labels,
-            )
+            instruments["gpu_mem_used"].set(mem.used / (1024 * 1024), labels)
+            instruments["gpu_mem_total"].set(mem.total / (1024 * 1024), labels)
 
 
 def _run(stop_event: threading.Event) -> None:
@@ -241,11 +204,10 @@ def _run(stop_event: threading.Event) -> None:
         "gpu_mem_total": metrics.get_system_gpu_memory_total_mb(),
         "gpu_util": metrics.get_system_gpu_util_pct(),
     }
-    prev: dict[str, float] = {}
 
     while not stop_event.is_set():
         try:
-            _sample_once(psutil_mod, pynvml_mod, instruments, prev)
+            _sample_once(psutil_mod, pynvml_mod, instruments)
         except Exception:
             _LOG.exception("system_metrics: sampler iteration failed; continuing")
         stop_event.wait(timeout=_interval_s)

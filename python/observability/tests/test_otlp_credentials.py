@@ -52,8 +52,8 @@ _TOKEN = "Bearer s3cret"
 def with_a_token(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     otlp._warn_of_withheld.cache_clear()
     otlp._warn_of_tls.cache_clear()
-    for name in ("_service_name", "_endpoint"):
-        monkeypatch.setattr(_sdk, name, None)
+    monkeypatch.setattr(sys, "argv", ["node", "--ros-args"])  # it waits 1.5 s for a dead one
+    _as_in_a_new_process()
     for name in list(os.environ):
         if "_OTLP_" in name:
             monkeypatch.delenv(name)
@@ -61,6 +61,12 @@ def with_a_token(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "authorization=Bearer%20s3cret")
     yield
     _sdk.shutdown_observability()
+
+
+def _as_in_a_new_process() -> None:
+    """A later collector of one process is added to the first one's providers."""
+    _sdk._service_name = _sdk._endpoint = _sdk._first_place = None
+    _sdk._tracer_provider = _sdk._meter_provider = _sdk._logger_provider = None
 
 
 @contextmanager
@@ -126,11 +132,13 @@ def behind_a_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _send_a_span(endpoint: str) -> None:
+    _as_in_a_new_process()
     assert _sdk.configure_observability(service_name="test-token", endpoint=endpoint)
     provider = _sdk._tracer_provider  # the global one may be another test's
     assert provider is not None
     provider.get_tracer(__name__).start_span("a-span").end()
     assert provider.force_flush()
+    _sdk.shutdown_observability()  # while its collector is still there
 
 
 def _close(exporter: LogRecordExporter) -> None:
@@ -462,6 +470,25 @@ def test_a_failed_second_collector_leaves_the_first_one_in_force(
     assert [exporter._endpoint for exporter in closed] == ["0x7f000001:2"]
     assert _sdk.configure_observability(service_name="test-first", endpoint=first)
     assert _sdk._tracer_provider is provider
+
+
+def test_a_first_collector_that_fails_does_not_leave_its_token_to_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_COMPRESSION", "no-such-compression")
+    assert not _sdk.configure_observability(endpoint="http://127.0.0.1:1")
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_METRICS_COMPRESSION")
+
+    def headers(endpoint: str) -> str:
+        assert _sdk.configure_observability(endpoint=endpoint)
+        retries = _sdk._pipelines[-1].parts["traces"][1]
+        assert isinstance(retries, _sdk._Retries)
+        sent = str(retries._exporter._headers)
+        _sdk.shutdown_observability()
+        return sent
+
+    assert "s3cret" not in headers("http://127.0.0.1:2")
+    assert "s3cret" in headers("http://127.0.0.1:1")
 
 
 @pytest.mark.parametrize(

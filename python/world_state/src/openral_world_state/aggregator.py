@@ -256,6 +256,8 @@ class WorldStateAggregator:
         # emit a ``staleness_latched`` span event only on the tick where a
         # component first goes stale (not every tick it stays stale).
         self._prev_stale_components: set[str] = set()
+        # Once: without a provider every look-up makes a new meter, and OTel keeps them all.
+        self._stale_gauge = ral_metrics.get_world_state_components_stale()
         # Same for latched errors so we don't re-emit on every snapshot.
         self._prev_latched_errors: set[str] = set()
 
@@ -773,10 +775,8 @@ class WorldStateAggregator:
                 },
             )
 
-        # Up-down counter mirrors the current stale-set size.
-        delta = components_stale - len(self._prev_stale_components)
-        if delta != 0:
-            ral_metrics.get_world_state_components_stale().add(delta)
+        # Every time: a gauge is exported only in an interval in which it was set.
+        self._stale_gauge.set(components_stale)
 
         # Transition-only events: stale on this tick that wasn't stale last
         # tick, error latched this tick that wasn't latched last tick.

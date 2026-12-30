@@ -52,14 +52,13 @@ def test_safety_violations_counter(
     assert point.value == 3
 
 
-def test_world_state_updown_counter(
+def test_world_state_components_stale_gauge(
     memory_metric_reader: InMemoryMetricReader,
     _find_metric: Callable[[InMemoryMetricReader, str], object | None],
 ) -> None:
     g = ral_metrics.get_world_state_components_stale()
-    g.add(1)
-    g.add(2)
-    g.add(-1)
+    g.set(3)
+    g.set(2)
 
     metric = _find_metric(memory_metric_reader, semconv.METRIC_WORLD_STATE_COMPONENTS_STALE)
     assert metric is not None

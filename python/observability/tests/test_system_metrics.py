@@ -11,7 +11,6 @@ least ``psutil`` so CI runners install it.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
 
 import pytest
 from openral_observability import semconv
@@ -24,9 +23,20 @@ from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 pytest.importorskip("psutil")
 
 
+def _exported(reader: InMemoryMetricReader) -> dict[str, list[float]]:
+    """Every value of one collection; a gauge has none again until it is next set."""
+    data = reader.get_metrics_data()
+    assert data is not None
+    return {
+        metric.name: [float(point.value) for point in metric.data.data_points]  # type: ignore[union-attr]  # reason: gauges and sums only
+        for resource in data.resource_metrics
+        for scope in resource.scope_metrics
+        for metric in scope.metrics
+    }
+
+
 def test_collector_emits_cpu_and_ram_gauges(
     memory_metric_reader: InMemoryMetricReader,
-    _find_metric: Callable[[InMemoryMetricReader, str], object | None],
 ) -> None:
     """The sampler updates the ``openral.system.cpu`` / ``ram`` gauges within ~1.5 s."""
     started = start_system_metrics_collector(interval_s=0.1)
@@ -37,26 +47,25 @@ def test_collector_emits_cpu_and_ram_gauges(
     finally:
         stop_system_metrics_collector(timeout_s=1.0)
 
-    cpu_metric = _find_metric(memory_metric_reader, semconv.METRIC_SYSTEM_CPU_UTIL_PCT)
-    assert cpu_metric is not None, "openral.system.cpu.utilization_pct not exported"
-    cpu_points = list(cpu_metric.data.data_points)  # type: ignore[attr-defined]
-    assert cpu_points, "no CPU data points exported"
-    cpu_value = float(cpu_points[0].value)
-    # 0-100 inclusive; psutil clamps and we only emit deltas so cumulative
-    # ends up equal to the latest absolute reading.
+    exported = _exported(memory_metric_reader)
+    (cpu_value,) = exported[semconv.METRIC_SYSTEM_CPU_UTIL_PCT]
     assert 0.0 <= cpu_value <= 100.0, f"implausible cpu_util_pct={cpu_value}"
+    assert exported[semconv.METRIC_SYSTEM_RAM_USED_MB][0] > 0.0
+    assert exported[semconv.METRIC_SYSTEM_RAM_TOTAL_MB][0] > 0.0
 
-    ram_used = _find_metric(memory_metric_reader, semconv.METRIC_SYSTEM_RAM_USED_MB)
-    assert ram_used is not None
-    ram_used_points = list(ram_used.data.data_points)  # type: ignore[attr-defined]
-    assert ram_used_points
-    assert float(ram_used_points[0].value) > 0.0
 
-    ram_total = _find_metric(memory_metric_reader, semconv.METRIC_SYSTEM_RAM_TOTAL_MB)
-    assert ram_total is not None
-    ram_total_points = list(ram_total.data.data_points)  # type: ignore[attr-defined]
-    assert ram_total_points
-    assert float(ram_total_points[0].value) > 0.0
+def test_a_restart_does_not_add_the_reading_again(
+    memory_metric_reader: InMemoryMetricReader,
+) -> None:
+    """The second ``--dashboard`` in one session showed twice the installed RAM."""
+    import psutil  # type: ignore[import-untyped,unused-ignore]  # reason: no stubs
+
+    for _ in range(2):
+        start_system_metrics_collector(interval_s=0.1)
+        time.sleep(0.4)
+        stop_system_metrics_collector(timeout_s=1.0)
+    installed = psutil.virtual_memory().total / (1024 * 1024)
+    assert _exported(memory_metric_reader)[semconv.METRIC_SYSTEM_RAM_TOTAL_MB] == [installed]
 
 
 def test_collector_is_idempotent() -> None:
@@ -130,7 +139,6 @@ def _instruments() -> dict[str, object]:
 
 def test_unsupported_memory_query_does_not_cost_the_gpu_util_metric(
     memory_metric_reader: InMemoryMetricReader,
-    _find_metric: Callable[[InMemoryMetricReader, str], object | None],
 ) -> None:
     """An unsupported memory query must not take utilisation down with it.
 
@@ -141,17 +149,14 @@ def test_unsupported_memory_query_does_not_cost_the_gpu_util_metric(
     from openral_observability import system_metrics
 
     nvml = _UnifiedMemoryNvml()
-    prev: dict[str, float] = {}
 
     # Must not raise, unlike the pre-fix behaviour.
-    system_metrics._sample_once(None, nvml, _instruments(), prev)
+    system_metrics._sample_once(None, nvml, _instruments())
 
     assert nvml.util_calls == 1
     assert nvml.memory_calls == 1
     # Utilisation survived; the unsupported memory figures were skipped.
-    assert _find_metric(memory_metric_reader, semconv.METRIC_SYSTEM_GPU_UTIL_PCT) is not None
-    assert any(key.startswith("gpu_util.") for key in prev)
-    assert not any(key.startswith("gpu_used.") or key.startswith("gpu_total.") for key in prev)
+    assert _exported(memory_metric_reader) == {semconv.METRIC_SYSTEM_GPU_UTIL_PCT: [42.0]}
 
 
 def test_unsupported_query_is_logged_once_not_every_tick(
@@ -163,11 +168,10 @@ def test_unsupported_query_is_logged_once_not_every_tick(
 
     system_metrics._UNSUPPORTED_LOGGED.clear()
     nvml = _UnifiedMemoryNvml()
-    prev: dict[str, float] = {}
 
     with caplog.at_level("INFO", logger="openral_observability.system_metrics"):
         for _ in range(5):
-            system_metrics._sample_once(None, nvml, _instruments(), prev)
+            system_metrics._sample_once(None, nvml, _instruments())
 
     assert nvml.memory_calls == 5, "every tick should still attempt the query"
     matching = [r for r in caplog.records if "does not support the memory query" in r.message]

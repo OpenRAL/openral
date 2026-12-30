@@ -827,10 +827,11 @@ _`openral prompt "do X"` CLI adapter. Publishes a one-shot `PromptStamped` onto 
 ### `python/observability/src/openral_observability/_sdk.py`
 _Idempotent OTel SDK setup + flush helper._
 
-- `configure_observability(*, service_name="openral", endpoint=None, sample_ratio=None) -> bool` — Install OTLP/gRPC tracer + meter + logger providers; reads `OTEL_EXPORTER_OTLP_ENDPOINT` when `endpoint` is None; `True` if exporters were installed, `False` for the no-op path. On success also starts the system-metrics collector and registers `shutdown_observability` via `atexit`. `sample_ratio` (or `OPENRAL_OTEL_SAMPLE_RATIO`) selects the trace sampler: `None`/`1.0` → always-on, else a parent-based ratio sampler. (L135)
-- `configure_worker_observability(service_name, *, endpoint=None, sample_ratio=None) -> bool` — Cross-process bootstrap for a spawned worker: calls `configure_observability` then attaches the parent trace context from env, so a child spawned with `env={**os.environ, **traceparent_env()}` joins the parent trace. (L273)
-- `_resolve_sampler(sample_ratio) -> Sampler` — Resolve the trace sampler from arg + env, defaulting to always-on; a garbage env value also falls back to always-on rather than silently dropping every span. (L386)
-- `shutdown_observability() -> None` — Flush + shut down all three providers; idempotent and safe with no exporter installed. Stops the system-metrics collector before draining the meter so the final sample lands in the export batch. (L443)
+- `configure_observability(*, service_name="openral", endpoint=None, sample_ratio=None) -> bool` — Install OTLP/gRPC tracer + meter + logger providers; reads `OTEL_EXPORTER_OTLP_ENDPOINT` when `endpoint` is None; `True` if exporters were installed, `False` for the no-op path. On success also starts the system-metrics collector and registers the exit flush via `atexit`. A later call adds its collector to the first call's providers (OTel keeps those), without the environment's OTLP headers and credential providers unless the environment names it, and without the spans that began before: the workload then reports to both, until `shutdown_observability` ends the later one. `sample_ratio` (or `OPENRAL_OTEL_SAMPLE_RATIO`) selects the trace sampler: `None`/`1.0` → always-on, else a parent-based ratio sampler. (L333)
+- `configure_worker_observability(service_name, *, endpoint=None, sample_ratio=None) -> bool` — Cross-process bootstrap for a spawned worker: calls `configure_observability` then attaches the parent trace context from env, so a child spawned with `env={**os.environ, **traceparent_env()}` joins the parent trace. (L551)
+- `_resolve_sampler(sample_ratio) -> Sampler` — Resolve the trace sampler from arg + env, defaulting to always-on; a garbage env value also falls back to always-on rather than silently dropping every span. (L664)
+- `shutdown_observability() -> None` — Flush + shut down what the latest `configure_observability` call installed, once, however often it is called; safe with no exporter installed. A later call for a collector in use is only flushed. Stops the system-metrics collector, if no earlier call's collector is left, before draining the meter so the final sample lands in the export batch. An earlier call's collector goes on; the `atexit` handler ends all that are left (the providers have no exit handlers of their own). Each signal (traces, metrics, logs) is given up on its own, with `observability.flush_abandoned` on stderr, once its collector has accepted nothing for 10 s or a longer `OTEL_EXPORTER_OTLP_TIMEOUT`, up to 60 s (a ROS node: 1.5 s while it refuses, 3.5 s while a request is under way). A part whose shutdown raises is logged (`observability.shutdown_failed`). Ctrl+C meanwhile is raised at the end, a second one at once. (L721)
+- `endpoints() -> set[str]` — Every collector this process exports to now; what the image and free-text consent is asked for. (L895)
 
 ### `python/observability/src/openral_observability/otlp.py`
 _How OpenRAL talks OTLP: the transport, no proxy for a collector on one's own network, and what counts as accepted._
@@ -1129,30 +1130,30 @@ _Single source of truth for OpenRAL OTel attribute / span / metric names. `Final
 ### `python/observability/src/openral_observability/metrics.py`
 _Cached OTel meter instruments — safe to call before `configure_observability`._
 
-- `get_meter() -> Meter` — Resolve the OpenRAL meter against the current `MeterProvider`. (L65)
-- `get_tick_duration() -> Histogram` — `openral.tick.duration`, unit `ms`. (L100)
-- `get_inference_duration() -> Histogram` — `openral.inference.duration`, unit `ms`. (L115)
-- `get_hal_read_state_duration() -> Histogram` — `openral.hal.read_state.duration`, unit `ms`. (L127)
-- `get_hal_send_action_duration() -> Histogram` — `openral.hal.send_action.duration`, unit `ms`. (L139)
-- `get_sensors_age_ms() -> Histogram` — `openral.sensors.age_ms`, unit `ms`. (L151)
-- `get_world_state_staleness_ms() -> Histogram` — `openral.world_state.staleness_ms`, unit `ms`. (L163)
-- `get_tick_budget_violations() -> Counter` — `openral.tick.budget_violations`. (L178)
-- `get_tick_deadline_misses() -> Counter` — `openral.tick.deadline_misses`. (L189)
-- `get_safety_violations() -> Counter` — `openral.safety.violations`, labels `check_name` / `severity`. (L200)
-- `get_failure_count() -> Counter` — `openral.failure.count{component, kind, severity}`, one per `FailureTrigger` the compliance recorder sees. (L214)
-- `get_hal_estop_count() -> Counter` — `openral.hal.estop.count`. (L229)
-- `get_sensors_stale_reads() -> Counter` — `openral.sensors.stale_reads`. (L250)
-- `get_sim_episode_count() -> Counter` — `openral.sim.episode.count`; sim episodes that ran to completion (terminated or truncated). (L261)
-- `get_sim_episode_success() -> Counter` — `openral.sim.episode.success`; sim episodes that hit `task.success_key` at least once. (L272)
-- `get_observability_export_failures() -> Counter` — `openral.observability.export_failures`, label `signal_kind`. (L283)
-- `get_world_state_components_stale() -> UpDownCounter` — `openral.world_state.components_stale`. (L308)
-- `get_system_gpu_memory_used_mb() -> UpDownCounter` — `openral.system.gpu.memory_used_mb`, unit `MBy`. (L322)
-- `get_system_gpu_memory_total_mb() -> UpDownCounter` — `openral.system.gpu.memory_total_mb`, unit `MBy`. (L334)
-- `get_system_gpu_util_pct() -> UpDownCounter` — `openral.system.gpu.utilization_pct`, unit `%`. (L346)
-- `get_system_cpu_util_pct() -> UpDownCounter` — `openral.system.cpu.utilization_pct`, unit `%`. (L358)
-- `get_system_ram_used_mb() -> UpDownCounter` — `openral.system.ram.used_mb`, unit `MBy`. (L370)
-- `get_system_ram_total_mb() -> UpDownCounter` — `openral.system.ram.total_mb`, unit `MBy`. (L382)
-- `record_histogram_ms(instrument, value_ms, attributes=None) -> None` — Record a millisecond value, skipping negatives and `NaN`. (L397)
+- `get_meter() -> Meter` — Resolve the OpenRAL meter against the current `MeterProvider`. (L66)
+- `get_tick_duration() -> Histogram` — `openral.tick.duration`, unit `ms`. (L101)
+- `get_inference_duration() -> Histogram` — `openral.inference.duration`, unit `ms`. (L116)
+- `get_hal_read_state_duration() -> Histogram` — `openral.hal.read_state.duration`, unit `ms`. (L128)
+- `get_hal_send_action_duration() -> Histogram` — `openral.hal.send_action.duration`, unit `ms`. (L140)
+- `get_sensors_age_ms() -> Histogram` — `openral.sensors.age_ms`, unit `ms`. (L152)
+- `get_world_state_staleness_ms() -> Histogram` — `openral.world_state.staleness_ms`, unit `ms`. (L164)
+- `get_tick_budget_violations() -> Counter` — `openral.tick.budget_violations`. (L179)
+- `get_tick_deadline_misses() -> Counter` — `openral.tick.deadline_misses`. (L190)
+- `get_safety_violations() -> Counter` — `openral.safety.violations`, labels `check_name` / `severity`. (L201)
+- `get_failure_count() -> Counter` — `openral.failure.count{component, kind, severity}`, one per `FailureTrigger` the compliance recorder sees. (L215)
+- `get_hal_estop_count() -> Counter` — `openral.hal.estop.count`. (L230)
+- `get_sensors_stale_reads() -> Counter` — `openral.sensors.stale_reads`. (L251)
+- `get_sim_episode_count() -> Counter` — `openral.sim.episode.count`; sim episodes that ran to completion (terminated or truncated). (L262)
+- `get_sim_episode_success() -> Counter` — `openral.sim.episode.success`; sim episodes that hit `task.success_key` at least once. (L273)
+- `get_observability_export_failures() -> Counter` — `openral.observability.export_failures`, label `signal_kind`. (L284)
+- `get_world_state_components_stale() -> Gauge` — `openral.world_state.components_stale`. (L309)
+- `get_system_gpu_memory_used_mb() -> Gauge` — `openral.system.gpu.memory_used_mb`, unit `MBy`. (L323)
+- `get_system_gpu_memory_total_mb() -> Gauge` — `openral.system.gpu.memory_total_mb`, unit `MBy`. (L335)
+- `get_system_gpu_util_pct() -> Gauge` — `openral.system.gpu.utilization_pct`, unit `%`. (L347)
+- `get_system_cpu_util_pct() -> Gauge` — `openral.system.cpu.utilization_pct`, unit `%`. (L359)
+- `get_system_ram_used_mb() -> Gauge` — `openral.system.ram.used_mb`, unit `MBy`. (L371)
+- `get_system_ram_total_mb() -> Gauge` — `openral.system.ram.total_mb`, unit `MBy`. (L383)
+- `record_histogram_ms(instrument, value_ms, attributes=None) -> None` — Record a millisecond value, skipping negatives and `NaN`. (L398)
 
 ### `python/observability/src/openral_observability/producer.py`
 _Producer-side helpers for recording rich span attributes on OpenRAL hot-path spans. Safe to call on no-op spans; lists are truncated to `_MAX_JOINTS` / `_MAX_EE_FRAMES` and floats rounded to 3 decimals._
@@ -1180,7 +1181,7 @@ _Background sampler for the `openral.system.*` gauges; feeds the dashboard's Sys
 
 - `start_system_metrics_collector(*, interval_s=1.0) -> bool` — Start a daemon thread that samples host metrics every `interval_s` seconds. Returns `False` and a quiet no-op when neither `psutil` nor `pynvml` is importable. Idempotent; re-starts retune the interval. (L46)
 - `stop_system_metrics_collector(*, timeout_s=2.0) -> None` — Signal the collector thread to stop and join. Safe to call when not running. (L76)
-- `_nvml_query(read, what, gpu_index) -> Any | None` — Run one NVML read, returning `None` when the device does not implement it. Each GPU metric is queried independently, so an unsupported call (e.g. no discrete VRAM pool on a unified-memory SoC) cannot also drop the other metrics. Logged once per (device, query). (L146)
+- `_nvml_query(read, what, gpu_index) -> Any | None` — Run one NVML read, returning `None` when the device does not implement it. Each GPU metric is queried independently, so an unsupported call (e.g. no discrete VRAM pool on a unified-memory SoC) cannot also drop the other metrics. Logged once per (device, query). (L118)
 
 ### `python/observability/src/openral_observability/propagation.py`
 _W3C TraceContext inject / extract for cross-process trace correlation._
@@ -1202,7 +1203,7 @@ _Compliance records out as OTLP log records (issue #467)._
 - `send_record(logger, record) -> None` (L189) — One record as one OTLP log record (JSON body, `openral.record.*` attributes, trace context); `emit` and `compliance_log.ship` use it.
 - `software_inventory() -> list[SoftwareComponent]` (L241) — MR Annex III §1.1.9 identification: every `openral*` distribution, plus, with a ROS overlay sourced, `openral_safety_kernel` (binary SHA-256) and `openral_safety` (sources digest) marked `safety_relevant`; missing software is left out. The recorder records it on every activate.
 - `images_may_leave_host(endpoint=None) -> bool` (L308) — Camera thumbnails go only to the deployer's own network (`otlp.on_own_network`: loopback / private / link-local address, a dotless host such as `otelcol`, a Unix socket) unless `OPENRAL_TELEMETRY_IMAGE_CONSENT=1`; default endpoint is the one `configure_observability` installed; withholding logs `telemetry.images_withheld` once per endpoint. Checked before the JPEG encode in `emit_sensor_frame_span`, and again in `record_sensor_frame_attrs`.
-- `free_text_may_leave_host(endpoint=None) -> bool` (L337) — The same rule for model free text (a reasoner tick's rationale, which can paraphrase the operator's prompt and name a person), with its own consent `OPENRAL_TELEMETRY_TEXT_CONSENT=1`; withholding is logged once per endpoint. `ReasonerCore` stamps `reasoner.rationale` only when it returns True.
+- `free_text_may_leave_host(endpoint=None) -> bool` (L331) — The same rule for model free text (a reasoner tick's rationale, which can paraphrase the operator's prompt and name a person), with its own consent `OPENRAL_TELEMETRY_TEXT_CONSENT=1`; withholding is logged once per endpoint. `ReasonerCore` stamps `reasoner.rationale` only when it returns True.
 
 ### `python/observability/src/openral_observability/compliance_log.py`
 _The on-robot compliance log: append-only, hash-chained JSONL per writer and retention class (issue #469). `<root>/<writer>/<class>/<YYYY-MM-DD>.jsonl`, each line `{"prev_hash", "record"}`._
