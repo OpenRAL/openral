@@ -452,6 +452,10 @@ class TrackerParams(BaseModel):
         disagree_grids: Fresh grids refuting a track before it is LOST.
         segment_hz: Segmenter / detector requests per wall second.
         segment_budget_wall_s: Wall seconds before an unanswered request is abandoned.
+        follow_up_max_age_s: Source seconds an answered frame may lag the newest one and still
+            get the next request. Past it only a box a locate just found on that frame is
+            prompted there; everything else waits for a new frame (#887). The segmenter must
+            still hold the frame (``segmenter_node.FRAME_HISTORY``). *Calibration point.*
         search_start_s: Unresolved source seconds before active search is requested.
         search_max_s: Unresolved source seconds before a query is EXHAUSTED.
         support_min_cells: ``support_top_from_voxels``'s ring cells.
@@ -479,6 +483,7 @@ class TrackerParams(BaseModel):
     disagree_grids: int = Field(default=_T.disagree_grids, ge=1)
     segment_hz: float = Field(default=_T.segment_hz, gt=0.0)
     segment_budget_wall_s: float = Field(default=_T.segment_budget_wall_s, gt=0.0)
+    follow_up_max_age_s: float = Field(default=_T.follow_up_max_age_s, gt=0.0)
     search_start_s: float = Field(default=_T.search_start_s, ge=0.0)
     search_max_s: float = Field(default=_T.search_max_s, gt=0.0)
     support_min_cells: int = Field(default=_T.support_min_cells, ge=1)
@@ -847,6 +852,7 @@ class ObjectTracker:
                     self._cells[oid] = surface_cells(grid, centres)
             self._carried_cells.clear()
         bound_fits: list[tuple[str, ContainingFit]] = []
+        located: list[TrackerRequest] = []  # the prompts of a locate answered just now
         for res in results:
             req = self._sched.complete(res.request_id)
             if req is None:
@@ -881,6 +887,7 @@ class ObjectTracker:
                     )  # fmt: skip
                     if not self._refused_unchanged(seg, frame):
                         self._pending.append(seg)
+                        located.append(seg)
             elif usable and (res.mask is None or grid is None):
                 why = "no_mask" if res.mask is None else "no_grid"
                 self._refuse(f"{req.label}@{req.camera}", why, req=req, frame=frame)
@@ -961,9 +968,19 @@ class ObjectTracker:
             self.surface_models.retain(live)
         if self.catalog_declarations is not None:
             self.catalog_declarations.retain(live)
-        issued = self._sched.next(
-            self._candidates(frame, grid, hand_spaces) if usable else [], wall_s=wall_s
-        )
+        candidates = self._candidates(frame, grid, hand_spaces) if usable else []
+        if results and self._now_ns - frame.stamp_ns > self.params.follow_up_max_age_s * _NS:
+            # A reply slower than the request period would put every next request on this same
+            # frame until the segmenter has dropped it (#887: 21 in a row, Spark GB10). Only a
+            # box just found on it is prompted here: on a later frame it may be aged out.
+            fresh = {(r.query_key, r.box_xyxy, r.within_xyxy) for r in located}
+            candidates = [
+                r
+                for r in candidates
+                if r.service == "segment_in_view"
+                and (r.query_key, r.box_xyxy, r.within_xyxy) in fresh
+            ]
+        issued = self._sched.next(candidates, wall_s=wall_s)
         if issued is not None:
             self._mark_served(issued)
         return TrackerOutput(
@@ -2968,7 +2985,11 @@ class ObjectTracker:
         cam, stamp = frame.camera, frame.stamp_ns
         out: list[TrackerRequest] = []
         max_age = int(self.params.max_age_s * _NS)
-        self._pending = [r for r in self._pending if self._now_ns - r.stamp_ns <= max_age]
+        # A box on its own frame is never stale: a locate slower than ``max_age_s`` would
+        # otherwise lose every box it finds unprompted (#887).
+        self._pending = [
+            r for r in self._pending if r.stamp_ns == stamp or self._now_ns - r.stamp_ns <= max_age
+        ]
         for r in self._pending:
             live = [q for key in r.query_keys if (q := self.queries.get(*key)) is not None]
             if r.camera == frame.camera and live:
