@@ -2511,7 +2511,7 @@ if _ROS2_AVAILABLE:
                         raise
                     except ROSError as exc:
                         self._note_unterminated_wrapped(skill)
-                        safety_reason = self._safety_abort_reason()
+                        safety_reason = self._stop_reason()
                         if safety_reason is not None and not isinstance(exc, ROSConfigError):
                             # Such as the deadman's stop for a cancel that was not confirmed.
                             self._end_safety_stopped(
@@ -3227,7 +3227,9 @@ if _ROS2_AVAILABLE:
             result.success = False
             not_found = self._object_not_found
             base_moved = self._base_moved
-            safety_reason = self._safety_abort_reason()
+            safety_reason = (
+                self._stop_reason() if base_moved is None else self._safety_abort_reason()
+            )
             if safety_reason is not None:
                 # The kernel can latch a stop a millisecond after the exit that ended this goal
                 # (the hand already in a contact the retired allowance covered): the stop is
@@ -6488,6 +6490,16 @@ if _ROS2_AVAILABLE:
             """
             known = self._goal_stops_known
             return self._estop_latched or (known is not None and self._stops_latched > known)
+
+        def _stop_reason(self) -> str | None:
+            """``_safety_abort_reason``, but only for a stop that was made.
+
+            A kernel status that is merely old forbids motion. It is no reason to send a goal
+            that ended for another cause to a person's reset.
+            """
+            status = self._safety_status
+            stopped = self._goal_stopped() or (status is not None and bool(status.latched))
+            return self._safety_abort_reason() if stopped else None
 
         def _safety_abort_reason(self) -> str | None:
             """Return why a safety stop is in effect here, or ``None``.

@@ -1569,6 +1569,38 @@ def test_safety_loss_aborts_the_starting_pose_move() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("latched", "kind"), [(False, "FAILURE_RUNTIME_ERROR"), (True, "FAILURE_SAFETY_ESTOP")]
+)
+def test_a_fault_beside_an_old_kernel_status_is_no_latched_stop(latched: bool, kind: str) -> None:
+    """A step that takes long lets the status grow old; nobody has to reset anything then."""
+    from openral_core.exceptions import ROSGPUMemoryError
+    from openral_msgs.action import ExecuteRskill
+    from openral_msgs.msg import SafetyStatus
+    from rclpy.action import ActionClient
+
+    skill = _make_constant_skill()
+    with _compose_harness(resolver=lambda *_a, **_k: skill) as (executor, runtime, _safety, _seen):
+        node = runtime.skill_runner_node
+
+        def _slow_and_out_of_memory(_world_state: Any) -> Any:
+            node._safety_status = SafetyStatus(latched=latched)
+            node._safety_status_recv_monotonic = time.monotonic() - 10.0
+            raise ROSGPUMemoryError("CUDA out of memory")
+
+        skill._step_impl = _slow_and_out_of_memory
+        client = ActionClient(node, ExecuteRskill, "/openral/execute_rskill")
+        _spin_for(executor, 0.5)
+        assert client.wait_for_server(timeout_sec=2.0)
+        handle = _send_goal(client, executor, prompt="slow step", deadline_s=12.0)
+        result_msg = _await_result(handle, executor, timeout_s=20.0)
+
+    assert result_msg is not None
+    result = result_msg.result
+    assert result.failure_kind == getattr(ExecuteRskill.Result, kind), result.failure_reason
+    assert "CUDA out of memory" in result.failure_reason
+
+
 def test_the_starting_pose_wait_tells_a_missed_pose_from_no_measurement() -> None:
     """``ROSPerceptionStale`` unless a fresh post-move frame misses; then a named miss.
 
