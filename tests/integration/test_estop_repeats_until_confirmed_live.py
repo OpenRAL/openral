@@ -429,17 +429,24 @@ def test_a_signal_inside_the_callback_that_stops_does_not_lose_who_stopped(
     stop goes on elsewhere; so must the report, and no reader may get it twice."""
     _skip_without(rmw)
     signal_comes = f"""
-import signal, time
+import os, signal, time
 make_node = make
 def make():
     node = make_node()
+    def end():
+        signal.raise_signal(signal.SIGTERM)
+        until = time.monotonic() + 20.0
+        while node.context.ok():  # rclpy closes it on a thread of its own
+            if time.monotonic() > until:
+                print("THE SIGNAL NEVER CLOSED THE CONTEXT", flush=True); os._exit(1)
+            time.sleep(0.01)
     def ending(publish, first):
         def both(*args):
             while not node._failure_pub.get_subscription_count(): time.sleep(0.01)
             time.sleep(0.3)  # the witness must have found this node too
-            if first: signal.raise_signal(signal.SIGTERM); time.sleep(0.3)
+            if first: end()
             publish(*args)
-            if not first: signal.raise_signal(signal.SIGTERM); time.sleep(0.3)
+            if not first: end()
         return both
     if {comes == "before the stop"}:
         node._stop.stop = ending(node._stop.stop, True)

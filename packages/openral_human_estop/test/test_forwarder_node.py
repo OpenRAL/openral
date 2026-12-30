@@ -149,7 +149,9 @@ def test_repeats_of_one_press_all_stop_the_robot_and_are_reported_once(ros_conte
     durable = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     kernel = helper.create_publisher(SafetyStatus, "/openral/safety_status", durable)
     reports: list[FailureTrigger] = []
-    helper.create_subscription(FailureTrigger, "/openral/failure/safety", reports.append, 50)
+    reader = helper.create_subscription(
+        FailureTrigger, "/openral/failure/safety", reports.append, 50
+    )
     executor = SingleThreadedExecutor()
     executor.add_node(node)
     executor.add_node(helper)
@@ -179,14 +181,15 @@ def test_repeats_of_one_press_all_stop_the_robot_and_are_reported_once(ros_conte
         assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
         assert _spin_until(
             executor,
-            lambda: (
+            lambda: (  # both sides of each have matched
                 human_pub.get_subscription_count() >= 1
+                and node._human_sub.get_publisher_count() >= 1
                 and kernel.get_subscription_count() >= 1
-                and helper.count_publishers("/openral/failure/safety") >= 1
+                and node._failure_pub.get_subscription_count() >= 1
+                and reader.get_publisher_count() >= 1
             ),
             timeout_s=10.0,
         )
-        _spin_until(executor, lambda: False, timeout_s=1.0)  # both sides of each have matched
         status(latched=False, epoch=100)
         for _ in range(4):
             press()
@@ -211,6 +214,60 @@ def test_repeats_of_one_press_all_stop_the_robot_and_are_reported_once(ros_conte
         executor.remove_node(helper)
         node.destroy_node()
         helper.destroy_node()
+
+
+@pytest.mark.parametrize("released", [False, True])
+def test_a_repeat_still_queued_when_the_forwarder_ends_stops_but_is_not_reported_again(
+    released: bool,
+) -> None:
+    """After a reset by a person the same message is a press of its own."""
+    alive = rclpy.Context()
+    alive.init()
+    rclpy.init()
+    node = HumanEstopForwarderNode(node_name="human_estop_queued_repeat")
+    helper = rclpy.create_node("human_estop_queued_repeat_helper", context=alive)
+    human_pub = helper.create_publisher(Empty, "/openral/human_estop", 10)
+    durable = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    kernel = helper.create_publisher(SafetyStatus, "/openral/safety_status", durable)
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+
+    def status(*, latched: bool, epoch: int) -> None:
+        kernel.publish(SafetyStatus(latched=latched, stop_epoch=epoch))
+        assert _spin_until(
+            executor,
+            lambda: node._stop is not None and node._stop._status[1:3] == (latched, epoch),
+        )
+
+    try:
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        assert _spin_until(
+            executor,
+            lambda: (
+                human_pub.get_subscription_count() >= 1
+                and node._human_sub.get_publisher_count() >= 1
+            ),
+            timeout_s=10.0,
+        )
+        status(latched=False, epoch=100)
+        human_pub.publish(Empty())
+        assert _spin_until(executor, lambda: node._stop is not None and node._stop.pending)
+        status(latched=True, epoch=101)
+        assert node._stop is not None and not node._stop.pending
+        if released:
+            status(latched=False, epoch=101)
+        node._heard_at = time.monotonic()  # however slow this machine is
+        human_pub.publish(Empty())  # no callback takes this one any more
+        rclpy.shutdown()  # as a signal does
+        press = node.last_look()
+        assert press is not None, "every message stops the robot"
+        assert (press.evidence is not None) is released
+    finally:
+        helper.destroy_node()
+        node.destroy_node()
+        alive.shutdown()
+        rclpy.try_shutdown()
 
 
 def test_a_press_that_dds_delivers_late_still_stops_the_robot_of_an_ended_forwarder() -> None:

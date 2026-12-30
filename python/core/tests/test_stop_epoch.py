@@ -141,6 +141,37 @@ def test_a_count_that_moved_on_while_nothing_was_held_is_a_stop_the_node_missed(
     assert not gate.missed_stop(0), "a publisher without the field"
 
 
+def test_a_status_overtaken_by_the_release_does_not_make_it_a_missed_stop() -> None:
+    """CodeRabbit on #926: it was sent before the stop, which this node heard and saw released."""
+    gate = _gate()
+    gate.note_stop()
+    assert gate.accept_release(BASE + 1)
+    gate.note_status(latched=False, stop_epoch=BASE)
+    assert not gate.missed_stop(BASE + 1), "released already"
+    assert gate.missed_stop(BASE + 2), "the next one was missed"
+    gate.note_status(latched=False, stop_epoch=BASE + 1)
+    assert gate.missed_stop(BASE + 2)
+
+
+@pytest.mark.parametrize("restarted_at", [BASE - 1, BASE - 5_000_000, 100])
+def test_a_stop_of_a_kernel_restarted_with_a_lower_count_is_still_missed(restarted_at: int) -> None:
+    gate = _gate()
+    gate.note_stop()
+    assert gate.accept_release(BASE + 1)
+    gate.note_status(latched=False, stop_epoch=restarted_at)
+    assert gate.missed_stop(restarted_at + 1)
+
+
+def test_a_count_that_stays_below_the_release_is_another_kernels() -> None:
+    """The first such status may have been overtaken; a second one is not told apart."""
+    gate = _gate()
+    gate.note_stop()
+    assert gate.accept_release(BASE + 1)
+    gate.note_status(latched=False, stop_epoch=BASE)
+    gate.note_status(latched=False, stop_epoch=BASE)
+    assert gate.missed_stop(BASE + 1)
+
+
 def test_a_restarted_kernel_that_is_latched_from_its_start_has_not_counted_the_stop() -> None:
     """Its count is seconds ahead, and nobody told it of the stop: that must go on."""
     seed = BASE + 3_000_000

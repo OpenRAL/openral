@@ -510,9 +510,11 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
 
         One that is not ``certain`` is recorded only when somebody announced it. Re-arms the
         lost-evidence stop: a reset whose record cannot be written either (the log still fails)
-        stops the machine again.
+        stops the machine again. ``_on_missed_stop`` has done that before its own record, whose
+        failure may have just stopped the machine.
         """
-        self._log_failure_stopped = False
+        if certain:
+            self._log_failure_stopped = False
         if self._pending_written:  # a cause that comes now can be the next stop's
             self._emit_pending_stop(cause=None)
         now = time.monotonic()

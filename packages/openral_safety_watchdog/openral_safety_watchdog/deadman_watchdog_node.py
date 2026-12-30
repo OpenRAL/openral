@@ -119,6 +119,9 @@ _OWN_GAP_S = 0.5
 """What one deadline check adds to that silence at most: when this node was itself frozen, the
 repeats of that time are still in its queue, and the time was not the runner's."""
 
+_ENDED_MAX_REMEMBERED = 1024
+"""Ended goals remembered, the newest. One forgotten could only be stopped for a late repeat."""
+
 _RESULT_ONLY_MAX_TRACKED = 16
 #: A chunk received this soon after a "warming" reopen or a planning-step announcement was
 #: in flight before it: chunks reach the deadman one hop later (through the kernel) than the
@@ -140,6 +143,8 @@ class _Announced:
     repeated: bool = False
     listed: bool = False
     """Whether the action server has listed the goal as running."""
+    heard_ns: int = 0
+    """When this node last received it, on the monotonic clock."""
 
 
 DEFAULT_SAFETY_STATUS_TOPIC = "/openral/safety_status"
@@ -260,6 +265,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._result_only: dict[bytes, tuple[str, int, int]] = {}
         self._repeats: dict[bytes, _Announced] = {}  # by goal uuid
         self._status_wall_ns = 0  # wall time of the last goal status, 0: none yet
+        self._ended_goal_ids: dict[bytes, None] = {}  # listed as ended, oldest first
         self._checked_ns = 0  # monotonic time of the last deadline check
         # Announced windows that end at the goal's next chunk (``ends_at_next_chunk``).
         self._result_only_step: set[bytes] = set()
@@ -446,6 +452,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._repeats.clear()
         self._result_only_step.clear()
         self._status_wall_ns = 0
+        self._ended_goal_ids.clear()
         self._live_goal_ids = frozenset()
         self._warmed_goal_ids.clear()
         for attr in (
@@ -577,6 +584,11 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         # drive to it. So it stays watched, and its silence counts on.
         old_ns = time.monotonic_ns() - int(ENDED_GOAL_LISTED_S * 1e9)
         listed = {bytes(entry.goal_info.goal_id.uuid) for entry in msg.status_list}
+        for goal in listed - live_ids:
+            self._ended_goal_ids.pop(goal, None)  # to the end: the newest are kept
+            self._ended_goal_ids[goal] = None
+        while len(self._ended_goal_ids) > _ENDED_MAX_REMEMBERED:
+            self._ended_goal_ids.pop(next(iter(self._ended_goal_ids)))
         live_ids |= {
             goal
             for goal in self._live_goal_ids - listed
@@ -615,16 +627,25 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         ignored, so that goal keeps the first-chunk window. The same message again is the
         runner's sign that it still waits for the wrapped goal: it changes no deadline.
 
-        A goal that started after the last goal status counts as running at once: the two topics
-        connect separately, and a runner can die in between. The status then says when it ended.
-        One already past its deadline is long over, unless a status lists it as running.
+        The goal counts as running at once, unless a status has listed it as ended: the two topics
+        connect separately, a status from before the goal can arrive after its start, and a runner
+        can die in between. The status then says when it ended. The first announcement of a goal
+        past its deadline, or older than an ended one is listed, can be of one long over: that one
+        counts from its first repeat, which only a runner that still waits for it sends.
         """
         import math
 
         goal = bytes(msg.goal_uuid)
+        now = time.monotonic_ns()
         if goal in self._repeats and self._repeats[goal].msg == msg:
-            self._repeats[goal].silent_s = 0.0
-            self._repeats[goal].repeated = True
+            announced = self._repeats[goal]
+            announced.silent_s = 0.0
+            announced.repeated = True
+            # Longer after the one before it, it can be the kept sample, sent again on a reconnect.
+            waits = now - announced.heard_ns <= int(RESULT_ONLY_SILENCE_S * 1e9)
+            announced.heard_ns = now
+            if waits:
+                self._watch_announced(goal)
             return
         before = self._repeats.get(goal)
         listed = before.listed if before is not None else goal in self._live_goal_ids
@@ -634,7 +655,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             self._result_only.pop(oldest, None)
             self._repeats.pop(oldest)
         silent_s = None if msg.ends_at_next_chunk else 0.0
-        self._repeats[goal] = _Announced(msg, silent_s, listed=listed)
+        self._repeats[goal] = _Announced(msg, silent_s, listed=listed, heard_ns=now)
         bound_s = float(msg.wall_bound_s)
         start_ns = int(msg.wall_start.sec) * 1_000_000_000 + int(msg.wall_start.nanosec)
         # The runner's wall start, moved once to this node's monotonic clock.
@@ -670,7 +691,19 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             + (" until its next chunk" if msg.ends_at_next_chunk else "")
         )
         over = time.monotonic_ns() > self._result_only[goal][2]
-        if not msg.ends_at_next_chunk and not over and start_ns > self._status_wall_ns:
+        # A runner lists a younger goal that has ended, so one that no status lists has not.
+        young = age_ns < int(ENDED_GOAL_LISTED_S * 1e9)
+        if not over and (young or start_ns > self._status_wall_ns):
+            self._watch_announced(goal)
+
+    def _watch_announced(self, goal: bytes) -> None:
+        """Watch an announced goal that no status lists yet, unless one has listed it as ended."""
+        if (
+            goal in self._result_only
+            and goal not in self._result_only_step
+            and goal not in self._live_goal_ids
+            and goal not in self._ended_goal_ids
+        ):
             self._watch(self._live_goal_ids | {goal})
 
     def _most_silent(self, goals: list[bytes], now: int) -> tuple[bytes, float]:

@@ -614,10 +614,12 @@ def test_a_stop_and_reset_between_two_statuses_is_recorded(
         assert resets == [("estop_reset", actor)] * bool(announced)
         assert "restarted" not in stop.detail
         assert not g.node._log_failure_stopped, "the next lost record must stop the machine again"
+        assert len(_stops()) == 1, "the missed stop is one record"
         g.publish_status(latched=True, drop_reason=SafetyStatus.KIND_COLLISION, stop_epoch=104)
         assert _spin_until(
             g.executor, lambda: len(_stops()) == 2, timeout_s=STOP_EXPLAIN_WINDOW_S + 2.0
         ), "a stop it does see is still one record"
+        assert _stops()[1].drop_reason == SafetyStatus.KIND_COLLISION
         assert _stops()[1].parent_record_id is None, "that report belongs to the missed stop"
     finally:
         g.close()
@@ -835,6 +837,44 @@ def test_deactivating_the_recorder_on_hardware_stops_the_machine(ros_context: No
         assert _quiet(g, estops)
         assert len(ours()) == 1
         assert ControllerEvidence.model_validate_json(ours()[0].evidence_json).state == "inactive"
+    finally:
+        g.close()
+
+
+def test_a_missed_stop_that_cannot_be_logged_stops_the_machine_once(
+    ros_context: None, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recorder hears its own report and cannot log that either: no second stop."""
+    import shutil
+
+    root = tmp_path / "log"
+    monkeypatch.setenv("OPENRAL_COMPLIANCE_DIR", str(root))
+    _EXPORTER.clear()
+    g = _Graph("compliance_recorder_missed_stop_unlogged")
+    triggers: list[Any] = []
+    g.helper.create_subscription(FailureTrigger, "/openral/failure/safety", triggers.append, 50)
+
+    def reported() -> int:
+        return sum(isinstance(r, FailureRecord) for r in _records())
+
+    try:
+        g.bring_up()
+        g.publish_status(latched=False, stop_epoch=100)
+        assert _spin_until(
+            g.executor,
+            lambda: (
+                g.node._failure_pub is not None
+                and g.node._failure_pub.get_subscription_count() >= 2
+            ),
+            timeout_s=10.0,
+        )
+        shutil.rmtree(root)
+        root.write_text("not a directory")
+        g.publish_status(latched=False, stop_epoch=103)
+        assert _spin_until(g.executor, lambda: reported() >= 1), "it heard its own report"
+        _spin_until(g.executor, lambda: False, timeout_s=0.5)
+        ours = [t for t in triggers if t.kind == FailureTrigger.KIND_CONTROLLER]
+        assert (len(ours), reported()) == (1, 1)
     finally:
         g.close()
 

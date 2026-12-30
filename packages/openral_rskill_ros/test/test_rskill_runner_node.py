@@ -3191,6 +3191,49 @@ def test_a_goal_ends_for_a_stop_and_reset_the_runner_never_heard(heard: str) -> 
     assert "stopped while this goal was running" in result.failure_reason
 
 
+@pytest.mark.parametrize("over", [True, False], ids=["the next goal's", "its own"])
+def test_a_missed_stop_withdraws_only_the_declarations_of_the_goal_it_ends(over: bool) -> None:
+    """CodeRabbit on #926: the runner notes the stop, and before it withdraws the declarations
+    that goal can be over and the next one, accepted after the stop, have armed its own."""
+    import threading
+
+    from openral_core import GraspDeclaration, PlaceDeclaration
+
+    with _compose_harness() as (_executor, runtime, _safety, _seen):
+        node = runtime.skill_runner_node
+        links = list(node._description.hand_links())
+
+        def arm(goal: str) -> None:
+            armed: Any = {"target_id": goal, "timeout_s": 60.0, "stamp_ns": time.time_ns()}
+            node._publish_place_declaration(PlaceDeclaration(**armed))
+            node._publish_grasp_declaration(GraspDeclaration(contact_links=links, **armed))
+
+        epoch = node._stop_gate.floor + 100
+        node._stop_gate.note_status(latched=False, stop_epoch=epoch)
+        node._goal_stops_known = known = node._stops_latched
+        arm("zone:first")
+        missed = threading.Thread(target=node._end_goal_for_missed_stop, args=(epoch + 1,))
+        with node._declaration_lock:  # holds it up between the two
+            missed.start()
+            until = time.monotonic() + 5.0
+            while node._stops_latched == known and time.monotonic() < until:
+                time.sleep(0.005)
+            assert node._stops_latched == known + 1
+            if over:
+                node._goal_stops_known = None
+                node._retract_place_declaration()
+                node._retract_grasp_declaration()
+                node._goal_stops_known = node._stops_latched
+                arm("zone:next")
+        missed.join(5.0)
+        assert not missed.is_alive()
+        in_force = [node._active_place_declaration, node._active_grasp_declaration]
+        assert [d and d.target_id for d in in_force] == (["zone:next"] * 2 if over else [None] * 2)
+        node._retract_place_declaration()
+        node._retract_grasp_declaration()
+        node._goal_stops_known = None
+
+
 def test_a_nav2_goal_longer_than_the_first_chunk_window_is_not_braked() -> None:
     """The runner announces a result-only goal; the deadman bounds it by that, not 0.8 s.
 
