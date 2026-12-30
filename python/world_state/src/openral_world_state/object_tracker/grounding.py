@@ -23,6 +23,10 @@ served first (fair: no query is starved by another, nor by the hand), then resol
 whose last locate is ``continuous_s`` of source time old: detection runs
 for the whole goal, so an object that only becomes visible later (one the arm hid at goal
 start) is still picked up, at a modest rate.
+
+Queries that ask the locator the same question (``StandingQuery.same_search``: a deploy's
+standing query and the goal's copy of it) are ``twins``: one request serves them all
+(openral-pro#130). Each keeps its own status, timers and scope; only the search is shared.
 """
 
 from __future__ import annotations
@@ -103,6 +107,33 @@ class StandingQuery:
             track.label == self.query.label
             and track.role is self.query.role
             and in_scope(track, self.within)
+        )
+
+    def search_box(self, frame_id: str) -> PlaceRegion | None:
+        """Where to look first, in the grid frame ``frame_id``; ``None``: everywhere.
+
+        The spot a released match was let go (``prior``), else the query's ``seed``. A seed in
+        a fixed frame (a recalled memory node in ``map``, #631) is searched where the session
+        re-expressed it (``within``), else not at all: an off-frame box would crop nothing and
+        lose the workspace crop. An unresolved scope is logged once by the session
+        (``object_tracker.goal_scope resolved=False``).
+        """
+        box = self.prior if self.prior is not None else self.query.seed
+        if box is not None and box.frame_id != frame_id:
+            box = self.within
+        return box if box is not None and box.frame_id == frame_id else None
+
+    def same_search(self, other: StandingQuery, frame_id: str) -> bool:
+        """Whether one detection answers both: same label, role, prompt words and search box.
+
+        ``count``, ``min_instances``, ``hand``, ``within`` and the goal only decide what the
+        found tracks mean to each query.
+        """
+        a, b = self.query, other.query
+        return (
+            (a.label, a.role, a.synonyms) == (b.label, b.role, b.synonyms)
+            and (self.prior is None) == (other.prior is None)
+            and self.search_box(frame_id) == other.search_box(frame_id)
         )
 
 
@@ -195,6 +226,18 @@ class QueryBook:
     def get(self, goal_id: str, query_id: str) -> StandingQuery | None:
         """The query ``(goal_id, query_id)``, or ``None``."""
         return self._queries.get((goal_id, query_id))
+
+    def twins(self, query: StandingQuery, frame_id: str) -> list[StandingQuery]:
+        """``query`` and every live query one search serves with it, first opened first.
+
+        An ``EXHAUSTED`` query is done searching and is nobody's twin.
+        """
+        return [
+            q
+            for q in self._queries.values()
+            if q is query
+            or (q.status is not ObjectQueryStatus.EXHAUSTED and q.same_search(query, frame_id))
+        ]
 
     def record_observation(
         self, goal_id: str, query_id: str, observation: ObjectQueryObservation

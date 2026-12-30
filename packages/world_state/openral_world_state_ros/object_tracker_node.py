@@ -1558,8 +1558,8 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
                 query_key=req.query_key,
                 object_id=req.object_id,
             )
-            if req.query_key is not None:
-                self._attempts[req.query_key] = self._attempts.get(req.query_key, 0) + 1
+            for key in req.query_keys:
+                self._attempts[key] = self._attempts.get(key, 0) + 1
             if req.service == "locate_in_view":
                 self._issue_locate(req, frame, optical_frame, stamp_msg)
             else:
@@ -1687,6 +1687,7 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
                 return
             sreq = SegmentInView.Request()
             sreq.stamp = stamp_msg
+            sreq.exact_stamp = True  # another frame's mask is refused below, so ask for none
             sreq.camera = req.camera
             sreq.frame_id = optical_frame
             sreq.tcp_point.x, sreq.tcp_point.y, sreq.tcp_point.z = point

@@ -201,12 +201,17 @@ unset means `real`, as in the kernel. A real deploy runs `object_tracking=off`.
   and is never read as the object being absent. A completed empty locate is
   `locate_found_nothing`. The tracker sends the depth frame's non-zero `source_stamp_ns` and
   discards boxes whose stamp is missing or different. Every `SegmentInView` mask must echo the
-  requested camera, stamp and optical `frame_id` or it is refused before decoding. Frames
+  requested camera, stamp and optical `frame_id` or it is refused before decoding; the request
+  sets `exact_stamp`, so the segmenter waits for that frame or refuses, and never runs its model
+  on a neighbour. Frames
   lacking camera pose or robot mask count against the query as `no_camera_pose` /
   `no_robot_mask`, never as a detector attempt.
 - **Binding.** A normal `TRACKED_OBJECT` ATTACH needs a non-future fit within
   `TrackerParams.max_age_s`; voxel confirmation does not refresh fit age. A late ATTACH uses
   the 1.5 s window on `last_fit_stamp_ns`. A RELEASED track is never a bind candidate.
+- **Shared searches.** Queries with the same label, role, synonyms and search box (a deploy's
+  standing query and the goal's copy of it) are served by one request; each keeps its own
+  status, timers and scope.
 - **Scheduling.** When an unresolved query and a visible track refresh both wait, the
   scheduler alternates their turns.
 - **Fixed constants.** `_PROCESS_HZ` 15 frame loop; `_HEARTBEAT_HZ` 2 for `tracked_objects`

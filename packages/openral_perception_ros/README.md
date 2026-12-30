@@ -241,7 +241,7 @@ removes a published payload whatever the kernel flag.
 | `segment_in_view_service` | string | `/openral/perception/segment_in_view` | Service name. |
 | `publish_debug_masks` | bool | `false` | Re-publish each successful reply on `debug_masks_topic` for the dashboard's mask overlay. Diagnostic only; off creates no publisher. |
 | `debug_masks_topic` | string | `/openral/perception/masks` | Topic for the above (`openral_msgs/SegmentMasks`). |
-| `max_frame_skew_s` | double | `0.1` | A request with a non-zero stamp is served from the cached frame nearest that stamp (8 frames cached per camera) and refused (`ROSPerceptionStale`) when none is within this skew. A zero stamp is served from the newest frame. |
+| `max_frame_skew_s` | double | `0.1` | A request with a non-zero stamp is served from the cached frame nearest that stamp (32 frames cached per camera) and refused (`ROSPerceptionStale`) when none is within this skew. A request with `exact_stamp` accepts no skew. A zero stamp is served from the newest frame. |
 | `frame_wait_s` | double | `0.2` | When the newest cached frame is older than the request's stamp, wait up to this long for a frame at or after it. The wait is also capped by `request_deadline_s` minus the time already spent. |
 | `request_deadline_s` | double | `0.25` | The requester's deadline per call (the HAL's `vision_attachment_deadline_s`). A reply that still lands late is dropped by the HAL, which falls back. |
 | `camera_request_deadlines` | string[] | `[""]` | `"camera=seconds"`: per-camera frame wait and deadline, for requesters that allow more than the HAL's 0.25 s (the object tracker's cameras). |

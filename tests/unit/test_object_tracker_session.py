@@ -1722,3 +1722,75 @@ def test_a_zone_resolve_state_logs_again_after_the_base_leaves_the_station() -> 
             assert s._zone_region("zone:slot", s.frame_id) is None
             s.leave_station()
     assert [e["event"] for e in logs].count("object_tracker.place_zone_no_tf") == 2
+
+
+def _shared_search_run(*, synonyms: tuple[str, ...]) -> tuple[TrackerSession, list[Any]]:
+    """The deploy's banana query and a grasp goal's, fed 4 s of frames; every request issued."""
+    s, wall = _session("droid_franka_robotiq"), 0.0
+    s.open_standing_queries([ObjectQuery(label="banana", count="all", role=ObjectRole.TARGET)])
+    issued: list[Any] = []
+    depth, labels = render([_BANANA], _RIG)
+    for n in range(1, 9):
+        frame = CameraFrame(
+            _RIG.name, n * _S // 2, depth, _RIG.k, _RIG.t, np.zeros(depth.shape, np.uint8)
+        )
+        s.on_grid(grid_from_depth(depth, _RIG), frame.stamp_ns)
+        if n == 1:  # the deploy's query is live before the goal is dispatched
+            s.on_frame(dataclasses.replace(frame, robot_mask=None), wall_s=wall)
+            decl = _decl(100)
+            [query] = decl.target_queries
+            s.on_grasp_declaration(
+                decl.model_copy(
+                    update={"target_queries": (query.model_copy(update={"synonyms": synonyms}),)}
+                )
+            )
+        out = s.on_frame(frame, wall_s=wall)
+        for wait in (0.6, 0.6, 0.6, 0.0):  # the last answer comes too soon for a new request
+            if not out.requests:
+                break
+            issued += out.requests
+            wall += wait
+            out = s.on_frame(frame, wall_s=wall, results=[answer(out.requests[0], labels)])
+        wall += 1.0
+    return s, issued
+
+
+def test_a_goal_and_the_deploy_looking_for_the_same_object_share_one_search() -> None:
+    """openral-pro#130 (restock x4v2): the deploy's standing queries sent 178 of 404 requests,
+    looking for what each goal's queries looked for. The same question is asked once."""
+    s, issued = _shared_search_run(synonyms=())
+    deploy, grasp = ("deploy:deploy@0", "q0"), ("grasp:banana@100", "q0")
+    searches = [r for r in issued if r.query_key is not None]
+    assert searches and all(r.query_keys == (deploy, grasp) for r in searches)
+    # Both are answered by the one track, which the goal owns; each query keeps its own status.
+    [track] = s.snapshot().objects
+    assert track.status is TrackStatus.CONFIRMED and track.declaration_key == "banana@100"
+    queries = s.tracker.queries
+    assert queries.ready("deploy:deploy@0") and queries.ready("grasp:banana@100")
+
+    # Closing the goal leaves the deploy's search running alone.
+    s.on_grasp_declaration(_decl(100, active=False))
+    [left] = queries.queries
+    assert left.key == deploy and queries.twins(left, s.frame_id) == [left]
+
+
+def test_queries_that_ask_the_locator_different_words_are_searched_apart() -> None:
+    _, issued = _shared_search_run(synonyms=("plantain",))
+    searches = [r for r in issued if r.service == "locate_in_view"]
+    assert {r.prompt for r in searches} == {"banana", "banana, plantain"}
+    assert all(len(r.query_keys) == 1 for r in searches)
+
+
+def test_a_shared_search_that_finds_nothing_is_evidence_for_every_query() -> None:
+    """Each query escalates on its own, so each needs the refusal the shared search met."""
+    s = _session("droid_franka_robotiq")
+    s.open_standing_queries([ObjectQuery(label="banana", count="one", role=ObjectRole.TARGET)])
+    s.on_grasp_declaration(_decl(100))
+    depth, labels = render([], _RIG)
+    frame = CameraFrame(_RIG.name, _S, depth, _RIG.k, _RIG.t, np.zeros(depth.shape, np.uint8))
+    s.on_grid(grid_from_depth(depth, _RIG), _S)
+    [request] = s.on_frame(frame, wall_s=1.0).requests
+    s.on_frame(frame, wall_s=1.1, results=[answer(request, labels)])
+    for query in s.tracker.queries.queries:
+        assert [o.reason for o in query.observations] == ["locate_found_nothing"]
+        assert query.last_served_ns == _S
