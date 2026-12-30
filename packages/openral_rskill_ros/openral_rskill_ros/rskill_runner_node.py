@@ -1063,6 +1063,8 @@ if _ROS2_AVAILABLE:
             # (bare drop label, reason) of the drop the last apply-wait timeout raised on
             # (``_safety_drop_reason``): a non-stale drop's ControllerEvidence.
             self._explained_drop: tuple[str, str] | None = None
+            # The same of the last refusal an apply-wait skipped its tick on (``payload_world``).
+            self._skipped_drop: tuple[str, str] | None = None
             # Evidence for ExecuteRskill.Result.evidence_json: the newest
             # /openral/failure/safety report per FailureTrigger kind (receipt monotonic,
             # json), signalled on _safety_evidence_cv; and the evidence this goal's own
@@ -6392,6 +6394,8 @@ if _ROS2_AVAILABLE:
                 return None
             if drop[2] is not None:  # a refusal the goal outlives explains no failure
                 self._explained_drop = (drop[3], drop[1])
+            else:
+                self._skipped_drop = (drop[3], drop[1])
             return drop[1], drop[2]
 
         def _name_refused_stall(self, result: Any, stalled_s: float) -> None:  # reason: ROS message
@@ -6403,28 +6407,31 @@ if _ROS2_AVAILABLE:
             (openral-pro#131). When such refusals (``ROSPublishingHAL.refused_run``) lasted as
             long as the stall, the reason names them and the evidence is the drop's
             ``ControllerEvidence``. The kind stays ``FAILURE_DEADLINE_MISSED``. Any other stall,
-            or one with a stop latched, is unchanged.
+            a clock that never started, or one with a stop latched, is unchanged. The runner
+            cannot see whether the group's other slot was accepted, so the reason states both
+            facts and still quotes the stall.
             """
             from openral_core import ControllerEvidence
 
             run = self._hal.refused_run if self._hal is not None else None
-            drop = self._last_drop
+            drop = self._skipped_drop
+            if run is None or drop is None or stalled_s <= 0.0:
+                return
+            refused_s = time.monotonic() - run[0]
             if (
-                run is None
-                or drop is None
-                or time.monotonic() - run[0] < stalled_s - _REFUSED_STALL_SLACK_S
+                refused_s < max(stalled_s - _REFUSED_STALL_SLACK_S, 0.5 * stalled_s)
                 or self._safety_abort_reason() is not None
             ):
                 return
             result.failure_reason = (
-                f"command_refused: the safety kernel refused part of every command for "
-                f"{time.monotonic() - run[0]:.1f}s, up to tick {run[1]} ({drop[1]}), so the "
-                f"simulation stood still [{result.failure_reason}]"
+                f"command_refused: the safety kernel kept refusing commands for {refused_s:.1f}s, "
+                f"up to tick {run[1]} ({drop[1]}), and the simulation stood still "
+                f"[{result.failure_reason}]"
             )
             self._goal_evidence = (
                 int(result.failure_kind),
                 ControllerEvidence(
-                    controller_name="safety_kernel", state=drop[3], detail=drop[1][:480]
+                    controller_name="safety_kernel", state=drop[0], detail=drop[1][:480]
                 ).model_dump_json(),
             )
             self.get_logger().warning(f"rskill_runner.{result.failure_reason}")

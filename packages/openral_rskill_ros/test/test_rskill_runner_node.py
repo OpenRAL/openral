@@ -1309,7 +1309,7 @@ def test_a_clock_stopped_by_refused_slots_names_the_refusal(grouped: bool) -> No
 
 
 def test_a_refusal_that_cannot_have_stopped_the_clock_does_not_explain_it() -> None:
-    """The clock stood still long before the first refusal, or a stop is latched."""
+    """The clock stood still long before the first refusal or never ran, or a stop is latched."""
     from openral_msgs.action import ExecuteRskill
     from openral_msgs.msg import SafetyStatus
 
@@ -1320,22 +1320,29 @@ def test_a_refusal_that_cannot_have_stopped_the_clock_does_not_explain_it() -> N
         msg.refused_tick_index = 5
         msg.refused_runner_session_id = runner._runner_session_id
         runner._on_safety_status(msg)
+        assert runner._safety_drop_reason(0.0, 5) is not None  # as the apply-wait asks
+        msg.drop_reason = msg.refused_reason = SafetyStatus.DROP_VOXEL_UNAVAILABLE
+        msg.refused_tick_index = 6
+        runner._on_safety_status(msg)  # another command's drop, after the last one skipped
 
-        def _reason(refused_for_s: float) -> str:
+        def _reason(refused_for_s: float, stalled_s: float = 10.0) -> str:
             runner._hal._refused_run = (time.monotonic() - refused_for_s, 5)
             result = ExecuteRskill.Result()
             result.failure_reason = "clock_stalled: x"
             result.failure_kind = ExecuteRskill.Result.FAILURE_DEADLINE_MISSED
-            runner._name_refused_stall(result, 10.0)
+            runner._name_refused_stall(result, stalled_s)
             return str(result.failure_reason)
 
         since_the_stall = _reason(9.5)
         late = _reason(0.1)
+        late_in_a_short_stall = _reason(0.1, 2.0)
+        clock_never_started = _reason(9.5, 0.0)
         runner._latch_for_stop()
         stopped = _reason(9.5)
 
     assert since_the_stall.startswith("command_refused:"), since_the_stall
-    assert late == stopped == "clock_stalled: x"
+    assert "payload_world" in since_the_stall and "voxel" not in since_the_stall
+    assert late == late_in_a_short_stall == clock_never_started == stopped == "clock_stalled: x"
 
 
 def test_the_safety_status_subscription_keeps_every_transition() -> None:

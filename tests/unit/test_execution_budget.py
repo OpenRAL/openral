@@ -223,6 +223,7 @@ def test_stalled_clock_fails_closed(graph: _Graph) -> None:
     assert miss is not None and miss.kind == "clock_stalled"
     assert 0.4 < time.monotonic() - t0 < 1.5
     assert "has not advanced" in miss.detail
+    assert miss.stalled_s > 0.5
     assert miss.elapsed_s < 1.0  # graph time barely moved
 
 
@@ -249,6 +250,7 @@ def test_clock_that_never_starts_stalls(graph: _Graph) -> None:
     miss = _poll(budget, 2.0)
     assert miss is not None and miss.kind == "clock_stalled"
     assert "never started" in miss.detail
+    assert miss.stalled_s == 0.0, "nothing that ran stood still"
 
 
 def test_backward_clock_jump_re_anchors_and_keeps_elapsed(graph: _Graph) -> None:

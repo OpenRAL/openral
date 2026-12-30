@@ -85,7 +85,7 @@ class BudgetMiss(BaseModel):
     #: Elapsed seconds on the budget's clock (graph or wall) when it lapsed.
     elapsed_s: float
     detail: str
-    #: Wall seconds the graph clock had stood still (``clock_stalled`` only).
+    #: Wall seconds a graph clock that had started stood still (``clock_stalled`` only).
     stalled_s: float = 0.0
 
 
@@ -250,7 +250,7 @@ class ExecutionBudget:
                     f"graph clock {state} for {stalled_for:.1f}s of wall time "
                     f"(graph elapsed={elapsed:.1f}s budget={self.budget_s:.1f}s)"
                 ),
-                stalled_s=stalled_for,
+                stalled_s=0.0 if self._graph_start is None else stalled_for,
             )
         wall_elapsed = wall - self._wall_start
         if wall_elapsed > self._wall_cap_factor * self.budget_s:
