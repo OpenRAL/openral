@@ -30,6 +30,7 @@ import gc
 import logging
 import os
 import pathlib
+import re
 import signal
 import socket
 import sys
@@ -255,6 +256,18 @@ def _asks_for_hardware(config: pytest.Config) -> bool:
     return bool(config.getoption("--hil", default=False))
 
 
+def _domain_that_ros_reads(value: str) -> set[str]:
+    """``ROS_DOMAIN_ID`` as a decimal number, if it is one: ROS takes ``0xd7`` and ``+215`` too.
+
+    It reads with C's ``strtoul(value, &end, 0)`` and lets text after the number pass.
+    """
+    number = re.match(r"\s*\+?(?:0[xX]([0-9a-fA-F]+)|(0[0-7]*)|([1-9][0-9]*))", value)
+    if number is None:
+        return set()
+    hexadecimal, octal, decimal = number.groups()
+    return {str(int(hexadecimal or octal or decimal, 16 if hexadecimal else 8 if octal else 10))}
+
+
 def _claim_run_domain(config: pytest.Config) -> int:
     """A domain that no other test run on this host has, claimed until this process ends.
 
@@ -312,7 +325,7 @@ def pytest_configure(config: pytest.Config) -> None:
     """Give the run its ROS graph, and let its child processes hear SIGINT and SIGHUP."""
     if not _asks_for_hardware(config):
         known = {*os.environ.get(_SHELL_DOMAINS_ENV, "").split()}
-        known |= {*os.environ.get("ROS_DOMAIN_ID", "").split()}
+        known |= _domain_that_ros_reads(os.environ.get("ROS_DOMAIN_ID", ""))
         os.environ[_SHELL_DOMAINS_ENV] = " ".join(sorted(known))
         config.stash[_RUN_DOMAIN_KEY] = _claim_run_domain(config)
         _join_run_graph(config)

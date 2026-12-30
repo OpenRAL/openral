@@ -18,8 +18,6 @@ from typing import Any
 
 import pytest
 
-from tests.sim.safety._kernel_subprocess import isolated_domain_id
-
 _REPO = Path(__file__).resolve().parents[2]
 
 
@@ -838,8 +836,8 @@ def state_validity() -> Iterator[tuple[Any, Any, Any]]:
         {"link_attachments": [tote]},
     )
     context = rclpy.Context()
-    # A domain of this run's own: another test's move_group must not answer.
-    rclpy.init(context=context, domain_id=isolated_domain_id())
+    # In the domain of this run alone (root conftest.py): no other move_group answers there.
+    rclpy.init(context=context)
     executor = MultiThreadedExecutor(context=context)
     nodes = [rclpy.create_node(n, context=context) for n in ("fake_move_group", "runner")]
     try:

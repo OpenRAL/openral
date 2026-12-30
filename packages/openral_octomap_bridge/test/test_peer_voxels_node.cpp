@@ -44,10 +44,11 @@ struct Domains {
 
 Domains own_domains() {
   const char* env = std::getenv("ROS_DOMAIN_ID");
-  const std::string shell = env != nullptr ? env : "";
+  // As ROS reads it: 0x33 and +51 are 51 too.
+  const auto shell = std::strtoul(env != nullptr ? env : "", nullptr, 0);
   std::vector<std::size_t> free;
   for (std::size_t domain = 50; domain < 100; ++domain) {
-    if (domain != 77 && std::to_string(domain) != shell) {
+    if (domain != 77 && domain != shell) {
       free.push_back(domain);
     }
   }
