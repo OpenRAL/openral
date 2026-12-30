@@ -110,6 +110,8 @@ def test_a_token_for_https_is_not_for_http() -> None:
     assert _sdk._place(http) == _sdk._place("otlp.example.com:4317")  # gRPC's usual form
     assert _sdk._place("https://h") == _sdk._place("https://h:443/")
     assert _sdk._place("http://localhost") == _sdk._place("http://127.0.0.1")
+    # Two programs can listen on one port of these two.
+    assert _sdk._place("http://127.0.0.1") != _sdk._place("http://127.0.0.2")
     assert _sdk._place("ipv4:8.8.8.8:4317") != _sdk._place("ipv4:8.8.4.4:4317")
 
 
@@ -134,6 +136,24 @@ def test_shutdown_ends_every_exporter(monkeypatch: pytest.MonkeyPatch) -> None:
         assert retries.is_set()
     # Calling shutdown again is harmless.
     shutdown_observability()
+
+
+def test_a_closed_collector_counts_no_more(unused_tcp_port: int) -> None:
+    """Each set-up left its reader behind, which went on adding up every later measurement."""
+    provider = None
+    for _ in range(3):
+        configure_observability(
+            service_name="test-cycle", endpoint=f"http://127.0.0.1:{unused_tcp_port}"
+        )
+        provider = _sdk._meter_provider
+        assert provider is not None
+        ((reader, _),) = [p.parts["metrics"] for p in _sdk._pipelines]
+        assert list(provider._measurement_consumer._reader_storages) == [reader]
+        shutdown_observability()
+
+    assert provider is not None
+    assert not provider._measurement_consumer._reader_storages
+    assert not provider._sdk_config.metric_readers
 
 
 def test_configure_starts_system_metrics_collector(monkeypatch: pytest.MonkeyPatch) -> None:

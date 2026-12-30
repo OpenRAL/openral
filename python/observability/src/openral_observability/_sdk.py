@@ -59,7 +59,6 @@ from openral_observability import semconv
 from openral_observability.otlp import (
     build_exporter,
     credential_variables,
-    is_loopback_url,
     otlp_protocol,
     without_password,
 )
@@ -538,6 +537,17 @@ def _add_reader(provider: Any, reader: Any) -> None:  # reason: the SDK's privat
     reader._set_collect_callback(consumer.collect)
 
 
+def _drop_reader(provider: Any, reader: Any) -> None:  # reason: the SDK's private parts
+    """Undo ``_add_reader`` for a reader that has sent its last: it would go on counting."""
+    for owner, name in ((provider, "_metric_readers"), (provider._sdk_config, "metric_readers")):
+        if hasattr(owner, name):
+            setattr(owner, name, tuple(r for r in getattr(owner, name) if r is not reader))
+    consumer = provider._measurement_consumer
+    consumer._reader_storages = {
+        r: storage for r, storage in consumer._reader_storages.items() if r is not reader
+    }
+
+
 def configure_worker_observability(
     service_name: str,
     *,
@@ -869,6 +879,10 @@ def _shut_down_part(
             part.shutdown(timeout_millis=_FOREVER_MS)
         else:
             part.shutdown()
+        if isinstance(part, PeriodicExportingMetricReader):
+            with _lock:
+                if _meter_provider is not None:
+                    _drop_reader(_meter_provider, part)
     except Exception:  # reason: said here, and the others still hold telemetry
         _stderr().error(
             "observability.shutdown_failed",
@@ -893,7 +907,7 @@ def _place(endpoint: str) -> tuple[str | int | None, ...]:
     """
     try:
         url = urlsplit(endpoint if "//" in endpoint else f"http://{endpoint}")
-        host = "loopback" if is_loopback_url(endpoint) else url.hostname
+        host = "localhost" if url.hostname in ("127.0.0.1", "::1") else url.hostname
     except ValueError:  # no URL at all: `build_exporter` refuses it
         return (endpoint,)
     port: str | int | None
