@@ -221,6 +221,8 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         self._status_msg_cls: Any = None
 
         # State.
+        # True only between on_activate and on_deactivate: only then is a chunk forwarded.
+        self._active: bool = False
         self._estopped: bool = False
         self._last_estop_ns: int = 0
         # ADR-0140 — the kernel's count of /openral/estop messages (SafetyStatus.stop_epoch):
@@ -372,12 +374,19 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         self._status_timer = self.create_timer(
             SAFETY_STATUS_HEARTBEAT_S, self._publish_safety_status_now
         )
+        self._active = True
         self.get_logger().info("openral_safety activated.")
         return TransitionCallbackReturn.SUCCESS
 
     def on_deactivate(self, state: LifecycleState) -> TransitionCallbackReturn:
-        """Stop the heartbeat. Topic surface stays open for clean teardown."""
+        """Stop forwarding candidates, the heartbeat and the status refresh.
+
+        The topics stay open until ``on_cleanup``: candidates are still checked, and a
+        violation or an external stop still latches, but none reaches
+        ``/openral/safe_action``. The kernel's publisher is off the same way.
+        """
         del state
+        self._active = False
         if self._heartbeat is not None:
             self._heartbeat.stop()
         if self._status_timer is not None:
@@ -388,6 +397,7 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
     def on_cleanup(self, state: LifecycleState) -> TransitionCallbackReturn:
         """Release topics, service, subscriptions, and heartbeat publisher."""
         del state
+        self._active = False  # a shutdown from active skips on_deactivate
         if self._heartbeat is not None:
             self._heartbeat.destroy()
             self._heartbeat = None
@@ -437,11 +447,13 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         * Drop and estop on envelope violation.
         * Drop (no estop) when an estop is already latched — recovery must
           go through ``/openral/estop_reset``.
+        * Drop (no estop) a valid chunk while the node is not active, as the
+          kernel does.
 
         Emits a ``safety.check`` OTel span per candidate so the dashboard's
         Safety card + Safety Check Ledger populate. ``safety.severity``
         rides ``"info"`` on pass-through, ``"warn"`` on a drop due to a
-        latched estop (no fresh estop fired), and ``"violation"`` on an
+        latched estop or an inactive node (no fresh estop fired), and ``"violation"`` on an
         envelope failure (which also re-fires ``/openral/estop``).
         """
         with safety_span(
@@ -467,6 +479,14 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
                 span.set_attribute("safety.drop_reason", kind)
                 span.set_attribute("safety.violation_reason", reason)
                 self._handle_violation(msg, kind=kind, reason=reason)
+                return
+
+            # After the envelope check, so an inactive node still stops on a violation.
+            if not self._active:
+                self._chunks_dropped += 1
+                self._last_drop_reason = "inactive"
+                span.set_attribute(semconv.SAFETY_SEVERITY, "warn")
+                span.set_attribute("safety.drop_reason", "inactive")
                 return
 
             # Pass through — publish the same payload on /openral/safe_action.

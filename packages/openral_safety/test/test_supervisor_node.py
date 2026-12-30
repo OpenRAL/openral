@@ -123,6 +123,84 @@ def test_valid_candidate_round_trips_to_safe_action(ros_context: None) -> None:
         helper.destroy_node()
 
 
+def test_only_an_active_node_forwards_a_candidate(ros_context: None) -> None:
+    """Configured or deactivated, nothing reaches /openral/safe_action, as with the kernel."""
+    from rclpy.node import Node
+
+    node = SafetyPassthroughNode(node_name="openral_safety_test_inactive")
+    helper = Node("openral_safety_test_inactive_helper")
+    received: list[ActionChunk] = []
+    helper.create_subscription(ActionChunk, "/openral/safe_action", received.append, 10)
+    pub = helper.create_publisher(ActionChunk, "/openral/candidate_action", 10)
+
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    executor.add_node(helper)
+
+    def withheld() -> bool:
+        """One valid chunk reaches the node, is dropped as inactive and is not forwarded."""
+        dropped, forwarded = node._chunks_dropped, len(received)
+        pub.publish(_make_chunk())
+        assert _spin_until(executor, lambda: node._chunks_dropped == dropped + 1)
+        _spin_until(executor, lambda: len(received) > forwarded, timeout_s=0.3)
+        return len(received) == forwarded and node._last_drop_reason == "inactive"
+
+    def forwarded() -> bool:
+        count = len(received)
+        pub.publish(_make_chunk())
+        return _spin_until(executor, lambda: len(received) == count + 1)
+
+    try:
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        assert _spin_until(executor, lambda: pub.get_subscription_count() == 1)
+        assert withheld()
+        assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        assert forwarded()
+        assert node.trigger_deactivate() == TransitionCallbackReturn.SUCCESS
+        assert withheld()
+        assert not node._estopped  # a valid chunk is no violation
+        assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        assert forwarded()
+    finally:
+        executor.remove_node(node)
+        executor.remove_node(helper)
+        node.destroy_node()
+        helper.destroy_node()
+
+
+def test_an_inactive_node_still_stops_on_a_violation(ros_context: None) -> None:
+    """Forwarding nothing takes no check away: a bad chunk still fires /openral/estop."""
+    from rclpy.node import Node
+    from rclpy.parameter import Parameter
+
+    node = SafetyPassthroughNode(node_name="openral_safety_test_inactive_violation")
+    node.set_parameters([Parameter("n_dof", Parameter.Type.INTEGER, 6)])
+    helper = Node("openral_safety_test_inactive_violation_helper")
+    received: list[ActionChunk] = []
+    estops: list[Empty] = []
+    helper.create_subscription(ActionChunk, "/openral/safe_action", received.append, 10)
+    helper.create_subscription(Empty, "/openral/estop", estops.append, 10)
+    pub = helper.create_publisher(ActionChunk, "/openral/candidate_action", 10)
+
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    executor.add_node(helper)
+    try:
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        assert node.trigger_deactivate() == TransitionCallbackReturn.SUCCESS
+        assert _spin_until(executor, lambda: pub.get_subscription_count() == 1)
+        pub.publish(_make_chunk(n_dof=4))
+        assert _spin_until(executor, lambda: bool(estops))
+        assert node._estopped
+        assert received == []
+    finally:
+        executor.remove_node(node)
+        executor.remove_node(helper)
+        node.destroy_node()
+        helper.destroy_node()
+
+
 # ── Topic contract: envelope violation latches estop ─────────────────────────
 
 
