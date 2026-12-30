@@ -45,8 +45,8 @@ def _pub(topic: str, msg_type: str, env: dict[str, str]) -> subprocess.Popen[byt
 
 
 @pytest.mark.skipif(not _ROS2_AVAILABLE, reason="ROS_DISTRO / ros2 not available")
-def test_full_profile_records_late_lidar_and_imu_topics(tmp_path: Path, ros_domain: int) -> None:
-    env = os.environ.copy()
+def test_full_profile_records_late_lidar_and_imu_topics(tmp_path: Path) -> None:
+    env = os.environ.copy()  # with the run's own ROS domain (root conftest.py)
     bag = tmp_path / "bag"
     procs = [_pub("/joint_states", "sensor_msgs/msg/JointState", env)]
     recorder: subprocess.Popen[bytes] | None = None
