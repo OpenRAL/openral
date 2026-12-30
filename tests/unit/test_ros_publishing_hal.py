@@ -375,16 +375,16 @@ def test_a_kernel_drop_ends_the_apply_wait_with_its_typed_reason() -> None:
     ``bkB_on_rs_08``, 2026-11-02: 8 s on an advisory place refusal).
 
     A stale kernel input raises ``ROSPerceptionStale``, the type the runner's getter names; the
-    getter is asked about drops since the tick was published.
+    getter is asked about that tick, and when it was published.
     """
 
     class _StubNode:
         pass
 
-    seen: list[float] = []
+    seen: list[tuple[float, int]] = []
 
-    def _drop(since: float) -> tuple[str, type[Exception]] | None:
-        seen.append(since)
+    def _drop(since: float, tick: int) -> tuple[str, type[Exception]] | None:
+        seen.append((since, tick))
         return "/openral/safety_status:drop_voxel_unavailable (voxel_stale)", ROSPerceptionStale
 
     hal = ROSPublishingHAL(
@@ -403,7 +403,7 @@ def test_a_kernel_drop_ends_the_apply_wait_with_its_typed_reason() -> None:
     ):
         hal._wait_for_group_applied(action)
     assert time.monotonic() - t0 < 1.0, "not the 30 s timeout"
-    assert seen == [published]
+    assert seen == [(published, 73)]
 
 
 def test_a_refusal_the_goal_outlives_skips_the_tick() -> None:
@@ -416,7 +416,7 @@ def test_a_refusal_the_goal_outlives_skips_the_tick() -> None:
         node=_StubNode(),
         description=_so100_like_description(),
         action_applied_timeout_s=30.0,
-        drop_reason_getter=lambda _since: ("/openral/safety_status:payload_world", None),
+        drop_reason_getter=lambda _since, _tick: ("/openral/safety_status:payload_world", None),
     )
     action = Action(
         control_mode=ControlMode.JOINT_POSITION, joint_targets=[[0.0] * 6], tick_index=75
@@ -435,7 +435,7 @@ def test_with_no_drop_reported_the_apply_wait_times_out_as_a_runtime_error() -> 
         node=_StubNode(),
         description=_so100_like_description(),
         action_applied_timeout_s=0.01,
-        drop_reason_getter=lambda _since: None,
+        drop_reason_getter=lambda _since, _tick: None,
     )
     action = Action(
         control_mode=ControlMode.JOINT_POSITION, joint_targets=[[0.0] * 6], tick_index=74

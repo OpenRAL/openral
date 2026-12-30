@@ -4921,6 +4921,17 @@ TEST_F(LifecycleKernelTest, PayloadWorldContactRefusesWithoutLatchingWhenEnabled
         }
       });
 
+  openral_msgs::msg::SafetyStatus status;
+  std::size_t statuses = 0;
+  rclcpp::QoS status_qos(rclcpp::KeepLast(100));
+  status_qos.reliable().transient_local();
+  auto status_sub = helper.create_subscription<openral_msgs::msg::SafetyStatus>(
+      "/openral/safety_status", status_qos,
+      [&](const openral_msgs::msg::SafetyStatus::SharedPtr msg) {
+        status = *msg;
+        ++statuses;
+      });
+
   rclcpp::executors::SingleThreadedExecutor exec;
   exec.add_node(node->get_node_base_interface());
   exec.add_node(helper.get_node_base_interface());
@@ -4929,7 +4940,8 @@ TEST_F(LifecycleKernelTest, PayloadWorldContactRefusesWithoutLatchingWhenEnabled
   sensor_msgs::msg::JointState js;
   js.name = {"j0"};
   js.position = {0.0};
-  const auto chunk = declared_carry_chunk();
+  auto chunk = declared_carry_chunk();
+  chunk.runner_session_id = 0xABCDEF0123456789ULL;
   // Stamped well in the past: the declaration has lapsed, so nothing allows the payload's
   // contact with the declared cell.
   const std::int64_t declaration_stamp_ns = node->now().nanoseconds() - 10'000'000'000LL;
@@ -4962,6 +4974,39 @@ TEST_F(LifecycleKernelTest, PayloadWorldContactRefusesWithoutLatchingWhenEnabled
   EXPECT_EQ(safe_count.load(), 0) << "every chunk carrying the payload into the cell is refused";
   EXPECT_GT(node->chunks_dropped(), 1U);
   EXPECT_FALSE(evidence_json.empty());
+  // openral-pro#131: drop_reason stays DROP_PAYLOAD_WORLD from here on, and still every refused
+  // tick is named, well inside the 1 Hz refresh.
+  EXPECT_EQ(status.drop_reason, openral_msgs::msg::SafetyStatus::DROP_PAYLOAD_WORLD);
+  EXPECT_EQ(status.refused_tick_index, 0U) << "a chunk with no tick is not named";
+  const auto named_from = std::chrono::steady_clock::now();
+  for (std::uint32_t tick = 1; tick <= 5; ++tick) {
+    beat();
+    chunk.tick_index = tick;
+    cand_pub->publish(chunk);
+    const auto named_by = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (status.refused_tick_index != tick && std::chrono::steady_clock::now() < named_by) {
+      exec.spin_some(std::chrono::milliseconds(10));
+    }
+    ASSERT_EQ(status.refused_tick_index, tick);
+    EXPECT_EQ(status.refused_runner_session_id, chunk.runner_session_id);
+    EXPECT_EQ(status.refused_reason, openral_msgs::msg::SafetyStatus::DROP_PAYLOAD_WORLD);
+    EXPECT_FALSE(status.latched);
+  }
+  EXPECT_LT(std::chrono::steady_clock::now() - named_from, std::chrono::seconds(3))
+      << "named by the refusal, not by the 1 Hz refresh";
+  // The other slots of a tick already named, and a chunk with no tick, add no status (the 1 Hz
+  // refresh may).
+  const std::size_t before = statuses;
+  const std::uint64_t dropped_before = node->chunks_dropped();
+  for (int i = 0; i < 10; ++i) {
+    beat();
+    auto slot = chunk;
+    slot.tick_index = i < 5 ? chunk.tick_index : 0;
+    cand_pub->publish(slot);
+    exec.spin_some(std::chrono::milliseconds(10));
+  }
+  EXPECT_GT(node->chunks_dropped(), dropped_before + 5);
+  EXPECT_LE(statuses, before + 2);
   EXPECT_EQ(evidence_field(evidence_json, "link_a"), "attached:sim:obj_main") << evidence_json;
   // Drain the node's spans before it goes away (`on_cleanup` flushes the span processor).
   rclcpp_lifecycle::State active(lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE, "ac");

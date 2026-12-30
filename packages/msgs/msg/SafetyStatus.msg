@@ -145,6 +145,18 @@ uint32 station_epoch
 # release=). Empty while `station_epoch` is 0.
 string station_detail
 
+# The newest tick the kernel refused without a latch (openral-pro#131): the refused chunk's
+# `tick_index` and `runner_session_id`, and the DROP_* it was refused with. Published for every
+# refused tick, also when `latched` and `drop_reason` stay as they were, so a runner can tell
+# that its own tick was refused, and never takes a standing or late status for one. Compare the
+# pair with the tick in flight. It stays after later chunks are accepted, and says nothing about
+# now: `drop_reason` does. A chunk with `tick_index` 0 is not recorded, nor is one dropped while
+# a stop is latched or a jog session is open. 0 until the first refusal, and from a publisher
+# that does not set it.
+uint32 refused_tick_index
+uint64 refused_runner_session_id
+uint8 refused_reason
+
 # True only while this kernel process has not been stopped since it started: it did not come
 # up latched (a stop record included) and never latched, reset or not; and on a real robot only
 # with a stop record, without which a restarted kernel cannot know. For a node that starts

@@ -350,9 +350,16 @@ private:
   // The member message is reused across calls so a transition assigns into
   // already-owned string capacity rather than building a fresh message; the
   // pass-through path returns on the two integer comparisons without
-  // touching a string at all.
-  void set_safety_status(bool latched, std::uint8_t drop_reason, const char* detail,
+  // touching a string at all. Returns whether it was a transition.
+  bool set_safety_status(bool latched, std::uint8_t drop_reason, const char* detail,
                          const std::string& rskill_id, const std::string& trace_id);
+
+  // openral-pro#131 — `set_safety_status` for a chunk refused without a latch, naming its
+  // tick (`SafetyStatus.refused_*`). The one status that is not transition-gated: the runner
+  // waits on this very tick, so a repeat of the same refusal on the next tick is news. At most
+  // one publish more per refused tick; the accept path never comes here.
+  void report_refusal(const openral_msgs::msg::ActionChunk& chunk, std::uint8_t drop_reason,
+                      const char* detail);
 
   // Stamp and publish `status_msg_` as-is (no transition gate). Used for the
   // activation publish (HZ-0096-1 mitigation 1 — a restarted publisher must
