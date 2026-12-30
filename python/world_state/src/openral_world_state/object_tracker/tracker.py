@@ -1540,6 +1540,11 @@ class ObjectTracker:
         if q is None:
             log.info("object_tracker.refit_unassociated", label=req.label)
             return None
+        if self.store.free <= 0:
+            # Refused like any other fit: ``mint`` raises on a full table, and nothing between
+            # here and the node's camera callback catches it.
+            self._refuse(f"{req.label}@{req.camera}", "track_table_full", req=req, frame=frame)
+            return None
         if (
             q.query.role is ObjectRole.TARGET
             and fit.box is not None
@@ -2585,7 +2590,11 @@ class ObjectTracker:
         if stamp_ns - since > int(_RECENT_S * _NS):
             self._let_go[oid] = None
             return 0
-        fit = self._vision_fit(oid, track, cells, ref, grid, stamp_ns, hands, refind=True)
+        fit = (
+            self._vision_fit(oid, track, cells, ref, grid, stamp_ns, hands, refind=True)
+            if self.store.free > 0
+            else "track_table_full"
+        )
         if isinstance(fit, str):
             log.info("object_tracker.vision_refind_no", object_id=oid, why=fit)
             return 0
