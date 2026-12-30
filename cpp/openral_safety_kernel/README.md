@@ -69,6 +69,12 @@ streams, so a late subscriber sees nothing. `SafetyStatus` carries the current s
 mid-mission or a runner reconnecting after a crash reads the truth immediately. Publication is
 transition-gated on `(latched, drop_reason)` and observability only; it changes no decision.
 
+One exception to the gate: every tick refused without a latch is published, also when the same
+refusal repeats (openral-pro#131). `refused_tick_index`, `refused_runner_session_id` and
+`refused_reason` name it, so the runner ends its wait for exactly that tick instead of running out
+the apply timeout. At most one extra status per refused tick, none for an accepted one, for a chunk
+without a `tick_index`, or while a stop is latched or a jog session is open.
+
 | Path | `latched` | `drop_reason` |
 | --- | --- | --- |
 | lifecycle activation | current latch | `DROP_NONE` when clear |

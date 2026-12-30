@@ -1047,11 +1047,15 @@ if _ROS2_AVAILABLE:
             # When the kernel last sent one newer than the one before it, None until then.
             self._kernel_alive_monotonic: float | None = None
             # Newest NON-latching kernel drop (DROP_* + detail) and when it arrived.
-            # (receipt monotonic, label, exception type) of the newest kernel drop.
-            self._last_drop: tuple[float, str, type[Exception] | None, str] | None = None
-            # (drop_reason, latched) of the last status received: the kernel republishes the
-            # standing status every second, and only a change is a new drop.
-            self._last_status_key: tuple[int, bool] | None = None
+            # (receipt monotonic, label, exception type, bare label, refused tick) of the
+            # newest kernel drop; the tick is (runner session, tick index), None when the
+            # status names none.
+            self._last_drop: (
+                tuple[float, str, type[Exception] | None, str, tuple[int, int] | None] | None
+            ) = None
+            # (drop_reason, latched, refused tick) of the last status received: the kernel
+            # republishes the standing status every second, and only a change is a new drop.
+            self._last_status_key: tuple[int, bool, tuple[int, int] | None] | None = None
             # (bare drop label, reason) of the drop the last apply-wait timeout raised on
             # (``_safety_drop_reason``): a non-stale drop's ControllerEvidence.
             self._explained_drop: tuple[str, str] | None = None
@@ -6079,11 +6083,19 @@ if _ROS2_AVAILABLE:
             if beside_kernel:
                 return
             code = int(getattr(msg, "drop_reason", 0))
-            key = (code, latched)
+            # openral-pro#131: the tick the kernel refused last. Every refused tick is
+            # published, with or without a change of `drop_reason`.
+            refused: tuple[int, int] | None = None
+            if tick := int(getattr(msg, "refused_tick_index", 0)):
+                refused = (int(getattr(msg, "refused_runner_session_id", 0)), tick)
+            before_key, key = self._last_status_key, (code, latched, refused)
+            if refused and (before_key is None or before_key[2] != refused):
+                # The status may already say DROP_NONE for the group's next slot.
+                code = int(getattr(msg, "refused_reason", code))
             # The kernel republishes the standing status every second (its diagnostics
             # tick): a repeat is no new drop, and re-stamping it would let an apply-wait
             # that began after the drop end on it while its own tick is accepted.
-            repeat = key == self._last_status_key
+            repeat = key == before_key
             self._last_status_key = key
             # DROP_NONE (255, "chunk accepted") is in the DROP_* range but drops nothing:
             # recorded, it overwrote the real cause of a timed-out apply-wait (Spark restock
@@ -6096,13 +6108,15 @@ if _ROS2_AVAILABLE:
                 and code != int(getattr(type(msg), "HOLD_WORKSPACE", -1))
                 and not latched
             ):  # SafetyStatus DROP_*
-                detail = str(getattr(msg, "detail", "") or "")
+                # `detail` elaborates `drop_reason`, which may be a later slot's.
+                detail = str(getattr(msg, "detail", "") or "") if code == key[0] else ""
                 label = drop_reason_label(code, type(msg))
                 self._last_drop = (
                     self._safety_status_recv_monotonic,
                     f"{_SAFETY_STATUS_TOPIC}:{label}" + (f" ({detail})" if detail else ""),
                     _drop_exception_type(code, type(msg)),
                     label,
+                    refused if code == int(getattr(msg, "refused_reason", -1)) else None,
                 )
 
         def _watch_base_motion(self, rskill_id: str, manifest: RSkillManifest | None) -> None:
@@ -6208,9 +6222,13 @@ if _ROS2_AVAILABLE:
             )
 
         def _safety_drop_reason(
-            self, since_monotonic: float
+            self, since_monotonic: float, tick: int
         ) -> tuple[str, type[Exception] | None] | None:
-            """The newest non-latching kernel drop received at or after ``since_monotonic``.
+            """The newest non-latching kernel drop, if it is of ``tick``.
+
+            The kernel names the tick it refused (``SafetyStatus.refused_tick_index``), and
+            only that tick matches. A drop that names no tick (a publisher that does not set
+            the field) counts when it was received at or after ``since_monotonic``.
 
             Injected into ``ROSPublishingHAL`` as ``drop_reason_getter``: a fail-closed drop
             (``voxel_stale``, ``state_unavailable``, ``place_advisory``, ...) latches nothing
@@ -6218,15 +6236,18 @@ if _ROS2_AVAILABLE:
             cause and the exception type it raises (``_drop_exception_type``), and records it
             for the goal's ``ControllerEvidence`` (``_attach_failure_evidence``). Non-blocking.
 
-            A ``payload_world`` refusal (type ``None``: the goal goes on) is read only from its
-            own status transition received for this tick. Nothing else can say this tick was
-            refused: a held arm's brake leaves the status standing and sends collision reports
-            while its chunks are accepted, and read as refused they went out unpaced, the HAL
-            got incomplete slot groups and the sim stopped (restock rs1, rs4, rs6). A refusal
-            with no transition (the same slot again) waits out the apply timeout as any drop.
+            Neither a standing status nor a collision report says this tick was refused: a held
+            arm's brake leaves the status standing and sends collision reports while its chunks
+            are accepted, and read as refused they went out unpaced, the HAL got incomplete slot
+            groups and the sim stopped (restock rs1, rs4, rs6).
             """
             drop = self._last_drop
-            if drop is None or drop[0] < since_monotonic:
+            if drop is None:
+                return None
+            if drop[4] is None:
+                if drop[0] < since_monotonic:
+                    return None
+            elif drop[4] != (self._runner_session_id, tick):
                 return None
             if drop[2] is not None:  # a refusal the goal outlives explains no failure
                 self._explained_drop = (drop[3], drop[1])

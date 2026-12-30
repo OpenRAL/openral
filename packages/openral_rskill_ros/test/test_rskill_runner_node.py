@@ -1129,7 +1129,7 @@ def test_an_accepted_chunk_does_not_mask_the_drop_that_stalled_the_apply_wait() 
         since = time.monotonic()
         runner._on_safety_status(_status(SafetyStatus.DROP_ATTACHED_UNAVAILABLE, "stale"))
         runner._on_safety_status(_status(SafetyStatus.DROP_NONE, "chunk accepted"))
-        reason = runner._safety_drop_reason(since)
+        reason = runner._safety_drop_reason(since, 1)
 
     assert reason is not None and "drop_attached_unavailable" in reason[0], reason
     from openral_core.exceptions import ROSPerceptionStale
@@ -1161,14 +1161,60 @@ def test_a_payload_world_refusal_skips_only_its_own_tick() -> None:
         since = time.monotonic()
         runner._on_safety_status(_status(SafetyStatus.DROP_PAYLOAD_WORLD))
         runner._on_safety_status(_status(SafetyStatus.DROP_NONE))  # the other arm's slot
-        grouped = runner._safety_drop_reason(since)
+        grouped = runner._safety_drop_reason(since, 1)
         runner._on_safety_status(_status(SafetyStatus.DROP_PAYLOAD_WORLD))
         later = time.monotonic()
         runner._on_safety_failure(report)  # a held arm's brake report, status standing
-        standing = runner._safety_drop_reason(later)
+        standing = runner._safety_drop_reason(later, 1)
 
     assert grouped is not None and "payload_world" in grouped[0] and grouped[1] is None
     assert standing is None
+
+
+def test_every_refused_tick_is_seen_and_only_that_tick() -> None:
+    """openral-pro#131: the kernel names the tick it refused, so a second refusal in a row, which
+    changes neither ``drop_reason`` nor ``latched``, no longer waits out the apply timeout. The
+    1 Hz repeat, a late report of the tick before, another runner's tick and an accepted tick
+    under a standing status are not refusals of the tick in flight (restock rs1/rs4/rs6)."""
+    import time
+
+    from openral_msgs.msg import SafetyStatus
+
+    with _compose_harness(resolver=lambda **_k: _make_constant_skill()) as (_e, runtime, _s, _o):
+        runner = runtime.skill_runner_node
+
+        def _refused(tick: int, code: int, *, status: int | None = None, session: int = 0) -> None:
+            msg = SafetyStatus()
+            msg.drop_reason = code if status is None else status
+            msg.detail = "payload_world_contact"
+            msg.refused_tick_index = tick
+            msg.refused_runner_session_id = session or runner._runner_session_id
+            msg.refused_reason = code
+            runner._on_safety_status(msg)
+
+        payload = SafetyStatus.DROP_PAYLOAD_WORLD
+        since = time.monotonic()
+        _refused(1, payload)
+        first = runner._safety_drop_reason(since, 1)
+        late = runner._safety_drop_reason(since, 2)  # tick 1's report, read during tick 2
+        _refused(1, payload)  # the 1 Hz repeat
+        repeat = runner._safety_drop_reason(since, 2)
+        _refused(2, payload)
+        second = runner._safety_drop_reason(since, 2)
+        _refused(3, payload, session=runner._runner_session_id ^ 1)
+        other_runner = runner._safety_drop_reason(since, 3)
+        # The next slot was accepted, and its DROP_NONE replaced the drop's own status.
+        _refused(4, SafetyStatus.DROP_VOXEL_UNAVAILABLE, status=SafetyStatus.DROP_NONE)
+        overwritten = runner._safety_drop_reason(since, 4)
+
+    assert first is not None and "payload_world" in first[0] and first[1] is None
+    assert late is None and repeat is None, (late, repeat)
+    assert second == first
+    assert other_runner is None
+    from openral_core.exceptions import ROSPerceptionStale
+
+    assert overwritten is not None and overwritten[1] is ROSPerceptionStale, overwritten
+    assert overwritten[0].endswith("drop_voxel_unavailable"), "no detail of the other slot"
 
 
 def test_the_safety_status_subscription_keeps_every_transition() -> None:
@@ -1197,10 +1243,10 @@ def test_a_republished_standing_drop_is_not_a_new_drop() -> None:
         runner._on_safety_status(_status(SafetyStatus.DROP_PLACE_ADVISORY))
         published = time.monotonic()  # the retry's first tick goes out after the drop
         runner._on_safety_status(_status(SafetyStatus.DROP_PLACE_ADVISORY))  # 1 Hz repeat
-        assert runner._safety_drop_reason(published) is None
+        assert runner._safety_drop_reason(published, 1) is None
         runner._on_safety_status(_status(SafetyStatus.DROP_NONE))
         runner._on_safety_status(_status(SafetyStatus.DROP_PLACE_ADVISORY))  # a new refusal
-        reason = runner._safety_drop_reason(published)
+        reason = runner._safety_drop_reason(published, 1)
 
     assert reason is not None and "drop_place_advisory" in reason[0], reason
 
@@ -1283,7 +1329,7 @@ def test_a_failed_goal_carries_the_kernel_evidence_that_explains_it() -> None:
         overflow.drop_reason = SafetyStatus.DROP_VOXEL_OVERFLOW
         overflow.latched = False
         runner._on_safety_status(overflow)
-        assert runner._safety_drop_reason(since) is not None
+        assert runner._safety_drop_reason(since, 1) is not None
         dropped = _failed(r.FAILURE_RUNTIME_ERROR)
         dropped.failure_reason = "ROSRuntimeError: tick 3 was not applied within 5 s"
         assert '"state":"drop_voxel_overflow"' in (

@@ -2003,8 +2003,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
     // /openral/safe_action, no /openral/estop, no FailureTrigger, only a span
     // attribute and a /diagnostics key-value. The operator now sees WHY
     // nothing is moving.
-    set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_ENVELOPE_UNCONFIGURED,
-                      "no envelope loaded; the kernel is not armed", msg->rskill_id, msg->trace_id);
+    report_refusal(*msg, openral_msgs::msg::SafetyStatus::DROP_ENVELOPE_UNCONFIGURED,
+                   "no envelope loaded; the kernel is not armed");
     span->SetAttribute("safety.severity", "warn");
     span->SetAttribute("safety.drop_reason", "envelope_unconfigured");
     span->End();
@@ -2105,7 +2105,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         // notion of current state. The latched status carries both, and its
         // DROP_* code says "an upstream input is unavailable", not "the
         // kernel is fault-latched" (it is not: no latch is set here).
-        set_safety_status(false, drop_code, reason, msg->rskill_id, msg->trace_id);
+        report_refusal(*msg, drop_code, reason);
         RCLCPP_WARN(this->get_logger(), "safety.world_unavailable reason=%s rskill_id=%s", reason,
                     msg->rskill_id.c_str());
         span->SetAttribute("safety.severity", "warn");
@@ -2416,8 +2416,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           ++payload_world_refusals_;
           last_drop_reason_ = "payload_world_contact";
           publish_collision_failure(*msg, kind, a, b, step, hit, q_fk_);
-          set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_PAYLOAD_WORLD,
-                            "payload_world_contact", msg->rskill_id, msg->trace_id);
+          report_refusal(*msg, openral_msgs::msg::SafetyStatus::DROP_PAYLOAD_WORLD,
+                         "payload_world_contact");
           RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000,
                                "safety.payload_world_contact a=%s b=%s step=%d min_distance_m=%g "
                                "consecutive=%llu (action refused, no latch)",
@@ -2435,8 +2435,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           publish_collision_failure(*msg, kind, a, b, step, hit, q_fk_);
           // Typed and non-latching on the status topic like every other drop: a runner waiting
           // for this chunk's application learns it was refused instead of timing out on it.
-          set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_PLACE_ADVISORY,
-                            "collision_advisory", msg->rskill_id, msg->trace_id);
+          report_refusal(*msg, openral_msgs::msg::SafetyStatus::DROP_PLACE_ADVISORY,
+                         "collision_advisory");
           RCLCPP_WARN(this->get_logger(),
                       "safety.collision_advisory kind=%s a=%s b=%s step=%d min_distance_m=%g "
                       "sweep_min_distance_m=%g place_target=%s consecutive=%llu/%llu "
@@ -3472,8 +3472,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             ws_speed_measured_row_ = t.speed_measured;
             publish_collision_failure(*msg, t.kind, name_str(t.a), name_str(t.b), t.step, t.hit,
                                       ws_trip_q_);
-            set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_WORKSPACE_HOLD_EXHAUSTED,
-                              "workspace_hold_exhausted", msg->rskill_id, msg->trace_id);
+            report_refusal(*msg, openral_msgs::msg::SafetyStatus::DROP_WORKSPACE_HOLD_EXHAUSTED,
+                           "workspace_hold_exhausted");
             RCLCPP_WARN(this->get_logger(),
                         "safety.workspace_hold_exhausted refused=%s as_is=%s holds=%llu "
                         "target=%s rskill_id=%s (command refused, arm held, no latch)",
@@ -5355,7 +5355,7 @@ void SafetyKernelLifecycleNode::publish_diagnostics() {
   publish_safety_status_now();
 }
 
-void SafetyKernelLifecycleNode::set_safety_status(bool latched, std::uint8_t drop_reason,
+bool SafetyKernelLifecycleNode::set_safety_status(bool latched, std::uint8_t drop_reason,
                                                   const char* detail, const std::string& rskill_id,
                                                   const std::string& trace_id) {
   ever_stopped_ = ever_stopped_ || latched || fault_latch_;  // an inactive kernel latches too
@@ -5366,10 +5366,10 @@ void SafetyKernelLifecycleNode::set_safety_status(bool latched, std::uint8_t dro
   // a step lacked is in its refusal, which names last_drop_reason_ (on_jog_step).
   if (!latched && jog_active_ && drop_reason != openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE &&
       drop_reason != openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED) {
-    return;
+    return false;
   }
   if (status_msg_.latched == latched && status_msg_.drop_reason == drop_reason) {
-    return;  // not a transition — see the header comment for why this gates
+    return false;  // not a transition — see the header comment for why this gates
   }
   status_msg_.latched = latched;
   status_msg_.drop_reason = drop_reason;
@@ -5377,6 +5377,22 @@ void SafetyKernelLifecycleNode::set_safety_status(bool latched, std::uint8_t dro
   status_msg_.rskill_id = rskill_id;
   status_msg_.trace_id = trace_id;
   publish_safety_status_now();
+  return true;
+}
+
+void SafetyKernelLifecycleNode::report_refusal(const openral_msgs::msg::ActionChunk& chunk,
+                                               std::uint8_t drop_reason, const char* detail) {
+  const bool new_tick =
+      chunk.tick_index != 0 && (status_msg_.refused_tick_index != chunk.tick_index ||
+                                status_msg_.refused_runner_session_id != chunk.runner_session_id);
+  if (chunk.tick_index != 0) {
+    status_msg_.refused_tick_index = chunk.tick_index;
+    status_msg_.refused_runner_session_id = chunk.runner_session_id;
+    status_msg_.refused_reason = drop_reason;
+  }
+  if (!set_safety_status(false, drop_reason, detail, chunk.rskill_id, chunk.trace_id) && new_tick) {
+    publish_safety_status_now();
+  }
 }
 
 void SafetyKernelLifecycleNode::publish_safety_status_now() {
