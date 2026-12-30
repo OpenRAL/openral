@@ -457,7 +457,7 @@ def build_robot_manifest(
             label="Reset e-stop",
             min_role="operator",
             remote=remote_control,
-            confirm="Is the work cell clear?",
+            confirm="Is the work cell clear? The arms can get power.",
         ),
     ]
     if runtime.operator_jog_enabled:

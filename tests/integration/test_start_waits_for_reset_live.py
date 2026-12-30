@@ -195,7 +195,9 @@ def test_no_arm_is_powered_before_the_reset_and_one_reset_frees_the_robot(tmp_pa
             env={**os.environ, "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"},
         )
         assert reset.returncode == 0, reset.stdout + reset.stderr
-        assert "driver was held back for this reset: it starts now" in reset.stdout
+        _, _, after = reset.stdout.partition("the arms can get power")
+        assert after, reset.stdout
+        assert "driver was held back for this reset: it starts now" in after
 
         assert wait_until(spin, lambda: hal_is() == "active", 90.0), log.read_text()[-6000:]
 

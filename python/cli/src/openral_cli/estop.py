@@ -136,6 +136,11 @@ def estop_reset_command(
             if START_GATE_NODE in node.get_node_names()
             else ""
         )
+        if starts:
+            typer.echo(
+                "openral estop reset: this deploy's driver waits for this reset. It starts right "
+                "after it, and the arms can get power: keep clear of them."
+            )
         future = client.call_async(Trigger.Request())
         rclpy.spin_until_future_complete(node, future, timeout_sec=service_timeout_s)
         response = future.result() if future.done() else None

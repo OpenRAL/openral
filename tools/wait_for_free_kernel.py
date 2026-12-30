@@ -99,8 +99,8 @@ def main() -> int:
                 said, say_at = why, now + _REPEAT_S
                 print(
                     f"WAITING: the robot's driver is not started yet: {why}. Look at the robot, "
-                    f"then run `{reset}`. The driver then starts by itself. Ctrl+C ends the "
-                    "deploy.",
+                    f"then run `{reset}`. The driver then starts by itself and the arms can "
+                    "get power: keep clear of them. Ctrl+C ends the deploy.",
                     flush=True,
                 )
             rclpy.spin_once(node, timeout_sec=0.2)
