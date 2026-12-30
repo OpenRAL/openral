@@ -48,7 +48,38 @@ def navigate_to_pose_server(node: Any) -> Any:
 def held_navigate_to_pose_server(
     node: Any, outcomes: list[str], *, accept_cancel: bool = True, hold_s: float = 30.0
 ) -> Any:
-    """Serve ``/navigate_to_pose`` holding each goal open, as Nav2 does while driving.
+    """Serve ``/navigate_to_pose`` holding each goal open, as Nav2 does while driving."""
+    from nav2_msgs.action import NavigateToPose
+
+    return _held_server(
+        node,
+        NavigateToPose,
+        "/navigate_to_pose",
+        outcomes,
+        accept_cancel=accept_cancel,
+        hold_s=hold_s,
+    )
+
+
+def held_move_group_server(node: Any, outcomes: list[str], *, hold_s: float = 30.0) -> Any:
+    """Serve ``/move_action`` holding each goal open, as MoveIt does while it plans."""
+    from moveit_msgs.action import MoveGroup
+
+    return _held_server(
+        node, MoveGroup, "/move_action", outcomes, accept_cancel=True, hold_s=hold_s
+    )
+
+
+def _held_server(
+    node: Any,
+    action: Any,
+    name: str,
+    outcomes: list[str],
+    *,
+    accept_cancel: bool,
+    hold_s: float,
+) -> Any:
+    """Serve ``name``, each goal held open.
 
     Each goal appends ``"executing"`` to ``outcomes`` when it starts, then ends
     ``"canceled"`` when a cancel arrives and ``accept_cancel`` is set, else ``"succeeded"``
@@ -58,7 +89,6 @@ def held_navigate_to_pose_server(
     import threading
     import time
 
-    from nav2_msgs.action import NavigateToPose
     from rclpy.action import ActionServer
     from rclpy.action.server import CancelResponse
     from rclpy.callback_groups import ReentrantCallbackGroup
@@ -75,16 +105,16 @@ def held_navigate_to_pose_server(
             if handle.is_cancel_requested:
                 handle.canceled()
                 outcomes.append("canceled")
-                return NavigateToPose.Result()
+                return action.Result()
             time.sleep(0.02)
         handle.succeed()
         outcomes.append("succeeded")
-        return NavigateToPose.Result()
+        return action.Result()
 
     server = ActionServer(
         node,
-        NavigateToPose,
-        "/navigate_to_pose",
+        action,
+        name,
         _execute,
         cancel_callback=_cancel,
         callback_group=ReentrantCallbackGroup(),

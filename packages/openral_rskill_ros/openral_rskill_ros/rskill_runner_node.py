@@ -1130,6 +1130,8 @@ if _ROS2_AVAILABLE:
             # workspace from this producer echo, so the goal's first motion waits for it.
             self._declaration_echo: tuple[int, bool] = (0, False)
             self._attachment_sub: Any = None
+            # This goal's wait (s) for abandoned MoveIt plans before its starting pose.
+            self._abandoned_plan_wait_s = 0.0
             # Actions the newest MoveIt approach replay sent (0: it never moved).
             self._approach_actions_sent = 0
             # Issue #635, per goal: the judge of its declared SuccessCondition (None:
@@ -2480,6 +2482,7 @@ if _ROS2_AVAILABLE:
                     is not False
                 )
                 starting_pose_wall_ns = time.time_ns()
+                self._abandoned_plan_wait_s = 0.0
                 self._hal.begin_goal()
                 if self._apply_starting_pose_or_abort(
                     skill,
@@ -2497,13 +2500,16 @@ if _ROS2_AVAILABLE:
                 # success / safety re-raise) closes the episode with the
                 # resolved success flag.
                 # A goal-built declaration's lifetime floor is its budget, which starts now,
-                # after every pre-execution wait (a scene / approach one keeps its own).
+                # after every pre-execution wait (a scene / approach one keeps its own). A wait
+                # for an abandoned MoveIt plan, above or below, makes no contact allowance last
+                # longer: the one of the starting pose is taken out again here.
                 if goal_grasp:
-                    self._extend_grasp_declaration(deadline_s)
+                    self._extend_grasp_declaration(deadline_s - self._abandoned_plan_wait_s)
                 episode_task = req.prompt or rskill_id
                 self._publish_episode_start(task_string=episode_task)
                 try:
                     try:
+                        self._wait_for_abandoned_plans(skill, goal_handle)
                         exit_reason = self._run_until_done_or_deadline(
                             goal_handle=goal_handle,
                             skill=skill,
@@ -2536,7 +2542,11 @@ if _ROS2_AVAILABLE:
                         if self._cancel_requested or goal_handle.is_cancel_requested:
                             # A wrapped wait that gave up because the goal was
                             # cancelled (``ROSActionRskill.stop_check``) ends as a
-                            # cancel, not an abort.
+                            # cancel, not an abort. What failed is not lost.
+                            span.record_exception(exc)
+                            self.get_logger().warning(
+                                f"rskill_runner.failed_as_cancelled: {type(exc).__name__}: {exc!s}"
+                            )
                             self._drain_and_idle_hold(skill)
                             self._end_cancelled(goal_handle, result, span)
                             return result
@@ -2955,7 +2965,7 @@ if _ROS2_AVAILABLE:
                 ).model_dump_json(),
             )
 
-        def _run_until_done_or_deadline(  # noqa: PLR0915  # reason: one tick loop — safety/cancel/deadline gates, inference span, dispatch, feedback, pacing
+        def _run_until_done_or_deadline(  # noqa: PLR0911, PLR0912, PLR0915  # reason: one tick loop — safety/cancel/deadline gates, inference span, dispatch, feedback, pacing
             self,
             *,
             goal_handle: ServerGoalHandle,
@@ -2980,7 +2990,13 @@ if _ROS2_AVAILABLE:
             Skips per-stage timing; staleness is read from the aggregator snapshot, not a
             ``WorldStateStamped`` typed array.
             """
-            from openral_core.exceptions import ROSEStopRequested, ROSRskillGoalSatisfied
+            from openral_core.exceptions import (
+                ROSDeadlineMissed,
+                ROSError,
+                ROSEStopRequested,
+                ROSRskillGoalSatisfied,
+                ROSSafetyViolation,
+            )
             from openral_msgs.action import ExecuteRskill
             from openral_observability import inference_span
 
@@ -3030,6 +3046,11 @@ if _ROS2_AVAILABLE:
                         self._report_unconfirmed_cancel, announced
                     )
                     self._require_deadman(announced)
+
+            def _grasp_lapsing() -> bool:
+                # A placement backing out is past its declaration (`_goal_deadline_lapsed`).
+                return self._retreat_by_ns is None and self._grasp_declaration_lapsing(chunk_index)
+
             # Absolute deadlines absorb tick work into the configured period.
             chunk_index, next_tick_deadline = 0, time.perf_counter()
             skill_info = getattr(skill, "info", None)
@@ -3109,6 +3130,23 @@ if _ROS2_AVAILABLE:
                         self._goal_completed_by = "skill"
                         inf_span.set_attribute("rskill.completion", "goal_satisfied")
                         return "completed"
+                    except ROSSafetyViolation:
+                        raise
+                    except ROSError as exc:
+                        # The end of the grasp allowance as a plan failed is why the goal ends.
+                        if (
+                            not isinstance(skill, ROSActionRskill)
+                            or isinstance(exc, ROSDeadlineMissed | ROSConfigError)
+                            or not _grasp_lapsing()
+                        ):
+                            raise
+                        self.get_logger().warning(
+                            "rskill_runner.plan_failed as the grasp allowance ended: "
+                            f"{type(exc).__name__}: {exc!s}"
+                        )
+                        inf_span.record_exception(exc)
+                        self._note_unterminated_wrapped(skill)
+                        return "deadline"
                     # ``step()`` may return a single ``Action``
                     # (legacy single-surface rskills) or ``list[Action]``
                     # (slot-dispatched multi-surface output, e.g. the
@@ -3128,6 +3166,12 @@ if _ROS2_AVAILABLE:
                         inf_span.set_attribute("inference.chunk_size", int(_cs))
                 # A stop and its reset may both have landed while the step computed.
                 self._raise_if_safety_aborted(f"about to send inference tick {chunk_index + 1}")
+                # So may a cancel or the end of the grasp allowance: a MoveIt step plans for
+                # seconds, and nothing of that plan goes out then.
+                if self._cancel_requested or goal_handle.is_cancel_requested:
+                    return "cancelled"
+                if _grasp_lapsing():
+                    return "deadline"
                 # Stamp every slot chunk of THIS tick with the same
                 # 1-based tick index (read by ROSPublishingHAL via its
                 # tick_index_getter) so the dataset recorder groups them.
@@ -3592,7 +3636,7 @@ if _ROS2_AVAILABLE:
                 )
             return None
 
-        def _run_approach_skill(
+        def _run_approach_skill(  # noqa: PLR0912, PLR0915  # reason: one replay loop and what may end it
             self, approach: rSkillBase, goal_handle: Any, *, cancellable: bool = True
         ) -> bool:
             """Tick the approach skill to completion, publishing each waypoint.
@@ -3609,16 +3653,62 @@ if _ROS2_AVAILABLE:
             and would otherwise never notice a latched kernel silently dropping every step.
 
             Raises:
-                ROSEStopRequested: When a safety stop is in effect between waypoints
-                    (``_raise_if_safety_aborted``).
+                ROSEStopRequested: When a safety stop is in effect before a waypoint or
+                    while MoveIt plans (``_raise_if_safety_aborted``).
                 ROSRuntimeError: If the trajectory exceeds ``_MAX_APPROACH_WAYPOINTS`` (a
                     runaway guard; real MoveIt trajectories are far smaller), or the goal's
                     grasp declaration is about to lapse (``_grasp_allowance_lapsing``).
             """
-            from openral_core.exceptions import ROSRskillGoalSatisfied, ROSRuntimeError
+            from openral_core.exceptions import (
+                ROSError,
+                ROSRskillGoalSatisfied,
+                ROSRuntimeError,
+                ROSSafetyViolation,
+            )
+            from openral_rskill.ros_action_rskill import ROSActionRskill
 
             assert self._hal is not None
             assert self._aggregator is not None
+
+            def _cancelled() -> bool:
+                return cancellable and bool(
+                    self._cancel_requested or goal_handle.is_cancel_requested
+                )
+
+            def _planning_ended() -> str | None:
+                # Nothing moves while MoveIt plans: only a stop that was made ends that. A kernel
+                # status that is merely old may be back by the first waypoint, which needs it.
+                if self._stop_reason() is not None:
+                    self._raise_if_safety_aborted("planning a MoveIt move")
+                return _goal_ended()
+
+            def _approach_ended() -> str | None:
+                self._raise_if_safety_aborted("replaying a MoveIt move")
+                return _goal_ended()
+
+            def _goal_ended() -> str | None:
+                if _cancelled():
+                    return "cancel requested"
+                if self._grasp_allowance_lapsing():
+                    # Stop while the kernel still grants the held contact, never after.
+                    raise ROSRuntimeError(
+                        "the goal's grasp declaration is about to lapse: the MoveIt "
+                        "move stops before its held-contact allowance does"
+                    )
+                return None
+
+            allowance = (
+                self._active_grasp_declaration is not None
+                or self._active_place_declaration is not None
+            )
+            # Nor may a wait: the move home at a goal's end (not cancellable) then plans at once.
+            waits = cancellable or not allowance
+            if isinstance(approach, ROSActionRskill):
+                # The planning step blocks for as long as MoveIt searches: what ends the goal
+                # ends the search instead of waiting for it.
+                approach.stop_check = _planning_ended
+                # A plan that may take longer would make a contact allowance end later.
+                approach.keep_result_deadline = allowance
             # The first step plans (MoveIt) and publishes nothing until the plan returns: the
             # deadman bounds that step by the plan's own deadline, not the 8 s stream
             # deadline (openral-pro#109: planning past 8 s on a loaded host e-stopped it).
@@ -3641,17 +3731,19 @@ if _ROS2_AVAILABLE:
             try:
                 for _ in range(_MAX_APPROACH_WAYPOINTS):
                     next_tick_deadline = _pace_tick(next_tick_deadline, period_s)
-                    self._raise_if_safety_aborted("replaying the MoveIt approach to starting_pose")
-                    if cancellable and (self._cancel_requested or goal_handle.is_cancel_requested):
+                    if _approach_ended() is not None:
                         return False
-                    if self._grasp_allowance_lapsing():
-                        # Stop while the kernel still grants the held contact, never after.
-                        raise ROSRuntimeError(
-                            "the goal's grasp declaration is about to lapse: the MoveIt "
-                            "replay stops before its held-contact allowance does"
-                        )
+                    if waits and isinstance(approach, ROSActionRskill):
+                        # On the clock that times the grasp declaration.
+                        began_ns = self.get_clock().now().nanoseconds
+                        approach.let_abandoned_plans_end()
+                        waited_ns = self.get_clock().now().nanoseconds - began_ns
+                        self._abandoned_plan_wait_s += max(0, waited_ns) / 1e9
                     snapshot = self._aggregator.snapshot()
                     step_result = approach.step(snapshot)
+                    # Again: the step may have planned for seconds since the check above.
+                    if _approach_ended() is not None:
+                        return False
                     actions = list(step_result) if isinstance(step_result, list) else [step_result]
                     self._current_tick_index = self._next_tick_index
                     self._next_tick_index += 1
@@ -3662,6 +3754,21 @@ if _ROS2_AVAILABLE:
                         self._hal.send_action(action)
             except ROSRskillGoalSatisfied:
                 return True
+            except ROSSafetyViolation:
+                raise
+            except ROSError as exc:
+                # A stop or a cancel as the plan failed is why the goal ends, not the plan. Only a
+                # stop that was made (`_stop_reason`), as for a goal of the reasoner.
+                if isinstance(exc, ROSConfigError):
+                    raise
+                self.get_logger().warning(
+                    f"rskill_runner.moveit_move_failed: {type(exc).__name__}: {exc!s}"
+                )
+                if self._stop_reason() is not None:
+                    self._raise_if_safety_aborted(f"a MoveIt move failed ({exc!s})")
+                if _goal_ended() is not None:
+                    return False
+                raise
             raise ROSRuntimeError(
                 f"MoveIt approach exceeded {_MAX_APPROACH_WAYPOINTS} waypoints without "
                 "completing — aborting (runaway guard)."
@@ -3861,6 +3968,34 @@ if _ROS2_AVAILABLE:
                     )
                 return False
             return True
+
+        def _wait_for_abandoned_plans(self, skill: Any, goal_handle: Any) -> None:
+            """Let MoveIt end the plans of earlier goals before this goal's budget starts.
+
+            Nothing is announced to the deadman: the goal's first-chunk window covers this wait
+            and the plan, and an announcement would replace it with a later end.
+
+            Raises:
+                ROSDeadlineMissed: The goal was cancelled meanwhile.
+                ROSEStopRequested: A safety stop is in effect.
+            """
+            from openral_core.exceptions import ROSEStopRequested
+            from openral_rskill.ros_action_rskill import ROSActionRskill
+
+            if not isinstance(skill, ROSActionRskill) or skill.result_only:
+                return
+
+            def _goal_ended() -> str | None:
+                safety_reason = self._safety_abort_reason()
+                if safety_reason is not None:
+                    raise ROSEStopRequested(
+                        f"safety stop latched ({safety_reason}) before the MoveIt plan"
+                    )
+                cancelled = self._cancel_requested or goal_handle.is_cancel_requested
+                return "cancel requested" if cancelled else None
+
+            skill.stop_check = _goal_ended
+            skill.let_abandoned_plans_end()
 
         def _result_only_goal(
             self,
