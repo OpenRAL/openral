@@ -398,19 +398,19 @@ _Test stand-in for the C++ kernel; no installed executable, started by no launch
 
 - `class SafetyPassthroughNode(LifecycleNode)` (L151) — Owns `/openral/candidate_action → /openral/safe_action` plus the estop latch/reset pair and the `SafetyStatus` topic. Refuses (`nonfinite`) a candidate whose `flat` holds any non-finite value before the per-mode bounds run (NaN passes every ordered comparison).
   - `__init__(node_name="openral_safety") -> None` (L172)
-  - `on_configure(state) -> TransitionCallbackReturn` (L246) — Opens the publishers, subscriptions, service, and diagnostics heartbeat.
-  - `on_activate(state) -> TransitionCallbackReturn` (L346)
-  - `on_deactivate(state) -> TransitionCallbackReturn` (L378)
-  - `on_cleanup(state) -> TransitionCallbackReturn` (L388)
-  - `on_shutdown(state) -> TransitionCallbackReturn` (L426)
-  - `_on_candidate_action(msg) -> None` (L432) — Subscribes `/openral/candidate_action`. Drops the candidate and re-fires `/openral/estop` on an envelope violation; drops silently while already latched; otherwise forwards unchanged on `/openral/safe_action`. Emits a `safety.check` OTel span per candidate.
-  - `_envelope_violation(msg) -> tuple[str | None, str]` (L489) — Dispatches on `control_mode`: joint modes get the position-limit check; Cartesian/twist/gripper modes each get their own bound check. Every bound parameter defaults to `-1.0` (no enforcement declared, skip).
-  - `_handle_violation(msg, *, kind, reason) -> None` (L757) — Drops the chunk, latches the estop, publishes `std_msgs/Empty` on `/openral/estop`, and updates the latched `SafetyStatus`.
-  - `_on_external_estop(_msg) -> None` (L788) — Subscribes `/openral/estop` (defense in depth): any external estop publication latches this node too, independent of its own checks. Each foreign copy advances `_stop_epoch` (its own copies are not counted twice, ADR-0140).
-  - `_on_stop_held(msg) -> None` (L803) — `/openral/stop_held` (ADR-0140): a count above its own is a stop it missed; takes it and latches. Never releases.
+  - `on_configure(state) -> TransitionCallbackReturn` (L248) — Opens the publishers, subscriptions, service, and diagnostics heartbeat.
+  - `on_activate(state) -> TransitionCallbackReturn` (L348)
+  - `on_deactivate(state) -> TransitionCallbackReturn` (L381) — Stops forwarding, the heartbeat and the status refresh; chunks are still checked, and a violation still stops.
+  - `on_cleanup(state) -> TransitionCallbackReturn` (L397)
+  - `on_shutdown(state) -> TransitionCallbackReturn` (L436)
+  - `_on_candidate_action(msg) -> None` (L442) — Subscribes `/openral/candidate_action`. Drops the candidate and re-fires `/openral/estop` on an envelope violation; drops silently while already latched or, for a valid chunk, while the node is not active; otherwise forwards unchanged on `/openral/safe_action`. Emits a `safety.check` OTel span per candidate.
+  - `_envelope_violation(msg) -> tuple[str | None, str]` (L509) — Dispatches on `control_mode`: joint modes get the position-limit check; Cartesian/twist/gripper modes each get their own bound check. Every bound parameter defaults to `-1.0` (no enforcement declared, skip).
+  - `_handle_violation(msg, *, kind, reason) -> None` (L777) — Drops the chunk, latches the estop, publishes `std_msgs/Empty` on `/openral/estop`, and updates the latched `SafetyStatus`.
+  - `_on_external_estop(_msg) -> None` (L808) — Subscribes `/openral/estop` (defense in depth): any external estop publication latches this node too, independent of its own checks. Each foreign copy advances `_stop_epoch` (its own copies are not counted twice, ADR-0140).
+  - `_on_stop_held(msg) -> None` (L823) — `/openral/stop_held` (ADR-0140): a count above its own is a stop it missed; takes it and latches. Never releases.
   - `_publish_estop_cleared(reason) -> None` — ADR-0140: publishes `openral_msgs/EstopCleared(stop_epoch, reason)` on `/openral/estop_cleared` on every accepted `/openral/estop_reset` (`estop_reset`, or `not_latched` when nothing was latched); the only release on the graph besides the C++ kernel's.
-  - `_on_estop_reset(request, response) -> object` (L833) — Exposes `/openral/estop_reset` (`std_srvs/Trigger`); clears the latch only once `estop_reset_cooldown_s` (default 0.5 s) has elapsed since the last estop.
-- `SafetySupervisorNode` (L931) — Back-compat alias of `SafetyPassthroughNode`, not a separate skeleton.
+  - `_on_estop_reset(request, response) -> object` (L853) — Exposes `/openral/estop_reset` (`std_srvs/Trigger`); clears the latch only once `estop_reset_cooldown_s` (default 0.5 s) has elapsed since the last estop.
+- `SafetySupervisorNode` (L951) — Back-compat alias of `SafetyPassthroughNode`, not a separate skeleton.
 - `SAFETY_STATUS_TOPIC: str` (L72) — `/openral/safety_status`, the latched current-safety-state topic (RELIABLE + TRANSIENT_LOCAL + KEEP_LAST=1), published alongside — never instead of — `/openral/estop`. Same contract the C++ kernel publishes.
 - `SAFETY_STATUS_HEARTBEAT_S: float` (L79) — 1.0 s liveness refresh; `header.stamp` is re-stamped at this cadence even when nothing changed, so a durable value can be told apart from a dead publisher's leftover state.
 - module constant `_KERNEL_LABEL_PASSTHROUGH: str = "passthrough"` (L58) — `safety.kernel` span/log label this Python passthrough stamps (vs. the future C++ kernel's own label).

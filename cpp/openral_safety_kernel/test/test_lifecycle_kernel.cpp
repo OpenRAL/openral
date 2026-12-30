@@ -1415,6 +1415,57 @@ TEST_F(LifecycleKernelTest, VelocityChunkFailsClosedWithoutMeasuredSeed) {
       << "a seed-less velocity chunk must not reach /openral/safe_action";
 }
 
+// Only an active kernel forwards: a chunk it accepts reaches /openral/safe_action while it is
+// active, not while it is configured or deactivated, and does again once it is active.
+TEST_F(LifecycleKernelTest, OnlyAnActiveKernelForwardsACandidate) {
+  using State = lifecycle_msgs::msg::State;
+  rclcpp::NodeOptions opts;
+  opts.parameter_overrides(minimal_envelope_params());
+  auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_inactive_forward", opts);
+  ASSERT_EQ(node->on_configure(lifecycle_state(State::PRIMARY_STATE_UNCONFIGURED)), kOk);
+
+  rclcpp::Node helper("inactive_forward_helper");
+  const rclcpp::QoS chunk_qos = rclcpp::QoS(rclcpp::KeepLast(1)).reliable();
+  auto cand_pub = helper.create_publisher<openral_msgs::msg::ActionChunk>(
+      "/openral/candidate_action", chunk_qos);
+  int forwarded = 0;
+  auto safe_sub = helper.create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", chunk_qos,
+      [&forwarded](const openral_msgs::msg::ActionChunk::SharedPtr) { ++forwarded; });
+  rclcpp::executors::SingleThreadedExecutor exec;
+  exec.add_node(node->get_node_base_interface());
+  exec.add_node(helper.get_node_base_interface());
+
+  openral_msgs::msg::ActionChunk chunk;
+  chunk.horizon = 1;
+  chunk.n_dof = 3;
+  chunk.flat = {0.1, 0.1, 0.1};
+  // The kernel accepts the chunk in every state; only an active one's publisher sends it.
+  const auto forwards = [&]() {
+    const int before = forwarded;
+    const auto passed = node->chunks_passed();
+    cand_pub->publish(chunk);
+    auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (node->chunks_passed() == passed && std::chrono::steady_clock::now() < until) {
+      exec.spin_some(std::chrono::milliseconds(10));
+    }
+    EXPECT_GT(node->chunks_passed(), passed) << "the kernel never took the chunk";
+    until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    while (forwarded == before && std::chrono::steady_clock::now() < until) {
+      exec.spin_some(std::chrono::milliseconds(10));
+    }
+    return forwarded > before;
+  };
+
+  EXPECT_FALSE(forwards()) << "configured, never activated";
+  ASSERT_EQ(node->on_activate(lifecycle_state(State::PRIMARY_STATE_INACTIVE)), kOk);
+  EXPECT_TRUE(forwards()) << "active";
+  ASSERT_EQ(node->on_deactivate(lifecycle_state(State::PRIMARY_STATE_ACTIVE)), kOk);
+  EXPECT_FALSE(forwards()) << "deactivated";
+  ASSERT_EQ(node->on_activate(lifecycle_state(State::PRIMARY_STATE_INACTIVE)), kOk);
+  EXPECT_TRUE(forwards()) << "active again";
+}
+
 // Once a fresh, complete measured seed is available, a clear velocity
 // chunk passes geometry and is forwarded to /openral/safe_action (the model's
 // only link pair is allowed, so the configuration is always collision-free).
