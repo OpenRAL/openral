@@ -128,6 +128,8 @@ TARGETS=(
     tests/integration/test_stop_counts_meet_live.py
     # A real deploy that a crash ended starts stopped the next time; one ended by Ctrl+C is free.
     tests/integration/test_unplanned_end_live.py
+    # A real start that comes up stopped powers no arm before the reset; one reset frees it.
+    tests/integration/test_start_waits_for_reset_live.py
     # A stop goes out when ROS has no log folder and the disk is full.
     tests/integration/test_stop_without_a_log_folder_live.py
     tests/integration/test_safety_status_latched_topic.py

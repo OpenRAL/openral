@@ -41,6 +41,7 @@ from typing import Final, NamedTuple
 __all__ = [
     "ENDED_GOAL_LISTED_S",
     "PASSTHROUGH_FRAME_ID",
+    "START_GATE_NODE",
     "STOP_HELD_PERIOD_S",
     "STOP_HELD_TOPIC",
     "KernelStatus",
@@ -182,6 +183,10 @@ def restarted_between(known: int, now: int) -> bool:
     return not 0 <= now - known < _RESTARTED
 
 
+#: The node of ``tools/wait_for_free_kernel.py``, on the graph while a deploy holds its robot's
+#: driver back until the kernel is reset.
+START_GATE_NODE: Final[str] = "openral_start_gate"
+
 #: ``SafetyStatus.DROP_JOG_ACTIVE`` and ``DROP_JOG_REFUSED``: someone holds an open jog session.
 _JOG_OPEN: Final[frozenset[int]] = frozenset({112, 113})
 
@@ -193,6 +198,18 @@ class KernelStatus(NamedTuple):
     latched: bool
     stop_epoch: int
     drop_reason: int = 255  # ``SafetyStatus.DROP_NONE``
+
+    @property
+    def is_free(self) -> bool:
+        """Not stopped, and not only opened for a person who jogs the stopped robot.
+
+        Example:
+            >>> KernelStatus(1, False, 100).is_free, KernelStatus(1, True, 100).is_free
+            (True, False)
+            >>> KernelStatus(1, False, 100, 112).is_free  # an open jog session
+            False
+        """
+        return not self.latched and self.drop_reason not in _JOG_OPEN
 
     def acknowledges_after(self, before: KernelStatus) -> bool:
         """Whether this status shows a stop the kernel counted since ``before``.

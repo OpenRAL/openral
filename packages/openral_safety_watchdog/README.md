@@ -101,13 +101,25 @@ Both nodes are spawned by `packages/openral_rskill_ros/launch/deploy_e2e.launch.
 
 **The robot's driver starts last.** The launch first brings up everything that can stop the robot:
 the safety kernel, the deadman, the pendant when `hardware_estop_device` is set, and on a real robot
-the human forwarder. Only when all of them are ACTIVE does it configure and activate the HAL, and
-start the vendor's `ros2_control` bringup of a robot that has one (OpenArm, the dual Rizon, G1, H2).
+the human forwarder. Only when all of them are ACTIVE, and the kernel is not stopped, does it configure
+and activate the HAL, and start the vendor's `ros2_control` bringup of a robot that has one (OpenArm,
+the dual Rizon, G1, H2).
 A driver that this deploy does not start, such as a controller already running on the robot, does
 not wait for them. If
 one does not get there, the deploy ends with exit code 1 and one `FATAL` line that names the node
 and repeats its last error. In simulation a missing forwarder, or one that dies before that, is
 only an ERROR (`deploy.human_estop_forwarder_missing`), as nothing real would miss its stop.
+
+**A kernel that starts stopped holds the driver back** (after a crash, or on a first start). No arm is
+powered before a person has looked. The console says why, at once and then every 30 s, and names the
+command: `openral estop reset`. After the reset the driver starts by itself. There is no time limit;
+Ctrl+C ends the wait and the deploy. The kernel's live status decides
+(`tools/wait_for_free_kernel.py`): one that is missing or older than 3 s counts as stopped, and so does
+an open jog session. So the HAL never inherits the old stop, and one reset is enough on every robot,
+also on one whose HAL needs a restart after a stop. A stop that comes once the driver has started works
+as always. The kernel is checked last some ms before the driver starts. The same holds in simulation,
+where a kernel starts stopped only if somebody pressed a stop meanwhile; `/clock` stands still until
+the simulated HAL runs, and neither the reset nor the wait needs it.
 
 **What happens when one dies later:**
 

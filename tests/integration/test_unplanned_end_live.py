@@ -84,11 +84,17 @@ class _Deploy:
         )
         self._nodes: dict[int, str] = {}
 
-    def comes_up(self) -> None:
-        self.wait(lambda: self.pid_of("--node /openral_hal_unplugged"), "the start gate", 90.0)
-        self.wait(lambda: "HAL connect failed" in self._log.read_text(), "the driver", 60.0)
+    def comes_up(self, stopped: bool) -> None:
+        if stopped:
+            self.wait(lambda: "WAITING: the robot's driver" in self._log.read_text(), "wait", 90.0)
+        else:
+            self.starts_the_driver()
         self.wait(lambda: self._statuses, "the kernel's status", 10.0)
         self._nodes = _started_by(self.process.pid)
+
+    def starts_the_driver(self) -> None:
+        self.wait(lambda: self.pid_of("--node /openral_hal_unplugged"), "the start gate", 90.0)
+        self.wait(lambda: "HAL connect failed" in self._log.read_text(), "the driver", 60.0)
 
     def wait(self, done: Any, what: str, timeout_s: float) -> None:
         import rclpy
@@ -144,13 +150,13 @@ class _Deploy:
 
 
 @contextlib.contextmanager
-def _deploy(folder: Path, log: str) -> Iterator[_Deploy]:
+def _deploy(folder: Path, log: str, *, stopped: bool = False) -> Iterator[_Deploy]:
     import rclpy
 
     deploy: _Deploy | None = None
     try:
         deploy = _Deploy(folder, folder / log)
-        deploy.comes_up()
+        deploy.comes_up(stopped)
         yield deploy
     finally:
         if deploy is not None:
@@ -186,12 +192,13 @@ def test_after_a_crash_the_robot_waits_for_a_person(
     if crashes:
         assert record.read_text() == _CLEAR, "the kernel itself saw nothing wrong"
 
-    with _deploy(tmp_path, "2.log") as deploy:
+    with _deploy(tmp_path, "2.log", stopped=True) as deploy:
         status = deploy.status
         assert status.latched
         assert reason in status.detail
         deploy.reset()
         assert not deploy.status.latched
+        deploy.starts_the_driver()
         deploy.ctrl_c()
         with contextlib.suppress(AssertionError):
             deploy.crash("runtime_node")  # while it shuts down: still a planned end

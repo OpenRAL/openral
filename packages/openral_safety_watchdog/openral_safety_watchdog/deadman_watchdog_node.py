@@ -64,6 +64,7 @@ from openral_core import CONTROL_MODE_TO_UINT8, ControlMode
 from openral_core.ros_log_dir import writable_ros_log_dir
 from openral_core.ros_signals import hangup_as_terminate, let_callbacks_finish, spin_until_signal
 from openral_core.stop_epoch import ENDED_GOAL_LISTED_S
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
@@ -454,10 +455,12 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             )
 
         period = self.get_parameter("check_period_s").get_parameter_value().double_value
-        self._timer = self.create_timer(period, self._check_deadline)
+        # Steady: a computer clock that is set back, or a paused /clock, must not hold a stop up.
+        steady = Clock(clock_type=ClockType.STEADY_TIME)
+        self._timer = self.create_timer(period, self._check_deadline, clock=steady)
         names = self.get_parameter("stop_sources").get_parameter_value().string_value
         self._stop_sources = tuple(name.strip() for name in names.split(",") if name.strip())
-        self._look_timer = self.create_timer(_LOOK_AROUND_S, self._look_around)
+        self._look_timer = self.create_timer(_LOOK_AROUND_S, self._look_around, clock=steady)
         return TransitionCallbackReturn.SUCCESS
 
     def on_activate(self, state: LifecycleState) -> TransitionCallbackReturn:

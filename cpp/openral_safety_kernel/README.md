@@ -262,6 +262,8 @@ Other nodes whose death does not end the deploy (the dashboard, perception) are 
 A hardware E-stop that no driver connects to `/openral/estop` is not remembered: the kernel never
 heard of it.
 
+A real deploy starts the robot's driver only once such a kernel has been reset, so no arm is powered
+before a person has looked ([`openral_safety_watchdog`](../../packages/openral_safety_watchdog/README.md#bringup)).
 So the first start on a machine needs one `openral estop reset`, and so does every start after a
 crash. The record is one file per robot **per user on one computer**: it is in that user's home
 directory. Another user, `sudo`, a container without the volume and a second computer each have

@@ -228,6 +228,14 @@ def _autostart(entities: list[Any], node: str) -> Any:
     )
 
 
+def _kernel_is_free(entities: list[Any], started: list[Any], returncode: int = 0) -> list[Any]:
+    """What starts once the wait for a kernel that is not stopped, all of ``started``, ends."""
+    (wait,) = started
+    argv = [part.text for group in wait.cmd for part in group]
+    assert argv[1] == str(_REPO_ROOT / "tools" / "wait_for_free_kernel.py")
+    return _handle(entities, _exited(wait, returncode))
+
+
 _MUST_BE_ACTIVE = ["/openral_safety_kernel", "/openral_deadman_watchdog", "/openral_hardware_estop"]
 
 
@@ -237,6 +245,13 @@ def _gate_of(hal_mode: str) -> tuple[list[Any], list[str]]:
     if hal_mode == "real":
         names.append("/openral_human_estop_forwarder")
     return _compose(hal_mode, hardware_estop_device="/dev/openral-test-pendant"), names
+
+
+def _open_the_gate(entities: list[Any], names: list[str]) -> None:
+    started: list[Any] = []
+    for name in names:
+        started = _handle(entities, _exited(_autostart(entities, name), 0))
+    assert _kernel_is_free(entities, started)
 
 
 @pytest.mark.parametrize("hal_mode", ["sim", "real"])
@@ -249,7 +264,37 @@ def test_the_driver_starts_only_after_everything_that_can_stop_it(hal_mode: str)
     for name in names:
         assert not started, f"the driver did not wait for {name}"
         started = _handle(entities, _exited(_autostart(entities, name), 0))
-    assert _autostart_script_targets(started) == ["/openral_hal_test"]
+    assert _autostart_script_targets(started) == []
+    assert _autostart_script_targets(_kernel_is_free(entities, started)) == ["/openral_hal_test"]
+
+
+@pytest.mark.parametrize("hal_mode", ["sim", "real"])
+def test_while_the_driver_waits_for_a_reset_the_deploy_is_guarded_as_before(hal_mode: str) -> None:
+    """No driver after a wait that ended otherwise; a dead stop source still ends the deploy."""
+    from launch import LaunchContext
+
+    entities, names = _gate_of(hal_mode)
+    started: list[Any] = []
+    for name in names:
+        started = _handle(entities, _exited(_autostart(entities, name), 0))
+    with pytest.raises(RuntimeError, match=r"^FATAL: .*whether the safety kernel is stopped"):
+        _kernel_is_free(entities, started, returncode=1)
+    for name in names:
+        with pytest.raises(RuntimeError, match=rf"^FATAL: .*{name}"):
+            _handle(entities, _exited(_lifecycle_nodes(entities)[name.lstrip("/")], -9))
+    stopping = LaunchContext()
+    stopping._set_is_shutdown(True)
+    for returncode in (0, 1):  # Ctrl+C reaches the wait too
+        assert _handle(entities, _exited(started[0], returncode), stopping) == []
+
+
+@pytest.mark.parametrize(("hal_mode", "named"), [("sim", []), ("real", ["--robot", "test"])])
+def test_the_wait_names_the_robot_of_a_real_deploy(hal_mode: str, named: list[str]) -> None:
+    """Without it the printed reset command would not find a real robot's ROS domain."""
+    entities, names = _gate_of(hal_mode)
+    for name in names:
+        started = _handle(entities, _exited(_autostart(entities, name), 0))
+    assert [part.text for group in started[0].cmd for part in group][2:] == named
 
 
 @pytest.mark.parametrize("secured", [False, True])
@@ -295,13 +340,19 @@ def test_a_vendors_driver_waits_for_the_gate_too(
     ):
         assert not started, f"the driver did not wait for {name}"
         started = _handle(entities, _exited(_autostart(entities, name), 0))
+    started = _kernel_is_free(entities, started)
     assert isinstance(started[0], GroupAction) is secured
     assert [Path(path).name for path in includes(started)] == ["real_bringup.launch.py"]
     assert _autostart_script_targets(started) == ["/openral_hal_test"]
 
 
 @pytest.mark.parametrize(
-    ("command", "left"), [("ros2_control_node", "exited -11"), ("spawner", "was killed")]
+    ("command", "left"),
+    [
+        ("ros2_control_node", "exited -11"),
+        ("ur_ros2_control_node", "exited -11"),
+        ("spawner", "was killed"),
+    ],
 )
 def test_the_end_of_a_vendors_driver_is_remembered_past_a_ctrl_c(
     command: str, left: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -318,7 +369,7 @@ def test_the_end_of_a_vendors_driver_is_remembered_past_a_ctrl_c(
     path = f"/opt/ros/jazzy/lib/controller_manager/{command}"
     vendor = ExecuteProcess(cmd=[path])
     event = ProcessExited(
-        action=vendor, name="p", cmd=[path], cwd=None, env=None, pid=4242, returncode=-11
+        action=vendor, name="p", cmd=["nice", path], cwd=None, env=None, pid=4242, returncode=-11
     )
     assert _handle(entities, event) == []
     (note,) = (tmp_path / "openral" / "safety").glob("*.unplanned")
@@ -364,8 +415,7 @@ def test_a_simulated_deploy_says_once_that_its_forwarder_is_missing() -> None:
         with structlog.testing.capture_logs() as logs:
             for who, returncode in exits:
                 if who == "gate":
-                    for name in names:
-                        _handle(entities, _exited(_autostart(entities, name), 0))
+                    _open_the_gate(entities, names)
                     continue
                 node = _lifecycle_nodes(entities)["openral_human_estop_forwarder"]
                 autostart = _autostart(entities, "/openral_human_estop_forwarder")
@@ -399,8 +449,7 @@ def test_the_deadman_is_told_at_once_when_a_stop_source_exits(
     from launch.events.process import SignalProcess
 
     entities, names = _gate_of(hal_mode)
-    for gated in names:
-        _handle(entities, _exited(_autostart(entities, gated), 0))
+    _open_the_gate(entities, names)
     nodes = _lifecycle_nodes(entities)
     event = _exited(nodes[name], returncode)
     (told,) = [a.event for a in _handle(entities, event) if isinstance(a, EmitEvent)]
@@ -423,8 +472,7 @@ def test_a_deploy_does_not_end_when_the_kernel_or_a_stop_source_dies_later(
     from launch.actions import Shutdown
 
     entities, names = _gate_of(hal_mode)
-    for name in names:
-        _handle(entities, _exited(_autostart(entities, name), 0))
+    _open_the_gate(entities, names)
     for name in names:
         if name != "/openral_deadman_watchdog":  # its own rule, below
             node = _lifecycle_nodes(entities)[name.lstrip("/")]
@@ -447,8 +495,7 @@ def test_the_graph_does_not_outlive_its_deadman(hal_mode: str, returncode: int) 
 
     entities, names = _gate_of(hal_mode)
     event = _exited(_lifecycle_nodes(entities)["openral_deadman_watchdog"], returncode)
-    for name in names:
-        _handle(entities, _exited(_autostart(entities, name), 0))
+    _open_the_gate(entities, names)
     assert any(isinstance(a, Shutdown) for a in _handle(entities, event)), (
         f"the deadman exited {returncode} and the graph kept running"
     )

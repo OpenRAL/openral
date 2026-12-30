@@ -2372,19 +2372,47 @@ def _after_hal_active(
 class _StartGate:
     """Holds the robot's driver back until every node that must be able to stop it is ACTIVE.
 
+    Then also until the safety kernel is not stopped (``tools/wait_for_free_kernel.py``): after a
+    start that comes up stopped the driver waits for a person's reset, without a time limit.
+
     A node that does not get there ends the graph, with exit code 1 and one FATAL line that names
     it and repeats its own last error. So does one that dies before the driver is started. After
     that nothing here ends the graph: it could drop an arm that holds its pose.
     """
 
-    def __init__(self, then: list[LaunchDescriptionEntity]) -> None:
+    def __init__(self, then: list[LaunchDescriptionEntity], robot_id: str) -> None:
         self._then = then  # may grow until the graph is launched
         self._waits_for: set[str] = set()
+        self._is_open = False
+        self._free_kernel = ExecuteProcess(
+            cmd=[
+                sys.executable,
+                str(_REPO_ROOT / "tools" / "wait_for_free_kernel.py"),
+                *(["--robot", robot_id] if robot_id else []),
+            ],
+            output="screen",
+        )
+
+    def opens(self) -> RegisterEventHandler:
+        """Start the driver when the kernel is found free. To launch with the graph."""
+
+        def ended(event: Any, context: LaunchContext) -> list[LaunchDescriptionEntity]:
+            if context.is_shutdown:
+                return []
+            if event.returncode != 0:
+                raise RuntimeError(
+                    "FATAL: the check whether the safety kernel is stopped ended "
+                    f"(exit code {event.returncode}), so the robot's driver cannot be started."
+                )
+            self._is_open = True
+            return self._then
+
+        return RegisterEventHandler(OnProcessExit(target_action=self._free_kernel, on_exit=ended))
 
     @property
     def is_open(self) -> bool:
-        """The robot's driver was started: everything waited for is ACTIVE."""
-        return not self._waits_for
+        """The robot's driver was started."""
+        return self._is_open
 
     def stop_source(
         self, process: LifecycleNode, name: str, deadman: LifecycleNode
@@ -2430,7 +2458,7 @@ class _StartGate:
                 return []
             if event.action is autostart and event.returncode == 0:
                 self._waits_for.discard(name)
-                return [] if self._waits_for else self._then
+                return [] if self._waits_for else [self._free_kernel]
             said = errors.get(process) or errors.get(autostart) or "it said nothing"
             raise RuntimeError(
                 f"FATAL: {what} (/{name}) did not start or stay up "
@@ -2471,7 +2499,9 @@ class _EndRecord:
 
         def vendor_died(event: Any, context: LaunchContext) -> None:
             # Of a vendor bringup, whose processes this file does not know before they run.
-            if pathlib.Path(event.cmd[0]).name == "ros2_control_node" and not context.is_shutdown:
+            # Some vendors ship one of their own (ur_ros2_control_node), or run it by a prefix.
+            driver = any(pathlib.Path(arg).name.endswith("ros2_control_node") for arg in event.cmd)
+            if driver and not context.is_shutdown:
                 self._keep(f"the robot's driver (ros2_control_node) exited {event.returncode}")
 
         return [
@@ -5942,8 +5972,8 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     autostart: list[LaunchDescriptionEntity] = []
     # Nothing may drive the robot before everything that can stop it is ACTIVE: the kernel (without
     # it no command and no stop passes), the deadman, a declared pendant, and on a real robot the
-    # human forwarder. The HAL is brought up by the last of them (``_StartGate``). They wait for
-    # nothing of the HAL's, so this closes no circle.
+    # human forwarder. Then the kernel must not be stopped (``_StartGate``). They wait for nothing
+    # of the HAL's, and a reset needs no HAL, so this closes no circle.
     #
     # The poll-based path, not launch_ros's ``OnStateTransition``: that one hits the Jazzy race
     # documented for the HAL below and drops the ACTIVATE on slow first boots now and then.
@@ -5985,7 +6015,11 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     )
     # What the gate starts. A vendor's ros2_control bringup, which powers the arms, joins it below.
     driver: list[LaunchDescriptionEntity] = [hal_autostart]
-    gate = _StartGate(driver)
+    # On a real robot the reset command needs the robot's id, to find its ROS domain.
+    gate = _StartGate(
+        driver, hal_node_name.removeprefix("openral_hal_") if hal_mode == "real" else ""
+    )
+    autostart.append(gate.opens())
     autostart += gate.node(
         safety_kernel, "openral_safety_kernel", "the safety kernel", transition_timeout_s=120.0
     )
@@ -6592,8 +6626,15 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         # helper that polls the ROS graph for ``/navigate_to_pose`` and fires Empty on
         # ``/openral/skill_registry_changed`` once it appears; the reasoner re-seeds the palette
         # and the Nav2 rSkill becomes dispatchable.
+        # After the HAL, as Nav2 is: the helper gives up after 120 s, and a driver that waits for a
+        # person's reset can take longer.
         extra_nodes.append(
-            ExecuteProcess(cmd=_palette_reseed_cmd(lifecycle_node="/bt_navigator"), output="log")
+            _after_hal_active(
+                hal_autostart,
+                ExecuteProcess(
+                    cmd=_palette_reseed_cmd(lifecycle_node="/bt_navigator"), output="log"
+                ),
+            )
         )
     elif (nav_twist_topic := platform_nav_twist_topic(description)) and platform_owned_nav:
         extra_nodes.append(

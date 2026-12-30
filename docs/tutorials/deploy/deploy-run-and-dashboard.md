@@ -127,9 +127,15 @@ container, `docker kill --signal=INT`) and the next start is free. That no longe
 kernel, the robot's driver or the skill runner had died before, or if the next start had to end what was
 left of this one. The command says why the robot was stopped.
 
+While the safety kernel is stopped at the start, the robot's driver is not started, so the arms get no
+power from this deploy. The console says `WAITING: the robot's driver is not started yet` with the reason,
+and repeats it every 30 s. After the reset the driver starts by itself; you do not start the deploy
+again. A driver that you start yourself, outside the deploy, does not wait.
+
 Franka, UR, Sawyer, ALOHA, Galaxea A1, Unitree and the other `ros2_control` robots do not come
-back from a stop while the deploy runs (see [After an e-stop](#after-an-e-stop)). On these, reset,
-end the deploy with Ctrl-C and start it again: that start is not stopped.
+back from a stop that comes while the driver runs (see [After an e-stop](#after-an-e-stop)). On these,
+reset, end the deploy with Ctrl-C and start it again: that start is not stopped. If a service manager
+ended it instead, the next start waits for one more reset and then runs.
 
 Do not make Ctrl+C's signal the stop signal of a service or an image: with `KillSignal=SIGINT` in a
 systemd unit, or `STOPSIGNAL SIGINT` in a Dockerfile, every automatic stop and every reboot counts as
@@ -406,7 +412,7 @@ Then export
 | `runtime.object_tracking` ... sim-only | Set it to `off` for `deploy run`. |
 | Robot idles after launch | No goal yet; pass `--initial-task` or use `openral prompt`. |
 | "the safety kernel and E-stop nodes of an old deploy stay" | A robot driver still runs that the start does not end, such as a vendor's `ros2_control_node`. The old policy was ended, but the robot may still hold a pose under power, and an old navigation goal may still drive it: the message says so. The message says whether anything else was stopped and whether OpenRAL's E-stop may still reach that driver. Use the robot's own stop. Support the robot, end the driver, then start again. ALOHA's `xs_sdk` may go on: the message then says that OpenRAL's E-stop does not reach the arms until the next deploy runs. |
-| The robot is stopped right after launch | The last run ended stopped, a part of it crashed, it was killed, or this is the first one here. `SafetyStatus.detail` says which. Check the robot, then `openral estop reset --robot <id>`. |
+| `WAITING: the robot's driver is not started yet` | The last run ended stopped, a part of it crashed, it was killed, or this is the first one here. `SafetyStatus.detail` says which. Check the robot, then `openral estop reset --robot <id>`. |
 | Every goal fails with "the safety kernel has not been heard" (or "was last heard ... ago") | The safety kernel is not up yet, or it died; a real robot runs no skill without it. `ros2 lifecycle get /openral_safety_kernel` must say `active`; otherwise start the deploy again. |
 | "I will not move until you tell me to" after launch | This start was not typed by a person after a clean run; answer `continue`. |
 | `openral prompt` exits 3 | Nothing was sent. That robot's HAL node or the prompt router is not on the graph the command joined (stderr says which); check `--robot` and the `ros scope:` line. |

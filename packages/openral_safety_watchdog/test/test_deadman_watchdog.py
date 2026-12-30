@@ -1615,6 +1615,34 @@ def test_a_pause_of_the_deadman_is_not_the_time_a_stop_source_is_gone(ros_contex
         harness.close()
 
 
+@pytest.mark.parametrize("dies", ["the chunk stream", "a stop source"])
+def test_a_ros_clock_that_stands_still_does_not_hold_the_deadman_up(
+    ros_context: None, dies: str
+) -> None:
+    """As a computer clock that time sync sets back: no ROS timer fires until it has caught up."""
+    from rclpy.parameter import Parameter
+
+    node = _with_stop_sources(_gated_node("deadman_no_clock"), "a_lost_pendant")
+    node.set_parameters([Parameter("use_sim_time", Parameter.Type.BOOL, True)])  # and no /clock
+    harness = _Harness(node, "deadman_no_clock")
+    pendant = rclpy.create_node("a_lost_pendant")
+    pendant.create_publisher(Empty, "/openral/estop", 10)
+    try:
+        harness.activate()
+        if dies == "a stop source":
+            harness.idle(2.5)
+            assert harness.estop == []
+            pendant.destroy_node()
+        else:
+            harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+            assert _spin_until(harness.executor, lambda: node._window_open)
+            harness.stream(0.02)
+        assert _spin_until(harness.executor, lambda: bool(harness.estop), timeout_s=10.0)
+    finally:
+        pendant.destroy_node()
+        harness.close()
+
+
 def test_a_dead_stop_source_does_not_hide_an_unconfirmed_cancel(ros_context: None) -> None:
     """The stop names the goal that may still drive; the source's own stop follows the reset."""
     node = _with_stop_sources(_result_only_node("deadman_both"), "a_dead_pendant")
