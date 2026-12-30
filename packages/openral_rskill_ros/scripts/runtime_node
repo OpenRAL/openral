@@ -100,6 +100,7 @@ def _main() -> int:  # noqa: PLR0911, PLR0912, PLR0915  # reason: linear bootstr
         )
         return 1
 
+    from openral_core.unread_output import never_block_on_output
     from openral_observability import configure_observability
     from openral_observability.rclpy_spin import multi_threaded_executor
     from openral_observability.system_metrics import start_system_metrics_collector
@@ -109,6 +110,7 @@ def _main() -> int:  # noqa: PLR0911, PLR0912, PLR0915  # reason: linear bootstr
         start_world_state_executor,
     )
 
+    never_block_on_output()  # a log line that nobody reads must not hold up the runner's stop
     # Idempotent + no-op if OTEL_EXPORTER_OTLP_ENDPOINT is unset.
     # The launch passes the dashboard's endpoint via env so the
     # `runtime.tick` / `rskill.execute` spans land on the live UI.

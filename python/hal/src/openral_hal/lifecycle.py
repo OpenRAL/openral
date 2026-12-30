@@ -2053,20 +2053,22 @@ if _ROS2_AVAILABLE:
             if self._ros_control_transport is not None:
                 unheard = self._ros_control_transport.unheard_topics()
             cause = f"no controller listens on {', '.join(unheard)}; or " if unheard else ""
-            self.get_logger().error(
-                f"hal.tracking_fault joint={fault.joint} target={fault.target:.4f} "
-                f"measured={fault.measured:.4f} error={fault.error:.4f} "
-                f"progress={fault.progress:.4f} window_s={fault.window_s:.2f}: the joint does not "
-                f"follow its command ({cause}drives not producing torque, or blocked); raising "
-                "e-stop"
-            )
             from std_msgs.msg import Empty
 
             self._tracking.clear()
-            if self._estop_pub is not None:  # created by configure, before the watch arms
-                self._estop_pub.publish(Empty())
-            # Latch here too: never depend on this node receiving its own publication.
-            self._on_estop(None)
+            try:
+                if self._estop_pub is not None:  # created by configure, before the watch arms
+                    self._estop_pub.publish(Empty())
+                # Latch here too: never depend on this node receiving its own publication.
+                self._on_estop(None)
+            finally:  # after the stop: a log line can wait for a reader
+                self.get_logger().error(
+                    f"hal.tracking_fault joint={fault.joint} target={fault.target:.4f} "
+                    f"measured={fault.measured:.4f} error={fault.error:.4f} "
+                    f"progress={fault.progress:.4f} window_s={fault.window_s:.2f}: the joint does "
+                    f"not follow its command ({cause}drives not producing torque, or blocked); "
+                    "raising e-stop"
+                )
 
         def _on_safe_action(self, msg: object) -> None:
             """``/openral/safe_action`` callback.
@@ -2288,18 +2290,19 @@ if _ROS2_AVAILABLE:
             if not isinstance(exc, ROSEStopRequested):
                 self.get_logger().warn(f"send_action ({source}) failed: {exc}")
                 return
-            self.get_logger().fatal(
-                f"send_action ({source}) e-stopped the HAL: {exc} {self._downstream_stop_fields()}"
-            )
-            # Latch first; the graph-wide publish is best effort and must not undo it.
-            self._on_estop(None)
-            if self._estop_pub is not None:
-                from std_msgs.msg import Empty
+            fields = self._downstream_stop_fields()
+            try:
+                # Latch first; the graph-wide publish is best effort and must not undo it.
+                self._on_estop(None)
+                if self._estop_pub is not None:
+                    from std_msgs.msg import Empty
 
-                try:
-                    self._estop_pub.publish(Empty())
-                except Exception as pub_exc:  # reason: the local latch already holds
-                    self.get_logger().error(f"/openral/estop publish failed: {pub_exc}")
+                    try:
+                        self._estop_pub.publish(Empty())
+                    except Exception as pub_exc:  # reason: the local latch already holds
+                        self.get_logger().error(f"/openral/estop publish failed: {pub_exc}")
+            finally:  # after the stop: a log line can wait for a reader
+                self.get_logger().fatal(f"send_action ({source}) e-stopped the HAL: {exc} {fields}")
 
         def _send_action_traced(self, action: Any, *, source: str) -> bool:  # noqa: ANN401  # reason: action shape is HAL-adapter-specific (numpy ndarray / dict / typed namedtuple)
             """Forward ``action`` to ``self._hal.send_action`` inside a ``hal.send_action`` span.

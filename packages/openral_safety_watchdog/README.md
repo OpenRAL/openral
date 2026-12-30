@@ -73,6 +73,11 @@ sent once per press.
   (`EINTR`): a driver needs a timeout of its own there, shorter than 2 s. While ROS runs, a hung read is not noticed.
   The forwarder sends one with `reason='read_interrupted'` when a signal more than 10 s after the
   first cuts off its last look.
+- **Output that nobody reads** does not hold up a stop. A launch that hangs (Ctrl+S in its terminal,
+  a stalled ssh session) stops reading, and a full pipe would block a node at its next log line,
+  the one after its first stop included. The stop sources, the dashboard, the reasoner and the skill
+  runner lose such lines instead (`openral_core.unread_output`), as a real HAL does; `/rosout` and
+  the ROS log files still have them. Each source sends its stop before it logs.
 - **A deadman that a signal ends while a goal runs** (Ctrl+C, SIGTERM, a closed terminal) sends a
   stop, repeated in the same way, because nobody would watch the goal any more. It logs
   `safety.deadman_ended_during_goal` at ERROR. "While a goal runs" is an open execution window
@@ -351,6 +356,9 @@ other E-stop sources.
   the real kernel runs; it latches when it comes up, and a reset then holds (both RMWs). The same with
   the source ended by Ctrl+C or a closed terminal before the kernel can hear it; with no kernel, it
   ends in time.
+* `tests/integration/test_unread_output_stop_sources_live.py` — the same sources with a full output
+  pipe that nobody reads: the stop still goes on until the kernel has it, and goes out before the
+  log line; the reasoner and the skill runner still answer, and the dashboard's E-STOP goes out.
 * `tests/integration/test_deadman_ends_during_a_goal_live.py` — Ctrl+C, SIGTERM and a closed
   terminal during a goal latch the real kernel, and a reset then holds; without a goal, after it, or
   with the robot already stopped nothing is sent (both RMWs).

@@ -380,7 +380,7 @@ def test_concurrent_ensure_server_spawns_exactly_one_sidecar(
         def poll(self) -> None:
             return None  # still running
 
-    def _fake_popen(argv: list[str]) -> _FakeChild:
+    def _fake_popen(argv: list[str], **_output: object) -> _FakeChild:
         spawns.append(argv)
         return _FakeChild()
 

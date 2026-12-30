@@ -6806,15 +6806,15 @@ if _ROS2_AVAILABLE:
             # wrapped server's goal and waits for it to confirm).
             self._estop_latched = True
             self._stops_latched += 1
-            self.get_logger().error(
-                "rskill_runner.estop_received; "
-                f"aborting in-flight goal (rskill_id={self._active_skill_id!r})"
-            )
             # An E-stop ends the place phase immediately, ahead of the goal's
             # own teardown (HZ-0097-3): a latched stop is exactly when a
             # lingering exemption would be least defensible.
             self._retract_place_declaration()
             self._retract_grasp_declaration()
+            self.get_logger().error(
+                "rskill_runner.estop_received; "
+                f"aborting in-flight goal (rskill_id={self._active_skill_id!r})"
+            )
 
         def _end_goal_for_missed_stop(self, stop_epoch: int) -> None:
             """End the running goal when the kernel's count shows a stop never heard here.
@@ -6825,11 +6825,6 @@ if _ROS2_AVAILABLE:
                 return
             self._forget_commands("missed stop")
             self._stops_latched += 1  # ``_goal_stopped``: a goal accepted before now ends
-            self.get_logger().error(
-                f"rskill_runner.missed_a_stop stop_epoch={stop_epoch}: the robot was stopped and "
-                "reset, or the safety kernel restarted, while this runner heard nothing; ending "
-                f"the running goal (rskill_id={self._active_skill_id!r}). Send it again."
-            )
             # That goal may be over by now, and one accepted since keeps its declarations. No such
             # goal can come between in ``_latch_for_stop``: the runner takes none while latched,
             # and the release waits in the same callback group.
@@ -6837,6 +6832,11 @@ if _ROS2_AVAILABLE:
                 if self._goal_stops_known is None or self._goal_stopped():
                     self._retract_place_declaration()
                     self._retract_grasp_declaration()
+            self.get_logger().error(
+                f"rskill_runner.missed_a_stop stop_epoch={stop_epoch}: the robot was stopped and "
+                "reset, or the safety kernel restarted, while this runner heard nothing; ending "
+                f"the running goal (rskill_id={self._active_skill_id!r}). Send it again."
+            )
 
         def _on_estop_cleared(self, msg: object) -> None:
             """Clear the runner latch on /openral/estop_cleared so a new goal runs.
@@ -9051,8 +9051,10 @@ def main(args: list[str] | None = None) -> int:
         SafetyEnvelope,
     )
     from openral_core.ros_signals import spin_until_signal
+    from openral_core.unread_output import never_block_on_output
     from openral_world_state import WorldStateAggregator
 
+    never_block_on_output()  # a log line that nobody reads must not hold up a stop
     rclpy.init(args=args)
     description = RobotDescription(
         name="robot",

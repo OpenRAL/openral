@@ -790,6 +790,11 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
 
 - `writable_ros_log_dir() -> dict[str, str]` (L11) — `ROS_LOG_DIR` for a process that must be able to stop the robot when ROS's own log folder cannot take a file, else empty: `rcl` refuses to initialise without one. Called before `rclpy.init()` by the dashboard's E-STOP, the deadman, the pendant, the human forwarder and the compliance recorder.
 
+### `python/core/src/openral_core/unread_output.py`
+
+- `never_block_on_output() -> None` (L27) — stdout and stderr lose what does not fit instead of blocking or raising: pipes and terminals get a non-blocking descriptor of their own (other users of the pipe are unaffected, later child processes inherit it); regular files stay as they are. For a process that can stop motors. Called first in the `main()` of the deadman, the pendant, the human forwarder, the compliance recorder, the reasoner, the skill runner and `runtime_node`, by `run_dashboard`, and by a HAL node with a real robot.
+- `blocking_output() -> Iterator[dict[str, int]]` (L69) — Context manager: that output for a child which is no stop source (`Popen(argv, **out)`), on descriptors that wait for the reader; empty where the output blocks as usual. The policy sidecars, the Cosmos 3 reasoner server, the robot's tunnel and `openral dashboard --inprocess` get it.
+
 ### `python/core/src/openral_core/ros_signals.py`
 
 - `SIGNAL_BURST_S: Final[float]` (L26) — 1 s: signals this soon after the one that interrupted are ignored.

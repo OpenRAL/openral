@@ -8475,8 +8475,10 @@ def _take_waiting(sub: Any) -> list[tuple[Any, Any]]:
 
 def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_reasoner_ros reasoner_node``."""
+    from openral_core.unread_output import never_block_on_output
     from openral_observability import configure_observability
 
+    never_block_on_output()  # a log line that nobody reads must not hold up a stop or a cancel
     # Idempotent + no-op when OTEL_EXPORTER_OTLP_ENDPOINT is unset.
     # The launch passes the dashboard endpoint via additional_env so
     # `reasoner.tick` spans + metrics land on the live UI.

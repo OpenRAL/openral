@@ -7,6 +7,7 @@ import contextlib
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 _PRINTS = """
@@ -85,3 +86,23 @@ def test_a_file_is_appended_to_as_before(tmp_path: Path) -> None:
         argv = [sys.executable, "-c", _PRINTS, "3", str(tmp_path / "done")]
         subprocess.run(argv, stdout=out, timeout=60, check=True)
     assert log.read_text() == "before\nline 0\nline 1\nline 2\n"
+
+
+_STARTS_A_CHILD = """
+import subprocess, sys
+from openral_core.unread_output import blocking_output, never_block_on_output
+never_block_on_output()
+child = "[print('x' * 1000) for _ in range(500)]"
+with blocking_output() as out:
+    code = subprocess.run([sys.executable, "-c", child], **out).returncode
+sys.exit(code)
+"""
+
+
+def test_a_child_of_such_a_process_waits_for_a_slow_reader() -> None:
+    """It prints more than the pipe holds before anybody reads: no line is lost."""
+    argv = [sys.executable, "-c", _STARTS_A_CHILD]
+    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    time.sleep(1.5)
+    out, err = process.communicate(timeout=60)
+    assert (process.returncode, out.count(b"\n")) == (0, 500), err
