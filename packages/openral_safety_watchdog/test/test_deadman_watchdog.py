@@ -967,8 +967,11 @@ def test_the_confirmed_end_of_a_cancel_heard_twice_opens_no_watch(ros_context: N
         harness.arm_pub.publish(_status(GoalStatus.STATUS_CANCELING))
         harness.idle(0.2)
         assert not node._live_goal_ids
-        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING, ids=(2,)))
-        assert _spin_until(harness.executor, lambda: bool(node._live_goal_ids), timeout_s=2.0)
+        # Any other goal is watched whenever a status lists it as running, ended before or not.
+        for status in (GoalStatus.STATUS_ABORTED, GoalStatus.STATUS_EXECUTING):
+            harness.arm_pub.publish(_status(status, ids=(2,)))
+            harness.idle(0.2)
+        assert node._live_goal_ids == {(2).to_bytes(16, "big")}
     finally:
         harness.close()
 
