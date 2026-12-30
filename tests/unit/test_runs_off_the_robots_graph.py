@@ -66,7 +66,9 @@ def test_no_test_picks_a_domain_of_the_shell() -> None:
     assert {*range(50, 231)} <= RESERVED_DOMAINS
 
 
-@pytest.mark.parametrize("robot", [str(50 + os.getpid() % 50), "150"])
+@pytest.mark.parametrize(
+    "robot", [str(50 + os.getpid() % 50), "150", "+150", hex(50 + os.getpid() % 50), "0226", "none"]
+)
 def test_the_domain_helpers_leave_a_robots_domain(robot: str) -> None:
     run = _pytest(_PICKS, ROS_DOMAIN_ID=robot)
     assert run.returncode == 0, run.stdout + run.stderr
@@ -87,9 +89,10 @@ def test_the_cpp_tests_start_ros_on_a_graph_of_their_own() -> None:
     }
 
 
-def test_a_run_from_a_robots_shell_leaves_its_domain() -> None:
-    """Also when that domain is one of those that runs use."""
-    run = _pytest(_THIS)
+@pytest.mark.parametrize("robot", ["215", "0xd7"])
+def test_a_run_from_a_robots_shell_leaves_its_domain(robot: str) -> None:
+    """Also when that domain is one of those that runs use, however the shell spells it."""
+    run = _pytest(_THIS, ROS_DOMAIN_ID=robot)
     assert run.returncode == 0, run.stdout + run.stderr
     assert "ROS graph: ROS_DOMAIN_ID=" in run.stdout
     assert "ROS_DOMAIN_ID=215," not in run.stdout
