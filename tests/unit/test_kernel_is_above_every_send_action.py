@@ -16,7 +16,7 @@ import ast
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_SOURCE_DIRS = ("python", "packages", "tools", "examples", "scripts", "skills", "rskills")
+_SOURCE_DIRS = ("python", "packages", "cpp", "tools", "examples", "scripts", "skills", "rskills")
 
 _BEFORE_THE_KERNEL = {
     "packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py",
@@ -96,7 +96,7 @@ def test_nothing_installed_can_stand_in_for_the_kernel() -> None:
     assert publishers == _READS_SAFE_ACTION | {stand_in}
     for name in _READS_SAFE_ACTION:
         for call in (node for node in ast.walk(sources[name]) if isinstance(node, ast.Call)):
-            made = call.func.attr if isinstance(call.func, ast.Attribute) else ""
+            made = getattr(call.func, "attr", "") or getattr(call.func, "id", "")
             inside = {n.value for n in ast.walk(call) if isinstance(n, ast.Constant)}
             assert not (made.endswith("publisher") and _SAFE_ACTION in inside), name
     in_cpp = {

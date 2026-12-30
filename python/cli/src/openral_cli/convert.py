@@ -396,13 +396,12 @@ def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
 
     With ``write``, copies the original to ``<path>.bak`` first, which only the file's owner can
     read, and then writes the file in place, so its owner, its permissions, a link and a mount
-    stay. When that fails, as on a full disk, the file gets its original text back and the copy
-    goes; the copy stays if even that fails.
+    stay. When that fails, as on a full disk, the copy stays and the message names it.
 
     Raises:
-        ConvertError: See ``convert_text``; also when ``<path>.bak`` already exists, or when the
-            file was changed meanwhile.
-        OSError: The file cannot be read, or it or its copy cannot be written.
+        ConvertError: See ``convert_text``; also when ``<path>.bak`` already exists, when the
+            file was changed meanwhile, or when writing it failed half way.
+        OSError: The file cannot be read or may not be written to, or it cannot be copied.
 
     Example:
         >>> done, diff = convert_file(Path("robots/ur5e/robot.yaml"), write=False)
@@ -431,6 +430,9 @@ def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
 
 def _write_in_place(fd: int, original: bytes, content: bytes, path: Path) -> None:
     """Write ``content`` over ``original`` in ``fd``, open at ``path``, after a copy of it."""
+    changed = ConvertError("the file was changed meanwhile; nothing was written, run it again.")
+    if os.pread(fd, len(original) + 1, 0) != original:
+        raise changed  # before the copy: its owner is to get only what stands in their file
     backup = path.with_name(path.name + ".bak")
     try:
         _write_backup(backup, original, like=os.fstat(fd))
@@ -443,11 +445,14 @@ def _write_in_place(fd: int, original: bytes, content: bytes, path: Path) -> Non
         same = False
     if not same:
         backup.unlink()
-        raise ConvertError("the file was changed meanwhile; nothing was written, run it again.")
+        raise changed
     try:
         _overwrite(fd, content)
     except OSError as exc:
         try:
+            now = os.pread(fd, len(original) + len(content) + 1, 0)
+            if not _is_partly_written(now, original, content):
+                raise OSError("somebody saved the file since")  # keep what they wrote
             _overwrite(fd, original)
         except OSError:
             raise ConvertError(
@@ -455,6 +460,12 @@ def _write_in_place(fd: int, original: bytes, content: bytes, path: Path) -> Non
             ) from exc
         backup.unlink()  # a second run needs the name
         raise
+
+
+def _is_partly_written(now: bytes, original: bytes, content: bytes) -> bool:
+    """Whether ``now`` is ``original`` with only the first bytes of ``content`` written over it."""
+    written = len(os.path.commonprefix([now, content]))
+    return now[written:] == original[written:]
 
 
 def _write_backup(path: Path, content: bytes, *, like: os.stat_result) -> None:

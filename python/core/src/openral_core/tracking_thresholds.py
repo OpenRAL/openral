@@ -66,6 +66,7 @@ class _TrackerThresholds(_Section):
     disagree_grids: int = Field(ge=1)
     segment_hz: float = Field(gt=0.0)
     segment_budget_wall_s: float = Field(gt=0.0)
+    follow_up_max_age_s: float = Field(gt=0.0)
     search_start_s: float = Field(ge=0.0)
     search_max_s: float = Field(gt=0.0)
     support_min_cells: int = Field(ge=1)

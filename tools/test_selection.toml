@@ -337,6 +337,11 @@ summary = "a non-root user"
 satisfied_by = "the test-selective runner, which runs the same file unprivileged"
 skip_patterns = ["*running as root*"]
 
+[ros_live_gaps.linux-rights]
+summary = "Linux rights that a plain `docker run` does not give (namespaces, mounts, CAP_SYS_NICE)"
+satisfied_by = "root on a dev host"
+skip_patterns = ["*lacks the Linux rights*"]
+
 [ros_live_gaps.git]
 summary = "a git work tree"
 satisfied_by = "a sourced dev host (the image holds the sources without .git)"

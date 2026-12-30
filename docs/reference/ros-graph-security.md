@@ -238,8 +238,34 @@ openral deploy run --config <scene>.yaml
 (`openral_core.ros_security.render_sros2_policy`, kept as `policy.xml` in the
 keystore), runs `ros2 security generate_artifacts` for the deploy's domain (the
 exported `ROS_DOMAIN_ID`, else the robot's hashed one; `--domain-id` overrides,
-77 for a sim), and makes the private keys owner-only. `--force` regenerates.
-Needs a sourced ROS 2 with `sros2` and `openssl`.
+77 for a sim), and makes the private keys owner-only. `--force` regenerates, but
+not while a robot runs on that keystore here, in a container too, or another user's robot runs
+here: a new terminal could no longer stop it.
+A keystore keeps the policy of the release that made it. One made before `openral_skill_runner`
+was a protected node still works, but does not protect that node: the deploy warns
+(`ros_security.keystore_outdated`); stop the robot and regenerate it with `--force`.
+Needs a sourced ROS 2 with `sros2` and `openssl` (`just bootstrap` and the OpenRAL images
+install both); it names the package when one is missing. It also works where ROS finds a newer
+`cryptography` than Ubuntu's (a conda ROS, or a venv on `PYTHONPATH`), which plain
+`ros2 security` does not.
+
+**Operator commands find the keys of a robot running here.** `openral estop reset`,
+`openral jog`, `openral prompt` and `openral dashboard` take the keystore from the running
+safety kernel (`openral_core.ros_security.running_robot_security`), so a fresh terminal of
+the user who runs the deploy, on the same host or in the same container, needs no
+`ROS_SECURITY_*` export; the `ros scope:` line names the keystore. They cannot find it when
+the safety kernel has died (use the hardware E-stop; the exports still reach the HAL), or when
+another user, a container or another host runs the robot: export the variables there, or the
+command does not see the robot. The deploy marks its kernel with the robot's HAL node
+(`OPENRAL_ROBOT_HAL`), so with `--robot` a command never takes the keys of another model that
+shares the derived domain. Without `--robot`, or beside a deploy without that mark, no keys are
+taken when a robot without SROS2 runs on the same domain, and the command stops when two secured
+robots run there or another user's robot runs on this computer beside yours; the dashboard that `openral sim run` starts
+never looks for keys. Export the
+variables of the one you mean. Root on the host does see a robot that root runs in a container:
+the command then stops and names the keystore; run it inside the container. A dashboard started
+before the robot must be started again. An exported `ROS_SECURITY_ENABLE` that is not empty is
+left as it is. Plain `ros2` commands and vendor tools always need the exports.
 
 A second host joins with the same keystore and exports. Give it only what it
 needs: a laptop running `rviz2` needs the default enclave (`enclaves/` files plus
@@ -265,7 +291,8 @@ needs: a laptop running `rviz2` needs the default enclave (`enclaves/` files plu
   `onboard_compute.joint_state_topic`.
 - **Protected nodes:** `openral_safety_kernel`, `openral_hal_*`,
   `openral_deadman_watchdog`, `openral_hardware_estop`,
-  `openral_human_estop_forwarder`, `openral_compliance_recorder` and `safety_controller`
+  `openral_human_estop_forwarder`, `openral_compliance_recorder`, `openral_skill_runner`
+  (its parameters hold the real-robot gates) and `safety_controller`
   (`change_state`, `set_parameters`, `set_parameters_atomically`).
 
 Every enclave may subscribe to every topic and publish `/openral/estop` and
@@ -301,6 +328,19 @@ both directions, so it grants no serving) and re-signs the permissions
 Cyclone and Fast DDS. The `openral:x86` image ships Cyclone only, so docker-build's live
 step installs Fast DDS for that run; a host without it skips the Fast DDS lane, never the
 Cyclone one.
+
+**Stops under SROS2.** `tests/integration/test_sros2_estop_sources_live.py` runs the real
+kernel under Enforce and stops it from every source: the deadman watchdog, the hardware
+pendant bridge, the human e-stop forwarder, the compliance recorder, the HAL, the dashboard
+(its own node and the `ros2` fallback), `openral jog start` and `ros2 topic pub` in a secured
+terminal. A process without the robot's keys cannot reach it, so its E-STOP does not arrive. On
+the robot's host the dashboard finds the keys itself ([above](#set-it-up)); on another host, in
+another container, as another user, or for a plain `ros2` command, export the four variables in
+every terminal you may have to stop it from.
+
+Under a secured Fast DDS, a publisher and a subscriber inside one process never match (they do
+under Cyclone). A node must therefore not rely on hearing its own topics; the HAL latches its
+tracking fault directly for that reason.
 
 **Measured cost** (dev host, Cyclone): 1280×720 RGB at 30 Hz was received at 24.0 Hz
 under encryption vs 26.6 Hz without, with 18 % more subscriber CPU.

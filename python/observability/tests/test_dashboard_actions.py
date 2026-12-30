@@ -11,6 +11,7 @@ remote-control flag, tokens) are in ``tests/unit/test_dashboard_remote.py``.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import stat
@@ -22,6 +23,7 @@ from typing import Any
 
 import httpx
 import pytest
+import structlog
 from openral_core import (
     DeployRuntime,
     RobotDescription,
@@ -316,6 +318,61 @@ async def _press_estop(
         resp = await c.post("/api/actions/estop")
         await _drain_background()
     return resp, store.snapshot()["topics"]["safety"]
+
+
+@pytest.mark.asyncio
+async def test_an_estop_out_of_sight_of_a_secured_robot_says_so_on_the_screen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The console shows only ``error``: a dashboard started before a robot under SROS2."""
+    monkeypatch.setenv("ROS_DOMAIN_ID", "143")
+    monkeypatch.delenv("ROS_SECURITY_ENABLE", raising=False)
+    kernel = await asyncio.create_subprocess_exec(
+        "sleep",
+        "60",
+        env={
+            **os.environ,
+            "ROS_SECURITY_ENABLE": "true",
+            "ROS_SECURITY_ENCLAVE_OVERRIDE": "/openral/safety_kernel",
+        },
+    )
+    try:
+        node = _FakeStopNode([])
+        with structlog.testing.capture_logs() as logs:
+            resp, _ = await _press_estop(node, TelemetryStore(), robot_hal="openral_hal_openarm")
+    finally:
+        kernel.kill()
+        await kernel.wait()
+    error = resp.json()["error"]
+    assert "It runs under SROS2: see the dashboard's log." in error
+    assert "openral_safety_kernel, openral_hal_openarm" in error
+    assert len(error) <= 200, "the console cuts an error at 200 characters"
+    assert "start it again" in logs[-1]["hint"]
+
+
+def test_a_log_on_a_full_disk_does_not_hide_an_unconfirmed_estop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openral_observability.dashboard import app
+
+    full = io.TextIOWrapper(io.FileIO("/dev/full", "w"), write_through=True)
+    monkeypatch.setattr(app, "_logger", structlog.wrap_logger(structlog.PrintLogger(full)))
+    body = json.loads(bytes(app._estop_unconfirmed([], ["openral_safety_kernel"]).body))
+    assert "use its hardware E-stop" in body["error"]
+
+
+def test_every_unconfirmed_estop_is_in_the_log_the_error_points_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Also one sent with ``ros2 topic pub``, which has no rclpy node to log it."""
+    from openral_observability.dashboard.app import _estop_unconfirmed
+
+    monkeypatch.delenv("ROS_SECURITY_ENABLE", raising=False)
+    with structlog.testing.capture_logs() as logs:
+        body = json.loads(bytes(_estop_unconfirmed([], ["openral_safety_kernel"]).body))
+    assert [log["event"] for log in logs] == ["dashboard.estop_unconfirmed"]
+    assert "SROS2" in logs[0]["hint"]
+    assert "hint" not in body, "it can name keystore paths, and other hosts may press E-STOP"
 
 
 @pytest.mark.asyncio

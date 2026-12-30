@@ -32,6 +32,10 @@ bringup does not join the LAN graph; an opted-in scope is logged on a hand run. 
 ``openral_core``, so a hand run uses the OpenRAL venv interpreter (``openral deploy run`` already
 does).
 
+**Patched plugin only.** Upstream's ``openarm_hardware`` drives both arms to zero, unramped, as
+soon as it is activated. ``patches/0002-…`` makes activation hold the present pose; the launch
+refuses an ``openarm_hardware`` whose library was not compiled with it.
+
 Usage::
 
     ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
@@ -42,6 +46,7 @@ Usage::
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 from launch import LaunchContext, LaunchDescription
@@ -59,6 +64,9 @@ _RIGHT_CAN_INTERFACE = "openarm_right"
 # (`left_joint_trajectory_controller` / `right_joint_trajectory_controller`), not
 # `forward_position_controller` (which takes `Float64MultiArray`, not `JointTrajectory`).
 _ROBOT_CONTROLLER = "joint_trajectory_controller"
+
+# What only a plugin compiled with patches/0002 logs on activation.
+_HOLDS_ITS_POSE = "activated, holding its present pose"
 
 
 def _require_host_confined_graph(context: LaunchContext) -> list[Any]:
@@ -79,6 +87,24 @@ def _require_host_confined_graph(context: LaunchContext) -> list[Any]:
         os.environ,
         included_by_deploy="hal_mode" in context.launch_configurations,
     )
+    return []
+
+
+def _require_hold_on_activate(context: LaunchContext) -> list[Any]:
+    """Refuse an `openarm_hardware` built without patches/0002: it moves both arms to zero."""
+    from ament_index_python.packages import get_package_prefix
+    from openral_core.exceptions import ROSConfigError
+
+    # The library, not a file beside it: `colcon build --symlink-install` links those to the
+    # source, which may be patched and not rebuilt.
+    library = Path(get_package_prefix("openarm_hardware")) / "lib/libopenarm_hardware.so"
+    if not library.is_file() or _HOLDS_ITS_POSE.encode() not in library.read_bytes():
+        raise ROSConfigError(
+            f"{library} is missing or was built without openral_hal_openarm's "
+            "patches/0002-openarm-hardware-hold-present-pose-on-activate.patch: activating it "
+            "moves both arms to zero, unramped. Apply the patch to openarm_ros2 and rebuild "
+            "(packages/openral_hal_openarm/README.md)."
+        )
     return []
 
 
@@ -111,6 +137,7 @@ def generate_launch_description() -> LaunchDescription:
                 description="SocketCAN interface for the right arm's motor bus.",
             ),
             OpaqueFunction(function=_require_host_confined_graph),
+            OpaqueFunction(function=_require_hold_on_activate),
             real_bringup,
         ]
     )

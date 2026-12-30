@@ -10,26 +10,32 @@ where one is needed (``sros2_env``, skipped without a sourced ROS 2).
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from openral_core import RobotDescription
+import structlog
+from openral_core import RobotDescription, ros_security
 from openral_core.exceptions import ROSConfigError
 from openral_core.ros_security import (
     DEFAULT_ENCLAVE,
     HAL_ENCLAVE,
     KERNEL_ENCLAVE,
+    LAUNCH_ENCLAVE,
     OPENRAL_ENCLAVES,
     OPERATOR_ENCLAVE,
     default_operator_enclave,
+    keystore_in_use,
     render_sros2_policy,
     require_secure_ros_graph,
+    running_robot_security,
 )
 
-from tests.unit.conftest import skip_without_sros2
+from tests.unit.conftest import skip_without_sros2, visible
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -74,6 +80,16 @@ def test_only_the_kernel_may_serve_the_estop_reset() -> None:
         assert served == (enclave == KERNEL_ENCLAVE), enclave
 
 
+def test_only_the_launch_reconfigures_the_skill_runner() -> None:
+    """Its parameters hold the real-robot gates; the launch configures it."""
+    policy = render_sros2_policy({})
+    for enclave in OPENRAL_ENCLAVES:
+        requests = _denied(policy, enclave, "services", "request")
+        for service in ("change_state", "set_parameters", "set_parameters_atomically"):
+            allowed = f"/openral_skill_runner/{service}" not in requests
+            assert allowed == (enclave in (KERNEL_ENCLAVE, LAUNCH_ENCLAVE)), (enclave, service)
+
+
 def test_only_the_operator_jogs_and_only_the_kernel_serves_the_jog() -> None:
     """#847: jog_start clears the latch like a reset; a jog step moves the arm."""
     policy = render_sros2_policy({})
@@ -115,6 +131,24 @@ def test_a_non_numeric_domain_is_refused_with_a_real_keystore(
         require_secure_ros_graph({**sros2_env("23"), "ROS_DOMAIN_ID": "abc"})
 
 
+def test_a_keystore_from_before_the_skill_runner_was_protected_works_with_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openral_cli.security import generate_keystore
+
+    skip_without_sros2()
+    protected = tuple(n for n in ros_security._PROTECTED_NODES if n != "openral_skill_runner")
+    env = {"ROS_SECURITY_ENABLE": "true", "ROS_SECURITY_STRATEGY": "Enforce", "ROS_DOMAIN_ID": "33"}
+    for name in ("new", "old"):
+        if name == "old":
+            monkeypatch.setattr(ros_security, "_PROTECTED_NODES", protected)
+        generate_keystore(render_sros2_policy({}), tmp_path / name, domain="33")
+        with structlog.testing.capture_logs() as logs:
+            require_secure_ros_graph({**env, "ROS_SECURITY_KEYSTORE": str(tmp_path / name)})
+        events = [log["event"] for log in logs]
+        assert events == (["ros_security.keystore_outdated"] if name == "old" else [])
+
+
 def test_an_exported_enclave_wins_over_the_operator_default() -> None:
     env = {"ROS_SECURITY_ENABLE": "true", "ROS_SECURITY_ENCLAVE_OVERRIDE": "/openral/hal"}
     default_operator_enclave(env)
@@ -122,6 +156,118 @@ def test_an_exported_enclave_wins_over_the_operator_default() -> None:
     unsecured: dict[str, str] = {}
     default_operator_enclave(unsecured)
     assert unsecured == {}
+
+
+@pytest.mark.parametrize(
+    "runs", ["here", "without its kernel", "in a container", "as another user"]
+)
+def test_force_does_not_replace_the_keystore_of_a_running_robot(runs: str, tmp_path: Path) -> None:
+    """New commands would get the new keys, which the running kernel does not trust.
+
+    In a container the keystore is mounted at another path; another user's is not readable.
+    """
+    from openral_cli.main import app
+    from typer.testing import CliRunner
+
+    skip_without_sros2()
+    keystore = tmp_path / "openarm"
+    args = ["security", "init", "openarm", "--keystore", str(keystore), "--domain-id", "43"]
+    assert CliRunner().invoke(app, args).exit_code == 0
+    before = (keystore / "enclaves" / "cert.pem").read_bytes()
+    env = {
+        **os.environ,
+        "ROS_SECURITY_ENABLE": "true",
+        "ROS_SECURITY_KEYSTORE": "openarm",
+        "ROS_SECURITY_ENCLAVE_OVERRIDE": KERNEL_ENCLAVE,
+    }
+    if runs == "without its kernel":  # the HAL drives the motors, and also needs these keys
+        env["ROS_SECURITY_ENCLAVE_OVERRIDE"] = HAL_ENCLAVE
+    if runs in ("here", "without its kernel"):
+        kernel = visible(subprocess.Popen(["sleep", "60"], env=env, cwd=tmp_path))
+    elif runs == "as another user":
+        if os.getuid() != 0:
+            pytest.skip("starts a process of another user")
+        kernel = visible(
+            subprocess.Popen(
+                ["/x/safety_kernel_node", "60"], executable="/usr/bin/sleep", user=65534
+            )
+        )
+    else:
+        if subprocess.run(["unshare", "-rm", "true"], capture_output=True, check=False).returncode:
+            pytest.skip("lacks the Linux rights for a user and mount namespace")
+        (tmp_path / "keys").mkdir()
+        inside = f"mount --bind {keystore} {tmp_path}/keys && echo up && exec sleep 60"
+        kernel = subprocess.Popen(
+            ["unshare", "-rm", "sh", "-c", inside],
+            env={**env, "ROS_SECURITY_KEYSTORE": f"{tmp_path}/keys"},
+            stdout=subprocess.PIPE,
+        )
+        assert kernel.stdout is not None
+        assert kernel.stdout.readline() == b"up\n"
+    try:
+        refused = CliRunner().invoke(app, [*args, "--force"])
+    finally:
+        kernel.kill()
+        kernel.wait()
+    assert refused.exit_code == 1
+    assert "a running robot uses, or may use" in refused.output
+    assert (keystore / "enclaves" / "cert.pem").read_bytes() == before
+    assert CliRunner().invoke(app, [*args, "--force"]).exit_code == 0
+
+
+def _as_nobody(check: Callable[[], bool], before: Callable[[], None] = lambda: None) -> bool:
+    """``check`` in a fork without root: that user may not be able to read this interpreter."""
+    shell = os.fork()
+    if shell == 0:
+        true = False
+        try:
+            before()
+            os.setgroups([])
+            os.setresgid(65534, 65534, 65534)
+            os.setresuid(65534, 65534, 65534)
+            true = check()
+        finally:
+            os._exit(0 if true else 3)
+    return os.waitstatus_to_exitcode(os.waitpid(shell, 0)[1]) == 0
+
+
+def test_a_host_that_hides_other_users_processes_gives_no_keys() -> None:
+    """``/proc`` mounted with hidepid=1 refuses even their command line."""
+    if os.getuid() != 0:
+        pytest.skip("needs root to mount /proc")
+    mount = "mount --make-rprivate / && mount -t proc -o hidepid=1 proc /proc"
+    probe = ["unshare", "-m", "sh", "-c", mount]
+    if subprocess.run(probe, capture_output=True, check=False).returncode:
+        pytest.skip("lacks the Linux rights to mount /proc")
+
+    def _hide() -> None:
+        os.unshare(os.CLONE_NEWNS)
+        subprocess.run(mount, shell=True, check=True)
+
+    assert _as_nobody(lambda: running_robot_security("43") == {}, before=_hide)
+
+
+def test_a_kernel_with_more_rights_than_the_shell_counts_as_running() -> None:
+    """Linux then refuses its environment to its own user, e.g. with CAP_SYS_NICE from systemd."""
+    if os.getuid() != 0 or shutil.which("setpriv") is None:
+        pytest.skip("needs root and setpriv to give one process of a user more rights")
+    user = ["setpriv", "--reuid", "65534", "--regid", "65534", "--clear-groups"]
+    more = ["--inh-caps", "+sys_nice", "--ambient-caps", "+sys_nice"]
+    if subprocess.run([*user, *more, "true"], capture_output=True, check=False).returncode:
+        pytest.skip("lacks the Linux rights to give a process CAP_SYS_NICE")
+    kernel = subprocess.Popen(
+        [*user, *more, "bash", "-c", "echo up; exec -a /x/safety_kernel_node sleep 60"],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert kernel.stdout is not None
+        assert kernel.stdout.readline() == b"up\n"
+        while b"safety_kernel_node" not in Path(f"/proc/{kernel.pid}/cmdline").read_bytes()[:30]:
+            time.sleep(0.01)
+        assert _as_nobody(lambda: keystore_in_use(Path("/tmp")))
+    finally:
+        kernel.kill()
+        kernel.wait()
 
 
 def test_force_regenerates_and_a_refused_init_keeps_the_keystore(tmp_path: Path) -> None:
@@ -155,6 +301,63 @@ def test_force_regenerates_and_a_refused_init_keeps_the_keystore(tmp_path: Path)
     )
 
 
+def test_init_works_with_the_cryptography_openral_installs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ros2 finds the venv's newer cryptography when a venv is on PYTHONPATH; sros2 then
+    failed with "curve must be an EllipticCurve instance"."""
+    import cryptography
+    from openral_cli.security import generate_keystore
+
+    skip_without_sros2()
+    ours = Path(cryptography.__file__).parents[1]
+    monkeypatch.setenv("PYTHONPATH", f"{ours}{os.pathsep}{os.environ.get('PYTHONPATH', '')}")
+    keystore = tmp_path / "keystore"
+    generate_keystore(render_sros2_policy({}), keystore, domain="43")
+    assert require_secure_ros_graph(_secured(keystore, "43")) == keystore
+
+
+def test_without_cryptography_the_missing_ros2_part_is_named() -> None:
+    """cryptography comes with sros2; its absence must not hide what ros2 says itself."""
+    import sys
+
+    from openral_cli.security import _ROS2_WITH_CURVE_FIX
+
+    done = subprocess.run(  # -S: a Python without any installed package
+        [sys.executable, "-S", "-E", "-c", _ROS2_WITH_CURVE_FIX, "security"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "No module named 'ros2cli'" in done.stderr, done.stderr
+
+
+def test_init_names_the_missing_openssl_before_it_makes_a_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    from openral_cli.security import generate_keystore
+
+    skip_without_sros2()
+    only_ros2 = tmp_path / "bin"
+    only_ros2.mkdir()
+    (only_ros2 / "ros2").symlink_to(str(shutil.which("ros2")))
+    monkeypatch.setenv("PATH", str(only_ros2))
+    with pytest.raises(ROSConfigError, match="apt install openssl"):
+        generate_keystore(render_sros2_policy({}), tmp_path / "keystore", domain="43")
+    assert not (tmp_path / "keystore").exists()
+
+
+def test_init_of_an_unknown_robot_is_one_line() -> None:
+    from openral_cli.main import app
+    from typer.testing import CliRunner
+
+    result = CliRunner().invoke(app, ["security", "init", "no_such_robot"])
+    assert result.exit_code == 1
+    assert "openral security init: robot manifest for 'no_such_robot' not found" in result.output
+
+
 def _secured(keystore: Path, domain: str) -> dict[str, str]:
     return {
         "ROS_SECURITY_ENABLE": "true",
@@ -183,18 +386,21 @@ def test_the_domain_is_read_from_the_signed_governance(
 
 def test_an_allow_everything_keystore_is_refused(tmp_path: Path) -> None:
     """`ros2 security create_enclave` signs allow-all permissions: valid, but not a policy."""
+    from openral_cli.security import _require_tools, _ros2_command
+
     skip_without_sros2()
+    ros2 = _ros2_command(_require_tools())
     keystore = tmp_path / "plain"
     env = {**os.environ, "ROS_DOMAIN_ID": "33"}
     subprocess.run(
-        ["ros2", "security", "create_keystore", str(keystore)],
+        [*ros2, "security", "create_keystore", str(keystore)],
         env=env,
         capture_output=True,
         check=True,
     )
     for enclave in OPENRAL_ENCLAVES:
         subprocess.run(
-            ["ros2", "security", "create_enclave", str(keystore), enclave],
+            [*ros2, "security", "create_enclave", str(keystore), enclave],
             env=env,
             capture_output=True,
             check=True,

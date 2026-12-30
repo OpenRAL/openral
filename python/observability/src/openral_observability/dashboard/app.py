@@ -66,8 +66,14 @@ from openral_core import (
     pseudonymous_actor_id,
     robot_secret_path,
 )
+from openral_core.exceptions import ROSConfigError
 from openral_core.robot_ui import CORRELATION_ID_PATTERN
 from openral_core.ros_log_dir import writable_ros_log_dir
+from openral_core.ros_security import (
+    missing_keys_hint,
+    ros_security_enabled,
+    running_robot_security,
+)
 from openral_core.stop_epoch import KernelStatus, StopAcknowledgement, UnansweredReset
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
@@ -947,15 +953,36 @@ def _estop_missing(receivers: list[str], robot_hal: str | None) -> list[str]:
     return [name for name in (KERNEL_NODE, robot_hal) if name and name not in receivers]
 
 
-def _estop_unconfirmed(receivers: list[str], missing: list[str]) -> JSONResponse:
+def _estop_unconfirmed(
+    receivers: list[str], missing: list[str], robot_hal: str | None = None
+) -> JSONResponse:
     """503: the stop was published, but ``missing`` is not known to have heard it.
 
     Nothing missing: the kernel is subscribed, but its status never showed the stop.
 
     Never "failed": discovery may be slow and the stop may still land. What to do comes first:
-    the console cuts an error at 200 characters.
+    the console cuts an error at 200 characters. The log says in full that a robot under SROS2
+    may be out of sight: that text can name keystore paths, and other hosts may press E-STOP.
     """
     domain = os.environ.get("ROS_DOMAIN_ID", "").strip() or "0"
+    reason = f"Received by: {', '.join(receivers) or 'none'}."
+    hint = ""
+    with contextlib.suppress(Exception):  # reason: the answer must go out, e.g. on a full disk
+        if missing and not ros_security_enabled(os.environ):
+            hint = missing_keys_hint(os.environ, robot_hal=robot_hal).strip()
+            try:
+                found = bool(running_robot_security(domain, robot_hal=robot_hal))
+            except ROSConfigError:
+                found = True
+            if found:
+                reason = "It runs under SROS2: see the dashboard's log."
+        _logger.error(
+            "dashboard.estop_unconfirmed",
+            domain=domain,
+            receivers=receivers,
+            missing=missing,
+            hint=hint,
+        )
     return JSONResponse(
         {
             "ok": False,
@@ -965,8 +992,7 @@ def _estop_unconfirmed(receivers: list[str], missing: list[str]) -> JSONResponse
             "acknowledged": False,
             "error": "E-STOP NOT CONFIRMED: assume the robot moves, use its hardware E-stop. "
             + (
-                f"Not on ROS_DOMAIN_ID={domain}: {', '.join(missing)}. "
-                f"Received by: {', '.join(receivers) or 'none'}."
+                f"Not on ROS_DOMAIN_ID={domain}: {', '.join(missing)}. {reason}"
                 if missing
                 else f"{KERNEL_NODE} is on ROS_DOMAIN_ID={domain} but did not report the stop."
             ),
@@ -1068,13 +1094,7 @@ async def _send_estop(  # noqa: PLR0912  # reason: one stop, sent and then waite
         with contextlib.suppress(Exception):
             _logger.error("dashboard.estop_confirm_failed", error=str(exc))
         return await _estop_trigger_response(robot_hal, ack)
-    _logger.error(
-        "dashboard.estop_unconfirmed",
-        domain=os.environ.get("ROS_DOMAIN_ID", ""),
-        receivers=receivers,
-        missing=missing,
-    )
-    return _estop_unconfirmed(receivers, missing)
+    return _estop_unconfirmed(receivers, missing, robot_hal)
 
 
 async def _estop_receivers_from_cli(ros2: str) -> list[str]:
@@ -1258,7 +1278,7 @@ async def _estop_trigger_response(  # noqa: PLR0912  # reason: one branch per ou
                 # Listed, yet our publisher matched nothing: the kernel did not hear it.
                 if not missing and not started:
                     missing = [KERNEL_NODE]
-                return _estop_unconfirmed(receivers, missing)
+                return _estop_unconfirmed(receivers, missing, robot_hal)
             await asyncio.sleep(0.2)
     except asyncio.CancelledError:  # the dashboard is shutting down: the stop goes on without it
         going_away = True

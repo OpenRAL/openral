@@ -77,6 +77,7 @@ from openral_hal.ros_control import DownstreamStopReport
 if TYPE_CHECKING:
     # Import only for type checking — lerobot is optional at runtime.
     from lerobot.robots import Robot as _LeRobotRobot
+    from lerobot.robots.so_follower import SO100Follower
     from lerobot.robots.so_follower import SOFollowerRobotConfig as _SOFollowerRobotConfig
 
 __all__ = ["SO100_DESCRIPTION", "SO100FollowerHAL", "so100_with_sensors"]
@@ -504,46 +505,7 @@ class SO100FollowerHAL(HALBase):
                 raise ROSRuntimeError(f"Injected robot connect() failed: {exc}") from exc
             self._robot = self._injected_robot
         else:
-            try:
-                from lerobot.robots.so_follower import (  # noqa: PLC0415
-                    SO100Follower,
-                    SOFollowerRobotConfig,
-                )
-            except ModuleNotFoundError as exc:
-                raise ROSConfigError(
-                    "lerobot is not installed. Install it with: "
-                    "uv add lerobot --package openral-hal"
-                ) from exc
-
-            from pathlib import Path  # noqa: PLC0415
-
-            cfg: _SOFollowerRobotConfig = SOFollowerRobotConfig(
-                port=self._port,
-                id=self._id,  # calibration identity → <calibration_dir>/<id>.json
-                # None → lerobot's default HF cache dir; a path → the deploy's
-                # committed calibration (see __init__).
-                calibration_dir=Path(self._calibration_dir) if self._calibration_dir else None,
-                max_relative_target=self._max_relative_target,
-                # Explicit, not lerobot's default: torque off on disconnect is
-                # the category-0 stop this HAL's e-stop relies on (#526).
-                disable_torque_on_disconnect=True,
-                use_degrees=True,  # adapter converts degrees ↔ radians
-            )
-            try:
-                robot = SO100Follower(cfg)
-            except ImportError as exc:
-                # lerobot>=0.7's SerialMotorsBus checks for `rustypot` with
-                # `require_package`, which raises a plain ImportError (no `.name`);
-                # surface a typed config error instead of the raw traceback.
-                raise ROSConfigError(
-                    f"SO-100 driver dependency missing: {exc}. "
-                    "Install with: uv add 'lerobot[feetech]' --package openral-hal"
-                ) from exc
-            if not os.path.exists(self._port):
-                raise ROSConfigError(
-                    f"SO-100 serial port {self._port!r} does not exist. "
-                    "Connect the arm via USB, or pass --port /dev/ttyUSBn."
-                )
+            robot = self._build_robot()
             _hold_pose_on_torque_enable(robot.bus)
             # Arm the out-of-process torque-off watcher BEFORE lerobot's
             # connect() enables torque, so no window exists in which a SIGKILL
@@ -584,6 +546,88 @@ class SO100FollowerHAL(HALBase):
         self._last_obs_time = time.monotonic()
         self._last_stop_report = None
         log.info("hal.connect", robot="so100_follower", port=self._port)
+
+    def _build_robot(self) -> SO100Follower:
+        """Build lerobot's ``SO100Follower`` for the port, without opening it.
+
+        Raises:
+            ROSConfigError: ``lerobot`` or its motor driver is missing, or the port
+                does not exist.
+        """
+        try:
+            from lerobot.robots.so_follower import (  # noqa: PLC0415
+                SO100Follower,
+                SOFollowerRobotConfig,
+            )
+        except ModuleNotFoundError as exc:
+            raise ROSConfigError(
+                "lerobot is not installed. Install it with: uv add lerobot --package openral-hal"
+            ) from exc
+
+        from pathlib import Path  # noqa: PLC0415
+
+        cfg: _SOFollowerRobotConfig = SOFollowerRobotConfig(
+            port=self._port,
+            id=self._id,  # calibration identity → <calibration_dir>/<id>.json
+            # None → lerobot's default HF cache dir; a path → the deploy's
+            # committed calibration (see __init__).
+            calibration_dir=Path(self._calibration_dir) if self._calibration_dir else None,
+            max_relative_target=self._max_relative_target,
+            # Explicit, not lerobot's default: torque off on disconnect is
+            # the category-0 stop this HAL's e-stop relies on (#526).
+            disable_torque_on_disconnect=True,
+            use_degrees=True,  # adapter converts degrees ↔ radians
+        )
+        try:
+            robot = SO100Follower(cfg)
+        except ImportError as exc:
+            # lerobot>=0.7's SerialMotorsBus checks for `rustypot` with
+            # `require_package`, which raises a plain ImportError (no `.name`);
+            # surface a typed config error instead of the raw traceback.
+            raise ROSConfigError(
+                f"SO-100 driver dependency missing: {exc}. "
+                "Install with: uv add 'lerobot[feetech]' --package openral-hal"
+            ) from exc
+        if not os.path.exists(self._port):
+            raise ROSConfigError(
+                f"SO-100 serial port {self._port!r} does not exist. "
+                "Connect the arm via USB, or pass --port /dev/ttyUSBn."
+            )
+        return robot
+
+    def read_state_torque_free(self) -> JointState:
+        """Open the port, read the joints once and close it, writing nothing to the servos.
+
+        For looking at an arm (``openral connect``): ``connect()`` enables torque, and
+        ``disconnect()`` cuts it, which drops a raised arm. Here torque stays as it is.
+        Angles use the calibration stored in the servos.
+
+        Raises:
+            ROSConfigError: As ``connect()``, or a ``robot`` was injected (no serial port).
+            ROSRuntimeError: Already connected, the port is held by another process, a
+                servo does not answer, or its stored calibration is empty.
+        """
+        if self._injected_robot is not None:
+            raise ROSConfigError("read_state_torque_free() reads a serial port, not a robot.")
+        if self._connected or self._estop_robot is not None:
+            raise ROSRuntimeError(f"SO100FollowerHAL(port={self._port!r}) is already connected.")
+        bus = self._build_robot().bus
+        try:
+            bus.connect()
+            bus.calibration = bus.read_calibration()
+            read = bus.sync_read("Present_Position", num_retry=2)
+        except Exception as exc:
+            raise ROSRuntimeError(
+                f"Cannot read the SO-100/SO-101 on {self._port!r}: {exc}. Check the 12 V "
+                "supply and that no deploy holds the port."
+            ) from exc
+        finally:
+            bus.disconnect(disable_torque=False)
+        return JointState(
+            name=_SO100_JOINT_NAMES,
+            position=self._obs_to_positions({f"{name}.pos": v for name, v in read.items()}),
+            stamp_ns=time.time_ns(),
+        )
 
     def _preflight_servo_ping(self, robot: _LeRobotRobot) -> None:
         """Ping every servo so a dark/half-powered bus fails LOUD at connect.

@@ -207,6 +207,8 @@ TARGETS=(
     tests/integration/test_cyclone_rediscovery_live.py
     # ADR-0130: each SROS2 enclave gets exactly its surfaces under Enforce; keyless participants are shut out.
     tests/integration/test_sros2_enclaves_live.py
+    # ADR-0130: every E-STOP source still latches the real kernel under Enforce.
+    tests/integration/test_sros2_estop_sources_live.py
     # Opt-in /cmd_vel relay for body_twist robots without base_joints: real
     # relay + real kernel booted from r1pro -- chunk content, one stale zero,
     # over-speed veto, and refusal of a base_joints manifest.
@@ -271,6 +273,14 @@ TARGETS=(
 # MUJOCO_GL=osmesa (the image ships libosmesa6). A ROS-gated file that cannot run
 # here is named with its reason in tests/unit/test_ros_live_targets.py, NOT_IN_THE_LIVE_SUITE.
 ISOLATED_TARGETS=(
+    # Builds the patched OpenArm driver from its pinned sources: the arms hold still at start.
+    tests/integration/test_openarm_holds_on_activate.py
+    # Starts processes with a real SROS2 keystore and looks for them; no node.
+    tests/unit/test_operator_cli_robot_scope.py
+    # A deploy's domain and SROS2 keystore checks, against a real keystore.
+    tests/unit/test_dds_scope_guard.py
+    # The OpenArm HAL drives a real controller_manager over ros2_control's mock hardware.
+    tests/sim/test_openarm_hal_ros2_control.py
     # Both assert on who publishes a shared topic (/openral/attachment_state
     # publisher count; the camera mount on /tf_static), so a node an earlier
     # test in the shared interpreter left behind fails them (docker-build
@@ -453,6 +463,7 @@ ISOLATED_TARGETS=(
     tests/unit/test_resolution_ab_pairing.py
     tests/unit/test_ros2_image_sensor_reader.py
     tests/unit/test_safety_supervisor_per_mode.py
+    tests/unit/test_ros_security.py
     # Its _peer_params tests load the launch file too: they ran on no CI surface.
     tests/unit/test_scene_peers.py
     tests/unit/test_skill_runner_deadline.py

@@ -102,6 +102,7 @@ def estop_reset_command(
 
     from openral_core.ros_security import (  # noqa: PLC0415  # reason: lazy CLI import
         default_operator_enclave,
+        missing_keys_hint,
     )
     from openral_core.stop_epoch import START_GATE_NODE  # noqa: PLC0415  # reason: lazy CLI import
 
@@ -120,7 +121,8 @@ def estop_reset_command(
                 f"openral estop reset: {RESET_SERVICE} not offered after "
                 f"{service_timeout_s:.1f} s — is the safety kernel running on "
                 f"ROS_DOMAIN_ID={os.environ.get('ROS_DOMAIN_ID', '').strip() or '0'}"
-                f"{'' if robot else ' (a real deploy: pass --robot <id>)'}? Nothing cleared.",
+                f"{'' if robot else ' (a real deploy: pass --robot <id>)'}? Nothing cleared."
+                f"{missing_keys_hint(os.environ)}",
                 err=True,
             )
             raise typer.Exit(code=3)
