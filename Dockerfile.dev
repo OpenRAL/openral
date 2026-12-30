@@ -62,8 +62,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     # `docker/inference/Dockerfile.x86` both install it; the dev shell must
     # match or it debugs a different transport than it deploys.
     ros-${ROS_DISTRO}-rmw-cyclonedds-cpp \
-    # `openral security init` (SROS2 keystores), as in docker/inference/Dockerfile.x86.
-    ros-${ROS_DISTRO}-sros2 openssl \
     && rm -rf /var/lib/apt/lists/*
 
 # Cyclone is the default RMW (see the apt block above). Override at run time

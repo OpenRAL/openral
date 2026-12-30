@@ -25,14 +25,16 @@ in ``tests/conftest.py`` because it only matters when running tests under
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import logging
 import os
 import pathlib
 import signal
+import socket
 import sys
 import warnings
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 
 import pytest
 import structlog
@@ -163,7 +165,12 @@ def _release_ros_nodes() -> list[str]:
 
     ``rclpy.shutdown()`` ends no DDS participant: that takes ``destroy_node()``, or the garbage
     collector at some later time. Until then the middleware goes on answering for the node, on
-    both RMWs, and a later test in the same ROS domain finds a reader that nobody spins.
+    both RMWs, and a later test in the same ROS domain finds a reader that nobody spins. For a
+    lifecycle node ``destroy_node()`` is not enough either: its state machine holds the ROS node.
+
+    A destroyed node keeps its participant while an action client or server of it exists, and
+    ``destroy_node()`` ends neither: ``ros_action_rskill`` holds its last client on purpose until
+    the next one, so those are destroyed here too.
     """
     rclpy_node = sys.modules.get("rclpy.node")  # never import it here: without it, no node
     if rclpy_node is None:
@@ -173,22 +180,146 @@ def _release_ros_nodes() -> list[str]:
         try:
             name, runs = node.get_fully_qualified_name(), node.context.ok()
         except (AttributeError, RuntimeError):  # half made, or destroyed (InvalidHandle)
-            continue
-        node.destroy_node()
-        if runs:
-            running.append(name)
+            pass
+        else:
+            node.destroy_node()
+            if runs:
+                running.append(name)
+        if state_machine := getattr(node, "_state_machine", None):
+            state_machine.destroy_when_not_in_use()
+    action = [sys.modules.get(f"rclpy.action.{side}") for side in ("client", "server")]
+    kinds = tuple(
+        getattr(module, kind)
+        for module, kind in zip(action, ("ActionClient", "ActionServer"), strict=True)
+        if module is not None
+    )
+    for waitable in [o for o in gc.get_objects() if issubclass(type(o), kinds)]:
+        # Half made, or its node has already let go of it: the handle is freed before that.
+        with contextlib.suppress(AttributeError, RuntimeError, ValueError):
+            waitable.destroy()
     return running
 
 
 @pytest.fixture(autouse=True, scope="module")
 def _no_ros_node_outlives_its_file(request: pytest.FixtureRequest) -> Iterator[None]:
-    """Release the nodes that a test file has shut down, and fail for one that still runs."""
+    """Release the nodes that a test file has shut down, and fail for one that still runs.
+
+    The next file starts on the run's graph again: ``start_kernel`` and others leave their own
+    domain in the environment.
+    """
     yield
+    if not _asks_for_hardware(request.config):
+        _join_run_graph(request.config)
     running = _release_ros_nodes()
     assert not running, f"{request.path.name} leaves ROS nodes running in this process: {running}"
 
 
-def pytest_configure() -> None:
+# ── No test talks to a robot (except tests/hil under --hil) ─────────────────
+# Tests publish e-stops and arm commands on the topics a robot listens to. On a lab computer
+# the shell often exports the robot's ROS_DOMAIN_ID, and ROS's default domain and discovery
+# range reach every robot on the network. So a run gets a domain of its own, on this host
+# only. It is set in the environment before any test file is imported: a module-level
+# ``rclpy.init()``, a session fixture and every child process take it from there. A test that
+# sets a domain itself still can.
+#: 215-230 lie above Linux's ephemeral ports; the rest are for when those are taken. All are
+#: reserved (``openral_core.ros_graph_scope.RESERVED_DOMAINS``), as are the 100-199 of the
+#: ``ros_domain`` fixture and the 50-99 of ``isolated_domain_id``: no robot derives one.
+_RUN_DOMAINS: tuple[int, ...] = (*range(215, 231), *range(200, 215))
+#: Cleared for the run. Peers and vendor config files reach other hosts whatever the range says,
+#: and a robot's SROS2 keystore has no permissions for the run's domain.
+_SHELL_GRAPH_ENV = (
+    "ROS_LOCALHOST_ONLY",
+    "ROS_STATIC_PEERS",
+    "ROS_DISCOVERY_SERVER",
+    "CYCLONEDDS_URI",
+    "FASTRTPS_DEFAULT_PROFILES_FILE",
+    "FASTDDS_DEFAULT_PROFILES_FILE",
+    "FASTDDS_ENVIRONMENT_FILE",
+    "ZENOH_SESSION_CONFIG_URI",
+    "ZENOH_ROUTER_CONFIG_URI",
+    "ZENOH_CONFIG_OVERRIDE",
+    "ROS_SECURITY_ENABLE",
+    "ROS_SECURITY_STRATEGY",
+    "ROS_SECURITY_KEYSTORE",
+    "ROS_SECURITY_ENCLAVE_OVERRIDE",
+)
+#: It knows no range at all, so a run falls back to ROS's default middleware.
+_NETWORK_ONLY_RMW = "rmw_zenoh_cpp"
+#: The domains that the shell exported (and that of an outer run): a robot put by hand on a
+#: domain that tests use. No test picks one of them; child processes read it too.
+_SHELL_DOMAINS_ENV = "OPENRAL_TEST_SHELL_ROS_DOMAINS"
+_RUN_DOMAIN_KEY = pytest.StashKey[int]()
+
+
+def _asks_for_hardware(config: pytest.Config) -> bool:
+    return bool(config.getoption("--hil", default=False))
+
+
+def _claim_run_domain(config: pytest.Config) -> int:
+    """A domain that no other test run on this host has, claimed until this process ends.
+
+    The claim is an abstract socket name: the kernel drops it with the process. Where there is
+    none (not Linux), or all are taken, runs may share a domain with each other.
+    """
+    start = os.getpid() % 16
+    order = [*_RUN_DOMAINS[start:16], *_RUN_DOMAINS[:start], *_RUN_DOMAINS[16:]]
+    free = [d for d in order if str(d) not in os.environ[_SHELL_DOMAINS_ENV].split()]
+    if sys.platform == "linux":
+        for domain in free:
+            claim = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            try:
+                claim.bind(f"\0openral-test-ros-domain-{domain}")
+            except OSError:
+                claim.close()
+                continue
+            config.add_cleanup(claim.close)
+            return domain
+    return free[0]
+
+
+def _join_run_graph(config: pytest.Config) -> None:
+    os.environ["ROS_DOMAIN_ID"] = str(config.stash[_RUN_DOMAIN_KEY])
+    os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
+    for name in _SHELL_GRAPH_ENV:
+        os.environ.pop(name, None)
+    if os.environ.get("RMW_IMPLEMENTATION", "").strip() == _NETWORK_ONLY_RMW:
+        del os.environ["RMW_IMPLEMENTATION"]
+
+
+def pytest_report_header(config: pytest.Config) -> str:
+    """Say which ROS graph the tests use, so that a person can look into it."""
+    if _asks_for_hardware(config):
+        return "ROS graph: this shell's own (--hil)"
+    middleware = os.environ.get("RMW_IMPLEMENTATION") or "ROS's default middleware"
+    domain = config.stash[_RUN_DOMAIN_KEY]
+    return f"ROS graph: ROS_DOMAIN_ID={domain}, on this host only ({middleware})"
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: Sequence[pytest.Item]) -> None:
+    """Refuse to run any other test together with the hardware tests: it would reach the robot."""
+    if not _asks_for_hardware(config):
+        return
+    paths = {i.path.resolve() for i in items}  # it may be named through a link to the repo
+    others = {p for p in paths if not p.is_relative_to(_REPO_ROOT / "tests" / "hil")}
+    if others:
+        raise pytest.UsageError(
+            "--hil runs on the robot's own ROS graph, so it takes files in tests/hil only, not "
+            + ", ".join(sorted(map(str, others)))
+        )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Give the run its ROS graph, and let its child processes hear SIGINT and SIGHUP."""
+    if not _asks_for_hardware(config):
+        known = {*os.environ.get(_SHELL_DOMAINS_ENV, "").split()}
+        known |= {*os.environ.get("ROS_DOMAIN_ID", "").split()}
+        os.environ[_SHELL_DOMAINS_ENV] = " ".join(sorted(known))
+        config.stash[_RUN_DOMAIN_KEY] = _claim_run_domain(config)
+        _join_run_graph(config)
+    _hear_signals()
+
+
+def _hear_signals() -> None:
     """Let the processes that tests start hear SIGINT and SIGHUP, however pytest was started.
 
     A shell script's ``&`` starts it with SIGINT ignored, ``nohup`` with SIGHUP, and children

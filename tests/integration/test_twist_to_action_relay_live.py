@@ -32,13 +32,9 @@ import pytest
 
 from tests.sim.safety._kernel_subprocess import (
     activate_kernel_node,
-    isolated_domain_id,
     start_kernel,
     terminate_kernel,
 )
-
-# Own DDS domain before any rclpy import; the subprocesses inherit it.
-os.environ.setdefault("ROS_DOMAIN_ID", str(isolated_domain_id()))
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("OPENRAL_TEST_ROS_LIVE"),

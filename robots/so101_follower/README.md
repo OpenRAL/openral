@@ -130,7 +130,7 @@ revision, it is what a bare `openral detect` resolves to; select an SO-100 with
 `--robot so100`. Use detection to validate/write robot-owned facts:
 
 ```bash
-openral connect --robot so101                    # read the joints; never powers a motor
+openral connect --robot so101                    # smoke-test the serial link
 openral detect \
     --output robots/so101_follower/robot.yaml
 ```

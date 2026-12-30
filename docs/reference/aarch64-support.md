@@ -175,9 +175,10 @@ resolved element name, not on a platform guess.
 
 The NVMM policy leg (`video/x-raw(memory:NVMM)` caps, the default for
 `PipelineSpec.enable_nvmm`) needs the private OpenRAL Pro TensorRT/NVMM runtime
-to consume the `NvBufSurface`; without it the reader reports a bus error by
-design (CLAUDE.md §1.4, no silent fallback). Pass `enable_nvmm: false` in
-`backend_params` for a system-memory-only Jetson host.
+to consume the `NvBufSurface`. Without it, or when it is installed but refuses to
+load, the reader takes system-memory frames and logs
+`gstreamer_reader.nvmm_fallback`; the object detector picks its tier by the memory of
+the frames it gets, so it then runs its open ONNX tier. `enable_nvmm: false` in `backend_params` says so up front.
 
 ## Related
 

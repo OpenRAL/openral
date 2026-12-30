@@ -712,7 +712,6 @@ class TelemetryStore:
             self._topics["safety"]["estopped"] = bool(value)
             if value:
                 self._count_stop()
-                self._forget_kernel_count()
             payload = self._snapshot_locked()
         self._publish(payload)
 
@@ -745,13 +744,6 @@ class TelemetryStore:
         """
         with self._lock:
             self._count_stop()
-            self._forget_kernel_count()
-
-    def _forget_kernel_count(self) -> None:
-        """A stop the last status may not count yet: no count until the next one (lock held)."""
-        status = self._topics.get("safety_status")
-        if status:
-            status["stop_epoch"] = None
 
     def _count_stop(self) -> None:
         """One more stop, now (lock held)."""
@@ -884,7 +876,6 @@ class TelemetryStore:
                 "rskill_id": str(rskill_id),
                 "trace_id": str(trace_id),
                 "stamp_unix": float(stamp_unix),
-                "stop_epoch": int(stop_epoch),
                 # When the dashboard received it, on the same clock the rest of
                 # the snapshot uses — the publisher's stamp can be sim-time.
                 "ts_unix": now,

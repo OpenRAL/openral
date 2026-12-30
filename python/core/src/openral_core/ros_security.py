@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import email
 import email.message
-import os
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
@@ -35,11 +34,9 @@ __all__ = [
     "OPENRAL_ENCLAVES",
     "OPERATOR_ENCLAVE",
     "default_operator_enclave",
-    "missing_keys_hint",
     "render_sros2_policy",
     "require_secure_ros_graph",
     "ros_security_enabled",
-    "running_robot_security",
 ]
 
 #: rcl reads it before ``--enclave``, so it pins one process's enclave.
@@ -231,86 +228,6 @@ def default_operator_enclave(env: MutableMapping[str, str]) -> None:
         env.setdefault(ENCLAVE_OVERRIDE_ENV, OPERATOR_ENCLAVE)
 
 
-def running_robot_security(domain: str) -> dict[str, str]:
-    """The SROS2 variables of the robot running on ``domain`` on this host; empty if none.
-
-    A process without the robot's keys neither sees a secured graph nor stops it, so an
-    operator command takes them from the running robot instead of asking for four exports.
-    The sign is the safety kernel's own process: only a secured deploy puts one in
-    ``KERNEL_ENCLAVE``, and it is gone with the robot, unlike a keystore on disk, which says
-    nothing about how the robot runs. Only this user's processes are read: another user's
-    environment is not readable, and root must not take a keystore from one. A robot started
-    by another user or on another host is therefore not found, nor one in a container unless
-    this process is root too: then it is found, but its keystore path means nothing here.
-
-    Args:
-        domain: The ``ROS_DOMAIN_ID`` to look on; empty is 0, as ROS reads it.
-
-    Raises:
-        ROSConfigError: The robot runs under SROS2, but its keystore is not at that path for
-            this process: it is in a container, or was moved.
-
-    Example:
-        >>> running_robot_security("not-a-domain")
-        {}
-    """
-    names = ("ROS_SECURITY_ENABLE", "ROS_SECURITY_STRATEGY", "ROS_SECURITY_KEYSTORE")
-    elsewhere = ""
-    for proc in Path("/proc").glob("[0-9]*"):
-        try:
-            if proc.stat().st_uid != os.getuid():
-                continue
-            raw = os.fsdecode((proc / "environ").read_bytes())
-            env = dict(item.split("=", 1) for item in raw.split("\0") if "=" in item)
-            if env.get(ENCLAVE_OVERRIDE_ENV) != KERNEL_ENCLAVE or not ros_security_enabled(env):
-                continue
-            if (env.get("ROS_DOMAIN_ID") or "0") != (domain or "0"):
-                continue
-            found = {name: env[name] for name in names if name in env}
-            if keystore := found.get("ROS_SECURITY_KEYSTORE"):  # relative to the kernel's cwd
-                path = (proc / "cwd").readlink() / keystore
-                its_own = Path(f"{proc}/root{path}")
-                if not (path.is_dir() and its_own.is_dir() and path.samefile(its_own)):
-                    elsewhere = str(path)
-                    continue
-                found["ROS_SECURITY_KEYSTORE"] = str(path)
-        except OSError:  # it ended, or is not ours to read
-            continue
-        return found
-    if elsewhere:
-        raise ROSConfigError(
-            f"the robot on ROS_DOMAIN_ID={domain or '0'} runs under SROS2 and its keystore "
-            f"{elsewhere} is not on this file system. Run the command where the robot runs: "
-            "inside the container (`docker exec`). Or copy the keystore out and export the "
-            "ROS_SECURITY_* values that its deploy printed, with the new path."
-        )
-    return {}
-
-
-def missing_keys_hint(env: Mapping[str, str]) -> str:
-    """Why a process running on ``env`` may see no robot: it has no SROS2 keys. Empty with them.
-
-    Example:
-        >>> missing_keys_hint({"ROS_SECURITY_ENABLE": "true"})
-        ''
-    """
-    if ros_security_enabled(env):
-        return ""
-    try:
-        found = running_robot_security(env.get("ROS_DOMAIN_ID", "").strip())
-    except ROSConfigError as exc:
-        return f" {str(exc)[0].upper()}{str(exc)[1:]}"
-    if found:
-        return (
-            " The robot here runs under SROS2 and this process started without its keys: "
-            "start it again."
-        )
-    return (
-        " A robot under SROS2 that another user, a container or another host runs is not "
-        "visible without its keys: export the ROS_SECURITY_* values its deploy printed."
-    )
-
-
 #: Publishing these moves or releases the robot without the kernel: the kernel's
 #: output, the stop release (the kernel's alone since ADR-0140), an operator jog step
 #: (#847, through the kernel but the operator's alone), and the ``ros2_control`` command
@@ -333,7 +250,6 @@ _PROTECTED_NODES: Final[tuple[str, ...]] = (
     "openral_hardware_estop",
     "openral_human_estop_forwarder",
     "openral_compliance_recorder",
-    "openral_skill_runner",
     "safety_controller",
 )
 _NODE_SERVICES: Final[tuple[str, ...]] = (

@@ -232,11 +232,8 @@ def test_a_default_client_leaves_the_token_budget_to_the_sidecar(weights: str) -
         while len(seen) < 4:  # a ping + a query per client
             req = msgpack.unpackb(rep.recv(), raw=False)
             seen.append(req)
-            reply = (
-                {"ok": True, "model": weights, "quantization": "none"}
-                if req.get("op") == "ping"
-                else {"ok": True, "answer": "yes"}
-            )
+            loaded = {"model": weights, "quantization": "none", "instance": "1"}
+            reply = {"ok": True, "answer": "yes", "identity": loaded}
             rep.send(msgpack.packb(reply, use_bin_type=True))
 
     worker = threading.Thread(target=serve, daemon=True)
@@ -258,7 +255,7 @@ def test_a_default_client_leaves_the_token_budget_to_the_sidecar(weights: str) -
 
 def test_a_running_sidecar_with_another_precision_is_refused(weights: str) -> None:
     """A sidecar already on the port that loaded the NF4 pack is not reused for a bf16
-    load (ADR-0139): the ping reply names its model and quantization."""
+    load (ADR-0139): every reply names its model and quantization."""
     msgpack = pytest.importorskip("msgpack")
     zmq = pytest.importorskip("zmq")
     import threading
@@ -271,7 +268,8 @@ def test_a_running_sidecar_with_another_precision_is_refused(weights: str) -> No
     port = rep.bind_to_random_port("tcp://127.0.0.1")
 
     def serve() -> None:
-        reply = {"ok": True, "model": weights, "quantization": "nf4", "answer": "yes"}
+        loaded = {"model": weights, "quantization": "nf4", "instance": "1"}
+        reply = {"ok": True, "answer": "yes", "identity": loaded}
         while rep.poll(2000):  # ends by itself once nobody asks
             rep.recv()
             rep.send(msgpack.packb(reply, use_bin_type=True))

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import os
 from dataclasses import dataclass, field
@@ -10,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
+import structlog
 from numpy.typing import NDArray
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
 from openral_observability import inference_span
@@ -17,7 +17,11 @@ from openral_rskill.loader import rSkill
 from openral_rskill.quantization_gate import sidecar_quantization_args
 
 from openral_sim import _behavior_wire
-from openral_sim._quantization import resolve_quant_plan, sidecar_quant_token
+from openral_sim._quantization import (
+    finish_sidecar_check,
+    resolve_quant_plan,
+    sidecar_quant_token,
+)
 from openral_sim._sidecar_common import (
     alloc_conf_var,
     default_expandable_segments,
@@ -42,8 +46,10 @@ _AUTO_SPAWN_ENV = "OPENRAL_BEHAVIOR_GROOT_AUTO_SPAWN"
 _DEFAULT_SIDECAR_PYTHON = (
     Path.home() / ".cache" / "openral" / "behavior-groot" / ".venv" / "bin" / "python"
 )
+_log = structlog.get_logger(__name__)
 _DEFAULT_CHECKPOINT = Path("checkpoints/behavior-groot-turning-on-radio")
 _DEFAULT_HOST = "127.0.0.1"
+_LOOPBACK = frozenset({_DEFAULT_HOST, "localhost", "::1"})
 _PORT_MIN = 22_000
 _PORT_MAX = 22_999
 _DEFAULT_TIMEOUT_MS = 120_000
@@ -204,9 +210,7 @@ class _BehaviorGrootAdapter:
         return None if self._last_input is None else self._last_input.copy()
 
     def close(self) -> None:
-        with contextlib.suppress(Exception):
-            self._client.call("close")
-        self._client.close()
+        self._client.shutdown()
 
 
 def build_behavior_groot_policy(
@@ -269,6 +273,7 @@ def build_behavior_groot_policy(
                 "turning_on_radio checkpoint and set "
                 f"{_CHECKPOINT_ENV}, or place it at {_DEFAULT_CHECKPOINT}."
             )
+        finish_sidecar_check(plan, what="BEHAVIOR GR00T")  # a folder that lacks a weight file
         device = "cuda" if spec.device == "auto" else str(spec.device)
         sidecar_python = _sidecar_python()
         alloc_env: dict[str, str] = {}
@@ -303,6 +308,15 @@ def build_behavior_groot_policy(
             ),
         ]
 
+    compared = host in _LOOPBACK and bool(auto_spawn or os.environ.get(_CHECKPOINT_ENV))
+    if not compared:
+        _log.warning(
+            "behavior_groot.checkpoint_unverified",
+            endpoint=f"tcp://{host}:{port}",
+            expected=str(checkpoint),
+            reason=f"the folder that the sidecar opened is not compared with this one: it runs on "
+            f"another host, or {_AUTO_SPAWN_ENV}=0 without {_CHECKPOINT_ENV}",
+        )
     client = SidecarClient(
         name="behavior-groot",
         host=host,
@@ -311,11 +325,19 @@ def build_behavior_groot_policy(
         boot_timeout_s=_opt_float(extra.get("boot_timeout_s"), _DEFAULT_BOOT_TIMEOUT_S),
         launch_argv=launch_argv,
         auto_spawn=auto_spawn,
+        hint=(
+            f"Set {_PORT_ENV} or vla.extra.port. If it is a sidecar that you run yourself, in a "
+            f"container for example, set {_AUTO_SPAWN_ENV}=0 and do not set {_CHECKPOINT_ENV}: its "
+            "folder is then not compared."
+        ),
         expected_identity={
             "model": "behavior_groot",
             "task": task,
             "quantization": quantization,
             "control_mode": control_mode,
+            # Another host has folders of its own, and so may a sidecar that the operator
+            # started: in a container, say. The default folder is then only a guess.
+            **({"checkpoint": os.path.realpath(checkpoint)} if compared else {}),
         },
     )
     client.connect()

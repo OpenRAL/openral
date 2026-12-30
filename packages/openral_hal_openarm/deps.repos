@@ -6,16 +6,11 @@
 # Orin, 2026-09-08) — do not bump one without re-validating on hardware.
 # `openarm_description` also needs `patches/0001-openarm-v20-forward-can-interface-args.patch`
 # applied after checkout (see this package's README); it is not yet upstreamed.
-# `openarm_ros2` needs `patches/0002-openarm-hardware-hold-present-pose-on-activate.patch`:
-# without it activation moves both arms to zero, and `real_bringup.launch.py` refuses to start.
-# 0002 has not been validated on hardware yet.
 #
 # Import into a colcon workspace's `src/` with:
 #   vcs import src < packages/openral_hal_openarm/deps.repos
 #   git apply --directory=src/openarm_description \
 #       packages/openral_hal_openarm/patches/0001-openarm-v20-forward-can-interface-args.patch
-#   git apply --directory=src/openarm_ros2 \
-#       packages/openral_hal_openarm/patches/0002-openarm-hardware-hold-present-pose-on-activate.patch
 #   colcon build --packages-up-to openarm_bringup
 repositories:
   openarm_description:

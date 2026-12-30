@@ -51,7 +51,6 @@ from openral_core.ros_graph_scope import (
     discovery_range_is_ros_default,
     require_host_confined_ros_scope,
 )
-from openral_core.ros_security import missing_keys_hint, running_robot_security
 
 __all__ = [
     "ALLOW_NETWORK_ROS_ENV",
@@ -144,8 +143,8 @@ def confine_sim_scope(env: dict[str, str]) -> None:
     """Pin a simulation to its own host and its own DDS domain, in place.
 
     An operator's own choice wins, so a shared graph stays possible by saying so
-    — the same posture ``packages/openral_safety_watchdog/test/conftest.py``
-    takes for ``ROS_DOMAIN_ID``. A non-empty ``ROS_DOMAIN_ID`` is a choice. For
+    (a test run is stricter: the root ``conftest.py`` never keeps the shell's
+    domain). A non-empty ``ROS_DOMAIN_ID`` is a choice. For
     the range, ``SUBNET`` is not: ROS's ``setup.bash`` exports it into every
     sourced shell, so it is confined like an unset range unless
     ``OPENRAL_ALLOW_NETWORK_ROS=1`` says the LAN is wanted
@@ -290,7 +289,7 @@ def _scan_graph(env: dict[str, str]) -> dict[str, list[object]] | str | None:
     """
     try:
         completed = subprocess.run(
-            [sys.executable, "-P", "-c", _probe_source()],  # -P: not the current folder's modules
+            [sys.executable, "-c", _probe_source()],
             env=env,
             capture_output=True,
             text=True,
@@ -439,9 +438,6 @@ def join_robot_scope(env: MutableMapping[str, str], *, robot_id: str | None) -> 
     commands then act only if the robot's HAL is on that graph
     (``require_robot_on_graph``). Without ``robot_id`` ``env`` is left as it is
     (the dashboard runs ``openral prompt`` inside the deploy's environment).
-    A robot that runs under SROS2 on this host is joined with its own keystore
-    (``openral_core.ros_security.running_robot_security``), unless ``ROS_SECURITY_ENABLE``
-    is exported: that is the operator's choice.
 
     Args:
         env: The command's environment (``os.environ``), mutated in place
@@ -453,9 +449,8 @@ def join_robot_scope(env: MutableMapping[str, str], *, robot_id: str | None) -> 
 
     Raises:
         ROSConfigError: A networked scope without the opt-in
-            (``confine_real_scope``), which the deploy refuses as well, or a secured
-            robot whose keystore is not on this file system (it runs in a container).
-            Leaves ``env`` untouched.
+            (``confine_real_scope``), leaving ``env`` untouched — the deploy
+            refuses that scope as well.
 
     Example:
         >>> env = {"ROS_AUTOMATIC_DISCOVERY_RANGE": "SUBNET"}
@@ -466,19 +461,8 @@ def join_robot_scope(env: MutableMapping[str, str], *, robot_id: str | None) -> 
         True
     """
     exported = env.get("ROS_DOMAIN_ID", "").strip()
-    found: dict[str, str] = {}
-    if "ROS_SECURITY_ENABLE" not in env:
-        found = running_robot_security(exported or (real_domain_id(robot_id) if robot_id else "0"))
-    before = {name: env[name] for name in found if name in env}
-    env.update(found)
     if robot_id:
-        try:
-            confine_real_scope(env, robot_id=robot_id)
-        except ROSConfigError:
-            for name in found:
-                del env[name]
-            env.update(before)
-            raise
+        confine_real_scope(env, robot_id=robot_id)
         derived = real_domain_id(robot_id)
         if not exported:
             origin = f"robot {robot_id!r}"
@@ -498,12 +482,7 @@ def join_robot_scope(env: MutableMapping[str, str], *, robot_id: str | None) -> 
         reach = "ROS_AUTOMATIC_DISCOVERY_RANGE=" + (
             env.get("ROS_AUTOMATIC_DISCOVERY_RANGE", "").strip() or "SUBNET (unset)"
         )
-    secured = (
-        f", SROS2 keystore {found.get('ROS_SECURITY_KEYSTORE')} of the running robot"
-        if found
-        else ""
-    )
-    return f"ros scope: ROS_DOMAIN_ID={domain} ({origin}) {reach}{secured}"
+    return f"ros scope: ROS_DOMAIN_ID={domain} ({origin}) {reach}"
 
 
 def join_robot_scope_or_exit(command: str, *, robot_id: str | None) -> None:
@@ -523,8 +502,7 @@ def join_robot_scope_or_exit(command: str, *, robot_id: str | None) -> None:
     try:
         typer.echo(f"{command}: {join_robot_scope(os.environ, robot_id=robot_id)}", err=True)
     except ROSConfigError as exc:
-        graph = f"robot {robot_id!r}'s ROS graph" if robot_id else "the ROS graph"
-        typer.echo(f"{command}: refusing to join {graph}: {exc}", err=True)
+        typer.echo(f"{command}: refusing to join robot {robot_id!r}'s ROS graph: {exc}", err=True)
         raise typer.Exit(code=2) from exc
 
 
@@ -570,8 +548,7 @@ def require_robot_on_graph(
         f"{command}: {wanted} is not on ROS_DOMAIN_ID="
         f"{os.environ.get('ROS_DOMAIN_ID', '').strip() or '0'} after {timeout_s:.1f} s "
         f"(HAL nodes there: {', '.join(hals) or 'none'}) — this is not robot "
-        f"{robot_id!r}'s graph, or its deploy is not up. Nothing sent."
-        f"{missing_keys_hint(os.environ)}",
+        f"{robot_id!r}'s graph, or its deploy is not up. Nothing sent.",
         err=True,
     )
     raise typer.Exit(code=3)

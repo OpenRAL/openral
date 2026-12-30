@@ -1121,7 +1121,6 @@ def test_a_load_oom_under_an_object_query_cancel_retires_the_skill() -> None:
     from rclpy.task import Future
 
     rclpy.init()
-    reasoner = None
     try:
         reasoner = _query_reasoner()
         mission = MissionState.from_prompt("pick the banana")
@@ -1155,6 +1154,4 @@ def test_a_load_oom_under_an_object_query_cancel_retires_the_skill() -> None:
         [refusal] = reasoner._renderer.executions[sent:]
         assert refusal.summary.startswith("refused:") and "retired" in refusal.summary
     finally:
-        if reasoner is not None:
-            reasoner.destroy_node()
-        rclpy.try_shutdown()
+        _shutdown(rclpy)

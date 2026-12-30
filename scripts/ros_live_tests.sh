@@ -187,6 +187,8 @@ TARGETS=(
     # `openral estop reset` clears the kernel, then the runner; a latched
     # goal rejection logs a WARNING naming the recovery.
     tests/integration/test_estop_reset_cli_live.py
+    # Our own stop tests, started from a robot's shell, reach nothing on that robot's domain.
+    tests/integration/test_a_stop_test_stays_off_the_robot_live.py
     # Issue #557: `openral prompt` / `estop reset --robot ID` reach a real deploy's
     # per-robot ROS domain from a terminal that exported nothing.
     tests/integration/test_operator_cli_robot_domain_live.py
@@ -197,8 +199,6 @@ TARGETS=(
     tests/integration/test_cyclone_rediscovery_live.py
     # ADR-0130: each SROS2 enclave gets exactly its surfaces under Enforce; keyless participants are shut out.
     tests/integration/test_sros2_enclaves_live.py
-    # ADR-0130: every E-STOP source still latches the real kernel under Enforce.
-    tests/integration/test_sros2_estop_sources_live.py
     # Opt-in /cmd_vel relay for body_twist robots without base_joints: real
     # relay + real kernel booted from r1pro -- chunk content, one stale zero,
     # over-speed veto, and refusal of a base_joints manifest.
@@ -444,7 +444,6 @@ ISOLATED_TARGETS=(
     tests/unit/test_resolution_ab_pairing.py
     tests/unit/test_ros2_image_sensor_reader.py
     tests/unit/test_safety_supervisor_per_mode.py
-    tests/unit/test_ros_security.py
     # Its _peer_params tests load the launch file too: they ran on no CI surface.
     tests/unit/test_scene_peers.py
     tests/unit/test_skill_runner_deadline.py
@@ -455,6 +454,8 @@ ISOLATED_TARGETS=(
     packages/openral_hal_node/test/test_lifecycle_joint_state_stamp.py
     packages/openral_perception_ros/test/test_detector_continuous_leg_gate.py
     packages/openral_perception_ros/test/test_license_refusal_is_logged.py
+    # The image detector node never gets a detector that cannot read its frames.
+    packages/openral_perception_ros/test/test_detector_node_reads_bgr_frames.py
     packages/openral_prompt_router/test/test_prompt_router_lifecycle.py
     packages/openral_rskill_ros/test/test_deploy_e2e_mjcf_dof_guard.py
     packages/openral_rskill_ros/test/test_deploy_e2e_nav2_gate.py

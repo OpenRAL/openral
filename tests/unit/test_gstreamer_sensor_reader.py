@@ -12,6 +12,8 @@ no-op on hosts that lack the ``gstreamer`` optional-extra.
 from __future__ import annotations
 
 import time
+from importlib.metadata import EntryPoint
+from pathlib import Path
 
 import pytest
 
@@ -120,6 +122,22 @@ def test_reader_videotestsrc_yields_real_frames() -> None:
         time.sleep(0.05)  # 1-2 frames at 30 Hz
         second = reader.read_latest()
         assert second.stamp_monotonic_ns >= first_mono
+
+
+@pytest.mark.parametrize("fmt", ["BGR", "GRAY8"])
+def test_reader_strips_the_bytes_that_fill_up_a_row(fmt: str) -> None:
+    """At a width like 854 each row was longer than the picture, and every frame was refused."""
+    reader = GStreamerSensorReader(
+        sensor_id="cam0",
+        pipeline=f"videotestsrc pattern=white ! video/x-raw,format={fmt},width=854,height=12 "
+        "! appsink name=bh_sink",
+    )
+    with reader:
+        _wait_for_frame(reader)
+        frame = reader.read_latest(max_age_ms=10_000)
+        assert frame.data is not None
+        assert len(frame.data) == 854 * 12 * frame.channels
+        assert min(frame.data) > 200  # white: a fill byte is 0
 
 
 def test_reader_read_latest_staleness_raises() -> None:
@@ -371,3 +389,30 @@ def test_factory_spec_passes_jpeg_through() -> None:
     spec = _gstreamer_spec_from_params(cfg, cfg.backend_params["source"])
     assert spec.jpeg is True
     assert spec.source is Source.USB
+
+
+@pytest.mark.parametrize("platform", [Platform.TEGRA, Platform.NVIDIA_DEEPSTREAM])
+def test_a_camera_falls_back_to_system_memory_when_nothing_reads_nvmm(
+    platform: Platform, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Zero-copy is the default there; without its Pro reader every frame was a bus error.
+
+    That reader imports without its vendor library, and only says so on ``load()``.
+    """
+    (tmp_path / "nvbuf_loads.py").write_text("def load(): pass\n")
+    (tmp_path / "nvbuf_no_library.py").write_text("def load(): raise RuntimeError('no .so')\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    def pipeline(*installed: EntryPoint) -> str:
+        monkeypatch.setattr("openral_rskill.backend_registry.entry_points", lambda group: installed)
+        spec = PipelineSpec(source=Source.TESTSRC, fps=30, width=64, height=48)
+        reader = GStreamerSensorReader(sensor_id="head", spec=spec, platform=platform)
+        return reader._pipeline_string
+
+    def reads(module: str) -> EntryPoint:
+        return EntryPoint("nvbufsurface", module, "openral.pro_modules")
+
+    assert "memory:NVMM" in pipeline(reads("nvbuf_loads"))
+    broken = ("openral_no_such_module_xyz", "nvbuf_no_library")
+    for without in (pipeline(), *(pipeline(reads(module)) for module in broken)):
+        assert "memory:NVMM" not in without and "format=BGR" in without

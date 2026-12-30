@@ -187,12 +187,15 @@ def test_dashboard_system_health_card_receives_gpu_cpu_ram() -> None:
     """
     pytest.importorskip("psutil")  # sampler no-ops without psutil/pynvml.
     from openral_observability import (
+        _sdk,
         configure_observability,
         shutdown_observability,
         system_metrics,
     )
     from openral_observability._sdk import _ENV_METRIC_INTERVAL_MS
 
+    _sdk._shutdown_all()  # what an earlier test left goes on, and its sampler with it
+    _sdk._tracer_provider = _sdk._meter_provider = _sdk._logger_provider = None
     # Isolate from any prior observability test that installed an OTel meter provider and
     # left OTel's set-once guard tripped: a stale global provider makes
     # `configure_observability` silently no-op `set_meter_provider` (SDK warns, keeps old

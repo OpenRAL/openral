@@ -102,7 +102,6 @@ def estop_reset_command(
 
     from openral_core.ros_security import (  # noqa: PLC0415  # reason: lazy CLI import
         default_operator_enclave,
-        missing_keys_hint,
     )
 
     # Under SROS2 only the operator enclave may make this call (ADR-0130).
@@ -114,19 +113,20 @@ def estop_reset_command(
             "openral estop reset", node, robot_id=robot, timeout_s=discovery_wait_s
         )
         kernel = _KernelWatch(node)
-        _announce_reset(node, operator, discovery_wait_s)
         client = node.create_client(Trigger, RESET_SERVICE)
         if not client.wait_for_service(timeout_sec=service_timeout_s):
             typer.echo(
                 f"openral estop reset: {RESET_SERVICE} not offered after "
                 f"{service_timeout_s:.1f} s — is the safety kernel running on "
                 f"ROS_DOMAIN_ID={os.environ.get('ROS_DOMAIN_ID', '').strip() or '0'}"
-                f"{'' if robot else ' (a real deploy: pass --robot <id>)'}? Nothing cleared."
-                f"{missing_keys_hint(os.environ)}",
+                f"{'' if robot else ' (a real deploy: pass --robot <id>)'}? Nothing cleared.",
                 err=True,
             )
             raise typer.Exit(code=3)
-        why = kernel.stop_reason()
+        kernel.stop_reason()
+        # Last before the call: the recorder names an operator only for 2 s after this.
+        _announce_reset(node, operator, discovery_wait_s)
+        why = kernel.stop_reason(wait_s=0.0)  # that took up to 2 s: a newer stop has its own
         typer.echo(f"openral estop reset: {why}")
         asked = kernel.status
         future = client.call_async(Trigger.Request())
@@ -248,8 +248,11 @@ class _KernelWatch:
             released = reset.by(self.status, time.monotonic())
         return released
 
-    def stop_reason(self) -> str:
-        """Why the kernel is stopped, in one sentence. Its text is quoted, never shown raw."""
+    def stop_reason(self, wait_s: float = _STOP_REASON_WAIT_S) -> str:
+        """Why the kernel is stopped, in one sentence. Its text is quoted, never shown raw.
+
+        Waits up to ``wait_s`` for its first status.
+        """
         import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
         from openral_msgs.msg import (  # noqa: PLC0415  # reason: heavy ROS dep deferred
             SafetyStatus,
@@ -258,7 +261,7 @@ class _KernelWatch:
             drop_reason_label,
         )
 
-        deadline = time.monotonic() + _STOP_REASON_WAIT_S
+        deadline = time.monotonic() + wait_s
         rclpy.spin_once(self._node, timeout_sec=0)
         while self._newest is None and time.monotonic() < deadline:
             rclpy.spin_once(self._node, timeout_sec=0.05)

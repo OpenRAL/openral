@@ -182,7 +182,10 @@ isolate_globs = [
   "tests/unit/test_check_import_contract.py",
   "tests/unit/test_git_source_pins.py",
 ]
-"cpp/**" = ["python/observability/tests/test_declared_not_emitted.py"]
+"cpp/**" = [
+  "python/observability/tests/test_declared_not_emitted.py",
+  "tests/unit/test_runs_off_the_robots_graph.py",
+]
 "cpp/*/package.xml" = ["tests/unit/test_ros_launch_dependencies.py"]
 "rskills/act-aloha*/**" = ["tests/sim/test_aloha_bimanual_act_aloha.py"]
 "rskills/diffusion-pusht/**" = ["tests/sim/test_pusht_2d_diffusion_pusht.py"]
@@ -202,6 +205,7 @@ isolate_globs = [
   "tests/unit/test_ros_launch_dependencies.py",
   "tests/unit/test_ros_node_exec_bits.py",
   "tests/unit/test_ros_script_imports.py",
+  "tests/unit/test_runs_off_the_robots_graph.py",
   "tests/unit/test_tracking_thresholds.py",
 ]
 "python/*/src/**" = [

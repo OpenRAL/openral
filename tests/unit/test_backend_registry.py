@@ -310,3 +310,33 @@ class TestLoadProModule:
         _register_pro_module(monkeypatch, "nvbufsurface", broken)
         with pytest.raises(ROSSafetyViolation):
             load_pro_module("nvbufsurface")
+
+    def test_a_refusal_that_may_end_is_asked_again_and_logged_once(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        events_of: Callable[[str], list[Any]],
+    ) -> None:
+        """A robot that boots before its network got a no that lasted until a restart."""
+        events = events_of(_LOG)
+        name, network = f"asks_{tmp_path.name}", tmp_path / "network"
+        asked = tmp_path / "asked"
+        (tmp_path / f"{name}.py").write_text(
+            "from pathlib import Path\n"
+            f"with open({str(asked)!r}, 'a') as f:\n    f.write('x')\n"
+            "class Refused(ImportError):\n    temporary = True\n"
+            f"if not Path({str(network)!r}).exists():\n    raise Refused('no network')\n"
+        )
+        monkeypatch.syspath_prepend(str(tmp_path))
+        _register_pro_module(monkeypatch, "quantization", name)
+        for _ in range(2):
+            assert load_pro_module("quantization") == (
+                None,
+                "installed but unusable (Refused: no network)",
+            )
+        assert [e["event"] for e in events] == ["pro_module.unusable"]
+        assert asked.read_text() == "x"  # each question may wait for a network timeout
+        network.touch()
+        assert load_pro_module("quantization")[0] is None
+        monkeypatch.setattr("openral_rskill.backend_registry._ASK_AGAIN_S", 0.0)
+        assert load_pro_module("quantization")[1] == ""

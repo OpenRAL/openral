@@ -57,6 +57,7 @@
 #include <std_msgs/msg/empty.hpp>
 #include <std_srvs/srv/trigger.hpp>
 
+#include "own_graph.hpp"
 #include "provider_test_prefix.hpp"
 #include "recorder_log.hpp"
 
@@ -119,8 +120,7 @@ protected:
     // gamble entirely. Overwrites a caller's value on purpose — a test that
     // can be contaminated by the environment is the defect, not the
     // environment.
-    setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "OFF", 1);
-    rclcpp::init(0, nullptr);
+    init_own_graph();
   }
   void TearDown() override { rclcpp::shutdown(); }
 
@@ -404,6 +404,26 @@ TEST_F(StopRecordTest, OnlyACleanUnlatchedExitComesUpUnlatched) {
 
 // The operator reads why the robot was stopped, not that the last kernel was a restart too:
 // after any number of restarts, chunks dropped in between, and a crash before the reset.
+TEST_F(StopRecordTest, AStopThatWaitsUnreadWhenTheKernelEndsIsRecorded) {
+  write_record(record_text("clear"));
+  auto node = kernel();
+  ASSERT_TRUE(up(*node));
+  ASSERT_FALSE(node->fault_latched());
+  auto button = std::make_shared<rclcpp::Node>("button");
+  auto pub = button->create_publisher<std_msgs::msg::Empty>(
+      "/openral/estop", rclcpp::QoS(rclcpp::KeepLast(10)).reliable());
+  for (int i = 0; i < 500 && pub->get_subscription_count() == 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  pub->publish(std_msgs::msg::Empty());
+  ASSERT_TRUE(pub->wait_for_all_acked(std::chrono::seconds(5)));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  rclcpp::shutdown();  // the Ctrl-C that ends spin(): nothing reads the stop any more
+  down(*node);
+  EXPECT_TRUE(node->fault_latched());
+  EXPECT_EQ(read_text(path_).rfind("openral-stop-record 1 stopped", 0), 0U) << read_text(path_);
+}
+
 TEST_F(StopRecordTest, TheFirstReasonSurvivesEveryRestartUntilTheReset) {
   auto node = kernel();
   ASSERT_TRUE(up(*node));
@@ -13452,6 +13472,53 @@ TEST_F(LifecycleKernelTest, AnUnavailableInputJogRefusalSendsNoFailureTrigger) {
   ASSERT_FALSE(drops.empty());
   EXPECT_EQ(drops.back(), openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED);
   EXPECT_FALSE(rig.node->fault_latched());
+}
+
+// While a session is open, every status is a jog verdict or a stop. A step whose input is missing
+// named that input (unlatched) before its refusal, and a reader that took only the first one saw no
+// session: it reported the robot as reset.
+TEST_F(LifecycleKernelTest, AJogStepWithoutItsInputNeverHidesTheOpenSession) {
+  using Status = openral_msgs::msg::SafetyStatus;
+  auto params = jog_params();
+  params.emplace_back("world_voxel_enabled", true);
+  params.emplace_back("world_voxel_deadline_ms", 2000.0);
+  params.emplace_back("world_voxel_max_cells", std::int64_t{4096});
+  JogRig rig("kernel_jog_unavailable_status", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<Status> all;
+  auto sub = rig.helper->create_subscription<Status>(
+      "/openral/safety_status", rclcpp::QoS(50).reliable().transient_local(),
+      [&](const Status::SharedPtr m) { all.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.5), feed));
+  rig.feed_for(feed, 100);
+  ASSERT_FALSE(all.empty());
+  EXPECT_EQ(all.back().drop_reason, Status::DROP_VOXEL_UNAVAILABLE) << "a policy still reads why";
+  estop_pub->publish(std_msgs::msg::Empty{});
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+    feed();
+    rig.exec.spin_some(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(rig.node->fault_latched());
+  rig.feed_for(feed, 100);
+  all.clear();
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed));
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.5), feed));
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed));
+  rig.feed_for(feed, 200);
+  ASSERT_TRUE(rig.node->jog_active());
+  int refused = 0;
+  for (const Status& m : all) {
+    const bool verdict =
+        m.drop_reason == Status::DROP_JOG_ACTIVE || m.drop_reason == Status::DROP_JOG_REFUSED;
+    EXPECT_TRUE(m.latched || verdict) << static_cast<int>(m.drop_reason) << " " << m.detail;
+    refused += m.detail.find("refused: not checkable now: voxel_unavailable") != std::string::npos;
+  }
+  EXPECT_GE(refused, 2) << "each refusal still names the missing input";
 }
 
 // The operator reads each step's verdict on /openral/safety_status: every refusal is

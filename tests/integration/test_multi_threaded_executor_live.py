@@ -46,11 +46,12 @@ rounds = []; nodes = executor.get_nodes
 def counted():  # the executor reads its nodes once per wait
     rounds.append(1); return nodes()
 executor.get_nodes = counted
-threading.Thread(target=executor.spin, daemon=True).start()
+spinning = threading.Thread(target=executor.spin, daemon=True); spinning.start()
 deadline = time.monotonic() + 20
 while not heard and time.monotonic() < deadline: time.sleep(0.05)
 time.sleep(1)
 rounds.clear(); heard.clear(); time.sleep(4)
+assert spinning.is_alive(), "the executor stopped"
 print("RESULT", len(rounds), len(heard), flush=True)
 """
 

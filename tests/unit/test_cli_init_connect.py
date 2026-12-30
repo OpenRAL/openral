@@ -1,45 +1,34 @@
-"""Unit tests for ``openral connect``: it reads an SO-100/101 and never writes to its servos.
+"""Unit tests for ``openral connect``.
 
-The real HAL and lerobot bus run against ``FakeFeetechSerial``, a pseudo-terminal that
-answers like the servo chain and records every register write (CLAUDE.md §1.11).
+Companion to ``test_cli_skill.py`` (``openral rskill install/list``) and
+``test_doctor.py`` (``openral doctor``). ``openral detect`` (superseded
+``ral init``) is covered by ``test_detect_*.py``; ``openral calibrate
+camera`` lives in ``test_sensors.py``.
+
+The SO-100 serial port is a hardware boundary no CI box has, so the HAL
+is substituted with the recording fake in
+``tests.unit.fakes.fake_so100_hal`` (CLAUDE.md §1.11 boundary double).
+Assertions target CLI behavior, never mock call bookkeeping.
+
+Coverage: unsupported robot type → exit 1; happy path (joint summary
+printed, HAL left disconnected); ``ROSConfigError``/``ROSRuntimeError``
+from ``connect()`` → exit 1; read failure still disconnects (finally
+clause).
 """
 
 from __future__ import annotations
 
-import math
-from collections.abc import Iterator
+from unittest.mock import patch
 
-import pytest
 from openral_cli.main import app
+from openral_core.exceptions import ROSConfigError, ROSRuntimeError
 from typer.testing import CliRunner
 
-from tests.unit.fakes.fake_feetech_serial import FakeFeetechSerial
-
-pytest.importorskip("lerobot")
-pytest.importorskip("rustypot")
+from tests.unit.fakes.fake_so100_hal import FakeSO100FollowerHAL
 
 runner = CliRunner()
 
-# STS3215 registers (address), all two bytes, little endian.
-_MODEL, _MIN_LIMIT, _MAX_LIMIT, _PRESENT = 3, 9, 11, 56
-_STS3215_MODEL = 777
-
-
-@pytest.fixture(params=[0, 1], ids=["limp", "holding"])
-def arm(request: pytest.FixtureRequest) -> Iterator[FakeFeetechSerial]:
-    """Six servos at mid-travel, the shoulder pan a quarter turn on."""
-    bus = FakeFeetechSerial(initial_torque=request.param)
-    for sid, regs in bus.registers.items():
-        present = 2048 + 1024 if sid == 1 else 2048
-        for addr, value in (
-            (_MODEL, _STS3215_MODEL),
-            (_MIN_LIMIT, 0),
-            (_MAX_LIMIT, 4095),
-            (_PRESENT, present),
-        ):
-            regs[addr : addr + 2] = value.to_bytes(2, "little")
-    yield bus
-    bus.close()
+_HAL_IMPORT = "openral_hal.so100_follower.SO100FollowerHAL"
 
 
 def test_connect_unsupported_robot_exits_1() -> None:
@@ -48,34 +37,87 @@ def test_connect_unsupported_robot_exits_1() -> None:
     assert "Unknown robot" in result.output
 
 
-@pytest.mark.parametrize("robot", ["so100", "so101"])
-def test_connect_reads_the_joints_and_writes_nothing(arm: FakeFeetechSerial, robot: str) -> None:
-    torque = [arm.torque(sid) for sid in arm.servo_ids]
-    result = runner.invoke(app, ["connect", "--robot", robot, "--port", arm.path])
-    assert arm.writes == []
-    assert [arm.torque(sid) for sid in arm.servo_ids] == torque
+def test_connect_so100_happy_path() -> None:
+    captured: list[FakeSO100FollowerHAL] = []
+
+    def build(port: str) -> FakeSO100FollowerHAL:
+        hal = FakeSO100FollowerHAL(port)
+        captured.append(hal)
+        return hal
+
+    with patch(_HAL_IMPORT, new=build):
+        result = runner.invoke(app, ["connect", "--robot", "so100", "--port", "/dev/null"])
+
     assert result.exit_code == 0, result.output
-    text = " ".join(result.output.split())
-    pan = float(text.split("shoulder_pan=")[1].split()[0])
-    assert pan == pytest.approx(math.pi / 2, abs=0.01)
-    assert "gripper=0.500" in text
+    assert "Connected" in result.output
+    # Real joint layout surfaces in the printed summary.
+    assert "shoulder_pan=0.100 rad" in result.output
+    (hal,) = captured
+    assert hal.port == "/dev/null"
+    assert hal.read_count == 1
+    assert not hal.connected  # disconnected on the way out
+    assert hal.disconnect_count == 1
 
 
-def test_a_silent_servo_fails_and_still_writes_nothing() -> None:
-    bus = FakeFeetechSerial(servo_ids=(1, 2, 3, 4, 5))
-    try:
-        for regs in bus.registers.values():
-            regs[_MODEL : _MODEL + 2] = _STS3215_MODEL.to_bytes(2, "little")
-        result = runner.invoke(app, ["connect", "--robot", "so100", "--port", bus.path])
-        assert result.exit_code == 1
-        assert "Runtime error" in result.output
-        assert "Missing motor IDs" in result.output
-        assert bus.writes == []
-    finally:
-        bus.close()
+def test_connect_so101_happy_path() -> None:
+    """SO-101 routes through the shared SO100FollowerHAL (same controller)."""
+    captured: list[FakeSO100FollowerHAL] = []
+
+    def build(port: str) -> FakeSO100FollowerHAL:
+        hal = FakeSO100FollowerHAL(port)
+        captured.append(hal)
+        return hal
+
+    with patch(_HAL_IMPORT, new=build):
+        result = runner.invoke(app, ["connect", "--robot", "so101", "--port", "/dev/null"])
+
+    assert result.exit_code == 0, result.output
+    assert "SO-101" in result.output
+    assert "Connected" in result.output
+    (hal,) = captured
+    assert hal.port == "/dev/null"
+    assert hal.read_count == 1
+    assert not hal.connected
+    assert hal.disconnect_count == 1
 
 
-def test_a_missing_port_is_a_configuration_error() -> None:
-    result = runner.invoke(app, ["connect", "--robot", "so100", "--port", "/dev/openral-no-arm"])
+def test_connect_so100_rosconfigerror_exits_1() -> None:
+    def build(port: str) -> FakeSO100FollowerHAL:
+        return FakeSO100FollowerHAL(port, connect_error=ROSConfigError("bad URDF"))
+
+    with patch(_HAL_IMPORT, new=build):
+        result = runner.invoke(app, ["connect", "--robot", "so100", "--port", "/dev/null"])
+
     assert result.exit_code == 1
     assert "Configuration error" in result.output
+
+
+def test_connect_so100_rosruntimeerror_exits_1() -> None:
+    def build(port: str) -> FakeSO100FollowerHAL:
+        return FakeSO100FollowerHAL(port, connect_error=ROSRuntimeError("transport down"))
+
+    with patch(_HAL_IMPORT, new=build):
+        result = runner.invoke(app, ["connect", "--robot", "so100", "--port", "/dev/null"])
+
+    assert result.exit_code == 1
+    assert "Runtime error" in result.output
+
+
+def test_connect_so100_disconnect_runs_even_after_read_failure() -> None:
+    """read_state failures still trigger disconnect — finally clause is honoured."""
+    captured: list[FakeSO100FollowerHAL] = []
+
+    def build(port: str) -> FakeSO100FollowerHAL:
+        hal = FakeSO100FollowerHAL(port, read_error=ROSRuntimeError("read failed"))
+        captured.append(hal)
+        return hal
+
+    with patch(_HAL_IMPORT, new=build):
+        result = runner.invoke(app, ["connect", "--robot", "so100", "--port", "/dev/null"])
+
+    # The finally branch still calls disconnect; the runtime error
+    # propagates and Typer translates it into a non-zero exit.
+    assert result.exit_code != 0
+    (hal,) = captured
+    assert not hal.connected
+    assert hal.disconnect_count == 1

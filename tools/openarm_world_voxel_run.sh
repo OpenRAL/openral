@@ -4,8 +4,7 @@
 # Runbook: docs/tutorials/deploy/openarm-real-world-voxel-check.md (step 4).
 #
 # `openral deploy run` checks none of the OpenArm motion gates, and bringing the graph up
-# energises the arms (upstream steps all 16 motors to zero, unramped; vendor patch 0002 holds
-# the present pose instead, untried on a real arm, so treat it as motion). This wrapper is the
+# MOVES the arms (on_activate steps all 16 motors to zero, unramped). This wrapper is the
 # only sanctioned way to launch scenes/deploy/openarm_real_world_voxels.yaml and, with
 # `--autonomous`, scenes/deploy/openarm_real_autonomous.yaml (the same cell with the LLM reasoner,
 # open-vocab detector and spatial memory on). Those two committed scenes are the whole allow-list.
@@ -156,7 +155,7 @@ PY
   refuse "scene ${scene} is not an OpenArm world-voxel scene (see above)."
 [[ -t 0 ]] || refuse "not an interactive terminal; a person at the cell launches this."
 
-echo "Bringup enables all 16 motors and may step them to zero UNRAMPED. Arms parked near zero, cell clear,"
+echo "Bringup steps all 16 motors to zero UNRAMPED. Arms parked near zero, cell clear,"
 echo "hardware E-stop in your hand, second person on the stop?"
 read -r -p "Type ESTOP IN HAND to launch: " answer
 [[ "${answer}" == "ESTOP IN HAND" ]] || refuse "not confirmed."

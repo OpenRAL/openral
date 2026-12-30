@@ -6,12 +6,13 @@ attaches to an **already-running** `openral deploy run` graph rather than
 starting one; unlike it, this test **never commands a joint**. Every assertion
 is an observation.
 
-That is not conservatism, it is forced. Starting the graph energises both
-arms: `deploy_e2e.launch.py` includes
+That is not conservatism, it is forced. Starting the graph is itself the
+motion event on this robot: `deploy_e2e.launch.py` includes
 `openral_hal_openarm`'s `real_bringup.launch.py` when `hal_mode:=real`, which
-starts upstream `openarm_bringup`. Upstream's `OpenArmHW::on_activate` drives
-every joint to 0.0, unramped; `patches/0002-…` makes it hold the present pose,
-but is untried on a real arm. A pytest process must never be what
+starts upstream `openarm_bringup`, whose `OpenArmHW::on_activate` calls
+`enable_all()` and then `return_to_zero()` — an unramped MIT position command
+to 0.0 on all seven joints per side, issued *before* the current pose is
+sampled, then a 200 x 10 ms ramp to zero. A pytest process must never be what
 triggers that, so bringing the cell up stays an operator act with a hand on the
 hardware E-stop, and this test proves what the operator brought up:
 
@@ -34,7 +35,7 @@ a finished graph leaves Fast-DDS shm segments that poison the next run on the
 same domain into silent zero traffic; the scene's `drivers:` block launches
 `zed_wrapper` itself, so source the ZED overlay before `deploy run`)::
 
-    openral deploy run --config scenes/deploy/openarm_bench.yaml   # ENERGISES THE ARMS
+    openral deploy run --config scenes/deploy/openarm_bench.yaml   # MOVES THE ARM
     OPENARM_DEPLOY_HIL=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
         pytest --hil -q tests/hil/test_openarm_deploy.py
 

@@ -13,7 +13,6 @@ import difflib
 import os
 import re
 import reprlib
-import stat
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -376,8 +375,10 @@ def _load_errors(
                 refuse_unknown_hal_defaults,
             )
 
-            # A deploy refuses the driver settings this refuses.
-            refuse_unknown_hal_defaults(RobotDescription.model_validate(data, context=context))
+            # A deploy refuses the driver settings this refuses. "sim": the file is only
+            # converted here, so a driver that does not load on this computer is no error.
+            robot = RobotDescription.model_validate(data, context=context)
+            refuse_unknown_hal_defaults(robot, mode="sim")
         elif kind == "rskill":
             RSkillManifest.model_validate(data, context=context)
         else:  # the parts of a scene this command knows: any tier may be passed
@@ -393,9 +394,10 @@ def _load_errors(
 def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
     """Convert one file; returns the result and its unified diff.
 
-    With ``write``, copies the original to ``<path>.bak`` first and then replaces it in one step.
-    Both keep its permissions, and as root its owner. A link stays a link. When the replacement
-    fails, the copy is removed again.
+    With ``write``, copies the original to ``<path>.bak`` first, which only the file's owner can
+    read, and then writes the file in place, so its owner, its permissions, a link and a mount
+    stay. When that fails, as on a full disk, the file gets its original text back and the copy
+    goes; the copy stays if even that fails.
 
     Raises:
         ConvertError: See ``convert_text``; also when ``<path>.bak`` already exists, or when the
@@ -422,44 +424,59 @@ def convert_file(path: Path, *, write: bool) -> tuple[Converted, str]:
         )
     )
     if write and done.changes:
-        backup = path.with_name(path.name + ".bak")
-        try:
-            _write_new(backup, original, like=path)
-        except FileExistsError as exc:
-            raise ConvertError(f"{backup} already exists; move it away first.") from exc
-        try:
-            _replace(path.resolve(), original, done.text.encode("utf-8"))
-        except BaseException:
-            backup.unlink(missing_ok=True)  # the original is untouched; a second run needs the name
-            raise
+        with path.open("r+b", buffering=0) as file:  # raises if it may not be written to
+            _write_in_place(file.fileno(), original, done.text.encode("utf-8"), path)
     return done, diff
 
 
-def _write_new(path: Path, content: bytes, *, like: Path) -> None:
-    """Create ``path``, readable by nobody else until it has the owner and mode of ``like``."""
-    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as new:
-        try:
-            theirs = like.stat()
-            if (theirs.st_uid, theirs.st_gid) != (os.geteuid(), os.getegid()):
-                with contextlib.suppress(PermissionError):  # only root may give a file away
-                    os.fchown(new.fileno(), theirs.st_uid, theirs.st_gid)
-            os.fchmod(new.fileno(), stat.S_IMODE(theirs.st_mode))
-            new.write(content)
-            new.flush()
-            os.fsync(new.fileno())
-        except BaseException:
-            path.unlink()
-            raise
-
-
-def _replace(path: Path, original: bytes, content: bytes) -> None:
-    """Replace ``path`` in one step, unless it no longer holds ``original``."""
-    written = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    _write_new(written, content, like=path)
+def _write_in_place(fd: int, original: bytes, content: bytes, path: Path) -> None:
+    """Write ``content`` over ``original`` in ``fd``, open at ``path``, after a copy of it."""
+    backup = path.with_name(path.name + ".bak")
     try:
-        if path.read_bytes() != original:
-            raise ConvertError("the file was changed meanwhile; nothing was written, run it again.")
-        written.replace(path)
-    except BaseException:
-        written.unlink(missing_ok=True)
+        _write_backup(backup, original, like=os.fstat(fd))
+    except FileExistsError as exc:
+        raise ConvertError(f"{backup} already exists; move it away first.") from exc
+    # Last thing before the write, by path: an editor may have put a new file there.
+    try:
+        same = path.read_bytes() == original and os.path.samestat(path.stat(), os.fstat(fd))
+    except OSError:
+        same = False
+    if not same:
+        backup.unlink()
+        raise ConvertError("the file was changed meanwhile; nothing was written, run it again.")
+    try:
+        _overwrite(fd, content)
+    except OSError as exc:
+        try:
+            _overwrite(fd, original)
+        except OSError:
+            raise ConvertError(
+                f"writing failed ({exc}); the file may be half written; the original is {backup}."
+            ) from exc
+        backup.unlink()  # a second run needs the name
         raise
+
+
+def _write_backup(path: Path, content: bytes, *, like: os.stat_result) -> None:
+    """Create ``path`` for its owner alone: ``like``'s, as far as this process may say so."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        if os.geteuid() != like.st_uid:
+            with contextlib.suppress(OSError):  # only root may, and not for an unmapped user
+                os.fchown(fd, like.st_uid, -1)
+        _overwrite(fd, content)
+    except BaseException:
+        path.unlink()
+        raise
+    finally:
+        os.close(fd)
+
+
+def _overwrite(fd: int, content: bytes) -> None:
+    """Make ``content`` all that the open file ``fd`` holds."""
+    os.lseek(fd, 0, os.SEEK_SET)
+    left = memoryview(content)
+    while left:
+        left = left[os.write(fd, left) :]
+    os.ftruncate(fd, len(content))
+    os.fsync(fd)

@@ -65,11 +65,14 @@ sent once per press.
   asks for another QoS or type); it does not wait for such a one. When one of them had died, the others can get it more
   than 2 s after the latch (Fast DDS: 7 of 14): the compliance recorder then writes the stop without
   a cause and the person as a separate record. A driver that hangs in a
-  read, this last one included, holds up the end of the node. A signal more than 10 s after the
-  first interrupts it, and the bridge then sends a stop without reading again
-  (`reason='read_hung'`, at ERROR): the hung read may hide a press. The forwarder does the same with
-  `reason='read_interrupted'` when a signal cuts off its last look. `ros2 launch` sends SIGKILL
-  after 10 s, and then no stop goes out.
+  read, this last one included, is interrupted once ROS is closed and the read has taken 2 s. The
+  bridge then sends a stop without reading again (`reason='read_hung'`, at ERROR): the hung read may
+  hide a press. That leaves time before `ros2 launch` or `docker stop` sends SIGKILL, 10 s after the
+  first signal. A driver may use the process's alarm signal, and no signal disturbs its read while ROS
+  runs. The bridge cannot interrupt a read that waits in C code and starts again after a signal
+  (`EINTR`): a driver needs a timeout of its own there, shorter than 2 s. While ROS runs, a hung read is not noticed.
+  The forwarder sends one with `reason='read_interrupted'` when a signal more than 10 s after the
+  first cuts off its last look.
 - **A deadman that a signal ends while a goal runs** (Ctrl+C, SIGTERM, a closed terminal) sends a
   stop, repeated in the same way, because nobody would watch the goal any more. It logs
   `safety.deadman_ended_during_goal` at ERROR. "While a goal runs" is an open execution window
@@ -135,6 +138,10 @@ The window is re-based whenever a goal id that was not live becomes live — not
 only on a closed→open edge — because the status QoS is `KEEP_LAST` depth 1 and
 the no-live-goal sample between two back-to-back goals can coalesce away, so a
 second goal always gets its own first-chunk budget.
+
+Only the runner's chunks count. The twist relay (`openral_nav2_bringup`) sends a platform's or Nav2's
+base twists through the kernel as well, and those go on without the runner.
+A deadman without `arm_status_topic` therefore stops a robot that only navigates.
 
 A runner killed mid-goal never publishes a terminal goal status, so the window
 stays open with the chunk stream dead: exactly the case that fires. An idle

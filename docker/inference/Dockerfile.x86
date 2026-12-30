@@ -411,9 +411,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-${ROS_DISTRO}-lifecycle-msgs \
         ros-${ROS_DISTRO}-launch-ros \
         ros-${ROS_DISTRO}-rosidl-default-runtime \
-        # `openral security init` (SROS2 keystores) runs both.
-        ros-${ROS_DISTRO}-sros2 \
-        openssl \
         # Shared libs behind openral_world_state's _openral_pcl_registration (#426).
         libpcl-registration1.14 \
         libpcl-kdtree1.14 \

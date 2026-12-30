@@ -729,13 +729,15 @@ def make():
 
 
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
-@pytest.mark.parametrize("hangs_in", ["a-poll", "the-last-look"])
+@pytest.mark.parametrize("hangs_in", ["a-poll", "a-poll-that-asks-ros", "the-last-look"])
 def test_ending_a_pendant_whose_driver_hangs_in_a_read_stops_the_robot(
     hangs_in: str, rmw: str
 ) -> None:
-    """A signal 10 s (here 1 s) after the first ends it: a hung read may hide a press.
+    """One signal is enough: a hung read may hide a press.
 
-    So it stops, as for a read that raises, and does not read the driver again.
+    So it stops, as for a read that raises, and does not read the driver again. `docker stop` sends
+    only one signal and `ros2 launch` its second after 5 s; both kill after 10 s. The bridge waited
+    for one that came more than 10 s after the first.
     """
     _skip_without(rmw)
     hangs = f"""
@@ -744,27 +746,71 @@ def read():
         print("POLLED", flush=True)
         return False
     print("READING", flush=True)
+    while {hangs_in == "a-poll-that-asks-ros"}:  # rclpy takes a lock for it
+        node.context.ok()
     time.sleep(600)
 node._read_pressed = read
 """
     set_up = _PRESSED_AT_THE_END["hardware pendant"].format(pressed=False) + hangs
-    before_main = "import time\nfrom openral_core import ros_signals\nros_signals._HUNG_S = 1.0"
-    pendant = _start(_source_command("hardware pendant", before_main, set_up), 0, rmw)
+    pendant = _start(_source_command("hardware pendant", "import time", set_up), 0, rmw)
     with _killed_after([pendant], 30.0):
-        first = "READING" if hangs_in == "a-poll" else "POLLED"
+        first = "POLLED" if hangs_in == "the-last-look" else "READING"
         said = _read_until(pendant, first)
         assert first in said, said
+        signalled_at = time.monotonic()
         pendant.send_signal(signal.SIGTERM)
         if hangs_in == "the-last-look":
             said = _read_until(pendant, "READING")
             assert "READING" in said, said
-        time.sleep(2.0)
-        assert pendant.poll() is None
-        pendant.send_signal(signal.SIGTERM)
         said = _read_until(pendant, _MAIN_ENDED)
+        took_s = time.monotonic() - signalled_at
     assert _MAIN_ENDED in said, said
+    assert took_s < 10.0, "killed before it could say so"
     assert "reason='read_hung'" in said and "safety.stop_abandoned" in said, said
     assert "READING" not in said, said
+
+
+_READS = {
+    "times out by the alarm signal": (
+        """
+import signal
+def too_late(*_):
+    raise TimeoutError("the driver's own")
+signal.signal(signal.SIGALRM, too_late)
+def read():
+    signal.setitimer(signal.ITIMER_REAL, 0.3); time.sleep(600)
+""",
+        "the driver's own",
+    ),
+    "waits 3 s in C code": (
+        """
+import ctypes
+libc = ctypes.CDLL(None, use_errno=True)
+def read():
+    if libc.poll(None, 0, 3000):
+        raise OSError(ctypes.get_errno(), "interrupted")
+    print("ANSWERED", flush=True)
+    return False
+""",
+        "ANSWERED",
+    ),
+}
+
+
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+@pytest.mark.parametrize("read", sorted(_READS))
+def test_no_signal_of_the_bridge_disturbs_a_drivers_read(read: str, rmw: str) -> None:
+    """The bridge took the alarm signal: a driver that uses it hung with no stop, and one that
+    waits in C code failed, which stopped the robot."""
+    _skip_without(rmw)
+    driver, expected = _READS[read]
+    set_up = _PRESSED_AT_THE_END["hardware pendant"].format(pressed=False) + driver
+    set_up += "\nnode._read_pressed = read\n"
+    pendant = _start(_source_command("hardware pendant", "import time", set_up), 0, rmw)
+    with _killed_after([pendant], 30.0):
+        said = _read_until(pendant, expected)
+    assert expected in said, said
+    assert "interrupted" not in said, said
 
 
 #: Seconds between the two signals, around the moments at which a stop was lost: most between

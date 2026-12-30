@@ -177,3 +177,18 @@ def test_only_a_clean_unlatched_exit_comes_up_unlatched(robot: _Robot) -> None:
     robot.end(signal.SIGKILL)
     assert robot.start(), "nor can a killed kernel lose a stop"
     assert not robot.status.never_stopped, "a start prompt must ask"
+
+
+def test_the_next_deploy_after_a_crash_starts_stopped(
+    robot: _Robot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its clean-up ended the crashed deploy's kernel with SIGINT, which recorded a normal end."""
+    pytest.importorskip("openral_cli")
+    from openral_cli.deploy_sim import GRAPH_ROOT_ENV, _stop_leftover_graph
+
+    monkeypatch.setenv(GRAPH_ROOT_ENV, str(tmp_path))
+    robot.start()
+    robot.reset()
+    assert _stop_leftover_graph(os.environ, grace_s=2.0) == 1
+    robot.end(signal.SIGKILL)
+    assert robot.start(), "nobody has looked at the robot since the crash"

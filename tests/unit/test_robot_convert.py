@@ -9,7 +9,11 @@ from pathlib import Path
 
 import pytest
 import yaml
-from openral_cli.convert import ConvertError, _replace, convert_file, convert_text
+from openral_cli.convert import (
+    ConvertError,
+    convert_file,
+    convert_text,
+)
 from openral_cli.main import app
 from openral_core import RobotDescription
 from openral_core.exceptions import ROSConfigError
@@ -252,7 +256,7 @@ def test_a_private_file_stays_private_and_a_link_a_link(tmp_path: Path) -> None:
 def test_a_write_that_fails_leaves_the_original(tmp_path: Path) -> None:
     """A full disk, by the file size limit: the longer new file does not fit, the backup does.
 
-    The backup goes again, so that a second run is not refused.
+    No backup is left, so that a second run is not refused.
     """
     path = tmp_path / "robot.yaml"
     original = _with_dead_fields(_OPENARM_01).encode("utf-8")
@@ -279,15 +283,116 @@ def test_root_leaves_the_file_to_its_owner(tmp_path: Path) -> None:
     os.chown(path, 1234, 2345)
     code, output = _run(str(path), "--write")
     assert code == 0, output
+    assert (path.stat().st_uid, path.stat().st_gid) == (1234, 2345)
     for written in (path, tmp_path / "robot.yaml.bak"):
-        info = written.stat()
-        assert (info.st_uid, info.st_gid, info.st_mode & 0o777) == (1234, 2345, 0o600)
+        assert (written.stat().st_uid, written.stat().st_mode & 0o777) == (1234, 0o600)
 
 
-def test_a_change_saved_meanwhile_is_not_overwritten(tmp_path: Path) -> None:
+def test_the_copy_is_for_the_owner_alone_and_the_file_keeps_its_mode(tmp_path: Path) -> None:
+    """The copy may lie in a more open folder than the file: beside a link to it."""
     path = tmp_path / "robot.yaml"
-    path.write_bytes(b"newer")
+    path.write_bytes(_OPENARM_01.read_bytes())
+    path.chmod(0o664)
+    convert_file(path, write=True)
+    assert path.stat().st_mode & 0o777 == 0o664
+    assert (tmp_path / "robot.yaml.bak").stat().st_mode & 0o777 == 0o600
+
+
+def test_when_even_the_original_cannot_be_put_back_the_message_names_the_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "robot.yaml"
+    path.write_bytes(_OPENARM_01.read_bytes())
+    sync, synced = os.fsync, []
+
+    def failing_after_the_copy(fd: int) -> None:
+        synced.append(fd)
+        if len(synced) > 1:
+            raise OSError(5, "Input/output error")
+        sync(fd)
+
+    monkeypatch.setattr(os, "fsync", failing_after_the_copy)
+    with pytest.raises(ConvertError, match=r"half written; the original is .*robot\.yaml\.bak"):
+        convert_file(path, write=True)
+    assert (tmp_path / "robot.yaml.bak").read_bytes() == _OPENARM_01.read_bytes()
+
+
+@pytest.mark.parametrize("saved", ["in place", "as a new file", "not there for a moment"])
+def test_a_change_saved_meanwhile_is_not_overwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: str
+) -> None:
+    """Even one saved while the copy is made, in place or, as many editors do, as a new file."""
+    path, new = tmp_path / "robot.yaml", tmp_path / "new"
+    path.write_bytes(_OPENARM_01.read_bytes())
+    sync = os.fsync
+
+    def saved_while_the_copy_is_made(fd: int) -> None:
+        sync(fd)
+        new.write_bytes(_OPENARM_01.read_bytes())
+        if saved == "in place":
+            path.write_bytes(b"newer")
+        elif saved == "as a new file":
+            new.replace(path)
+        else:
+            path.unlink()
+
+    monkeypatch.setattr(os, "fsync", saved_while_the_copy_is_made)
     with pytest.raises(ConvertError, match="changed meanwhile"):
-        _replace(path, b"as it was read", b"converted")
-    assert path.read_bytes() == b"newer"
-    assert [p.name for p in tmp_path.iterdir()] == ["robot.yaml"]
+        convert_file(path, write=True)
+    if saved == "in place":
+        assert path.read_bytes() == b"newer"
+    assert not path.with_name("robot.yaml.bak").exists()  # else the next run is refused
+
+
+def test_the_file_stays_the_same_file(tmp_path: Path) -> None:
+    """Written in place: a rename would fail on a file mounted into a container."""
+    path = tmp_path / "robot.yaml"
+    path.write_bytes(_OPENARM_01.read_bytes())
+    before = path.stat().st_ino
+    convert_file(path, write=True)
+    assert path.stat().st_ino == before
+    assert path.read_bytes() != _OPENARM_01.read_bytes()
+
+
+def test_a_file_that_may_not_be_written_to_is_left_alone(tmp_path: Path) -> None:
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    folder.chmod(0o777)
+    path = folder / "robot.yaml"
+    path.write_bytes(_OPENARM_01.read_bytes())
+    path.chmod(0o444)
+    child = os.fork()
+    if child == 0:  # by a relative path: the parents of tmp_path are the owner's alone
+        try:
+            os.chdir(folder)
+            if os.geteuid() == 0:
+                os.setgroups([])
+                os.setgid(1000)
+                os.setuid(1000)
+            convert_file(Path("robot.yaml"), write=True)
+        except PermissionError:
+            os._exit(7)
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+    assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 7
+    assert path.read_bytes() == _OPENARM_01.read_bytes()
+    assert [p.name for p in folder.iterdir()] == ["robot.yaml"]
+
+
+def test_an_interrupt_while_writing_leaves_the_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "robot.yaml"
+    path.write_bytes(_OPENARM_01.read_bytes())
+    synced: list[int] = []
+
+    def interrupted(fd: int) -> None:
+        synced.append(fd)
+        if len(synced) == 2:  # the copy is synced first, then the file itself
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "fsync", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        convert_file(path, write=True)
+    assert (tmp_path / "robot.yaml.bak").read_bytes() == _OPENARM_01.read_bytes()

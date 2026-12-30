@@ -26,7 +26,8 @@ from collections.abc import Callable, Mapping
 from typing import Any, TypeVar
 
 from opentelemetry import metrics
-from opentelemetry.metrics import Counter, Histogram, Meter, UpDownCounter
+from opentelemetry.metrics import Counter, Histogram, Meter
+from opentelemetry.metrics import _Gauge as Gauge  # the API's own name for it
 
 from openral_observability import semconv
 
@@ -302,14 +303,14 @@ def get_observability_export_failures() -> Counter:
     )
 
 
-# ── UpDownCounters ─────────────────────────────────────────────────────────
+# ── Gauges ─────────────────────────────────────────────────────────────────
 
 
-def get_world_state_components_stale() -> UpDownCounter:
+def get_world_state_components_stale() -> Gauge:
     """``openral.world_state.components_stale`` — current count of stale components."""
     return _cached(
         semconv.METRIC_WORLD_STATE_COMPONENTS_STALE,
-        lambda meter, name: meter.create_up_down_counter(
+        lambda meter, name: meter.create_gauge(
             name=name,
             description="Number of world-state components currently latched stale.",
         ),
@@ -319,11 +320,11 @@ def get_world_state_components_stale() -> UpDownCounter:
 # ── System-health gauges ───────────────────────────────────────────────────
 
 
-def get_system_gpu_memory_used_mb() -> UpDownCounter:
+def get_system_gpu_memory_used_mb() -> Gauge:
     """``openral.system.gpu.memory_used_mb`` — GPU memory in use (MB)."""
     return _cached(
         semconv.METRIC_SYSTEM_GPU_MEMORY_USED_MB,
-        lambda meter, name: meter.create_up_down_counter(
+        lambda meter, name: meter.create_gauge(
             name=name,
             unit="MBy",
             description="GPU memory currently allocated.",
@@ -331,11 +332,11 @@ def get_system_gpu_memory_used_mb() -> UpDownCounter:
     )
 
 
-def get_system_gpu_memory_total_mb() -> UpDownCounter:
+def get_system_gpu_memory_total_mb() -> Gauge:
     """``openral.system.gpu.memory_total_mb`` — total GPU memory (MB)."""
     return _cached(
         semconv.METRIC_SYSTEM_GPU_MEMORY_TOTAL_MB,
-        lambda meter, name: meter.create_up_down_counter(
+        lambda meter, name: meter.create_gauge(
             name=name,
             unit="MBy",
             description="GPU memory installed.",
@@ -343,11 +344,11 @@ def get_system_gpu_memory_total_mb() -> UpDownCounter:
     )
 
 
-def get_system_gpu_util_pct() -> UpDownCounter:
+def get_system_gpu_util_pct() -> Gauge:
     """``openral.system.gpu.utilization_pct`` — GPU SM utilisation (%)."""
     return _cached(
         semconv.METRIC_SYSTEM_GPU_UTIL_PCT,
-        lambda meter, name: meter.create_up_down_counter(
+        lambda meter, name: meter.create_gauge(
             name=name,
             unit="%",
             description="GPU SM utilisation.",
@@ -355,11 +356,11 @@ def get_system_gpu_util_pct() -> UpDownCounter:
     )
 
 
-def get_system_cpu_util_pct() -> UpDownCounter:
+def get_system_cpu_util_pct() -> Gauge:
     """``openral.system.cpu.utilization_pct`` — CPU utilisation (%)."""
     return _cached(
         semconv.METRIC_SYSTEM_CPU_UTIL_PCT,
-        lambda meter, name: meter.create_up_down_counter(
+        lambda meter, name: meter.create_gauge(
             name=name,
             unit="%",
             description="Aggregate CPU utilisation.",
@@ -367,11 +368,11 @@ def get_system_cpu_util_pct() -> UpDownCounter:
     )
 
 
-def get_system_ram_used_mb() -> UpDownCounter:
+def get_system_ram_used_mb() -> Gauge:
     """``openral.system.ram.used_mb`` — system RAM in use (MB)."""
     return _cached(
         semconv.METRIC_SYSTEM_RAM_USED_MB,
-        lambda meter, name: meter.create_up_down_counter(
+        lambda meter, name: meter.create_gauge(
             name=name,
             unit="MBy",
             description="System RAM in use.",
@@ -379,11 +380,11 @@ def get_system_ram_used_mb() -> UpDownCounter:
     )
 
 
-def get_system_ram_total_mb() -> UpDownCounter:
+def get_system_ram_total_mb() -> Gauge:
     """``openral.system.ram.total_mb`` — system RAM installed (MB)."""
     return _cached(
         semconv.METRIC_SYSTEM_RAM_TOTAL_MB,
-        lambda meter, name: meter.create_up_down_counter(
+        lambda meter, name: meter.create_gauge(
             name=name,
             unit="MBy",
             description="System RAM installed.",

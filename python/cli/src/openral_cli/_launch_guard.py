@@ -36,13 +36,21 @@ LAUNCH_TAG_ENV = "OPENRAL_LAUNCH_TAG"
 
 
 def _stat(pid: int) -> tuple[int, int] | None:
-    """``(ppid, start time in clock ticks)`` of a live, non-zombie ``pid``, else ``None``."""
+    """``(ppid, start time in clock ticks)`` of a live, non-zombie ``pid``, else ``None``.
+
+    A process whose main thread has ended shows as a zombie too. It lives while another thread
+    of it does, and a robot driver's can still drive the robot.
+    """
     try:
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
     except (OSError, IndexError):
         return None
     if fields[0] == "Z":
-        return None
+        try:
+            if len(os.listdir(f"/proc/{pid}/task")) <= 1:
+                return None
+        except OSError:
+            return None
     return int(fields[1]), int(fields[19])
 
 

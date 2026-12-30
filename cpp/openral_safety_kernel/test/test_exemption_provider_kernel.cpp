@@ -23,6 +23,7 @@
 #include <lifecycle_msgs/msg/state.hpp>
 #include <rclcpp/rclcpp.hpp>
 
+#include "own_graph.hpp"
 #include "provider_test_prefix.hpp"
 #include "recorder_log.hpp"
 
@@ -34,8 +35,7 @@ class ExemptionProviderKernelTest : public ::testing::Test {
 protected:
   static void SetUpTestSuite() { osk_test::serve_test_providers(); }
   void SetUp() override {
-    setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "OFF", 1);
-    rclcpp::init(0, nullptr);
+    init_own_graph();
   }
   void TearDown() override { rclcpp::shutdown(); }
 

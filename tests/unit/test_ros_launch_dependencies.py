@@ -32,7 +32,6 @@ _OPTIONAL = {
     ("openral_rskill_ros", "openral_hal_unitree"): "only for the real G1 and H2",
     ("openral_rskill_ros", "zed_wrapper"): "a vendor driver a scene names, in its own workspace",
     ("openral_hal_openarm", "openarm_bringup"): "the vendor's own workspace",
-    ("openral_hal_openarm", "openarm_hardware"): "the vendor's own workspace",
     ("openral_hal_unitree", "unitree_g1_description"): "NVIDIA's, from deps.repos",
     ("openral_slam_bringup", "isaac_ros_visual_slam"): "NVIDIA's, for the cuVSLAM backend",
     ("openral_slam_bringup", "nvblox_ros"): "NVIDIA's, for the cuVSLAM backend",

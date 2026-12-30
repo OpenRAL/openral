@@ -15,7 +15,6 @@ Skipped on hosts without a sourced ROS 2.
 from __future__ import annotations
 
 import os
-import random
 import shutil
 import signal
 import subprocess
@@ -46,10 +45,8 @@ def _pub(topic: str, msg_type: str, env: dict[str, str]) -> subprocess.Popen[byt
 
 
 @pytest.mark.skipif(not _ROS2_AVAILABLE, reason="ROS_DISTRO / ros2 not available")
-def test_full_profile_records_late_lidar_and_imu_topics(tmp_path: Path) -> None:
+def test_full_profile_records_late_lidar_and_imu_topics(tmp_path: Path, ros_domain: int) -> None:
     env = os.environ.copy()
-    env["ROS_DOMAIN_ID"] = str(random.randint(100, 200))  # test isolation, not crypto
-    env["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
     bag = tmp_path / "bag"
     procs = [_pub("/joint_states", "sensor_msgs/msg/JointState", env)]
     recorder: subprocess.Popen[bytes] | None = None

@@ -112,7 +112,7 @@ The SO-101 bench arm gate is non-motion serial. On the host the arm is plugged i
 
 ### OpenArm
 
-`just hil-openarm-deploy`: non-motion, but it attaches to a graph that may not be. `openral deploy run` on real OpenArm hardware energises both arms, and the vendor patch that makes them hold their pose instead of moving to zero is untried on a real arm. Start the graph yourself, with the cell clear and a hand on the hardware E-stop, then run the gate.
+`just hil-openarm-deploy`: non-motion, but it attaches to a graph that is not. `openral deploy run` on real OpenArm hardware moves both arms to zero at bringup, unramped. Start the graph yourself, with the cell clear and a hand on the hardware E-stop, then run the gate.
 
 ## Claude Code guardrails
 

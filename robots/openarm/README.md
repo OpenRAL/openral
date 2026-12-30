@@ -101,15 +101,15 @@ publishes. `head_zed` in `robot.yaml` auto-enables the octomap leg, and on a rea
 deploy no in-tree node publishes a cloud for it, so `deploy run` refuses to start
 unless the scene pins that topic (or sets `runtime.enable_octomap: false`).
 
-> **Bringup energises both arms.** Upstream's `OpenArmHW::on_activate` drives them to zero,
-> unramped, before it knows where they are. OpenRAL's `patches/0002-…` makes activation hold the
-> present pose instead, and the bringup refuses a plugin built without it, but the patch **has
-> not been tried on a real arm yet**. Until the attended test in
-> [`packages/openral_hal_openarm/README.md`](../../packages/openral_hal_openarm/README.md) has
-> passed on yours, treat every bringup as motion: clear the cell and keep a hand on the hardware
-> E-stop. The deploy graph's three software E-stop sources (deadman watchdog, `hardware_estop`
-> bridge, `human_estop` forwarder) do not cover bringup: the watchdog arms only once a skill
-> goal is accepted, and the other two have no producer on this cell.
+> **Bringup moves both arms.** `OpenArmHW::on_activate` calls `enable_all()`
+> and then `return_to_zero()`: an unramped MIT position command to 0.0 on all
+> seven joints per side, issued before the current pose is sampled, then a
+> 200 x 10 ms ramp to zero. There is no non-moving real bringup for this robot.
+> Clear the cell and keep a hand on the hardware E-stop. The deploy graph's
+> three software E-stop sources (deadman watchdog, `hardware_estop` bridge,
+> `human_estop` forwarder) do not cover bringup: the watchdog arms only once a
+> skill goal is accepted, and the other two have no producer on this cell, so
+> during `return_to_zero()` the hardware E-stop is the only independent stop.
 
 The manifest's collision primitives are what the C++ kernel checks every
 chunk against. They are **generated from the MJCF**, not hand-authored

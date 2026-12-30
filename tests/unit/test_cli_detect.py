@@ -20,6 +20,12 @@ runner = CliRunner()
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _flat(text: str) -> str:
+    """Collapse whitespace/newlines: Rich wraps a long line at the console width, which
+    would otherwise break a printed path across lines and fail a plain substring check."""
+    return " ".join(text.split())
+
+
 class TestBhDetect:
     def test_detect_no_write_prints_summary(self) -> None:
         result = runner.invoke(
@@ -212,11 +218,8 @@ class TestBhDetect:
         self, tmp_path: Path
     ) -> None:
         """SO-101 has an MJCF/URDF to fit collision geometry against, but its one
-        camera (``wrist``) is RGB-only: no extrinsic to declare, so no second nudge.
-
-        The command is one line however long the path is, so it can be copied."""
-        out = tmp_path / ("long_directory_name_" * 5) / "robot.yaml"
-        out.parent.mkdir()
+        camera (``wrist``) is RGB-only: no extrinsic to declare, so no second nudge."""
+        out = tmp_path / "robot.yaml"
         result = runner.invoke(
             app,
             [
@@ -234,8 +237,7 @@ class TestBhDetect:
             input="\nn\n",
         )
         assert result.exit_code == 0, result.output
-        assert f"openral collision lower --robot {out} --write" in result.output
-        assert f"openral rskill check --robot {out}" in result.output
+        assert f"openral collision lower --robot {out} --write" in _flat(result.output)
         assert "calibrate" not in result.output
 
     def test_a_reused_depth_camera_keeps_its_driver_binding_not_a_video_reader(
@@ -272,17 +274,20 @@ class TestBhDetect:
         assert workcell == []
 
     def test_reminds_to_fit_a_robot_mounted_depth_cameras_extrinsic(
-        self, capsys: pytest.CaptureFixture[str]
+        self, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A robot-mounted depth camera (OpenArm's ``head_zed``, ``parent_frame`` set)
         gets its own nudge to calibrate and declare its mount, one per sensor."""
         from openral_cli.main import _print_safety_fitting_reminders
         from openral_core import RobotDescription
 
+        # A long absolute path would otherwise make Rich wrap mid-word at the
+        # default 80-column fallback, breaking the plain substring checks below.
+        monkeypatch.setenv("COLUMNS", "300")
         robot = _REPO_ROOT / "robots" / "openarm" / "robot.yaml"
         description = RobotDescription.from_yaml(str(robot))
         _print_safety_fitting_reminders(description, robot)
-        out = capsys.readouterr().out
+        out = _flat(capsys.readouterr().out)
         assert f"openral collision lower --robot {robot} --write" in out
         for sensor in ("head_zed", "wrist_left", "wrist_right"):
             # wrist_left/wrist_right are RGB (real Arducams, no depth): only head_zed
@@ -291,7 +296,7 @@ class TestBhDetect:
             assert (depth_line in out) == (sensor == "head_zed")
 
     def test_a_urdf_only_robot_with_a_depth_camera_is_also_reminded(
-        self, capsys: pytest.CaptureFixture[str]
+        self, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A URDF-only robot whose depth camera is parented directly to ``base_frame``
         gets both reminders. panda_mobile is that robot with its ``robosuite:`` MJCF
@@ -299,6 +304,7 @@ class TestBhDetect:
         from openral_cli.main import _print_safety_fitting_reminders
         from openral_core import RobotDescription
 
+        monkeypatch.setenv("COLUMNS", "300")
         robot = _REPO_ROOT / "robots" / "panda_mobile" / "robot.yaml"
         description = RobotDescription.from_yaml(str(robot))
         description = description.model_copy(
@@ -306,7 +312,7 @@ class TestBhDetect:
         )
         assert description.assets.mjcf is None and description.assets.urdf is not None
         _print_safety_fitting_reminders(description, robot)
-        out = capsys.readouterr().out
+        out = _flat(capsys.readouterr().out)
         assert f"openral collision lower --robot {robot} --write" in out
         assert "calibrate front_depth's mount" in out
 

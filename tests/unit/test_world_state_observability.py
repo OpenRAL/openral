@@ -10,7 +10,7 @@ in design §4.3:
   ``openral.event.error_latched`` only on transition (first tick a
   component flips stale / acquires a forced error).
 * metrics: ``openral.world_state.staleness_ms`` histogram per
-  component, ``openral.world_state.components_stale`` up-down counter.
+  component, ``openral.world_state.components_stale`` gauge.
 """
 
 from __future__ import annotations
@@ -25,12 +25,12 @@ from openral_core import (
     SafetyEnvelope,
 )
 from openral_core.schemas import JointState, SensorBundle, SensorModality, SensorSpec
-from openral_observability import semconv
+from openral_observability import _sdk, semconv
 from openral_world_state import WorldStateAggregator
+from opentelemetry import metrics
 from opentelemetry.sdk.metrics.export import (
     HistogramDataPoint,
     InMemoryMetricReader,
-    NumberDataPoint,
 )
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
@@ -245,11 +245,11 @@ def test_staleness_histogram_records_per_component(
     assert components == {"joint_state", "cam0"}
 
 
-def test_components_stale_up_down_counter(
+def test_components_stale_gauge(
     memory_exporter: InMemorySpanExporter,
     memory_metric_reader: InMemoryMetricReader,
 ) -> None:
-    """The UpDownCounter tracks the current stale-set size."""
+    """The current stale-set size, also for a collector that is added while some are stale."""
     clock = _FakeClock()
     agg = WorldStateAggregator(
         _make_description(["cam0"]),
@@ -261,22 +261,23 @@ def test_components_stale_up_down_counter(
 
     agg.snapshot()  # 0 stale
     clock.advance(100.0)
-    agg.snapshot()  # 2 stale (joint_state + cam0): delta +2
+    agg.snapshot()  # 2 stale (joint_state + cam0)
+    late = InMemoryMetricReader()
+    _sdk._add_reader(metrics.get_meter_provider(), late)
     # Refresh one of them.
     agg.update_image("cam0", "/cam0/image_raw", clock.now)
-    agg.snapshot()  # 1 stale (only joint_state): delta -1
+    agg.snapshot()  # 1 stale (only joint_state)
+    memory_metric_reader.get_metrics_data()  # one interval ends here
+    agg.snapshot()  # still 1
 
-    data = memory_metric_reader.get_metrics_data()
-    assert data is not None
-    udc = None
-    for resource_metric in data.resource_metrics:
-        for scope_metric in resource_metric.scope_metrics:
-            for metric in scope_metric.metrics:
-                if metric.name == semconv.METRIC_WORLD_STATE_COMPONENTS_STALE:
-                    udc = metric
-    assert udc is not None
-    points = list(udc.data.data_points)
-    assert len(points) == 1
-    point = points[0]
-    assert isinstance(point, NumberDataPoint)
-    assert point.value == 1
+    for reader in (memory_metric_reader, late):
+        data = reader.get_metrics_data()
+        assert data is not None
+        assert [
+            point.value
+            for resource_metric in data.resource_metrics
+            for scope_metric in resource_metric.scope_metrics
+            for metric in scope_metric.metrics
+            if metric.name == semconv.METRIC_WORLD_STATE_COMPONENTS_STALE
+            for point in metric.data.data_points
+        ] == [1]

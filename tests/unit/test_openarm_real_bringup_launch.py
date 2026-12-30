@@ -106,38 +106,3 @@ def test_generates_a_launch_description_declaring_both_can_args() -> None:
     entities = description.entities
     arg_names = {e.name for e in entities if e.__class__.__name__ == "DeclareLaunchArgument"}
     assert arg_names == {"left_can_interface", "right_can_interface"}
-
-
-@requires_launch
-@pytest.mark.parametrize("patched", [True, False])
-def test_refuses_a_plugin_that_moves_the_arms_on_activation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched: bool
-) -> None:
-    """The vendor plugin drives both arms to zero unless it was built with patches/0002."""
-    from launch import LaunchContext
-    from launch.actions import OpaqueFunction
-
-    index = tmp_path / "share/ament_index/resource_index/packages"
-    index.mkdir(parents=True)
-    (index / "openarm_hardware").touch()
-    share = tmp_path / "share/openarm_hardware"
-    share.mkdir()
-    export = "<openral_hold_on_activate/>" if patched else ""
-    (share / "package.xml").write_text(
-        f'<package format="3"><name>openarm_hardware</name>'
-        f"<export><build_type>ament_cmake</build_type>{export}</export></package>"
-    )
-    monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
-    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
-
-    entities = _load_launch_module().generate_launch_description().entities
-    gates = [e for e in entities if isinstance(e, OpaqueFunction)]
-    # Both gates come before the vendor include, or the refusal would be too late.
-    assert gates == entities[2:-1]
-    if patched:
-        for gate in gates:
-            gate.execute(LaunchContext())
-    else:
-        with pytest.raises(RuntimeError, match="0002-openarm-hardware-hold-present-pose"):
-            for gate in gates:
-                gate.execute(LaunchContext())

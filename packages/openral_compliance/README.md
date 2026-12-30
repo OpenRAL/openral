@@ -7,13 +7,13 @@ publishes and emits typed `openral_core.ComplianceRecord`s as OTLP log records t
 | Source | Record |
 |---|---|
 | `FailureTrigger` on `/openral/failure/<source>` | `FailureRecord` (evidence decoded; undecodable evidence keeps the record without it) |
-| `/openral/safety_status` turning `latched` | `SafetyStopRecord`, linked by `parent_record_id` to the safety failure whose kind matches the drop reason, arriving up to 2 s before **or after** the latch (an e-stop forwarder publishes `/openral/estop` before its trigger) |
+| `/openral/safety_status` turning `latched` | `SafetyStopRecord`, linked by `parent_record_id` to the safety failure whose kind matches the drop reason, arriving up to 2 s before **or after** the latch (5 s after an external one; [then in a second record](#which-failure-explains-a-stop)) |
 | node activate / deactivate / SIGINT | `SessionRecord` start / end |
 
 Only an ACTIVE node records. The first `safety_status` sample after configure only syncs
 the latch state: the topic is TRANSIENT_LOCAL, so a restart replays a latch that may
-already be recorded. From then on it reads every sample, not only the newest: a stop and its
-reset that both came while the recorder was held up are still recorded (up to 50 samples).
+already be recorded. From then on it reads every sample (up to 50 waiting ones), not only the
+newest: a stop and its reset that both came while the recorder was held up are still recorded.
 
 ```
 /openral/failure/* ─┐
@@ -36,13 +36,14 @@ show only in the kernel's stop count: the recorder then records one `SafetyStopR
 so, when it notices, and the reset when somebody announced it. A kernel that restarted counts much
 higher: then the record says that, with `latched=False`. A reset and a second stop between two
 latched statuses are recorded only when the second stop has another reason; under the same one they
-look like one stop that was sent twice. When a record cannot be written to the log, the recorder sends
-`/openral/estop` until the safety kernel confirms it
+look like one stop that was sent twice. When a record cannot be written to the log, the
+recorder sends `/openral/estop` until the safety kernel confirms it, and for up to 7.5 s after a
+signal (Ctrl+C, a closed terminal) has ended the recorder, also when the signal arrives in the
+callback that stops. Its `FailureTrigger` goes out with it, and the node's own log has the reason
+too (`compliance.estop_published`)
 ([`StopRepeater`](../openral_safety_watchdog/README.md#a-stop-is-repeated-until-the-kernel-has-it),
-hazard-log Entry 070), and for up to 7.5 s after a signal (Ctrl+C, a closed terminal) has ended the
-recorder, also when the signal arrives in the callback that stops. Its `FailureTrigger` goes out
-with it, and the node's own log has the reason too (`compliance.estop_published`). A low disk only logs a warning. On `deploy run` it is a required
-node.
+hazard-log Entry 070); a low disk only logs a warning; on `deploy run`
+it is a required node.
 
 A disk that fails only at the session's end, after a signal, stops nothing: ROS is closed by then
 and the recorder ends with the robot. The log says `compliance.log_write_failed`, and the next start
@@ -50,31 +51,26 @@ stops the robot if the disk still takes no record.
 
 ## Which failure explains a stop
 
-A stop is linked to the safety `FailureTrigger` of the matching kind that was *sent* (its
-`header.stamp`) after the last reset and near the latch. It may arrive up to 5 s after an external
-stop (a source that is ending waits for its readers), 2 s after one of the kernel's own. A trigger
-that arrives after a reset, or during the next stop, therefore still names its own stop. A stop
-nobody explains is recorded without a cause, and the trigger as a failure of its own.
+The recorder goes by the order in which messages arrive. A stop is linked to a safety
+`FailureTrigger` of the matching kind that arrives within 2 s before or after it, and is then written
+at once. A stop nobody has explained is written without a cause after 2 s, or at the next stop: a
+power cut before then loses it.
 
-A stop that nobody explains is written when that time is over: a power cut before then loses it. One
-whose cause is known is written at once.
+**One stop can have two records.** A source that is ending sends its trigger up to about 5 s after an
+external stop. If it comes after the stop was written, within 5 s of the stop and before a reset, a
+second `SafetyStopRecord` follows with the same `ts_ns` and `drop_reason`, now with the person or the
+deadman and `parent_record_id`. The last one counts; a log is never changed. Who counts stops must
+count each `ts_ns` of a machine once.
 
-**Another computer's clock.** A stop program on a laptop without time synchronisation stamps with its
-own clock. DDS also says when that computer sent the message, so the difference is known and taken
-out. A clock behind looks the same as a message that came late. When the recorder itself was held
-up, by a slow disk say, it notices that and trusts the stamp. What is left:
-- During such a hold-up and for 1 s after it, a clock behind by up to the hold-up plus 1 s is not
-  corrected.
-- A clock *behind by up to 1 s* is not corrected: a stop that soon after a reset can be recorded
-  without a cause, or a late trigger can name it wrongly.
-- A message that came more than 1 s late for another reason, a slow network or many short delays in
-  the recorder that add up, counts from its arrival and can name the wrong stop.
+**After a hold-up nobody is named.** When the recorder was more than 1 s behind (a slow disk), the
+order in which it reads the waiting messages says nothing. It records the stops and resets among them,
+and those still waiting for a cause or a person, without one, and logs `compliance.held_up`. The
+failures and operator commands themselves are recorded as always.
 
-Above 1 s the recorder warns once per sender (`compliance.clock_differs`): who it was, how many
-seconds, the nodes that publish there, and what to do if one is on another computer.
-
-The skill runner takes a stop report for a goal's result only if it was sent after the goal began,
-and corrects the clock in the same way. The recorder is the one that warns.
+**What can still be wrong.** Without a hold-up, a trigger that arrives late is taken for the stop it
+arrives near: up to 2 s before a newer stop, or while a newer one waits for its cause. The record can
+then name the wrong person. A second stop command sent while the robot is already stopped can also be
+named for a stop nobody has explained yet.
 
 ## Parameters
 

@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING
 from openral_core import RobotManifest
 from openral_core.exceptions import ROSConfigError
 
+from openral_observability.otlp import credential_variables
+
 if TYPE_CHECKING:
     import uvicorn
 
@@ -430,6 +432,8 @@ def _spawn_child(cmd: list[str], *, host: str, port: int) -> subprocess.Popen[by
         msg = f"`openral dashboard --inprocess`: command not found: {cmd[0]!r}"
         raise FileNotFoundError(msg)
     env = os.environ.copy()
+    for name in credential_variables():  # a token is for the collector that was set, not this one
+        del env[name]
     child_host = "127.0.0.1" if host in {"0.0.0.0", "::", ""} else host
     env["OTEL_EXPORTER_OTLP_ENDPOINT"] = f"http://{child_host}:{port}"
     env["OTEL_EXPORTER_OTLP_PROTOCOL"] = "http/protobuf"

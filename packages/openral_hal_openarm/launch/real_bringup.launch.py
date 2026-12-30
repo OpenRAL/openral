@@ -32,11 +32,6 @@ bringup does not join the LAN graph; an opted-in scope is logged on a hand run. 
 ``openral_core``, so a hand run uses the OpenRAL venv interpreter (``openral deploy run`` already
 does).
 
-**Patched plugin only.** Upstream's ``openarm_hardware`` drives both arms to zero, unramped, as
-soon as it is activated. ``patches/0002-…`` makes activation hold the present pose and exports
-``openral_hold_on_activate`` from its ``package.xml``; the launch refuses an ``openarm_hardware``
-without that export.
-
 Usage::
 
     ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
@@ -47,8 +42,6 @@ Usage::
 from __future__ import annotations
 
 import os
-import xml.etree.ElementTree as ET
-from pathlib import Path
 from typing import Any
 
 from launch import LaunchContext, LaunchDescription
@@ -89,21 +82,6 @@ def _require_host_confined_graph(context: LaunchContext) -> list[Any]:
     return []
 
 
-def _require_hold_on_activate(context: LaunchContext) -> list[Any]:
-    """Refuse an `openarm_hardware` built without patches/0002: it moves both arms to zero."""
-    from ament_index_python.packages import get_package_share_directory
-
-    manifest = Path(get_package_share_directory("openarm_hardware")) / "package.xml"
-    if ET.parse(manifest).getroot().find("export/openral_hold_on_activate") is None:
-        raise RuntimeError(
-            f"{manifest.parent} was built without openral_hal_openarm's "
-            "patches/0002-openarm-hardware-hold-present-pose-on-activate.patch: activating it "
-            "moves both arms to zero, unramped. Apply the patch to openarm_ros2 and rebuild "
-            "(packages/openral_hal_openarm/README.md)."
-        )
-    return []
-
-
 def generate_launch_description() -> LaunchDescription:
     """Include upstream `openarm_bringup`'s real-hardware bimanual launch."""
     real_bringup = IncludeLaunchDescription(
@@ -133,7 +111,6 @@ def generate_launch_description() -> LaunchDescription:
                 description="SocketCAN interface for the right arm's motor bus.",
             ),
             OpaqueFunction(function=_require_host_confined_graph),
-            OpaqueFunction(function=_require_hold_on_activate),
             real_bringup,
         ]
     )

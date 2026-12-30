@@ -24,6 +24,8 @@
 #include <openral_msgs/msg/safety_status.hpp>
 #include <rclcpp/rclcpp.hpp>
 
+#include "own_graph.hpp"
+
 namespace osk = openral_safety_kernel;
 using CallbackReturn = osk::SafetyKernelLifecycleNode::CallbackReturn;
 
@@ -43,8 +45,7 @@ class ForceObserverKernelTest : public ::testing::Test {
 protected:
   void SetUp() override {
     // Same isolation as test_lifecycle_kernel.cpp (#222): no foreign E-stop.
-    setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "OFF", 1);
-    rclcpp::init(0, nullptr);
+    init_own_graph();
   }
   void TearDown() override { rclcpp::shutdown(); }
 

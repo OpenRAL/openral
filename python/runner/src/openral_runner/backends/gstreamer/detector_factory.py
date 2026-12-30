@@ -167,6 +167,7 @@ def build_manifest_detector(
     *,
     onnx_path: str | Path | None = None,
     tier: DetectorTier | None = None,
+    nvmm: bool | None = None,
 ) -> tuple[Any, DetectorTier]:
     """Build the detector backend for a ``kind: detector`` manifest.
 
@@ -176,6 +177,8 @@ def build_manifest_detector(
             ``tensorrt`` runtimes; ignored for ``pytorch`` (VLM sidecar).
         tier: Explicit ONNX-tier override; ``None`` auto-selects. Ignored for
             the ``pytorch`` runtime.
+        nvmm: For the automatic selection: whether the frames are in
+            ``memory:NVMM`` (``select_detector_tier``).
 
     Returns:
         ``(detector, tier)`` — the backend instance and its resolved tier. The
@@ -284,7 +287,7 @@ def build_manifest_detector(
     # DetectorContract.input_size is (width, height); the ONNX detector classes
     # take (net_h, net_w).
     net_w, net_h = contract.input_size
-    resolved_tier = tier if tier is not None else select_detector_tier()
+    resolved_tier = tier if tier is not None else select_detector_tier(nvmm=nvmm)
     onnx_detector = make_objects_detector(
         onnx_path,
         labels=contract.labels,

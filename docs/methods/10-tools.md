@@ -238,15 +238,15 @@ _Runs a batch of `deploy sim` episodes on one Isaac sidecar (`--mode persistent`
 - `GradeSettle.due(now_sim_s) -> bool` (L166) — Whether `complete` has held `settle_s` by sim time `now_sim_s`.
 - `episode_scene(scene, *, seed, keep_alive, port) -> dict` (L61) — The scene dict one episode launches (seed, sidecar port, keep-alive).
 - `sidecar_pids(port) -> list[int]` (L270) — Pids of this user's sidecars serving `port`.
-- `sidecar_call(port, endpoint, timeout_ms=4000) -> dict | None` (L286) — One request to the sidecar; `None` when it does not answer.
-- `graph_leaks(domain) -> list[str]` (L315) — Deploy-graph processes of this user still alive on the ROS domain.
-- `domain_nodes(env) -> list[str]` (L331) — ROS node names on the domain (`ros2 node list --no-daemon`).
-- `batch_env(environ) -> tuple[dict[str, str], str]` (L402) — The episodes' environment and ROS domain, the domain (default `"0"`) written into it so `graph_leaks`, which matches `ROS_DOMAIN_ID=<d>` in each child's environ, sees the children (#421 review). It also carries the deploy graph's Fast DDS profile (`apply_fastdds_large_data_profile`), so `--record`'s recorder and parameter dump see the graph as its own nodes do.
-- `run_batch(args) -> int` (L424) — The episode loop; refuses (exit 2) a port a sidecar already serves before its cleanup scope, so the refusal never ends that foreign sidecar.
-- `compare(a, b) -> int` (L578) — Side-by-side per-episode report of two batches; an episode with no `ground_truth.json` (it never booted) prints `n/a`.
-- `main(argv=None) -> int` (L608) — `run` (default) or `compare A B`.
-- `restore_sigint() -> bool` (L628) — Catches SIGINT again when the harness inherited it ignored (a background job of a non-interactive shell), so every child, the launch and `ros2 bag record`, gets its SIGINT back and `_stop_group` finalizes rather than SIGKILLs it.
-- `parser() -> argparse.ArgumentParser` (L643) — The `run` command line (`--expect-preload` / `--no-expect-preload`, `--record`).
+- `sidecar_call(port, endpoint, timeout_ms=4000) -> dict | None` (L286) — One request to the sidecar, after a ping that says its `instance`; the reply without its `identity`, `None` when it does not answer.
+- `graph_leaks(domain) -> list[str]` (L328) — Deploy-graph processes of this user still alive on the ROS domain.
+- `domain_nodes(env) -> list[str]` (L344) — ROS node names on the domain (`ros2 node list --no-daemon`).
+- `batch_env(environ) -> tuple[dict[str, str], str]` (L415) — The episodes' environment and ROS domain, the domain (default `"0"`) written into it so `graph_leaks`, which matches `ROS_DOMAIN_ID=<d>` in each child's environ, sees the children (#421 review). It also carries the deploy graph's Fast DDS profile (`apply_fastdds_large_data_profile`), so `--record`'s recorder and parameter dump see the graph as its own nodes do.
+- `run_batch(args) -> int` (L437) — The episode loop; refuses (exit 2) a port a sidecar already serves before its cleanup scope, so the refusal never ends that foreign sidecar.
+- `compare(a, b) -> int` (L591) — Side-by-side per-episode report of two batches; an episode with no `ground_truth.json` (it never booted) prints `n/a`.
+- `main(argv=None) -> int` (L621) — `run` (default) or `compare A B`.
+- `restore_sigint() -> bool` (L641) — Catches SIGINT again when the harness inherited it ignored (a background job of a non-interactive shell), so every child, the launch and `ros2 bag record`, gets its SIGINT back and `_stop_group` finalizes rather than SIGKILLs it.
+- `parser() -> argparse.ArgumentParser` (L656) — The `run` command line (`--expect-preload` / `--no-expect-preload`, `--record`).
 - `const READY_MARKERS = ('HAL activated at',)` (L57) — Log lines that mean the HAL is up.
 - `const PRELOAD_MARKER = 'rskill_runner.preload_done'` (L58) — Added to the ready markers when the scene preloads a skill.
 - `const REPO` (L56) — Repo root (the checkout the script runs from).
@@ -296,13 +296,13 @@ _Sweeps a live graph's Nav2 costmaps for cells marked inside the robot's own sil
 ### `tools/isaac_sidecar.py`
 _Isaac Sim scene sidecar, running Isaac Lab/Kit in its own py3.11 venv, auto-spawned by `openral_sim.backends.isaac_sim`. Launches Omniverse Kit headless, builds the scene named by `--layout`, and serves ZMQ REP + msgpack framing (`ping`/`reset`/`step`/`render`/`close`)._
 
-- `class _StepTiming` (L63) — Opt-in (`OPENRAL_SIDECAR_TIMING=1`) per-step timing: mean ms by frame mode (physics, catch-up renders, observation assembly, depth frames, reply packing, send, whole handler, reply MB), printed as `[sidecar_timing]` every 100 steps of a mode. The scene supplies `last_step_timing` and `depth_frames_ms`.
-- `_nbytes_tree(obj, prefix='') -> dict[str, float]` (L85) — MB of every ndarray in a reply by key path; the first fresh step logs the top ten.
+- `class _StepTiming` (L64) — Opt-in (`OPENRAL_SIDECAR_TIMING=1`) per-step timing: mean ms by frame mode (physics, catch-up renders, observation assembly, depth frames, reply packing, send, whole handler, reply MB), printed as `[sidecar_timing]` every 100 steps of a mode. The scene supplies `last_step_timing` and `depth_frames_ms`.
+- `_nbytes_tree(obj, prefix='') -> dict[str, float]` (L86) — MB of every ndarray in a reply by key path; the first fresh step logs the top ten.
 - `_parse_args(argv: list[str]) -> argparse.Namespace` — Sidecar CLI, including `--environment-usd` (local path / URL / `isaac:<path>`) and `--spawn-pose X Y Z YAW`; both are rejected outside `--layout manifest`.
-- `_serve(scene, *, host, port, sim_app, task, layout, environment, spawn, robot, objects) -> int` — `contacts` endpoint → `scene.contact_ground_truth()`; `set_gravity_compensation` endpoint → `scene.set_gravity_compensation(enabled)`; `set_task` endpoint → `scene.set_task(instruction)`; `set_object_position` endpoint → `scene.set_object_position(name, xyz)`. ZMQ REP loop; `ping` returns identity plus configured nominal `sim_dt_per_tick_s`; `reset` returns the callback-measured Isaac interval times configured physics substeps under the same field. `SimAttachedHAL.connect` resets first, then validates the observed cadence against the manifest control rate (issue #355).
+- `_serve(scene, *, host, port, sim_app, task, layout, environment, spawn, robot, objects) -> int` — `contacts` endpoint → `scene.contact_ground_truth()`; `set_gravity_compensation` endpoint → `scene.set_gravity_compensation(enabled)`; `set_task` endpoint → `scene.set_task(instruction)`; `set_object_position` endpoint → `scene.set_object_position(name, xyz)`. ZMQ REP loop; every reply carries the `identity`; `ping` also returns the configured nominal `sim_dt_per_tick_s`; `reset` returns the callback-measured Isaac interval times configured physics substeps under the same field. `SimAttachedHAL.connect` resets first, then validates the observed cadence against the manifest control rate (issue #355).
 - `--objects-json` — JSON list of scene objects (manifest layout only). `--site-dir` — an import dir prepended to `sys.path` (a binary install's wire deps). A root-owned install (`ISAAC_PATH/kit` not writable) gets `--portable-root ~/.cache/openral/isaac-sidecar/kit-data` so Kit's caches land in the user's home.
-- `_zero_delay_experience(isaac_root) -> str | None` (L287) — `<ISAAC_PATH>/apps/isaacsim.exp.base.zero_delay.kit` (or beside a pip `isaacsim` package) when it exists, else `None` (Kit's default); the choice is printed at boot.
-- `main(argv: list[str]) -> int` (L317) — Checks required dep versions (before the ~50 s Kit boot), launches `SimulationApp` with Isaac's zero-delay Kit experience when the install ships it (`_zero_delay_experience`; a camera frame then trails the physics by ~2 renders instead of ~4, halving a fresh-frame step: 89 -> 47 ms in the deploy PickOrange scene) (headless: Kit's unused editor viewport stops updating, ~20 % of a step), then builds the manifest scene and serves the ZMQ loop; a boot exception is printed before Kit's fast shutdown (which would otherwise swallow it).
+- `_zero_delay_experience(isaac_root) -> str | None` (L288) — `<ISAAC_PATH>/apps/isaacsim.exp.base.zero_delay.kit` (or beside a pip `isaacsim` package) when it exists, else `None` (Kit's default); the choice is printed at boot.
+- `main(argv: list[str]) -> int` (L318) — Checks required dep versions (before the ~50 s Kit boot), launches `SimulationApp` with Isaac's zero-delay Kit experience when the install ships it (`_zero_delay_experience`; a camera frame then trails the physics by ~2 renders instead of ~4, halving a fresh-frame step: 89 -> 47 ms in the deploy PickOrange scene) (headless: Kit's unused editor viewport stops updating, ~20 % of a step), then builds the manifest scene and serves the ZMQ loop; a boot exception is printed before Kit's fast shutdown (which would otherwise swallow it).
 
 ### `tools/scene_glb.py`
 _A plain GLB writer and Gprim tessellation for the console's Sim scene layer (platform#133): numpy + `struct`, POSITION and indices only, positions left in the caller's (ROS, Z-up) frame._
@@ -528,18 +528,18 @@ _Query-time joiner for rosbag2 (mcap) ↔ OTel spans. Backs `openral replay` + `
 _Package and publish a local rSkill directory to the HF Hub._
 
 - `_REPO_ROOT: Path` (L70) — Repo root, derived from `__file__`.
-- `_REQUIRED_FILES: list[str]` (L98) — `["rskill.yaml"]`, the minimum a directory must contain to be a candidate rSkill.
-- `_resolve_token(token_arg) -> str` — Prefer CLI arg, fall back to env. (L121)
-- `_validate_manifest(skill_dir) -> RSkillManifest` (L140)
+- `_REQUIRED_FILES: list[str]` (L99) — `["rskill.yaml"]`, the minimum a directory must contain to be a candidate rSkill.
+- `_resolve_token(token_arg) -> str` — Prefer CLI arg, fall back to env. (L122)
+- `_validate_manifest(skill_dir) -> RSkillManifest` (L141)
 - `_validate_docs(skill_dir, manifest) -> DocValidationReport` — Print + return the README / manifest documentation report via `_rskill_doc_validator.validate_rskill_docs`. Runs in both dry-run and `--publish` paths; the caller decides whether to exit on errors.
 - `_rewrite_manifest_name(manifest_path, old_name, new_name) -> None` — Rewrite the top-level `name:` value of `rskill.yaml` in place (column-0 line only, so nested `name:` keys are untouched; preserves quotes + trailing comment). Exits 1 if the line isn't found exactly once. Backs `--fix-name`.
 - `_enforce_repo_name(skill_dir, manifest, *, fix_name) -> RSkillManifest` — Enforces the ratified rSkill naming grammar; no kind is exempt. `fix_name=True` rewrites to the expected name and reloads, `fix_name=False` hard-fails printing the suggested name. A canonical id that still ends in a dtype segment passes with a `rskill_publisher.name_has_dtype` warning (ADR-0139). `main` then refuses a skill folder holding a TensorRT engine (`refuse_device_bound_artifacts`).
-- `_bump_revision(manifest_path, weights_uri_base, token) -> str` — Resolve latest weights commit, patch `rskill.yaml`. (L342)
-- `_ensure_private(api, repo_id) -> None` — Abort if the repo is public. (L393)
+- `_bump_revision(manifest_path, weights_uri_base, token) -> str` — Resolve latest weights commit, patch `rskill.yaml`. (L343)
+- `_ensure_private(api, repo_id) -> None` — Abort if the repo is public. (L394)
 - `_ensure_public(api, repo_id) -> None` — The `--public` counterpart: abort if the (reused) repo is private, so a `--public` publish never lands in a private repo.
 - `_ensure_gated(api, repo_id) -> None` — The `--gated` gate: sets `gated="manual"` via `update_repo_settings` before any upload and re-verifies via `model_info` (manual + not private); refuses a reused repo that is private or ungated with files in it.
-- `_publish(skill_dir, manifest, token, *, public=False, gated=False) -> str` — Create the HF repo (private unless `public`/`gated`) and upload; runs the matching visibility gate (`_ensure_gated` / `_ensure_public` / `_ensure_private`) after `create_repo`. The files, the card and the license files go up in one commit, so a failed publish leaves the published package as it was.
-- `main() -> None` (L598) — Entry point: validate manifest → enforce repo name → validate task space → validate docs → license-visibility gates → optional `--bump-revision` → `--publish` (private unless `--public` or `--gated`, mutually exclusive).
+- `_publish(skill_dir, manifest, token, *, public=False, gated=False) -> str` — Create the HF repo (private unless `public`/`gated`) and upload; runs the matching visibility gate (`_ensure_gated` / `_ensure_public` / `_ensure_private`) after `create_repo`. The files, the card and the license files go up in one commit, so a failed publish leaves the published package as it was. If someone else pushed since the notice was read, the license files are chosen again (`commit_on_head`).
+- `main() -> None` (L608) — Entry point: validate manifest → enforce repo name → validate task space → validate docs → license-visibility gates → optional `--bump-revision` → `--publish` (private unless `--public` or `--gated`, mutually exclusive).
 
 ### `tools/cloud_transport_probe.py`
 
@@ -672,10 +672,10 @@ Materialises a Python 3.10 venv, clones upstream RLDX-1, installs its dependenci
 ### `tools/xr1_sidecar.py` + `tools/_xr1_server.py`
 _Boot helper + inference server for Xiaomi Robotics XR-1. The launcher provisions its pinned dependency stack and execs the server, which loads the pinned MiBoT checkpoint (NF4 or BF16), recreates the benchmark-specific chat template, and serves `ping/reset/get_action/close` over the shared ZMQ/msgpack wire._
 - `main() -> int` (xr1_sidecar.py L123) — parse model/profile/quantization/host/port/home; `--export-dir` persists an NF4 checkpoint and exits, otherwise stamp sidecar identity and `os.execvpe` into `_xr1_server.py`. An `nf4` load first asks OpenRAL Pro for `--quantization-config` (`sidecar_quantization_args`), before the venv build.
-- `_NDARRAY_SENTINEL = "__ndarray__"` (_xr1_server.py L17) — Marker key for the msgpack ndarray codec (mirrors `openral_sim.sidecar.encode_ndarray`'s `_NDARRAY_SENTINEL`, re-implemented here because the sidecar venv cannot import `openral_sim`).
-- `_STATE_DIM = 60` (_xr1_server.py L18) — XR-1's internal padded state width; `_pad_state` pads any frame/history up to this.
-- `_ACTION_DIMS = {"robocasa_mg": 7, "robocasa365": 12, "vlabench_choice": 7}` (_xr1_server.py L19) — Per-benchmark-profile action width the checkpoint processor decodes.
-- `main() -> int` (_xr1_server.py L431) — ZMQ REP server loop entry point; loads the pinned checkpoint then answers `ping/reset/get_action/close`.
+- `_NDARRAY_SENTINEL = "__ndarray__"` (_xr1_server.py L19) — Marker key for the msgpack ndarray codec (mirrors `openral_sim.sidecar.encode_ndarray`'s `_NDARRAY_SENTINEL`, re-implemented here because the sidecar venv cannot import `openral_sim`).
+- `_STATE_DIM = 60` (_xr1_server.py L20) — XR-1's internal padded state width; `_pad_state` pads any frame/history up to this.
+- `_ACTION_DIMS = {"robocasa_mg": 7, "robocasa365": 12, "vlabench_choice": 7}` (_xr1_server.py L21) — Per-benchmark-profile action width the checkpoint processor decodes.
+- `main() -> int` (_xr1_server.py L439) — ZMQ REP server loop entry point; loads the pinned checkpoint then answers `ping/reset/get_action/close`.
 - `_messages(profile, images, instruction) -> list[dict[str, Any]]` — exact RoboCasa, RoboCasa365-video, or VLABench message layout from upstream revision `7c20088`.
 - `_pad_state(state) -> NDArray[np.float32]` — pad one frame or a four-frame history to XR-1's 60-D internal state.
 - `_local_snapshot(model) -> str` — resolve a local path or `hf://repo@sha` ref to a local snapshot dir (`snapshot_download`, works offline). transformers 4.57.1's `AutoProcessor` drops `revision` from its config probes, so a repo id + `revision=` reads `main` (offline without a cached `refs/main`: falls back to the bare Qwen2 tokenizer).
@@ -692,9 +692,9 @@ _Boot helper + server for the Qwen3.5-4B scene-VLM sidecar, companion to `QwenSc
 - `_NVRTC_OVERRIDE: Path` (L63) — aarch64 nvrtc override passed at install time alongside `_LOCK`.
 - `ensure_venv(home, *, override=None) -> Path` (L68) — return the sidecar venv python, provisioning + installing pinned deps if absent (sentinel-guarded); honours `$OPENRAL_QWEN_VLM_SIDECAR_VENV`.
 - `main() -> int` (L112) — argparse (`--model`, `--host`, `--port`, `--max-side`, `--home`, `--venv`, `--quantization none|nf4`, default `none` = bf16; `nf4` asks OpenRAL Pro for its `--quantization-config`); strips `PYTHONPATH`/`PYTHONHOME` and `os.execvpe`s into `_qwen_vlm_server.py`.
-- `_load(model_id) -> (processor, model)` (_qwen_vlm_server.py L77) — splits an `org/repo@rev` pin (not for a local dir) and passes `revision=` to config, processor and model loads; without `--quantization-config` loads an unquantized checkpoint at bf16 (a pre-quantized one exits, needing Pro); with it, dual-path NF4 load: auto-detects a pre-quantized checkpoint (the int4 variant's pack) via its embedded config and loads 4-bit directly, else quantizes at load with serial materialization for 8 GB.
-- `_query(processor, model, *, image, question, max_side, max_new_tokens) -> str` (_qwen_vlm_server.py L136) — one scene-question→answer generate via the canonical Qwen-VL recipe (strips the `<think>` trace).
-- `main() -> int` (_qwen_vlm_server.py L205) — ZMQ REP loop (`ping`/`query`/`shutdown`) that replies with an error object rather than dying on exception. Validated live against real hardware.
+- `_load(model_id) -> (processor, model)` (_qwen_vlm_server.py L82) — splits an `org/repo@rev` pin (not for a local dir) and passes `revision=` to config, processor and model loads; without `--quantization-config` loads an unquantized checkpoint at bf16 (a pre-quantized one exits, needing Pro); with it, dual-path NF4 load: auto-detects a pre-quantized checkpoint (the int4 variant's pack) via its embedded config and loads 4-bit directly, else quantizes at load with serial materialization for 8 GB.
+- `_query(processor, model, *, image, question, max_side, max_new_tokens) -> str` (_qwen_vlm_server.py L141) — one scene-question→answer generate via the canonical Qwen-VL recipe (strips the `<think>` trace).
+- `main() -> int` (_qwen_vlm_server.py L210) — ZMQ REP loop (`ping`/`query`/`shutdown`) that replies with an error object rather than dying on exception. Validated live against real hardware.
 
 ### `tools/ovb_sidecar.py` + `tools/_ovb_server.py`
 _Boot helper + server for the Open Vision Banana sidecar, companion to `OpenVisionBananaDetector`. Upstream pins `diffusers==0.39.0` + `transformers==4.57.6`, which the workspace's `transformers>=5` cannot host, so it runs out-of-process over ZMQ. bf16 only (open path, ADR-0123); no checkpoint code executes._
@@ -702,10 +702,10 @@ _Boot helper + server for the Open Vision Banana sidecar, companion to `OpenVisi
 - `_LOCK: Path` (L35) — hash-locked deps (`ovb.lock`, or `ovb-aarch64.lock` on cu130); regenerated from `tools/sidecar_requirements/ovb.in`.
 - `ensure_venv(home, *, override=None) -> Path` (L39) — provisions or reuses the sidecar venv from `_LOCK`; honours `$OPENRAL_OVB_SIDECAR_VENV`.
 - `main() -> int` (L71) — argparse (`--model`, `--subfolder`, `--base` required; `--host`, `--port`, `--offload none|model|sequential`, `--home`, `--venv`); scrubs the environment, strips `PYTHONPATH`/`PYTHONHOME` and execs `_ovb_server.py`.
-- `_split_ref(ref) -> tuple[str, str]` (_ovb_server.py L45) — splits `repo@<sha>`; refuses anything but a full 40-hex commit sha.
-- `_load(model, subfolder, base, offload) -> Flux2KleinPipeline` (_ovb_server.py L59) — resolves both pinned snapshots with `snapshot_download` (only the OVB transformer subfolder and the base `_BASE_PATTERNS` components; served from cache under `HF_HUB_OFFLINE=1`), then loads the OVB `Flux2Transformer2DModel` into the base `Flux2KleinPipeline` from disk in bf16 and applies the chosen CPU offload.
-- `_generate(pipe, req) -> bytes` (_ovb_server.py L98) — one image-to-image run at the input's own size; returns the painted PNG.
-- `main() -> int` (_ovb_server.py L114) — ZMQ REP loop (`ping`/`generate`/`shutdown`); the ping names model, subfolder and base, which the detector compares before it uses a running sidecar; `{"ok": False, "error": ...}` on exception rather than dying.
+- `_split_ref(ref) -> tuple[str, str]` (_ovb_server.py L51) — splits `repo@<sha>`; refuses anything but a full 40-hex commit sha.
+- `_load(model, subfolder, base, offload) -> Flux2KleinPipeline` (_ovb_server.py L65) — resolves both pinned snapshots with `snapshot_download` (only the OVB transformer subfolder and the base `_BASE_PATTERNS` components; served from cache under `HF_HUB_OFFLINE=1`), then loads the OVB `Flux2Transformer2DModel` into the base `Flux2KleinPipeline` from disk in bf16 and applies the chosen CPU offload.
+- `_generate(pipe, req) -> bytes` (_ovb_server.py L104) — one image-to-image run at the input's own size; returns the painted PNG.
+- `main() -> int` (_ovb_server.py L120) — ZMQ REP loop (`ping`/`generate`/`shutdown`); every reply names model, subfolder and base, which the detector compares; `{"ok": False, "error": ...}` on exception rather than dying.
 
 ### `tools/locateanything_sidecar.py` + `tools/_locateanything_server.py`
 _Boot helper + server for the `nvidia/LocateAnything-3B` open-vocabulary detector sidecar, companion to `LocateAnythingDetector`. Runs out-of-process over the same ZMQ pattern as `rldx_sidecar` because its pinned transformers version conflicts with the workspace's. No upstream repo to clone — the model is custom-code on the Hub._
@@ -717,10 +717,10 @@ _Boot helper + server for the `nvidia/LocateAnything-3B` open-vocabulary detecto
 - `_NVRTC_OVERRIDE: Path` (L60) — aarch64 nvrtc override passed at install time alongside `_LOCK`.
 - `ensure_venv(home, *, override=None) -> Path` (L65) — return the sidecar venv python, provisioning + installing pinned deps if absent (sentinel-guarded, keyed on `_LOCK` + `_NVRTC_OVERRIDE`); honours `$OPENRAL_LOCATEANYTHING_SIDECAR_VENV`.
 - `main() -> int` (L110) — argparse (`--model` required, `--host`, `--port`, `--max-side`, `--home`, `--venv`, `--quantization none|nf4`, default `none` = bf16); sets `OPENRAL_ALLOW_REMOTE_CODE=1` (the operator opted in by launching this sidecar) and execs into `_locateanything_server.py`.
-- `_split_model_ref(model_ref) -> tuple[str, str]` (_locateanything_server.py L47) — Split a `repo@revision` reference into `(repo, revision)`; the revision must be a full 40-hex commit sha (same rule as `openral_sim.policies._policy_loading.is_commit_sha`, which the sidecar venv cannot import).
-- `_load(model_ref) -> (processor, model)` (_locateanything_server.py L76) — load of the pinned custom-code checkpoint: bf16 without `--quantization-config` (a pre-quantized checkpoint exits, needing Pro); with it (OpenRAL Pro, ADR-0123) NF4 bitsandbytes, a non-prequantized source taking its `BitsAndBytesConfig` from that config.
-- `_detect(processor, model, image, query, *, max_side, mode, max_new_tokens) -> str` (_locateanything_server.py L122) — One detection request → the model's raw generated text; `<ref>`/`<box>` parsing stays in the main-env backend.
-- `main() -> int` (_locateanything_server.py L169) — ZMQ REP loop (`ping`/`detect`/`shutdown`); `{"ok": False, "error": ...}` on exception rather than dying.
+- `_split_model_ref(model_ref) -> tuple[str, str]` (_locateanything_server.py L53) — Split a `repo@revision` reference into `(repo, revision)`; the revision must be a full 40-hex commit sha (same rule as `openral_sim.policies._policy_loading.is_commit_sha`, which the sidecar venv cannot import).
+- `_load(model_ref) -> (processor, model)` (_locateanything_server.py L82) — load of the pinned custom-code checkpoint: bf16 without `--quantization-config` (a pre-quantized checkpoint exits, needing Pro); with it (OpenRAL Pro, ADR-0123) NF4 bitsandbytes, a non-prequantized source taking its `BitsAndBytesConfig` from that config.
+- `_detect(processor, model, image, query, *, max_side, mode, max_new_tokens) -> str` (_locateanything_server.py L128) — One detection request → the model's raw generated text; `<ref>`/`<box>` parsing stays in the main-env backend.
+- `main() -> int` (_locateanything_server.py L175) — ZMQ REP loop (`ping`/`detect`/`shutdown`); `{"ok": False, "error": ...}` on exception rather than dying.
 
 ### `tools/da3_depth_sidecar.py` + `tools/_da3_depth_server.py`
 _Boot helper + server for the Depth Anything 3 monocular metric-depth sidecar, companion to `openral_perception_ros`'s depth-provider node. Runs in its own Python 3.12 venv behind a ZMQ REQ/REP + msgpack wire, since the model ships outside transformers; the provider republishes the reply as a depth image for nvblox. Loaded by file path so the deploy launch can autostart it under a plain interpreter._
@@ -768,16 +768,16 @@ _Boot helper + server for InternVLA-N1/DualVLN, companion to `openral_sim.polici
 - `_DIFFUSION_POLICY_PIN: str` (L87) — Pins `diffusion_policy` to one commit installed with `--no-deps`, since System-1's NavDP imports only `SinusoidalPosEmb` from it.
 - `_NVRTC_OVERRIDE: Path` (L96) — aarch64 nvrtc override; without it transformers 4.51's Qwen2.5-VL vision stack's `.prod()` dies past the sm_121 ceiling on every System-2 replan.
 - `main() -> int` (L199) — argparse via the shared `build_parser` plus `--revision` (forwarded to the server); the wrapper binds the server to `127.0.0.1`; calls `run_sidecar` with `family="internvla_n1"`, `install_deps=_install_deps`, `make_wrapper=_make_wrapper`.
-- `_NDARRAY_SENTINEL = "__ndarray__"` (_internvla_n1_server.py L56) — Marker key for the msgpack ndarray codec (mirrors `openral_sim.sidecar.encode_ndarray`, re-implemented here because the sidecar venv cannot import `openral_sim`).
-- `_ACTION_STOP = 0` (_internvla_n1_server.py L61) — Discrete VLN-CE action ids emitted by System-2 (upstream `InternVLAN1AsyncAgent.actions2idx`): STOP.
-- `_ACTION_FORWARD = 1` (_internvla_n1_server.py L62) — forward 0.25 m.
-- `_ACTION_LEFT = 2` (_internvla_n1_server.py L63) — turn left 15°.
-- `_ACTION_RIGHT = 3` (_internvla_n1_server.py L64) — turn right 15°.
-- `_ACTION_LOOK_DOWN = 5` (_internvla_n1_server.py L65) — look down (no base motion).
-- `_DEFAULT_FORWARD_MPS = 0.25` (_internvla_n1_server.py L70) — forward speed magnitude for `_ACTION_FORWARD`, held for ~1 s of wall time between S2 replans.
-- `_DEFAULT_TURN_RADPS = float(np.deg2rad(15.0))` (_internvla_n1_server.py L71) — turn speed magnitude for `_ACTION_LEFT`/`_ACTION_RIGHT`.
-- `discrete_action_to_twist(actions, *, forward_mps, turn_radps) -> tuple[float, float, bool]` (_internvla_n1_server.py L74) — Maps a VLN-CE discrete action sequence to `(v_forward, w_yaw, stop)`; only the first action drives motion this step, STOP anywhere latches `stop=True`. Pure/side-effect-free (`tests/unit/test_internvla_n1_action_mapping.py`).
-- `main() -> int` (_internvla_n1_server.py L335) — argparse (`--model`, `--revision` (commit sha passed to the model and processor loaders), `--host` (default `127.0.0.1`), `--port`, `--device`, `--quantization`, `--quantization-config` (Pro's `BitsAndBytesConfig` kwargs from the launcher, required for `nf4` / `int8`), `--resize`, `--num-history`, `--plan-step-gap`, `--forward-mps`, `--turn-radps`, `--work-dir`); boots the ZMQ server.
+- `_NDARRAY_SENTINEL = "__ndarray__"` (_internvla_n1_server.py L58) — Marker key for the msgpack ndarray codec (mirrors `openral_sim.sidecar.encode_ndarray`, re-implemented here because the sidecar venv cannot import `openral_sim`).
+- `_ACTION_STOP = 0` (_internvla_n1_server.py L63) — Discrete VLN-CE action ids emitted by System-2 (upstream `InternVLAN1AsyncAgent.actions2idx`): STOP.
+- `_ACTION_FORWARD = 1` (_internvla_n1_server.py L64) — forward 0.25 m.
+- `_ACTION_LEFT = 2` (_internvla_n1_server.py L65) — turn left 15°.
+- `_ACTION_RIGHT = 3` (_internvla_n1_server.py L66) — turn right 15°.
+- `_ACTION_LOOK_DOWN = 5` (_internvla_n1_server.py L67) — look down (no base motion).
+- `_DEFAULT_FORWARD_MPS = 0.25` (_internvla_n1_server.py L72) — forward speed magnitude for `_ACTION_FORWARD`, held for ~1 s of wall time between S2 replans.
+- `_DEFAULT_TURN_RADPS = float(np.deg2rad(15.0))` (_internvla_n1_server.py L73) — turn speed magnitude for `_ACTION_LEFT`/`_ACTION_RIGHT`.
+- `discrete_action_to_twist(actions, *, forward_mps, turn_radps) -> tuple[float, float, bool]` (_internvla_n1_server.py L76) — Maps a VLN-CE discrete action sequence to `(v_forward, w_yaw, stop)`; only the first action drives motion this step, STOP anywhere latches `stop=True`. Pure/side-effect-free (`tests/unit/test_internvla_n1_action_mapping.py`).
+- `main() -> int` (_internvla_n1_server.py L337) — argparse (`--model`, `--revision` (commit sha passed to the model and processor loaders), `--host` (default `127.0.0.1`), `--port`, `--device`, `--quantization`, `--quantization-config` (Pro's `BitsAndBytesConfig` kwargs from the launcher, required for `nf4` / `int8`), `--resize`, `--num-history`, `--plan-step-gap`, `--forward-mps`, `--turn-radps`, `--work-dir`); boots the ZMQ server.
 
 ### `tools/lingbot_vla2_sidecar.py` + `tools/_lingbot_vla2_server.py`
 _Boot helper + server for LingBot-VLA (v1 and v2), companion to `openral_sim.policies.lingbot_vla2`. v2 (6B Qwen3-VL MoE) is the default; `--variant v1` selects the 4B Qwen2.5-VL dense RoboTwin post-train, which is x86_64-only. Runs out-of-process because upstream pins a torch/kernel stack incompatible with the workspace._
@@ -809,8 +809,8 @@ _Boot helper + server for LingBot-VLA (v1 and v2), companion to `openral_sim.pol
 - `_default_home(variant: str) -> Path` (L366) — the variant's home when `--home` is not given: its own `*_SIDECAR_HOME` override (empty = unset, `~` expanded), else its cache dir. v1 prints a note when only the v2 override is set (it used to read it).
 - `_claim_home(home: Path, variant: str, *, mark: bool) -> None` (L384) — refuses (`SystemExit`) a home another variant holds, `--home` included; `main()` checks with `mark=False` before the fetch and claims with `mark=True` once the checkout is verified, so a refused run never claims a home. A no-op when both the repo and venv overrides are set (the home is unused).
 - `main() -> int` (L416) — `scrub_environ()` first (no operator API key reaches the fetch, install or server), then argparse (`--model`, `--host`, `--port`, `--home`, `--variant {v1,v2}`, quantization); provisions the matching variant's venv and `os.execvpe`s into the server.
-- `_NDARRAY_SENTINEL = "__ndarray__"` (_lingbot_vla2_server.py L49) — Marker key for the msgpack ndarray codec.
-- `main(argv: list[str]) -> int` (_lingbot_vla2_server.py L1051) — Resolves the torch-version-dependent CUDA allocator env var from installed-package metadata before CUDA initializes, then serves either the v2 or v1 (`--variant v1`) policy. `--quantization nf4` on CUDA needs a valid `--quantization-config` (Pro's kwargs with `load_in_4bit`), which `lingbot_vla2_sidecar.py` takes from OpenRAL Pro (`sidecar_quantization_args`); a missing, malformed or mismatched config, or no `--pro-quant-module` (the path of Pro's sidecar rewrites file, `sidecar_quantization_args(..., rewrites=True)`), makes the server exit (ADR-0123). `--device cpu` falls back to bf16 and needs neither Pro nor a config.
+- `_NDARRAY_SENTINEL = "__ndarray__"` (_lingbot_vla2_server.py L54) — Marker key for the msgpack ndarray codec.
+- `main(argv: list[str]) -> int` (_lingbot_vla2_server.py L1080) — Resolves the torch-version-dependent CUDA allocator env var from installed-package metadata before CUDA initializes, then serves either the v2 or v1 (`--variant v1`) policy. `--quantization nf4` on CUDA needs a valid `--quantization-config` (Pro's kwargs with `load_in_4bit`), which `lingbot_vla2_sidecar.py` takes from OpenRAL Pro (`sidecar_quantization_args`); a missing, malformed or mismatched config, or no `--pro-quant-module` (the path of Pro's sidecar rewrites file, `sidecar_quantization_args(..., rewrites=True)`), makes the server exit (ADR-0123). `--device cpu` falls back to bf16 and needs neither Pro nor a config.
 
 ### `tools/cosmos3_reasoner_sidecar.py`
 _Boot helper for the curated NVIDIA Cosmos 3 Edge reasoner model (`OPENRAL_REASONER_MODEL=cosmos3-edge`), companion to `Cosmos3ToolUseClient`. Provisions an isolated venv plus a SHA-pinned transformers overlay, builds a flattened reasoner view for vLLM's loader, and execs into `vllm serve` — its OpenAI-compatible HTTP API is the wire contract the reasoner already speaks. Cosmos 3 weights are commercial-OK, so there is no license guard; forward-pass inference is currently blocked by an upstream bug (see [`docs/reference/cosmos3-edge-reasoner.md`](../reference/cosmos3-edge-reasoner.md))._
@@ -823,12 +823,12 @@ _Boot helper for the curated NVIDIA Cosmos 3 Edge reasoner model (`OPENRAL_REASO
 - `build_serve_argv(*, vllm_bin, model, host, port, tool_call_parser, max_model_len, gpu_memory_utilization, enforce_eager, served_model_name=None, kv_cache_dtype="auto", max_num_seqs=4, limit_mm_per_prompt=..., kv_cache_memory_bytes=None, extra_args=()) -> list[str]` (L372) — Builds the `vllm serve` argv; `--max-model-len`, `--enforce-eager`, `--gpu-memory-utilization` and fp8 KV cache are the knobs that make an 8 GB card fit, `--kv-cache-memory-bytes` is the one a Jetson needs, and `extra_args` are appended last.
 - `serve_defaults(*, tegra) -> dict[str, object]` (L300) — Platform defaults for the four sizing flags: the 8 GB-card values off a Jetson; on one, KV in bytes, utilization 0.15, a 32K window and CUDA graphs. Weights stay BF16.
 - `pro_serve_args(*, tegra) -> list[str]` (L336) — Extra `vllm serve` flags from an OpenRAL Pro `cosmos3_serving` module (`openral.pro_modules`), via `load_pro_module`; `[]` when not installed or not importable (logged), `ROSConfigError` when the module has no callable `serve_args`.
-- `main() -> int` (L454) — argparse entry point; sets the CUDA allocator config, resolves the served view, and execs into `vllm serve`.
+- `main() -> int` (L454) — argparse entry point; asks OpenRAL Pro for its flags, then `scrub_environ()`; sets the CUDA allocator config, resolves the served view, and execs into `vllm serve`.
 
 ### `tools/behavior_groot_sidecar.py`
 _Python 3.10 sidecar for the official 2026 BEHAVIOR-1K GR00T N1.7 checkpoint. Imports the pinned behavior runtime, wraps `Gr00tPolicy` for the R1Pro modality slices, and serves ZMQ `ping/reset/get_action/close`. Supports whole-model NF4 quantization (default) plus dropping the unused Qwen3-VL `lm_head` to fit an 8 GB host._
 
-- `main(argv) -> int` (L395) — Parses checkpoint/task/instruction/control-mode/device/endpoint plus a quantization mode (`nf4` / `int8` also need the adapter's `--quantization-config` from OpenRAL Pro, ADR-0123; refused without it), loads the real checkpoint (CPU-first under NF4/int8), and serves the 23-D action API.
+- `main(argv) -> int` (L403) — Parses checkpoint/task/instruction/control-mode/device/endpoint plus a quantization mode (`nf4` / `int8` also need the adapter's `--quantization-config` from OpenRAL Pro, ADR-0123; refused without it), loads the real checkpoint (CPU-first under NF4/int8), and serves the 23-D action API.
 - `_drop_backbone_lm_head(model) -> None` — Replace the Qwen3-VL `lm_head` with `Identity`; the B1K wrapper consumes only `hidden_states[-1]`, so the full-vocab logits projection is dead weight and was the largest single inference allocation.
 - `_load_pro_quant(path, *, launcher) -> Any` — Loads OpenRAL Pro's sidecar rewrites file from `--pro-quant-module` with `spec_from_file_location` (this Python 3.10 venv cannot install Pro); exits when it is missing.
 - `_quantize(rewrite, model, *, device, config, min_params) -> None` — Whole-model rewrite of large linear layers through Pro (`nf4_linears_in_place`, behaviourally lossless for this checkpoint against a bf16 reference, or `int8_linears_in_place`, higher fidelity but too large to co-reside with OmniGibson on 8 GB), keeping small layers floating, then moves to `device`.
@@ -836,7 +836,7 @@ _Python 3.10 sidecar for the official 2026 BEHAVIOR-1K GR00T N1.7 checkpoint. Im
 ### `tools/behavior_scene_sidecar.py`
 _Official OmniGibson evaluator environment sidecar for `scene.id=behavior`. Resolves the configured task instance, exposes the challenge wrapper observation, applies external 23-D actions, and returns success/metrics/sim time over ZMQ._
 
-- `main(argv) -> int` (L222) — Parse task/instance/mode/wrapper/max-steps/endpoint, load the real BEHAVIOR environment, and serve `ping/reset/step/close`.
+- `main(argv) -> int` (L229) — Parse task/instance/mode/wrapper/max-steps/endpoint, load the real BEHAVIOR environment, and serve `ping/reset/step/close`.
 
 ### `tools/_robometer_quant.py`
 _Determinism and meta-load helpers for the Robometer reward scorer. The NF4 shells and the `from_prequantized` install are OpenRAL Pro's (ADR-0123), reached through `openral_rskill.quantization_gate.pro_quantization`. Determinism is forced so a meta pre-quantized load matches a bf16-then-quantize reference bit-for-bit._
@@ -852,7 +852,7 @@ _In-process stateless scorer for the Robometer-4B reward monitor, companion to `
 - `_NATIVE_CONFIG_REPO: str` (L61) — `"lerobot/Robometer-4B"`, the HF repo `_native_config` downloads `config.json` from to meta-build the native module skeleton.
 - `class Scorer` (L155) — `Scorer(weights, device="cuda", *, quantization="nf4", meta_buffers=True)`: meta-builds the native `RobometerRewardModel` and remaps + loads the NF4 prequant pack (`nf4`) or the upstream bf16 checkpoint (`none`, `_load_full_precision`); a checkpoint of the other kind raises `ROSConfigError`.
   - `__init__(weights, device="cuda", *, quantization="nf4", meta_buffers=True)` (L158) — `meta_buffers=False` builds buffers for real from the modules' own `__init__`: the reference `tests/sim/test_reward_nf4_buffer_equivalence.py` compares the meta load against (issue #304). A meta `original_inv_freq` is seeded with a clone of the pack's `inv_freq`; the reference build raises `ROSConfigError` if a module's own `original_inv_freq` differs from its `inv_freq`.
-  - `score(frames_rgb, task, num_bins) -> tuple[list[float], list[float]]` (L341) — Computes per-frame progress/success via the module's logit-decoding path (not the scalar-only `compute_reward`). `num_bins` is accepted for interface parity but unused.
+  - `score(frames_rgb, task, num_bins) -> tuple[list[float], list[float]]` (L343) — Computes per-frame progress/success via the module's logit-decoding path (not the scalar-only `compute_reward`). `num_bins` is accepted for interface parity but unused.
 
 ### `tools/build_qwen_vlm_nf4_checkpoint.py`
 _Reproducible recipe for the published `OpenRAL/rskill-qwen35_4b-any-general` pre-quantized NF4 checkpoint. Runs in the sidecar venv. Distinct from `quantize_rskill.py`, which writes an `install_prequantized_linears`-loaded pack for the in-process lerobot runtime; this writes a transformers-native `save_pretrained` checkpoint for the isolated VLM sidecar._
@@ -951,7 +951,7 @@ _Pre-quantizes LingBot-VLA 2.0's Qwen3-VL backbone to an NF4 pack ahead of time 
 ### `tools/quantize_rskill.py`
 _Quantize a lerobot policy and upload the result to the HuggingFace Hub. Policy-agnostic counterpart to the in-process fast-path in `openral_sim._quantization`. Loads any lerobot policy via `from_pretrained`, quantizes in place, saves `model.safetensors` + `quantization_metadata.json`, and uploads to a target rSkill repo — the adapter's `load_prequantized_state_for_rskill` detects the metadata sentinel and skips the on-line nf4 conversion on every subsequent launch. Not part of CI — a one-shot Hub-mutating tool gated on `HF_TOKEN`._
 
-- `main() -> int` (L594) — CLI entry; `--repo-id`/`--out-repo-id`/`--quantization`/`--trust-remote-code`; loads, quantizes in place, uploads. The source-config copy refuses a file it would copy that symlinks outside the checkpoint snapshot (or its HF-cache `blobs` dir), so a planted link cannot ride into the upload; skipped weight shards may link to other storage.
+- `main() -> int` (L625) — CLI entry; `--repo-id`/`--out-repo-id`/`--quantization`/`--trust-remote-code`; loads, quantizes in place, uploads. The source-config copy refuses a file it would copy that symlinks outside the checkpoint snapshot (or its HF-cache `blobs` dir), so a planted link cannot ride into the upload; skipped weight shards may link to other storage.
 
 ### `tools/verify_test_envs.py`
 _Verifies selected optional test environments locally: syncs the matching dependency group declared in `tools/test_selection.toml`, runs its selected targets, and fails if any test skips. Hardware and externally-provisioned sidecars are opt-in since this script cannot create physical devices or proprietary simulator installs._
