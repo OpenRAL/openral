@@ -18,7 +18,6 @@ aid, not a localizer (use the detector for boxes).
 
 from __future__ import annotations
 
-import contextlib
 import io
 import os
 import subprocess
@@ -110,7 +109,6 @@ class QwenSceneVlm(ZmqSidecarMixin):
     def _ensure_ready(self) -> None:
         """Connect to the sidecar (spawning it if needed) on first use."""
         if self._sock is not None:
-            self._recheck_after_timeout()
             return
         # Before connecting: a sidecar that already runs has these weights loaded.
         self._weights_source = require_finished_check(
@@ -126,6 +124,10 @@ class QwenSceneVlm(ZmqSidecarMixin):
 
         self._zmq = zmq
         self._ctx = zmq.Context.instance()
+        self._identity = (
+            "Qwen scene-VLM",
+            {"model": self._weights_source, "quantization": self._quantization},
+        )
         self._connect()
         if not self._try_ping():
             if not self._auto_spawn:
@@ -141,9 +143,6 @@ class QwenSceneVlm(ZmqSidecarMixin):
                 # would use whatever answers on the port by then without a check.
                 self.close()
                 raise
-        self._require_sidecar_identity(
-            "Qwen scene-VLM", model=self._weights_source, quantization=self._quantization
-        )
 
     def _spawn_and_wait(self, boot_timeout_s: float) -> None:
         import sys  # noqa: PLC0415 — lazy: only needed on the auto-spawn path
@@ -229,8 +228,6 @@ class QwenSceneVlm(ZmqSidecarMixin):
             self._sock.close(linger=0)
             self._sock = None
         if self._child is not None and self._child.poll() is None:
-            with contextlib.suppress(Exception):
-                self._rpc({"op": "shutdown"}, recv_timeout_ms=2000)
             try:
                 self._child.terminate()
                 self._child.wait(timeout=10)

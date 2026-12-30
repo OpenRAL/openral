@@ -32,7 +32,6 @@ build time, because the policy observation carries RGB only today.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import os
 import sys
@@ -46,7 +45,12 @@ from numpy.typing import NDArray
 from openral_core.exceptions import ROSConfigError
 from openral_observability import inference_span
 
-from openral_sim._quantization import checkpoint_to_load, resolve_quant_plan, sidecar_quant_token
+from openral_sim._quantization import (
+    checkpoint_to_load,
+    finish_sidecar_check,
+    resolve_quant_plan,
+    sidecar_quant_token,
+)
 from openral_sim.policies._policy_loading import load_manifest_for_spec
 from openral_sim.registry import POLICIES
 from openral_sim.sidecar import SidecarClient
@@ -140,13 +144,7 @@ class _InternVLAN1Adapter:
         return None if self._last_input is None else self._last_input.copy()
 
     def close(self) -> None:
-        # Only shut the sidecar server down if THIS client spawned it; a reused
-        # external sidecar (auto_spawn=0, e.g. a benchmark's shared instance)
-        # must outlive one episode. SidecarClient.close() reaps a spawned child.
-        if getattr(self._client, "_child", None) is not None:
-            with contextlib.suppress(Exception):
-                self._client.call("close")
-        self._client.close()
+        self._client.shutdown()
 
 
 def _check_depth_input(
@@ -222,13 +220,6 @@ def _build_internvla_n1(env_cfg: SimEnvironment) -> _InternVLAN1Adapter:
             "action contract."
         )
     plan = resolve_quant_plan(env_cfg.vla, manifest, default="bf16")
-    # The manifest's ``@<sha>`` pin must reach both loaders in the sidecar; HF
-    # ignores one glued onto the repo id. The sidecar fetches the weights itself, so an
-    # unfinished check stays the warning it logged, as for the other sidecars.
-    repo, revision = checkpoint_to_load(
-        plan._replace(finished=True), str(env_cfg.vla.weights_uri), adapter_name="InternVLA-N1"
-    )
-    model_ref = f"{repo}@{revision}" if revision else repo
 
     quantization = sidecar_quant_token(
         plan,
@@ -253,6 +244,14 @@ def _build_internvla_n1(env_cfg: SimEnvironment) -> _InternVLAN1Adapter:
 
     _check_depth_input(env_cfg, manifest.name, manifest.policy_extras, camera_key)
 
+    plan = finish_sidecar_check(plan, what="InternVLA-N1")
+    # The manifest's ``@<sha>`` pin must reach both loaders in the sidecar; HF
+    # ignores one glued onto the repo id.
+    repo, revision = checkpoint_to_load(
+        plan, str(env_cfg.vla.weights_uri), adapter_name="InternVLA-N1"
+    )
+    model_ref = f"{repo}@{revision}" if revision else repo
+
     port_env = os.environ.get(_PORT_ENV)
     port = int(port_env) if port_env else _derive_port(model_ref, quantization)
     auto_spawn = os.environ.get(_AUTO_SPAWN_ENV, "1") != "0"
@@ -276,6 +275,7 @@ def _build_internvla_n1(env_cfg: SimEnvironment) -> _InternVLAN1Adapter:
         boot_timeout_s=_DEFAULT_BOOT_TIMEOUT_S,
         launch_argv=launch_argv,
         auto_spawn=auto_spawn,
+        hint=f"Set {_PORT_ENV}.",
         expected_identity={
             "family": "internvla_n1",
             "model": repo,

@@ -8,12 +8,15 @@ in the scene×rSkill sweep (a stale RLDX sidecar held ~6 GB). The client now
 registers each spawned child for reaping at process exit (atexit + a chained,
 main-thread-only SIGTERM handler).
 
-CLAUDE.md §1.11 — doubles only at the process boundary (``os.killpg``,
-``atexit.register``, fake ``Popen``).
+What the reaper ends is in ``test_sidecar_launcher_group.py``, with real processes.
+
+CLAUDE.md §1.11 — doubles only at the process boundary (``atexit.register``,
+fake ``Popen``).
 """
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Iterator
 from typing import Any
 
@@ -48,20 +51,6 @@ def _isolate_reaper_state() -> Iterator[None]:
         sc._exit_reaper_installed |= saved_installed
 
 
-def test_reap_spawned_children_sigterms_live_and_clears(monkeypatch: pytest.MonkeyPatch) -> None:
-    killed: list[int] = []
-    monkeypatch.setattr("openral_sim.sidecar.os.getpgid", lambda pid: pid)
-    monkeypatch.setattr("openral_sim.sidecar.os.killpg", lambda pgid, _signum: killed.append(pgid))
-    live = _FakeChild(111, alive=True)
-    dead = _FakeChild(222, alive=False)
-    sc._spawned_children.extend([live, dead])  # type: ignore[list-item]  # reason: process-boundary Popen double (§1.11)
-
-    sc._reap_spawned_children()
-
-    assert killed == [111]  # live one signalled, dead one skipped
-    assert sc._spawned_children == []  # registry cleared
-
-
 def test_register_spawned_child_tracks_and_installs_atexit(monkeypatch: pytest.MonkeyPatch) -> None:
     registered: list[Any] = []
     monkeypatch.setattr("openral_sim.sidecar.atexit.register", registered.append)
@@ -94,9 +83,10 @@ def test_terminate_child_deregisters_from_reaper(monkeypatch: pytest.MonkeyPatch
         launch_argv=[],
         auto_spawn=True,
     )
-    dead = _FakeChild(444, alive=False)  # already exited
-    client._child = dead  # type: ignore[assignment]
-    sc._spawned_children.append(dead)  # type: ignore[arg-type]
+    dead = subprocess.Popen(["true"], start_new_session=True)
+    dead.wait(timeout=10)
+    client._child = dead
+    sc._spawned_children.append(dead)
 
     client._terminate_child()
 

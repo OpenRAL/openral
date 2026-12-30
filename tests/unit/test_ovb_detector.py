@@ -19,6 +19,7 @@ import ast
 import os
 import pathlib
 import re
+import secrets
 import shutil
 import sys
 import threading
@@ -183,11 +184,11 @@ def test_build_manifest_detector_dispatches_to_ovb_sidecar() -> None:
         det.close()
 
 
-def _ping_reply(argv: list[str]) -> dict[str, object]:
-    """What the real server answers to a ping when it was started with ``argv``.
+def _identity(argv: list[str]) -> dict[str, object]:
+    """What the real server puts into every reply when it was started with ``argv``.
 
     It imports torch and a diffusers of its own venv, so only its argument parser and its
-    reply are compiled from the file.
+    identity are compiled from the file.
     """
     path = _REPO / "tools" / "_ovb_server.py"
     (main,) = [
@@ -196,17 +197,19 @@ def _ping_reply(argv: list[str]) -> dict[str, object]:
         if isinstance(n, ast.FunctionDef) and n.name == "main"
     ]
     parser = [n for n in main.body if "ap" in {getattr(x, "id", "") for x in ast.walk(n)}]
-    (ping,) = [
-        n for n in ast.walk(main) if isinstance(n, ast.If) and ast.unparse(n.test) == "op == 'ping'"
+    identity = [
+        n
+        for n in main.body
+        if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "identity"
     ]
-    names: dict[str, object] = {"argparse": argparse, "__doc__": ""}
-    body: list[ast.stmt] = [*parser, *ping.body]
+    names: dict[str, object] = {"argparse": argparse, "__doc__": "", "os": os, "secrets": secrets}
+    body: list[ast.stmt] = [*parser, *identity]
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(sys, "argv", ["_ovb_server.py", *argv])
         exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), names)
-    reply = names["reply"]
-    assert isinstance(reply, dict)
-    return reply
+    loaded = names["identity"]
+    assert isinstance(loaded, dict)
+    return loaded
 
 
 @pytest.mark.parametrize("other", [None, "--model", "--subfolder", "--base"])
@@ -227,7 +230,8 @@ def test_a_running_sidecar_is_used_only_with_the_weights_that_were_checked(
     loaded = dict(asked)
     if other is not None:  # another commit, or another folder
         loaded[other] = loaded[other][:-1] + "x"
-    reply = _ping_reply([word for pair in loaded.items() for word in pair])
+    identity = _identity([word for pair in loaded.items() for word in pair])
+    reply = {"ok": True, "identity": identity}
     rep = zmq.Context.instance().socket(zmq.REP)
     det._port = rep.bind_to_random_port("tcp://127.0.0.1")
     det._auto_spawn = False
@@ -251,6 +255,44 @@ def test_a_running_sidecar_is_used_only_with_the_weights_that_were_checked(
         det.close()
         worker.join(timeout=5)
         rep.close(linger=0)
+
+
+def test_no_frame_follows_a_ping_that_could_not_be_read() -> None:
+    """The first ping failed on its decoding, not on a timeout, and the socket was kept.
+
+    The next frame and prompt went out on it, to whatever answered on the port.
+    """
+    msgpack = pytest.importorskip("msgpack")
+    zmq = pytest.importorskip("zmq")
+    from openral_runner.backends.gstreamer.detector_factory import build_manifest_detector
+
+    det, _ = build_manifest_detector(RSkillManifest.from_yaml(str(_MANIFEST)))
+    rep = zmq.Context.instance().socket(zmq.REP)
+    det._port = rep.bind_to_random_port("tcp://127.0.0.1")
+    det._auto_spawn = False
+    det._weights_checked = True  # the check itself has its own tests
+    identity = {"model": "another", "subfolder": "", "base": "", "instance": "1"}
+    other = {"ok": True, "identity": identity}
+    replies = [b"\xc1", msgpack.packb(other, use_bin_type=True)]  # 0xc1 is never msgpack
+    asked: list[object] = []
+
+    def serve() -> None:
+        while rep.poll(2000):  # ends by itself once nobody asks
+            asked.append(msgpack.unpackb(rep.recv(), raw=False)["op"])
+            rep.send(replies[min(len(asked), len(replies)) - 1])
+
+    worker = threading.Thread(target=serve, daemon=True)
+    worker.start()
+    try:
+        with pytest.raises(msgpack.exceptions.FormatError):
+            det.detect_with_query(b"\0" * 12, 2, 2, "wrist", "the cup")
+        with pytest.raises(ROSConfigError, match="another"):
+            det.detect_with_query(b"\0" * 12, 2, 2, "wrist", "the cup")
+    finally:
+        det.close()
+        worker.join(timeout=5)
+        rep.close(linger=0)
+    assert asked == ["ping", "ping"]
 
 
 @pytest.mark.parametrize("ref", ["FunAILab/ovb", "FunAILab/ovb@main", "FunAILab/ovb@be5da66"])

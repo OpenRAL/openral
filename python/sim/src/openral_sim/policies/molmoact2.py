@@ -78,6 +78,7 @@ from openral_rskill.quantization_gate import pro_quantization
 
 from openral_sim._quantization import (
     default_dtype_for_device,
+    finish_check,
     peek_safetensors_keys,
     require_supported_dtype,
     resolve_quant_plan,
@@ -788,6 +789,9 @@ def _build_molmoact2(env_cfg: Any) -> _MolmoAct2Adapter:
     )
     if plan.weights is not None:  # the commit that was checked is the one loaded
         source_repo, source_revision = split_repo_revision(plan.weights.removeprefix("hf://"))
+        source_repo, source_revision = finish_check(
+            plan, source_repo, source_revision, what="MolmoAct2"
+        )
     # Resolved once: the camera order and the model's lazy stats read share it.
     norm_stats = _norm_stats_path(source_repo, source_revision)
     # No int8 path: the load either NF4-packs or casts to a plain precision.

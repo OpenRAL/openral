@@ -11,7 +11,8 @@ CoppeliaSim/task/keyframe executor); the openral side is
 
 Wire (mirrors ``tools/isaac_sidecar.py``): ``ping -> {"ok", "action_dim": 8,
 "task", "layout": "rlbench"}``, ``reset``/``step -> {"observation", "reward",
-"terminated", "truncated", "info"}``. Observation: ``images``/``point_clouds``
+"terminated", "truncated", "info"}``; every reply also carries ``identity`` (``task``,
+``layout``). Observation: ``images``/``point_clouds``
 per camera (left_shoulder/right_shoulder/wrist/front, HWC uint8 / world-frame
 float32), ``gripper_pose`` (7,) ``[xyz, quat wxyz]``, ``gripper_open`` (1.0/0.0),
 ``state`` = pose(7)+gripper(1). Action: 8-D keyframe ``[xyz, quat, gripper_open]``;
@@ -28,6 +29,8 @@ from __future__ import annotations
 
 import argparse
 import io
+import os
+import secrets
 import sys
 from typing import Any
 
@@ -344,7 +347,22 @@ def _task_class(task_file: str) -> Any:
     return getattr(mod, cls_name)
 
 
-def _serve(scene: _RLBenchScene, *, host: str, port: int, task: str) -> int:
+def _identity(args: argparse.Namespace) -> dict[str, Any]:
+    """Everything that changes what the scene does: a run adopts only one started the same way."""
+    return {
+        "task": args.task,
+        "layout": "rlbench",
+        "rlbench_task": args.rlbench_task,
+        "variation": args.variation,
+        "instruction": args.instruction,
+        "obs_size": [args.obs_height, args.obs_width],
+        "max_steps": args.max_steps,
+        "success_key": args.success_key,
+        "max_tries": args.max_tries,
+    }
+
+
+def _serve(scene: _RLBenchScene, *, host: str, port: int, identity: dict[str, Any]) -> int:
     import msgpack
     import zmq
 
@@ -353,6 +371,12 @@ def _serve(scene: _RLBenchScene, *, host: str, port: int, task: str) -> int:
     sock.bind(f"tcp://{host}:{port}")
     print(f"[rlbench_sidecar] serving on tcp://{host}:{port}", flush=True)
 
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    # A request names the ``instance`` it is for (``openral_core.sidecar_identity``).
+    identity = {
+        **identity,
+        "instance": os.environ.get("OPENRAL_SIDECAR_INSTANCE") or secrets.token_hex(16),
+    }
     running = True
     while running:
         raw = sock.recv()
@@ -361,12 +385,9 @@ def _serve(scene: _RLBenchScene, *, host: str, port: int, task: str) -> int:
         data = req.get("data", {}) or {}
         try:
             if endpoint == "ping":
-                reply: dict[str, Any] = {
-                    "ok": True,
-                    "action_dim": scene.action_dim,
-                    "task": task,
-                    "layout": "rlbench",
-                }
+                reply: dict[str, Any] = {"ok": True, "action_dim": scene.action_dim, **identity}
+            elif req.get("instance") != identity["instance"]:
+                reply = {"error": "this request is for another sidecar"}
             elif endpoint == "reset":
                 reply = {
                     "observation": scene.reset(seed=data.get("seed")),
@@ -386,6 +407,7 @@ def _serve(scene: _RLBenchScene, *, host: str, port: int, task: str) -> int:
                 reply = {"error": f"unknown endpoint {endpoint!r}"}
         except Exception as exc:
             reply = {"error": f"{type(exc).__name__}: {exc}"}
+        reply = {**reply, "identity": identity}
         sock.send(msgpack.packb(reply, default=_encode_ndarray, use_bin_type=True))
 
     sock.close(linger=0)
@@ -395,13 +417,11 @@ def _serve(scene: _RLBenchScene, *, host: str, port: int, task: str) -> int:
 
 
 def main(argv: list[str]) -> int:
-    import os
-
     os.makedirs("/tmp/openral_rlbench_empty", exist_ok=True)
     args = _parse_args(argv)
     scene = _RLBenchScene(args)
     scene.build()
-    return _serve(scene, host=args.host, port=args.port, task=args.task)
+    return _serve(scene, host=args.host, port=args.port, identity=_identity(args))
 
 
 if __name__ == "__main__":
