@@ -6273,6 +6273,18 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 )
             )
         )
+    else:
+
+        def _hal_died(event: Any, context: LaunchContext) -> list[LaunchDescriptionEntity]:
+            if context.is_shutdown or gate.is_open:
+                return []  # the vendor's driver may be holding the arm
+            raise RuntimeError(
+                f"FATAL: the HAL node (/{hal_node_name}) exited {event.returncode} before the "
+                "robot's driver was started. Without it no reset can free the robot, and the "
+                "driver would power the arms for nothing. Its own error is above."
+            )
+
+        autostart.append(RegisterEventHandler(OnProcessExit(target_action=hal, on_exit=_hal_died)))
 
     # robot_state_publisher: when robot.yaml carries an ``assets.urdf`` ref, launch
     # ``robot_state_publisher`` so the per-link arm + sensor TF chain lands on ``/tf``

@@ -288,6 +288,16 @@ def test_while_the_driver_waits_for_a_reset_the_deploy_is_guarded_as_before(hal_
         assert _handle(entities, _exited(started[0], returncode), stopping) == []
 
 
+def test_a_real_hal_that_dies_before_the_driver_starts_ends_the_deploy() -> None:
+    """The reset that the deploy waits for refuses without the HAL. Later the arm may be held."""
+    entities, names = _gate_of("real")
+    hal = _exited(_lifecycle_nodes(entities)["openral_hal_test"], 1)
+    with pytest.raises(RuntimeError, match=r"^FATAL: the HAL node \(/openral_hal_test\) exited 1"):
+        _handle(entities, hal)
+    _open_the_gate(entities, names)
+    assert _handle(entities, hal) == []
+
+
 @pytest.mark.parametrize(("hal_mode", "named"), [("sim", []), ("real", ["--robot", "test"])])
 def test_the_wait_names_the_robot_of_a_real_deploy(hal_mode: str, named: list[str]) -> None:
     """Without it the printed reset command would not find a real robot's ROS domain."""

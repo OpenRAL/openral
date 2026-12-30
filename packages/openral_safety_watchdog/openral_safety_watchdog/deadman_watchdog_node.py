@@ -120,6 +120,10 @@ first announcement starts the count, so a runner that never repeats is stopped t
 KERNEL_SILENT_REPORT_S = 5.0
 """How often a silent safety kernel is reported."""
 
+_KERNEL_STARTS_S = 150.0
+"""A safety kernel not heard at all this long after this node was armed is reported as silent.
+The launch gives it 120 s for each transition."""
+
 _LOOK_AROUND_S = 1.0
 _SOURCE_GONE_S = 2.0
 """A stop source missing from ``/openral/estop`` this long is gone, not just being rediscovered.
@@ -320,6 +324,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._last_safe_ns: int = 0
         self._window_opened_ns: int = 0
         self._armed: bool = False
+        self._armed_ns = 0
         self._triggered: bool = False
         self._window_open: bool = False
         self._chunk_seen_in_window: bool = False
@@ -477,6 +482,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._last_safe_ns = now
         self._window_opened_ns = now
         self._armed = True
+        self._armed_ns = time.monotonic_ns()
         self._triggered = False
         # Free-running: open from activation. Gated: open only while a goal is live. One
         # can be already: its latched status was delivered while this node was inactive
@@ -507,7 +513,8 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         if self._look_timer is not None:
             self._look_timer.cancel()
             self._look_timer = None
-        self._source_missed_ns.clear()
+        # A source seen once stays known: one that is gone stops the robot after a new start too.
+        self._source_missed_ns = dict.fromkeys(self._source_missed_ns)
         self._status_heard_ns = None
         self._result_only.clear()
         self._repeats.clear()
@@ -938,8 +945,12 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
                 gone_s = (now - missed_ns) / 1e9
                 if gone_s > _SOURCE_GONE_S and not self._triggered:
                     self._stop_for_lost_source(name, gone_s)
-        heard = self._status_heard_ns
-        if heard is None or now - heard <= int(SAFETY_STATUS_LIVENESS_S * 1e9):
+        heard, limit_s = self._status_heard_ns, SAFETY_STATUS_LIVENESS_S
+        if heard is None:  # it may still be starting, or this node listens to none
+            if self._status_sub is None:
+                return
+            heard, limit_s = self._armed_ns, _KERNEL_STARTS_S
+        if now - heard <= int(limit_s * 1e9):
             return
         if now - self._silence_said_ns >= int(KERNEL_SILENT_REPORT_S * 1e9):
             self._silence_said_ns = now
