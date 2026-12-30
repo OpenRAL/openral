@@ -90,6 +90,7 @@ class _TrackerThresholds(_Section):
     refused_prompt_changed_fraction: float = Field(ge=0.0, le=1.0)
     refused_prompt_capacity: int = Field(ge=1)
     prompt_turn_iou: float = Field(gt=0.0, le=1.0)
+    prompt_turn_pad_px: float = Field(ge=0.0)
     prompt_turn_capacity: int = Field(ge=1)
     low_prompt_score: float = Field(ge=0.0, le=1.0)
     reanchor_max_ratio: float = Field(ge=1.0)
