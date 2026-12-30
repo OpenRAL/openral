@@ -127,6 +127,7 @@ def test_a_segmenter_with_an_incomplete_model_never_becomes_active(
     import rclpy
     from openral_core import RSkillManifest
     from openral_perception_ros.segmenter_node import make_segmenter_node
+    from openral_runner.backends.gstreamer import sam3_shared
     from rclpy.lifecycle import TransitionCallbackReturn
     from rclpy.parameter import Parameter
 
@@ -135,6 +136,7 @@ def test_a_segmenter_with_an_incomplete_model_never_becomes_active(
 
     manifest = _REPO_ROOT / "rskills" / "sam3-grasped-object-mask" / "rskill.yaml"
     commit = str(RSkillManifest.from_yaml(str(manifest)).weights_uri).partition("@")[2]
+    monkeypatch.setattr(sam3_shared, "_REFUSED", {})
     with fake_hub("facebook/sam3", commit, tiny_sam3_files(drop="mask_decoder.")) as hub:
         use_hub(hub.url, tmp_path / "hub", monkeypatch)
         rclpy.init()

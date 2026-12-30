@@ -89,6 +89,7 @@ class _Loaded:
     """A ``from_pretrained`` result: ``.to`` / ``.eval`` chain, a backbone and a neck."""
 
     loads: ClassVar[list[str]] = []
+    moved: ClassVar[list[str]] = []
     missing: ClassVar[set[str]] = set()  # what the load report says the checkpoint lacked
 
     def __init__(self, kind: str) -> None:
@@ -106,6 +107,7 @@ class _Loaded:
 
     def to(self, device: str) -> _Loaded:
         self.device = device
+        self.moved.append(self.kind)
         return self
 
     def eval(self) -> _Loaded:
@@ -130,7 +132,8 @@ def fake_transformers(
     module.Sam3Processor = type("Sam3Processor", (_Processor,), {})  # type: ignore[attr-defined]
     module.Sam3TrackerProcessor = type("Sam3TrackerProcessor", (_Processor,), {})  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "transformers", module)
-    _Loaded.loads = []
+    _Loaded.loads, _Loaded.moved = [], []
+    monkeypatch.setattr(sam3_shared, "_REFUSED", {})
     files = {"config.json": b"{}", "model.safetensors": save({"w": np.ones((8, 8), np.float16)})}
     with fake_hub("facebook/sam3", "a" * 40, files) as hub:
         hub.commits["b" * 40] = files
@@ -255,6 +258,35 @@ def test_a_tracker_with_missing_weights_is_refused_not_served(
     release_sam3(det)
 
 
+def test_no_model_reaches_the_device_before_both_are_known_whole(
+    fake_transformers: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused tracker must not leave the detector's 1.6 GiB in the CUDA allocator."""
+    import transformers
+
+    monkeypatch.setattr(transformers.Sam3TrackerModel, "missing", {"mask_decoder.a"})
+    with pytest.raises(ROSRuntimeError):
+        acquire_sam3(_SAM3, "cpu", tracker=True)
+    assert _Loaded.moved == []
+
+
+def test_a_refused_model_is_not_read_again_on_every_detection(
+    fake_transformers: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The detector loads on its first tick: each later tick would read gigabytes again."""
+    import transformers
+
+    monkeypatch.setattr(transformers.Sam3Model, "missing", {"detr_decoder.a"})
+    det = Sam3Detector(labels=["box"], model_id="d", weights_source=_SAM3, device="cpu")
+    for _ in range(3):
+        with pytest.raises(ROSRuntimeError, match=r"detr_decoder\.a"):
+            det.detect(bytes(4 * 4 * 3), 4, 4, "cam")
+    assert fake_transformers == [f"Sam3Model:{_SAM3}"]
+    # Another commit is another checkpoint.
+    monkeypatch.setattr(transformers.Sam3Model, "missing", set())
+    release_sam3(acquire_sam3(_OTHER, "cpu"))
+
+
 def test_a_real_detector_checkpoint_without_its_mask_decoder_is_refused(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
@@ -262,6 +294,7 @@ def test_a_real_detector_checkpoint_without_its_mask_decoder_is_refused(
     pytest.importorskip("transformers")
     with fake_hub("facebook/sam3", "a" * 40, tiny_sam3_files(drop="mask_decoder.")) as hub:
         use_hub(hub.url, tmp_path / "hub", monkeypatch)
+        monkeypatch.setattr(sam3_shared, "_REFUSED", {})
         with pytest.raises(ROSRuntimeError, match=r"Sam3Model from .*mask_decoder\."):
             acquire_sam3(_SAM3, "cpu")
     assert (_SAM3, "cpu") not in sam3_shared._CACHE
@@ -284,6 +317,9 @@ def test_a_real_tracker_checkpoint_loads_whole_and_is_refused_headless(
     assert isinstance(load("whole"), transformers.Sam3TrackerModel)
     with pytest.raises(ROSRuntimeError, match=r"mask_decoder\."):
         load("headless")
+    # A folder can be repaired in place, so its refusal is not remembered.
+    model.save_pretrained(tmp_path / "headless")
+    assert isinstance(load("headless"), transformers.Sam3TrackerModel)
 
 
 def test_the_refusal_names_the_transformers_pin_of_the_group_it_tells_to_install() -> None:

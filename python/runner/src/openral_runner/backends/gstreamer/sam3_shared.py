@@ -20,6 +20,7 @@ activation peaks on a GPU shared with a policy.
 
 from __future__ import annotations
 
+import os
 import threading
 from dataclasses import dataclass
 from typing import Any
@@ -38,6 +39,9 @@ _TRANSFORMERS_PIN = ">=5.22.0,<5.23.0"
 
 _CACHE_LOCK = threading.Lock()
 _CACHE: dict[tuple[str, str], SharedSam3] = {}
+#: Why an incomplete ``(model class, repo, commit)`` was refused: a commit does not change, and
+#: a detector that asks at every tick must not read gigabytes each time.
+_REFUSED: dict[tuple[str, str, str], str] = {}
 
 
 @dataclass
@@ -119,13 +123,19 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
             key = (require_finished_check(weights_source, what="SAM 3"), device)
             entry = _CACHE.get(key)
         repo, revision = split_repo_revision_or_main(key[0], what="SAM 3")
+        dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
         if entry is None:
-            dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
             try:
                 model = _load_complete(Sam3Model, repo, revision, dtype)
                 processor = Sam3Processor.from_pretrained(repo, revision=revision)
             except OSError as exc:  # transformers' wrapper for 401/403/404/offline misses
                 raise ROSRuntimeError(_load_failure_message(repo, revision, exc)) from exc
+        tracker_model: Any = None
+        if tracker and (entry is None or entry.tracker_model is None):
+            # Before the detector goes to the GPU: a refused tracker then costs no VRAM.
+            tracker_model = _load_complete(Sam3TrackerModel, repo, revision, dtype)
+            tracker_processor = Sam3TrackerProcessor.from_pretrained(repo, revision=revision)
+        if entry is None:
             entry = SharedSam3(
                 key=key,
                 torch=torch,
@@ -134,22 +144,21 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
                 model=model.to(device).eval(),
                 processor=processor,
             )
+            del model  # the entry owns it, so ``_free`` below really frees it
             _CACHE[key] = entry
         try:
-            if tracker and entry.tracker_model is None:
+            if tracker_model is not None:
                 # Loaded whole (from_pretrained has no "skip the backbone"), then the
                 # duplicate backbone is swapped for the detector's and freed before it
                 # reaches the GPU. Both halves land on the entry together, or neither:
                 # a half-loaded tracker would be handed to the next caller.
-                tracker_model = _load_complete(Sam3TrackerModel, repo, revision, entry.dtype)
-                tracker_processor = Sam3TrackerProcessor.from_pretrained(repo, revision=revision)
                 tracker_model.vision_encoder.backbone = entry.model.vision_encoder.backbone
                 entry.tracker_model = tracker_model.to(device).eval()
                 entry.tracker_processor = tracker_processor
                 if device.startswith("cuda"):
                     torch.cuda.empty_cache()
         except BaseException:
-            # A tracker that would not load (CUDA OOM) must not leave a model nobody holds
+            # A tracker that would not fit (CUDA OOM) must not leave a model nobody holds
             # cached: no user could ever release it.
             if entry.users == 0:
                 _free(entry)
@@ -169,23 +178,31 @@ def _load_complete(
     transformers randomly initialises what a checkpoint lacks and only prints a report.
     5.4.0 to 5.5.4 do not map ``facebook/sam3``'s ``tracker_model.*`` keys, so the whole
     mask decoder and prompt encoder come up random and serve noise masks (issue #886).
+    A refused Hub commit is remembered and not read again; a local folder, which can be
+    repaired in place, is.
 
     Raises:
         ROSRuntimeError: If any parameter is missing from the checkpoint.
     """
     import transformers  # noqa: PLC0415 — lazy: keep transformers off the module import path
 
+    key = (model_cls.__name__, repo, revision)
+    if key in _REFUSED:
+        raise ROSRuntimeError(_REFUSED[key])
     model, info = model_cls.from_pretrained(
         repo, revision=revision, dtype=dtype, output_loading_info=True
     )
     missing = sorted(info["missing_keys"])
     if missing:
-        raise ROSRuntimeError(
+        reason = (
             f"{model_cls.__name__} from {repo}@{revision}: {len(missing)} parameters are not in "
             f"the checkpoint as transformers {transformers.__version__} reads it (e.g. "
             f"{', '.join(missing[:3])}) and would be random. If transformers is not "
             f"{_TRANSFORMERS_PIN}, install the pinned one: just sync --group omdet."
         )
+        if not os.path.exists(repo):
+            _REFUSED[key] = reason
+        raise ROSRuntimeError(reason)
     return model
 
 
