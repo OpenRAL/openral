@@ -120,8 +120,9 @@ first announcement starts the count, so a runner that never repeats is stopped t
 KERNEL_SILENT_REPORT_S = 5.0
 """How often a silent safety kernel is reported."""
 
-_KERNEL_STARTS_S = 60.0
-"""A safety kernel not heard at all this long after this node was armed is reported as silent."""
+_KERNEL_STARTS_S = 150.0
+"""A safety kernel not heard at all this long after this node was armed is reported as silent.
+The launch gives it 120 s for each transition."""
 
 _LOOK_AROUND_S = 1.0
 _SOURCE_GONE_S = 2.0
@@ -945,7 +946,9 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
                 if gone_s > _SOURCE_GONE_S and not self._triggered:
                     self._stop_for_lost_source(name, gone_s)
         heard, limit_s = self._status_heard_ns, SAFETY_STATUS_LIVENESS_S
-        if heard is None:  # it may still be starting
+        if heard is None:  # it may still be starting, or this node listens to none
+            if self._status_sub is None:
+                return
             heard, limit_s = self._armed_ns, _KERNEL_STARTS_S
         if now - heard <= int(limit_s * 1e9):
             return

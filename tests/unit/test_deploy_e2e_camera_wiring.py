@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from openral_core import RobotDescription
@@ -390,7 +391,7 @@ def _started_by_the_gate(actions: list[object], context: object) -> list[object]
     from launch.events.process import ProcessExited
 
     for h in (a.event_handler for a in actions if isinstance(a, RegisterEventHandler)):
-        wait = getattr(h, "_OnActionEventBase__action_matcher", None)
+        wait: Any = getattr(h, "_OnActionEventBase__action_matcher", None)
         if type(wait) is ExecuteProcess and "wait_for_free_kernel.py" in str(
             [s.perform(context) for part in wait.cmd for s in part]
         ):
