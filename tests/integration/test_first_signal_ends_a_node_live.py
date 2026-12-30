@@ -61,3 +61,30 @@ def test_a_node_nobody_woke_ends_with_its_context(module: str) -> None:
     assert "CLOSED" in said, said
     assert "ENDED" in said, said
     assert node.returncode == 0, said
+
+
+def test_a_router_whose_context_closes_as_it_sets_up_its_wait_ends_cleanly() -> None:
+    pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    run = """
+import rclpy
+from openral_prompt_router.prompt_router_node import main
+really_ok, asked = rclpy.ok, 0
+def ok(**kwargs):
+    global asked
+    answer = really_ok(**kwargs)
+    asked += 1
+    if asked == 3:
+        rclpy.get_default_context().handle.shutdown()  # just after it said yes
+    return answer
+rclpy.ok = ok
+code = main()
+print("ENDED", asked, flush=True)
+raise SystemExit(code)
+"""
+    node = subprocess.run(
+        [sys.executable, "-c", run],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=40, check=False,
+    )  # fmt: skip
+    assert "ENDED" in node.stdout, node.stdout
+    assert node.returncode == 0, node.stdout

@@ -42,6 +42,7 @@ from typing import Any
 
 import rclpy
 from rclpy.executors import ExternalShutdownException
+from rclpy.impl.implementation_singleton import rclpy_implementation
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 from rclpy.qos import (
     QoSDurabilityPolicy,
@@ -314,7 +315,11 @@ def main(args: list[str] | None = None) -> int:
             # Not `rclpy.spin`: a signal wakes it before the context closes, and a node without a
             # timer that waits again just then goes on until a second signal.
             while rclpy.ok():
-                rclpy.spin_once(node, timeout_sec=0.2)
+                try:
+                    rclpy.spin_once(node, timeout_sec=0.2)
+                except rclpy_implementation.RCLError:  # the context closed as the wait was set up
+                    if rclpy.ok():
+                        raise
         except (KeyboardInterrupt, ExternalShutdownException):
             pass  # context already shut down by the SIGINT handler
         finally:
