@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import json
 import math
 import os
 import random
@@ -671,6 +672,70 @@ def test_a_start_a_hair_outside_a_limit_still_plans_home(tmp_path: Path, ros_dom
         assert clamp is not None
         err, _took = client.plan(group, constraints, clamp)
     assert err == SUCCESS, (tmp_path / "move_group.log").read_text()[-3000:]
+
+
+@pytest.mark.skipif(not ros_pkg_available("moveit_ros_move_group"), reason="MoveIt not installed")
+def test_a_stop_while_planning_ends_at_once_and_moveit_lives(
+    tmp_path: Path, ros_domain: int
+) -> None:
+    """A stop, a cancel or a missed deadline during a plan cancelled the MoveGroup goal, and
+    MoveIt 2.12's move_group crashed on it: no more MoveIt plans, and the runner refused every
+    later goal. The plan is now left to run out, and the next one is answered."""
+    from openral_core import RSkillManifest
+    from openral_core.exceptions import ROSEStopRequested, ROSRuntimeError
+    from openral_rskill.moveit_goal import lower_moveit_goal
+    from openral_rskill.pose_goal_rskill import PoseGoalRskill
+
+    model, params = _model("franka_panda", tmp_path)
+    skill_yaml = Path(__file__).parents[2] / "rskills" / "rskill-moveit" / "rskill.yaml"
+    out_of_reach = {
+        "target": "pose",
+        "pose": {"position": [3.0, 0.0, 0.5], "orientation_xyzw": [0.0, 1.0, 0.0, 0.0]},
+    }
+    _builder, lowered = lower_moveit_goal(out_of_reach, model.desc)
+
+    def plan(stop: Callable[[], str | None]) -> tuple[BaseException, float]:
+        skill = PoseGoalRskill(
+            manifest=RSkillManifest.from_yaml(str(skill_yaml)),
+            ros_node=client.node,
+            robot_description=model.desc,
+            prompt="",
+            prompt_metadata_json="",
+            goal_params_json=json.dumps(lowered),
+        )
+        skill.configure()
+        skill.activate()
+        skill.stop_check = stop
+        skill._lower_constraints()
+        began = time.monotonic()
+        try:
+            with pytest.raises((ROSEStopRequested, ROSRuntimeError)) as err:
+                skill._dispatch_and_cache_result()
+        finally:
+            skill.shutdown()
+        return err.value, time.monotonic() - began
+
+    with contextlib.ExitStack() as cleanup:
+        proc = _move_group(params, tmp_path)
+        cleanup.callback(_kill, proc)
+        client = _Client(model, ros_domain)
+        cleanup.callback(client.close)
+        assert client.move.wait_for_server(timeout_sec=60.0), "no /move_action"
+        assert client.validity.wait_for_service(timeout_sec=60.0)
+        client.state, _how = _start_state(client, random.Random("franka_panda"))
+        time.sleep(1.0)
+        stop_at = time.monotonic() + 1.5
+
+        def stop() -> None:
+            if time.monotonic() > stop_at:
+                raise ROSEStopRequested("the operator's stop")
+
+        stopped, took = plan(stop)
+        assert isinstance(stopped, ROSEStopRequested), stopped
+        assert took < 3.0, took
+        failed, _took = plan(lambda: None)
+        assert "no plan within the 5 s allowed" in str(failed), failed
+        assert proc.poll() is None, _why(tmp_path)
 
 
 #: The aisle's carrier mount and a finger of the left hand (``hand_links``) it may rest in.

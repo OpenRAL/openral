@@ -24,6 +24,7 @@ calls ``aggregator.snapshot()`` in-process via the shared instance the
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import shutil
@@ -3605,6 +3606,326 @@ def test_a_missed_stop_withdraws_only_the_declarations_of_the_goal_it_ends(over:
         node._retract_place_declaration()
         node._retract_grasp_declaration()
         node._goal_stops_known = None
+
+
+def _lapsing_grasp(runner: Any) -> Any:
+    """A grasp declaration of the running goal, within its expiry margin already."""
+    from openral_core import GraspDeclaration
+
+    return GraspDeclaration(
+        target_id="cell:box",
+        contact_links=["panda_leftfinger"],
+        stamp_ns=runner.get_clock().now().nanoseconds,
+        timeout_s=0.1,
+    )
+
+
+@pytest.mark.parametrize("ends", ["estop", "cancel", "grasp"])
+def test_a_stop_does_not_wait_for_a_moveit_plan(ends: str) -> None:
+    """The runner's own MoveIt move (to a starting pose, or home) blocks while MoveIt plans.
+
+    A stop, a cancel or the end of the grasp allowance in that time ends the move at once.
+    Before, it was read only when the plan came back or its deadline passed. The plan itself is
+    left to run out: a cancel crashes MoveIt's move_group. The real
+    ``_run_approach_skill`` against a held ``/move_action``.
+    """
+    pytest.importorskip("moveit_msgs")
+    import threading
+    from types import SimpleNamespace
+
+    import rclpy
+    from openral_core import RSkillManifest
+    from openral_core.exceptions import ROSEStopRequested
+    from openral_rskill.ros_action_rskill import ROSActionRskill
+
+    from tests.integration.fakes.action_servers import held_move_group_server
+
+    manifest = RSkillManifest.from_yaml(str(_REPO / "rskills" / "rskill-moveit" / "rskill.yaml"))
+    outcomes: list[str] = []
+    ended: list[Any] = []
+    with _compose_harness(resolver=_nav2_skill_resolver()) as (executor, runtime, _s, observed):
+        runner = runtime.skill_runner_node
+        side = rclpy.create_node("openral_test_move_group")
+        server = held_move_group_server(side, outcomes)
+        executor.add_node(side)
+        rig = _EstopRig(executor, runtime)
+        goal = SimpleNamespace(is_cancel_requested=False, goal_id=SimpleNamespace(uuid=[7] * 16))
+
+        def _approach() -> None:
+            skill = ROSActionRskill(
+                manifest=manifest,
+                ros_node=runner,
+                robot_description=None,
+                prompt="",
+                prompt_metadata_json="",
+            )
+            try:
+                skill.configure()
+                skill.activate()
+                ended.append(runner._run_approach_skill(skill, goal))
+            except Exception as exc:
+                ended.append(exc)
+            finally:
+                skill.shutdown()
+
+        thread = threading.Thread(target=_approach, daemon=True)
+        thread.start()
+        try:
+            rig.spin_until(lambda: bool(outcomes) or bool(ended), 10.0, "MoveIt to be planning")
+            assert outcomes == ["executing"], ended
+            if ends == "estop":
+                rig.estop()
+            elif ends == "cancel":
+                goal.is_cancel_requested = True
+            else:
+                runner._active_grasp_declaration = _lapsing_grasp(runner)
+            rig.spin_until(lambda: bool(ended), 3.0, "the approach to end")
+        finally:
+            runner._active_grasp_declaration = None
+            server.release()
+            rig.spin_until(lambda: not thread.is_alive(), 20.0, "the approach's thread")
+            rig.close()
+            server.destroy()
+            executor.remove_node(side)
+            side.destroy_node()
+
+    assert "canceled" not in outcomes
+    assert not observed["candidate"], "a stopped plan commanded the robot"
+    if ends == "estop":
+        assert isinstance(ended[0], ROSEStopRequested), ended
+    elif ends == "cancel":
+        assert ended == [False]
+    else:
+        assert "grasp declaration is about to lapse" in str(ended[0])
+
+
+@pytest.mark.parametrize(
+    ("ends", "plan", "move"),
+    [
+        *itertools.product(
+            ["estop", "cancel", "grasp"], ["found", "failed"], ["runner's own", "goal"]
+        ),
+        ("backing out", "found", "goal"),
+        ("old status", "failed", "runner's own"),
+        ("old status", "failed", "goal"),
+    ],
+)
+def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(
+    monkeypatch: pytest.MonkeyPatch, ends: str, plan: str, move: str
+) -> None:
+    """A goal that ends just as its plan comes back sends no waypoint of that plan.
+
+    The checks ran before the step that plans, which takes up to 15 s, and not after it. Nor is
+    a plan that failed then the reason the goal ended: the reasoner would plan around a pose that
+    nothing blocks. The runner's own move and a goal of the reasoner; the step returns once the
+    goal has ended. A kernel status that is merely old is no stop: the failed plan stays the reason.
+    """
+    import threading
+    from types import SimpleNamespace
+
+    from openral_core import Action, ControlMode, RSkillManifest
+    from openral_core.exceptions import ROSEStopRequested, ROSRuntimeError
+    from openral_msgs.action import ExecuteRskill
+    from openral_rskill.ros_action_rskill import ROSActionRskill
+
+    manifest = RSkillManifest.from_yaml(
+        str(_REPO / "rskills" / "rskill-moveit" / "rskill.yaml")
+    ).model_copy(update={"embodiment_tags": ["so100_follower"]})
+    planned, may_return = threading.Event(), threading.Event()
+
+    class _Planned(ROSActionRskill):
+        def _configure_impl(self) -> None:
+            """No move_group here: the step is the seam that blocks."""
+
+        def step(self, world_state: Any) -> Any:  # type: ignore[misc]  # reason: the seam that blocks
+            planned.set()
+            assert may_return.wait(10.0)
+            if plan == "failed":
+                raise ROSRuntimeError("wrapped server returned status=STATUS_ABORTED")
+            n_dof = len(runner._description.joints)
+            return Action(
+                control_mode=ControlMode.JOINT_POSITION,
+                horizon=1,
+                joint_targets=[[0.0] * n_dof],
+            )
+
+    def _resolver(*, ros_node: Any = None, **_k: Any) -> Any:
+        skill = _Planned(
+            manifest=manifest,
+            ros_node=ros_node,
+            robot_description=None,
+            prompt="",
+            prompt_metadata_json="",
+        )
+        skill.configure()
+        skill.activate()
+        return skill
+
+    ended: list[Any] = []
+    with _compose_harness(resolver=_resolver) as (executor, runtime, _s, observed):
+        runner = runtime.skill_runner_node
+        rig = _EstopRig(executor, runtime)
+        own = SimpleNamespace(is_cancel_requested=False, goal_id=SimpleNamespace(uuid=[7] * 16))
+
+        def _approach() -> None:
+            try:
+                ended.append(runner._run_approach_skill(_resolver(ros_node=runner), own))
+            except Exception as exc:
+                ended.append(exc)
+
+        thread = threading.Thread(target=_approach, daemon=True)
+        try:
+            if move == "goal":
+                goal = _nav2_goal(30.0)
+                goal.rskill_id, goal.goal_params_json = "OpenRAL/rskill-moveit", ""
+                handle = rig.send(goal)
+                assert handle.accepted
+                handle.get_result_async().add_done_callback(
+                    lambda future: ended.append(future.result().result)
+                )
+            else:
+                thread.start()
+            rig.spin_until(planned.is_set, 10.0, "the planning step")
+            if ends == "estop":
+                rig.estop()
+                rig.spin_until(
+                    lambda: runner._safety_abort_reason() is not None, 5.0, "the stop to latch"
+                )
+            elif ends == "cancel":
+                own.is_cancel_requested = True
+                if move == "goal":
+                    cancel = handle.cancel_goal_async()
+                    rig.spin_until(cancel.done, 5.0, "the cancel")
+            elif ends == "old status":
+                monkeypatch.setattr(runner, "_safety_abort_reason", lambda: "status is old")
+            else:
+                runner._active_grasp_declaration = _lapsing_grasp(runner)
+            if ends == "backing out":  # the cube is placed: the retreat has its own window
+                now_ns = runner.get_clock().now().nanoseconds
+                runner._retreat_started_ns, runner._retreat_by_ns = now_ns, now_ns + 10**9
+            may_return.set()
+            rig.spin_until(lambda: bool(ended) or bool(observed["candidate"]), 5.0, "an end")
+            if ends == "backing out":
+                assert observed["candidate"], "a placed goal is past its grasp allowance"
+                return
+        finally:
+            own.is_cancel_requested = True
+            may_return.set()
+            rig.spin_until(lambda: not thread.is_alive(), 10.0, "the approach's thread")
+            runner._active_grasp_declaration = None
+            rig.close()
+
+    assert not observed["candidate"], "a waypoint went out after the goal had ended"
+    if move == "goal":
+        kinds = {
+            "estop": ExecuteRskill.Result.FAILURE_SAFETY_ESTOP,
+            "cancel": ExecuteRskill.Result.FAILURE_CANCELLED,
+            "grasp": ExecuteRskill.Result.FAILURE_DEADLINE_MISSED,
+            "old status": ExecuteRskill.Result.FAILURE_RUNTIME_ERROR,
+        }
+        assert not ended[0].success
+        assert ended[0].failure_kind == kinds[ends], ended[0].failure_reason
+        assert ends != "grasp" or "grasp declaration" in ended[0].failure_reason
+        return
+    assert runner._approach_actions_sent == 0
+    if ends == "cancel":
+        assert ended == [False]
+    elif ends == "estop":
+        assert isinstance(ended[0], ROSEStopRequested), ended
+    elif ends == "old status":
+        assert "STATUS_ABORTED" in str(ended[0])
+    else:
+        assert isinstance(ended[0], ROSRuntimeError), ended
+        assert "grasp declaration is about to lapse" in str(ended[0])
+
+
+@pytest.mark.parametrize("move", ["runner's own", "goal"])
+def test_a_plan_after_an_abandoned_one_starts_from_the_state_of_then(
+    monkeypatch: pytest.MonkeyPatch, move: str
+) -> None:
+    """It waits for MoveIt to end the abandoned plan, up to 15 s: the arm may have sagged.
+
+    A goal does not pay for that wait: here it is longer than the goal's deadline. Its
+    deadman window is the first-chunk window, and no announcement moves the end of that.
+    """
+    from types import SimpleNamespace
+
+    from openral_core import RSkillManifest
+    from openral_core.exceptions import ROSRskillGoalSatisfied
+    from openral_rskill import ros_action_rskill as mod
+
+    manifest = RSkillManifest.from_yaml(
+        str(_REPO / "rskills" / "rskill-moveit" / "rskill.yaml")
+    ).model_copy(update={"embodiment_tags": ["so100_follower"]})
+    seen: list[str] = []
+    ends_at: list[float] = []
+
+    class _Plans(mod.ROSActionRskill):
+        def _configure_impl(self) -> None:
+            """No move_group here: only the order counts."""
+
+        def step(self, world_state: Any) -> Any:  # type: ignore[misc]  # reason: only the order counts
+            seen.append("plan")
+            raise ROSRskillGoalSatisfied("done")
+
+    def done() -> bool:
+        ends_at[:] = ends_at or [time.monotonic() + 1.2]
+        if time.monotonic() < ends_at[0]:
+            seen.append("abandoned plan runs")
+            return False
+        return True
+
+    def plans(*, ros_node: Any = None, **_k: Any) -> Any:
+        skill = _Plans(
+            manifest=manifest,
+            ros_node=ros_node,
+            robot_description=None,
+            prompt="",
+            prompt_metadata_json="",
+        )
+        skill.configure()
+        skill.activate()
+        return skill
+
+    with _compose_harness(resolver=plans) as (executor, runtime, _s, _observed):
+        runner = runtime.skill_runner_node
+        snapshot, announce = runner._aggregator.snapshot, runner._result_only_pub.publish
+        announced: list[Any] = []
+
+        def state() -> Any:
+            seen.append("state")
+            return snapshot()
+
+        def heard(msg: Any) -> None:
+            announced.append(msg)
+            announce(msg)
+
+        monkeypatch.setattr(runner._aggregator, "snapshot", state)
+        monkeypatch.setattr(runner._result_only_pub, "publish", heard)
+        until_s = time.monotonic() + 30.0
+        plan = mod._AbandonedPlan(runner, object(), SimpleNamespace(done=done), until_s)
+        monkeypatch.setattr(mod, "_ABANDONED_PLANS", [plan])
+        if move == "goal":
+            goal = _nav2_goal(1.0)
+            goal.rskill_id, goal.goal_params_json = "OpenRAL/rskill-moveit", ""
+            rig = _EstopRig(executor, runtime)
+            try:
+                result = rig.result(rig.send(goal), 10.0)
+            finally:
+                rig.close()
+            assert result.success, result.failure_reason
+        else:
+            uuid = SimpleNamespace(uuid=[7] * 16)
+            handle = SimpleNamespace(is_cancel_requested=False, goal_id=uuid)
+            assert runner._run_approach_skill(plans(ros_node=runner), handle) is True
+    after = seen[len(seen) - seen[::-1].index("abandoned plan runs") :]
+    assert after[0] == "state" and "plan" in after, after
+    if move == "goal":
+        assert announced == []
+        return
+    assert [m.ends_at_next_chunk for m in announced] == [True]
+    # The wait is no reason to brake later.
+    assert announced[0].wall_bound_s == mod._WAIT_FOR_SERVER_TIMEOUT_S + 10.0
 
 
 def test_a_nav2_goal_longer_than_the_first_chunk_window_is_not_braked() -> None:
