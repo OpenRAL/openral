@@ -74,6 +74,7 @@ from openral_world_state.object_tracker.fit import (
     visible_fraction,
 )
 from openral_world_state.object_tracker.grounding import (
+    COUNTED,
     QueryBook,
     QueryEscalation,
     StandingQuery,
@@ -552,6 +553,8 @@ REFUSED_PROMPT_CAPACITY = _T.refused_prompt_capacity
 PROMPT_TURN_IOU = _T.prompt_turn_iou
 PROMPT_TURN_PAD_PX = _T.prompt_turn_pad_px
 PROMPT_TURN_CAPACITY = _T.prompt_turn_capacity
+#: Failed segmenter requests in a row that cost a detector box or a refuted track nothing.
+PROMPT_FREE_FAILURES = _T.prompt_free_failures
 #: Negative point prompts placed on the robot in such a box.
 ROBOT_BOX_NEGATIVES = _T.robot_box_negatives
 #: A prompt box scored under this grounds a track that is logged when it confirms.
@@ -720,12 +723,18 @@ class ObjectTracker:
         self._pending: list[TrackerRequest] = []
         #: How long each detector box has waited for the segmenter.
         self.turns = PromptTurns(
-            iou=PROMPT_TURN_IOU, pad_px=PROMPT_TURN_PAD_PX, capacity=PROMPT_TURN_CAPACITY
+            iou=PROMPT_TURN_IOU,
+            pad_px=PROMPT_TURN_PAD_PX,
+            capacity=PROMPT_TURN_CAPACITY,
+            free_failures=PROMPT_FREE_FAILURES,
         )
-        # Queries whose next detector box is the longest-waiting one, not the detector's first.
-        self._longest_next: set[tuple[str, str]] = set()
-        # Per track: source stamp of its last refit at ``PRIORITY_DISAGREE``.
+        # Queries, per camera, whose next detector box is the longest-waiting one, not the
+        # detector's first.
+        self._longest_next: set[tuple[tuple[str, str], str]] = set()
+        # Per track: source stamp of its last answered refit at ``PRIORITY_DISAGREE``, and the
+        # failed ones since.
         self._urgent_ns: dict[str, int] = {}
+        self._urgent_failures: dict[str, int] = {}
         self._prompted: dict[tuple[str, str], set[tuple[int, int, int]]] = {}
         self._now_ns = 0
         self._grid_ns = -1
@@ -761,7 +770,7 @@ class ObjectTracker:
         self.queries.close_goal(goal_id)
         self._pending = [r for r in self._pending if not r.query_key or r.query_key[0] != goal_id]
         self.turns.forget_goal(goal_id)
-        self._longest_next = {key for key in self._longest_next if key[0] != goal_id}
+        self._longest_next = {k for k in self._longest_next if k[0][0] != goal_id}
 
     def rebase(
         self,
@@ -878,6 +887,7 @@ class ObjectTracker:
                 log.warning("object_tracker.result_frame_mismatch", request_id=res.request_id)
                 self.record_query_refusal(req, "result_frame_mismatch", frame)
             elif res.failure_reason.strip():
+                self._note_turn(req, failed=True)
                 self._refuse(
                     f"{req.label}@{req.camera}",
                     res.failure_reason.strip()[:128],
@@ -974,7 +984,7 @@ class ObjectTracker:
             self._views, self._cells, self._centroid, self._disagree, self._disagree_ns,
             self._map_cells, self._served, self._low_score,
             self._low_score_run, self._first_extent, self._growth_votes, self._growth_admitted,
-            self._bound_anchor, self._urgent_ns,
+            self._bound_anchor, self._urgent_ns, self._urgent_failures,
         ):  # fmt: skip
             for oid in [k for k in per_track if k not in live]:
                 del per_track[oid]
@@ -1008,11 +1018,23 @@ class ObjectTracker:
         if score is not None and score < LOW_PROMPT_SCORE:
             self._low_score[object_id] = score
 
-    def _note_turn(self, req: TrackerRequest) -> None:
-        """An answered segment request was its detector box's turn; a failed one was not."""
+    def _note_turn(self, req: TrackerRequest, *, failed: bool = False) -> None:
+        """A segment request came back: its detector box or its refuted track had its turn.
+
+        A failed one counts only past ``PROMPT_FREE_FAILURES`` in a row.
+        """
         box = req.box_xyxy or req.within_xyxy
-        if req.query_key is not None and req.seed_cell is None and box is not None:
-            self.turns.served(req.query_key, req.camera, box, self._now_ns)
+        if req.service != "segment_in_view":
+            return
+        if req.object_id is not None and req.priority == PRIORITY_DISAGREE:
+            n = self._urgent_failures.get(req.object_id, 0) + 1 if failed else 0
+            if failed and n <= PROMPT_FREE_FAILURES:
+                self._urgent_failures[req.object_id] = n
+            else:
+                self._urgent_failures.pop(req.object_id, None)
+                self._urgent_ns[req.object_id] = self._now_ns
+        elif req.query_key is not None and req.seed_cell is None and box is not None:
+            self.turns.served(req.query_key, req.camera, box, self._now_ns, failed=failed)
 
     def _robot_box_reprompt(
         self, req: TrackerRequest, frame: CameraFrame, grid: VoxelLattice | None
@@ -1451,7 +1473,7 @@ class ObjectTracker:
                 if self._duplicate_mint(req, fit, frame)
                 or self._provisional_oversize(None, req.label, fit)
                 else self._mint_track(
-                    req, fit, cells, frame, grid, support_z=support_z, floor=floor
+                    req, fit, cells, frame, grid, support_z=support_z, floor=floor, hands=hands
                 )
             )
             if track is None:
@@ -1560,7 +1582,7 @@ class ObjectTracker:
 
     def _still_missing(self, req: TrackerRequest, box: PlaceRegion) -> bool:
         """Whether a query ``req`` serves still lacks an object that ``box`` would be."""
-        live = [t for t in self.store.all() if t.status is not TrackStatus.LOST]
+        found = [t for t in self.store.all() if t.status in COUNTED]
         for key in req.query_keys:
             q = self.queries.get(*key)
             if q is None:
@@ -1569,31 +1591,42 @@ class ObjectTracker:
                 return True  # the released object, where it was let go
             if q.within is not None and not centre_within(box, q.within):
                 continue
-            if sum(q.matches(t) for t in live) < q.query.min_instances:
+            if sum(q.matches(t) for t in found) < q.query.min_instances:
                 return True
         return False
 
-    def _make_room(self) -> bool:
+    def _make_room(self, grid: VoxelLattice, hands: Sequence[PlaceRegion]) -> bool:
         """Drop one surplus track from a full table; ``False`` when every row is needed.
 
-        Surplus: not held, bound or released, in no goal's ``within``, and one more than every
-        query it matches asks for. CONTEXT tracks go first, then the one fitted longest ago.
+        Surplus: not held, bound or released, touched by no hand, in no goal's ``within``, and
+        every query it matches stays resolved without it. CONTEXT tracks go first, then
+        unconfirmed ones, then the one the camera or the map saw longest ago.
         """
-        live = [t for t in self.store.all() if t.status is not TrackStatus.LOST]
+        tracks = self.store.all()
+        found = [t for t in tracks if t.status in COUNTED]
         surplus = [
             t
-            for t in live
-            if t.status not in (TrackStatus.BOUND, TrackStatus.RELEASED)
+            for t in tracks
+            if t.status not in (TrackStatus.BOUND, TrackStatus.RELEASED, TrackStatus.LOST)
             and t.object_id not in self.held_ids
+            and not hand_touches(t.box, hands, grid.resolution)
             and all(
-                q.within is None and sum(q.matches(o) for o in live) > q.query.min_instances
+                q.within is None
+                and sum(q.matches(o) for o in found if o is not t) >= q.query.min_instances
                 for q in self.queries.queries
                 if q.matches(t)
             )
         ]
         if not surplus:
             return False
-        out = min(surplus, key=lambda t: (t.role is not ObjectRole.CONTEXT, t.last_fit_stamp_ns))
+        out = min(
+            surplus,
+            key=lambda t: (
+                t.role is not ObjectRole.CONTEXT,
+                t.status in COUNTED,
+                max(t.last_fit_stamp_ns, t.last_confirmed_stamp_ns),
+            ),
+        )
         self.store.drop(out.object_id)
         log.info("object_tracker.track_displaced", object_id=out.object_id, label=out.label)
         return True
@@ -1608,18 +1641,12 @@ class ObjectTracker:
         *,
         support_z: float,
         floor: float,
+        hands: Sequence[PlaceRegion] = (),
     ) -> TrackedObject | None:
         """A new track for an unassociated fit of a standing query; ``None`` without one."""
         q = self.queries.get(*req.query_key) if req.query_key else None
         if q is None:
             log.info("object_tracker.refit_unassociated", label=req.label)
-            return None
-        if self.store.free <= 0 and not (
-            fit.box is not None and self._still_missing(req, fit.box) and self._make_room()
-        ):
-            # Refused like any other fit: ``mint`` raises on a full table, and nothing between
-            # here and the node's camera callback catches it.
-            self._refuse(f"{req.label}@{req.camera}", "track_table_full", req=req, frame=frame)
             return None
         if (
             q.query.role is ObjectRole.TARGET
@@ -1638,6 +1665,15 @@ class ObjectTracker:
         ):
             self._refuse(f"{req.label}@{req.camera}", "role_conflict", req=req, frame=frame,
                          conflict=hit)  # fmt: skip
+            return None
+        if self.store.free <= 0 and not (
+            fit.box is not None
+            and self._still_missing(req, fit.box)
+            and self._make_room(grid, hands)
+        ):
+            # Refused like any other fit: ``mint`` raises on a full table, and nothing between
+            # here and the node's camera callback catches it.
+            self._refuse(f"{req.label}@{req.camera}", "track_table_full", req=req, frame=frame)
             return None
         track = self.store.mint(
             label=q.query.label,
@@ -2667,7 +2703,7 @@ class ObjectTracker:
             self._let_go[oid] = None
             return 0
         fit = self._vision_fit(oid, track, cells, ref, grid, stamp_ns, hands, refind=True)
-        if not isinstance(fit, str) and self.store.free <= 0 and not self._make_room():
+        if not isinstance(fit, str) and self.store.free <= 0 and not self._make_room(grid, hands):
             fit = "track_table_full"
         if isinstance(fit, str):
             log.info("object_tracker.vision_refind_no", object_id=oid, why=fit)
@@ -3064,10 +3100,15 @@ class ObjectTracker:
         for key, boxes in waiting.items():
             # In turn the detector's first box and the longest-waiting one (``prompt_turns``):
             # the first few keep half the turns, so what the detector ranks highest is found and
-            # refitted soon, and every other object gets there too. A box goes before any track's
-            # refresh, except one at the hand (``at_hand`` below, -1).
-            head = min(boxes, key=lambda r: r.served_ns) if key in self._longest_next else boxes[0]
-            out.append(replace(head, served_ns=0))
+            # refitted soon, and every other object gets there too. A searching query's box goes
+            # before any query's next search; at refresh priority it goes before every track's
+            # refresh but the one at the hand (``at_hand`` below, -1).
+            head = (
+                min(boxes, key=lambda r: r.served_ns)
+                if (key, cam) in self._longest_next
+                else boxes[0]
+            )
+            out.append(replace(head, served_ns=-1 if head.priority == PRIORITY_QUERY else 0))
         tracks = self.store.all()
         asked: set[tuple[str, str]] = set()
         for due in self.queries.due(now_ns=self._now_ns):
@@ -3241,8 +3282,6 @@ class ObjectTracker:
     def _mark_served(self, req: TrackerRequest) -> None:
         if req.object_id is not None:
             self._served[req.object_id] = self._now_ns
-            if req.priority == PRIORITY_DISAGREE:
-                self._urgent_ns[req.object_id] = self._now_ns
         for key in req.query_keys:
             if req.seed_cell is not None:
                 # The seed's next prompt is another raised top; the detector gets its turn once
@@ -3258,7 +3297,7 @@ class ObjectTracker:
             served_box = req.box_xyxy or req.within_xyxy
             if req.service == "segment_in_view" and served_box is not None:
                 if req.seed_cell is None:
-                    self._longest_next ^= {req.query_key}
+                    self._longest_next ^= {(req.query_key, req.camera)}
                 self._pending = [
                     r for r in self._pending
                     if (r.query_key, r.box_xyxy or r.within_xyxy) != (req.query_key, served_box)

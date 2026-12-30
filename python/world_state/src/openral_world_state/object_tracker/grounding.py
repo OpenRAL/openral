@@ -54,7 +54,7 @@ log = structlog.get_logger(__name__)
 
 _NS = 1_000_000_000
 _SIGNS = np.array([[i, j, k] for i in (-1, 1) for j in (-1, 1) for k in (-1, 1)], float)
-_COUNTED = frozenset({TrackStatus.CONFIRMED, TrackStatus.OCCLUDED, TrackStatus.BOUND})
+COUNTED = frozenset({TrackStatus.CONFIRMED, TrackStatus.OCCLUDED, TrackStatus.BOUND})
 _PENDING = frozenset({TrackStatus.TENTATIVE})
 
 
@@ -298,7 +298,7 @@ class QueryBook:
             mine = [t for t in tracks if q.matches(t)]
             blocked = any(t.object_id in blocked_ids for t in mine)
             eligible = [] if blocked else mine
-            counted = sum(t.status in _COUNTED for t in eligible)
+            counted = sum(t.status in COUNTED for t in eligible)
             if counted >= q.query.min_instances:
                 status = ObjectQueryStatus.RESOLVED
             elif any(t.status in _PENDING for t in eligible):

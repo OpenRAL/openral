@@ -67,7 +67,8 @@ tracker:  # tracker.py TrackerParams and module constants
   refused_prompt_capacity: 64      # remembered refused prompts, oldest dropped first
   prompt_turn_iou: 0.3             # calibration point: image IoU (boxes grown by the pad) at which a box is one an earlier search returned
   prompt_turn_pad_px: 4.0          # px: growth per side for that match, so a small box may shift by a few pixels
-  prompt_turn_capacity: 128        # detector boxes remembered for turn-taking, the one seen longest ago dropped first
+  prompt_turn_capacity: 128        # detector boxes remembered per query and camera for turn-taking, the one seen longest ago dropped first
+  prompt_free_failures: 2          # failed segmenter requests in a row that cost a box or a refuted track nothing
   low_prompt_score: 0.3            # prompt score under which a minted track needs low_score_confirm_grids
   reanchor_max_ratio: 2.0          # calibration point: contact re-anchor ceiling, multiple of the last plain fill
   refusal_log_period_s: 5.0        # s (source): at most one object_tracker.refused log per this

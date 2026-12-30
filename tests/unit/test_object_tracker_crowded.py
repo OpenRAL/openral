@@ -22,6 +22,7 @@ from openral_core import (
     TrackedObjectSet,
     TrackStatus,
 )
+from openral_core.perception_geometry import VoxelLattice
 from openral_world_state.object_tracker import (
     CameraFrame,
     ObjectTracker,
@@ -159,12 +160,14 @@ def _status(tr: ObjectTracker, goal: str, query: str) -> ObjectQueryStatus:
 class _Watch:
     """The tracker watching ``n`` still cartons at 10 fps, wall clock at source speed.
 
-    ``jitter_px``: noise on every detector box. ``false_boxes``: extra boxes per search at new
+    ``unsegmentable``: cartons whose every request fails. ``jitter_px``: noise on every
+    detector box. ``false_boxes``: extra boxes per search at new
     places on the bare table. ``fails_until_s``: the segmenter fails until then. ``hand_from_s``:
     a hand stands at the first carton from then on. ``wanted``: a goal scoped to that carton.
     """
 
     n: int
+    unsegmentable: frozenset[int] = frozenset()
     jitter_px: float = 0.0
     false_boxes: int = 0
     fails_until_s: float = 0.0
@@ -201,8 +204,11 @@ class _Watch:
         if req.service == "segment_in_view":
             if now_s < self.fails_until_s:
                 return TrackerResult(req.request_id, failure_reason="segmenter_unavailable")
-            if res.mask is not None:
-                self.sent[int(self.labels[res.mask][0])] += 1
+            carton = 0 if res.mask is None else int(self.labels[res.mask][0])
+            if carton in self.unsegmentable:
+                return TrackerResult(req.request_id, failure_reason="segment_prompt_unprojectable")
+            if carton:
+                self.sent[carton] += 1
             return res
         boxes = [
             tuple((np.asarray(b) + self.rng.normal(0.0, self.jitter_px, 4)).tolist())
@@ -304,7 +310,7 @@ def test_a_lost_object_is_found_again_soon() -> None:
 
 
 def test_two_overlapping_detections_keep_a_place_each() -> None:
-    turns = PromptTurns(iou=0.3, pad_px=4.0, capacity=8)
+    turns = PromptTurns(iou=0.3, pad_px=4.0, capacity=8, free_failures=2)
     key, a, b = ("g", "q0"), (0.0, 0.0, 10.0, 10.0), (3.0, 0.0, 13.0, 10.0)
     assert turns.seen(key, "top", [a, b], 1) == [1, 1]
     turns.served(key, "top", a, 2)
@@ -323,3 +329,99 @@ def test_a_moved_station_and_a_closed_goal_forget_the_turns() -> None:
     assert len(tr.turns) == 2
     tr.close_goal("g")
     assert len(tr.turns) == 0
+
+
+def test_boxes_that_always_fail_do_not_hold_the_turn() -> None:
+    """Two cartons can never be segmented; the six behind them still are."""
+    watch = _Watch(8, unsegmentable=frozenset({5, 6})).run(40.0)
+    assert set(watch.sent) == {1, 2, 3, 4, 7, 8}
+
+
+def test_the_memory_of_one_search_never_drops_anothers() -> None:
+    """The limit is per query and camera."""
+    turns = PromptTurns(iou=0.3, pad_px=4.0, capacity=2, free_failures=2)
+    boxes = [(0.0, 0.0, 10.0, 10.0), (50.0, 0.0, 60.0, 10.0)]
+    for n, camera in enumerate(("head", "wrist", "top"), start=1):
+        assert turns.seen(("g", "q0"), camera, boxes, n) == [n, n]
+    assert turns.seen(("g", "q0"), "head", boxes, 9) == [1, 1]
+    assert len(turns) == 6
+
+
+def test_every_camera_reaches_every_object_it_sees() -> None:
+    """Two cameras take turns frame by frame; each alternates for itself."""
+    watch = _Watch(6)
+    searching = _query().model_copy(update={"count": "all", "min_instances": 9})
+    watch.tr.open_query("g", "q0", searching, "obj:carton@0", stamp_ns=0)
+    sent: dict[str, Counter[int]] = {"left": Counter(), "right": Counter()}
+    for f in range(1, 601):
+        now, camera = f * _NS // 10, ("left", "right")[(f // 10) % 2]
+        robot = np.zeros(watch.depth.shape, np.uint8)
+        frame = CameraFrame(camera, now, watch.depth, _RIG.k, _RIG.t, robot)
+        out = watch.tr.feed(frame, grid=watch.grid, grid_stamp_ns=now, wall_s=f / 10)
+        while out.requests:
+            res = answer(out.requests[0], watch.labels)
+            if res.mask is not None and out.requests[0].query_key is not None:
+                sent[camera][int(watch.labels[res.mask][0])] += 1
+            out = watch.tr.feed(
+                frame, grid=watch.grid, grid_stamp_ns=now, wall_s=f / 10, results=[res]
+            )
+    assert set(sent["left"]) == set(sent["right"]) == set(range(1, 7))
+
+
+def test_the_first_of_many_queries_is_not_kept_waiting() -> None:
+    """Its search's boxes go before the other queries' first searches, or they expire unsent."""
+    watch = _Watch(1)
+    for i in range(1, 6):
+        watch.tr.open_query("g", f"q{i}", _query(f"thing {i}"), "obj:thing@0", stamp_ns=0)
+    watch.run(2.0)
+    assert watch.resolved_s is not None and watch.resolved_s <= 1.0
+
+
+def test_two_failed_requests_do_not_delay_a_pushed_objects_refit() -> None:
+    watch = _Watch(4).run(8.0)
+    track = watch.track(1)
+    assert track is not None
+    x, y, z, *rest = watch.cartons[0][1]
+    watch.cartons[0] = ("box", (x, y - 0.07, z, *rest))
+    watch.depth, watch.labels = render(watch.cartons, _RIG)
+    watch.grid = grid_from_depth(watch.depth, _RIG)
+    watch.fails_until_s = 9.0
+    watch.run(11.5)
+    moved = watch.track(1)
+    assert moved is not None and moved.status is TrackStatus.CONFIRMED
+
+
+def _full_table(n_confirmed: int) -> tuple[_Watch, VoxelLattice]:
+    """32 rows: carton 1 with the oldest evidence, ``n_confirmed`` CONFIRMED in all."""
+    watch = _Watch(1).run(3.0)
+    _fill(watch.tr, TrackedObjectSet.MAX_OBJECTS)
+    for i, t in enumerate(watch.tr.store.all()):
+        status = TrackStatus.CONFIRMED if i < n_confirmed else TrackStatus.TENTATIVE
+        stamps = {"last_fit_stamp_ns": i + 1, "last_confirmed_stamp_ns": i + 1}
+        watch.tr.store.replace(t.model_copy(update={"status": status, **stamps}))
+    return watch, watch.grid
+
+
+def test_the_object_at_the_hand_is_never_displaced() -> None:
+    watch, grid = _full_table(TrackedObjectSet.MAX_OBJECTS)
+    assert watch.tr._make_room(grid, [watch.region(1, 0.03, (0.04, 0.04, 0.05))])
+    assert watch.track(1) is not None
+    assert watch.tr._make_room(grid, []), "without the hand it is the oldest"
+    assert watch.track(1) is None
+
+
+def test_a_querys_only_confirmed_object_is_never_displaced() -> None:
+    watch, grid = _full_table(1)
+    assert watch.tr._make_room(grid, [])
+    assert watch.track(1) is not None
+
+
+def test_a_refused_fit_displaces_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Room is made for a track that is minted, after every other refusal."""
+    watch, _ = _full_table(TrackedObjectSet.MAX_OBJECTS)
+    monkeypatch.setattr(ObjectTracker, "_implausible_box", lambda *_a, **_k: True)
+    before = {t.object_id for t in watch.tr.store.all() if t.object_id != "trk:1"}
+    watch.tr.open_query("goal", "q1", _query("tin"), "obj:tin@0", stamp_ns=3 * _NS)
+    step(watch.tr, _RIG, watch.cartons, stamp_ns=31 * _NS // 10, wall_s=9.0)
+    assert watch.tr.refusal_counts[(f"tin@{_RIG.name}", "oversize_mint")] >= 1
+    assert before <= {t.object_id for t in watch.tr.store.all()}
