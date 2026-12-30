@@ -963,6 +963,12 @@ def test_the_confirmed_end_of_a_cancel_heard_twice_opens_no_watch(ros_context: N
             harness.result_only_pub.publish(msg)
             harness.idle(0.2)
         assert not node._live_goal_ids
+        # From before the end: the two topics arrive in any order.
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_CANCELING))
+        harness.idle(0.2)
+        assert not node._live_goal_ids
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING, ids=(2,)))
+        assert _spin_until(harness.executor, lambda: bool(node._live_goal_ids), timeout_s=2.0)
     finally:
         harness.close()
 

@@ -620,7 +620,8 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             and self._repeats[goal].silent_s is not None
             and (self._repeats[goal].listed or self._result_only[goal][1] > old_ns)
         }
-        self._watch(live_ids)
+        # An ended goal does not start again: a status that lists it as running is an older one.
+        self._watch(live_ids.difference(self._ended_goal_ids))
 
     def _watch(self, live_ids: frozenset[bytes]) -> None:
         """Take ``live_ids`` as the running goals, and open or close the window for them."""
