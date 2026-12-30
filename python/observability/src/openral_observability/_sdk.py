@@ -199,7 +199,9 @@ class _Retries(threading.Event):
                     # The exporter stops where its next sleep would outlast its timeout. At
                     # exit no sleep is that long: go on until the exit gives up. It did not
                     # sleep at all where trying again is of no use.
-                    if accepted or not self._waited or not self.ending.is_set() or self.wait():
+                    if accepted or not self._waited or not self.ending.is_set():
+                        return result
+                    if self.wait(_RETRY_S):  # limited: an earlier call's shutdown clears `ending`
                         return result
             finally:  # OTel 1.39 raises
                 self._refused = False
@@ -405,9 +407,7 @@ def configure_observability(
                 apply_structlog_level_floor()
                 return False
             span_exporter, metric_exporter, log_exporter = built
-        tracer_provider, meter_provider, logger_provider = _providers(
-            service_name, sample_ratio, resolved
-        )
+        tracer_provider, meter_provider, logger_provider = _providers(service_name, sample_ratio)
         if served is None:
             span_processor = _SpanProcessor(
                 _FailureCountingSpanExporter(span_exporter),
@@ -455,9 +455,13 @@ def _build_exporters(
     endpoint: str, protocol: Literal["grpc", "http/protobuf"], retries: Mapping[_Signal, _Retries]
 ) -> list[Any] | None:  # reason: three exporter types without a common base
     """The span, metric and log exporter for ``endpoint``, or ``None``, logged."""
+    global _first_place
+
+    # Also when it cannot be set up: the token is not for the next collector then.
+    _first_place = _first_place or _place(endpoint)
     types = _load_exporters(protocol)
     named = os.environ.get(_ENV_ENDPOINT)
-    headers_for = _place(named) if named else _first_place or _place(endpoint)
+    headers_for = _place(named) if named else _first_place
     built: list[Any] = []
     try:
         with _env_headers(_place(endpoint) == headers_for):
@@ -479,10 +483,10 @@ def _build_exporters(
 
 
 def _providers(
-    service_name: str, sample_ratio: float | None, endpoint: str
+    service_name: str, sample_ratio: float | None
 ) -> tuple[TracerProvider, MeterProvider, LoggerProvider]:
     """OpenTelemetry's global providers, installed for the first collector."""
-    global _tracer_provider, _meter_provider, _logger_provider, _first_place
+    global _tracer_provider, _meter_provider, _logger_provider
 
     if _tracer_provider is None or _meter_provider is None or _logger_provider is None:
         resource = Resource.create({"service.name": service_name})
@@ -496,7 +500,6 @@ def _providers(
         metrics.set_meter_provider(_meter_provider)
         _logger_provider = LoggerProvider(resource=resource, shutdown_on_exit=False)
         set_logger_provider(_logger_provider)
-        _first_place = _place(endpoint)
     return _tracer_provider, _meter_provider, _logger_provider
 
 

@@ -472,6 +472,25 @@ def test_a_failed_second_collector_leaves_the_first_one_in_force(
     assert _sdk._tracer_provider is provider
 
 
+def test_a_first_collector_that_fails_does_not_leave_its_token_to_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_COMPRESSION", "no-such-compression")
+    assert not _sdk.configure_observability(endpoint="http://127.0.0.1:1")
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_METRICS_COMPRESSION")
+
+    def headers(endpoint: str) -> str:
+        assert _sdk.configure_observability(endpoint=endpoint)
+        retries = _sdk._pipelines[-1].parts["traces"][1]
+        assert isinstance(retries, _sdk._Retries)
+        sent = str(retries._exporter._headers)
+        _sdk.shutdown_observability()
+        return sent
+
+    assert "s3cret" not in headers("http://127.0.0.1:2")
+    assert "s3cret" in headers("http://127.0.0.1:1")
+
+
 @pytest.mark.parametrize(
     ("protocol", "provider", "refused"),
     [
