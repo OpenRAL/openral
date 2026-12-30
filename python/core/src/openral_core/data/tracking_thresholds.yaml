@@ -42,7 +42,7 @@ tracker:  # tracker.py TrackerParams and module constants
   disagree_grids: 3                # fresh grids refuting a track before it goes LOST
   segment_hz: 2.0                  # Hz: segmentation rate
   segment_budget_wall_s: 5.0       # s (wall): abandon an unanswered segment request
-  follow_up_max_age_s: 1.0         # calibration point, s (source): an answered frame older than this gets no further request (segmenter FRAME_HISTORY covers it at 30 Hz)
+  follow_up_max_age_s: 0.5         # calibration point, s (source): an answered frame older than this gets no further request (with 0.4 s of mask/tf lag, inside the segmenter's FRAME_HISTORY at 30 Hz)
   search_start_s: 5.0              # s: delay before a search starts (reaches the ROS node)
   search_max_s: 60.0               # s: search bound (reaches the ROS node)
   support_min_cells: 4             # cells: smallest support layer

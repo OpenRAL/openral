@@ -453,9 +453,10 @@ class TrackerParams(BaseModel):
         segment_hz: Segmenter / detector requests per wall second.
         segment_budget_wall_s: Wall seconds before an unanswered request is abandoned.
         follow_up_max_age_s: Source seconds an answered frame may lag the newest one and still
-            get the next request. Past it only a box a locate just found on that frame is
-            prompted there; everything else waits for a new frame (#887). The segmenter must
-            still hold the frame (``segmenter_node.FRAME_HISTORY``). *Calibration point.*
+            get the next request; past it every request waits for a new frame (#887). Only a
+            box found by a locate slower than ``max_age_s`` is still prompted there, once.
+            The segmenter must still hold the frame (``segmenter_node.FRAME_HISTORY``), and
+            the newest frame here trails its camera. *Calibration point.*
         search_start_s: Unresolved source seconds before active search is requested.
         search_max_s: Unresolved source seconds before a query is EXHAUSTED.
         support_min_cells: ``support_top_from_voxels``'s ring cells.
@@ -969,18 +970,22 @@ class ObjectTracker:
         if self.catalog_declarations is not None:
             self.catalog_declarations.retain(live)
         candidates = self._candidates(frame, grid, hand_spaces) if usable else []
-        if results and self._now_ns - frame.stamp_ns > self.params.follow_up_max_age_s * _NS:
+        refresh_waiting = any(r.priority == PRIORITY_REFRESH for r in candidates)
+        age_ns = self._now_ns - frame.stamp_ns
+        if results and age_ns > self.params.follow_up_max_age_s * _NS:
             # A reply slower than the request period would put every next request on this same
-            # frame until the segmenter has dropped it (#887: 21 in a row, Spark GB10). Only a
-            # box just found on it is prompted here: on a later frame it may be aged out.
-            fresh = {(r.query_key, r.box_xyxy, r.within_xyxy) for r in located}
+            # frame until the segmenter has dropped it (#887: 21 in a row, Spark GB10). They
+            # wait for the next new frame, where a box just found here is still prompted too,
+            # unless it is past ``max_age_s`` by then: this frame is its only chance.
+            expired = age_ns > self.params.max_age_s * _NS
+            fresh = {(r.query_key, r.box_xyxy, r.within_xyxy) for r in located if expired}
             candidates = [
                 r
                 for r in candidates
                 if r.service == "segment_in_view"
                 and (r.query_key, r.box_xyxy, r.within_xyxy) in fresh
             ]
-        issued = self._sched.next(candidates, wall_s=wall_s)
+        issued = self._sched.next(candidates, wall_s=wall_s, refresh_waiting=refresh_waiting)
         if issued is not None:
             self._mark_served(issued)
         return TrackerOutput(
