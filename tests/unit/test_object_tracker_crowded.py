@@ -451,7 +451,7 @@ def test_an_approached_object_is_displaced_last() -> None:
 def test_what_no_goal_asks_for_is_displaced_first() -> None:
     watch, grid = _full_table(TrackedObjectSet.MAX_OBJECTS)
     last = watch.tr.store.all()[-1]
-    watch.tr.store.replace(last.model_copy(update={"label": "crate"}))
+    watch.tr.store.replace(last.model_copy(update={"label": "tin"}))
     assert watch.tr._make_room(grid, [])
     assert watch.tr.store.get(last.object_id) is None
 
