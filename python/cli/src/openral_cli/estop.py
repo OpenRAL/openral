@@ -103,6 +103,7 @@ def estop_reset_command(
     from openral_core.ros_security import (  # noqa: PLC0415  # reason: lazy CLI import
         default_operator_enclave,
     )
+    from openral_core.stop_epoch import START_GATE_NODE  # noqa: PLC0415  # reason: lazy CLI import
 
     # Under SROS2 only the operator enclave may make this call (ADR-0130).
     default_operator_enclave(os.environ)
@@ -129,6 +130,22 @@ def estop_reset_command(
         why = kernel.stop_reason(wait_s=0.0)  # that took up to 2 s: a newer stop has its own
         typer.echo(f"openral estop reset: {why}")
         asked = kernel.status
+        # The deploy holds the robot's driver back while its kernel is stopped.
+        starts = (
+            " The robot's driver was held back for this reset: it starts now."
+            if START_GATE_NODE in node.get_node_names()
+            else ""
+        )
+        if starts:
+            typer.echo(
+                "openral estop reset: this deploy's driver waits for this reset. It starts right "
+                "after it, and the arms can get power: keep clear of them."
+            )
+        else:  # the gate itself may not run yet
+            typer.echo(
+                "openral estop reset: if this deploy is still starting, its driver starts after "
+                "this reset, and the arms of a real robot can get power: keep clear of them."
+            )
         future = client.call_async(Trigger.Request())
         rclpy.spin_until_future_complete(node, future, timeout_sec=service_timeout_s)
         response = future.result() if future.done() else None
@@ -142,7 +159,7 @@ def estop_reset_command(
                 typer.echo(
                     f"{no_answer}, but the kernel reports that it is not stopped any more: the "
                     "reset took effect, the robot can move (a HAL or runner holding a newer stop "
-                    f"stays latched). Before the reset, {why}"
+                    f"stays latched).{starts} Before the reset, {why}"
                 )
                 return
             typer.echo(
@@ -169,7 +186,7 @@ def estop_reset_command(
         typer.echo(
             f"openral estop reset: kernel latch cleared ({response.message!r}); the kernel "
             f"published its release on {CLEARED_TOPIC} (a HAL or runner holding a newer "
-            f"stop stays latched). Before the reset, {why}"
+            f"stop stays latched).{starts} Before the reset, {why}"
         )
         node.destroy_node()
     finally:

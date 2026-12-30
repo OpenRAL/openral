@@ -103,7 +103,7 @@ def _nav2_skill(ros_node: Any, goal_params_json: str) -> Any:
 class _Rig:
     """The composed runner, a kernel the test starts and kills, and a Nav2 server."""
 
-    def __init__(self, tmp_path: Path, hal_mode: str | None) -> None:
+    def __init__(self, tmp_path: Path, hal_mode: str | None, **params: Any) -> None:
         import rclpy
         from openral_msgs.action import ExecuteRskill
         from openral_msgs.msg import ActionChunk
@@ -123,10 +123,7 @@ class _Rig:
         self.handled: list[str] = []
         self.after_a_kernel_status: Callable[[], None] = lambda: None
         self.runtime = compose_so100_runtime(skill_resolver=self._resolve)
-        params: dict[str, float | str] = {
-            "joint_state_staleness_limit_s": 0.5,
-            "base_motion_refusal": "",
-        }
+        params |= {"joint_state_staleness_limit_s": 0.5, "base_motion_refusal": ""}
         if hal_mode is not None:
             params["hal_mode"] = hal_mode
         self.runner = self.runtime.skill_runner_node
@@ -165,8 +162,8 @@ class _Rig:
         subscription = self.runner._safety_status_sub
         handle = subscription.callback
 
-        def note(msg: Any) -> None:
-            handle(msg)
+        def note(msg: Any, info: Any) -> None:
+            handle(msg, info)
             passthrough = msg.header.frame_id == PASSTHROUGH_FRAME_ID
             self.handled.append("pass-through" if passthrough else "kernel")
             if not passthrough:
@@ -199,13 +196,13 @@ class _Rig:
             self._executor.spin_once(timeout_sec=0.02)
         assert done() or not required, "timed out"
 
-    def start_kernel(self) -> None:
+    def start_kernel(self, **more: Any) -> None:
         """A kernel comes up on this robot's stop record (none yet: it comes up latched)."""
         from tests.sim.safety._kernel_subprocess import activate_kernel_node, start_kernel
 
         name = f"runner_needs_kernel_{uuid.uuid4().hex[:8]}"
         log = self._tmp / "kernel.log"
-        params = {**_KERNEL_PARAMS, "stop_record_file": str(self._tmp / "robot.stop")}
+        params = {**_KERNEL_PARAMS, "stop_record_file": str(self._tmp / "robot.stop"), **more}
         self._kernel = start_kernel(params, name, log_path=log)
         assert activate_kernel_node(
             name, self._kernel_helper, service_timeout_s=30.0, transition_timeout_s=30.0
@@ -307,8 +304,8 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..
     rclpy.init()
     rigs: list[_Rig] = []
 
-    def _build(hal_mode: str | None = "real") -> _Rig:
-        rigs.append(_Rig(tmp_path, hal_mode))
+    def _build(hal_mode: str | None = "real", **params: Any) -> _Rig:
+        rigs.append(_Rig(tmp_path, hal_mode, **params))
         return rigs[-1]
 
     yield _build
@@ -499,7 +496,32 @@ def test_a_kernel_that_dies_mid_drive_ends_the_drive(rig: Callable[..., _Rig]) -
     assert not pending.result().result.success
 
 
-def test_a_simulation_needs_no_kernel(rig: Callable[..., _Rig]) -> None:
+def test_a_simulation_that_has_a_kernel_needs_it_too(rig: Callable[..., _Rig]) -> None:
+    """Every simulated deploy has one; without it the policy would run on a frozen picture."""
+    r = rig("sim", graph_has_kernel=True)
+    for skill in r.skills:
+        _assert_refused_for_no_kernel(r.run(skill))
+    assert (r.loads, r.reached_robot, r.drives) == ([], [], [])
+
+
+def test_a_simulated_kernel_is_heard_while_its_clock_stands_still(rig: Callable[..., _Rig]) -> None:
+    """``/clock`` stops with the physics, so also while the robot is stopped (here: none at all)."""
+    from openral_core.exceptions import ROSRuntimeError
+
+    r = rig("sim", graph_has_kernel=True)
+    r.start_kernel(use_sim_time=True)
+    r.reset()
+    r.spin(4.0)  # longer than a kernel counts as alive after its last word
+    stamp = r.runner._safety_status.header.stamp
+    assert (stamp.sec, stamp.nanosec) == (0, 0)
+    r.runner._require_kernel()
+    r.kill_kernel()
+    r.spin(4.0)
+    with pytest.raises(ROSRuntimeError, match="safety kernel"):
+        r.runner._require_kernel()
+
+
+def test_a_simulation_composed_without_a_kernel_needs_none(rig: Callable[..., _Rig]) -> None:
     pytest.importorskip("nav2_msgs")
     r = rig("sim")
     pending = r.send(_NAV2_SKILL, deadline_s=60.0)

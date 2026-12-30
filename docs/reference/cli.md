@@ -70,7 +70,7 @@ Guides: [First sim rollout](../tutorials/sim/first-rollout.md), [Run a benchmark
 | `openral deploy sim` | Boot the full ROS graph against a digital-twin HAL from a DeployScene YAML. |
 | `openral deploy run` | Run an rSkill on real hardware through the production ROS graph. |
 | `openral prompt` | Send a one-shot operator prompt to the prompt router (needs a sourced ROS 2). |
-| `openral estop reset` | Say why the safety kernel is stopped, then reset it; the kernel then releases the HAL and runner on `/openral/estop_cleared`. If the arm still does not move, the HAL may have missed the release, and a second reset frees it. That one also clears a stop pressed in between, and the arm can move at once if a task is still running: first look at the robot, find out whether anybody has pressed a stop, and make sure that no task is running. |
+| `openral estop reset` | Say why the safety kernel is stopped, then reset it; the kernel then releases the HAL and runner on `/openral/estop_cleared`. A deploy that started stopped starts the robot's driver then, and the command says so. If the arm still does not move, the HAL may have missed the release, and a second reset frees it. That one also clears a stop pressed in between, and the arm can move at once if a task is still running: first look at the robot, find out whether anybody has pressed a stop, and make sure that no task is running. |
 | `openral security init` | Generate the robot's SROS2 keystore ([ROS graph security](ros-graph-security.md)). |
 | `openral robot link` | Link this robot to openral.com and install its tunnel ([Dashboard](../quickstart/dashboard.md)). |
 

@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import gc
 import json
+import os
+import signal
 import time
 from typing import Any
 
@@ -23,7 +25,7 @@ rclpy = pytest.importorskip("rclpy")
 pytest.importorskip("openral_msgs")
 
 from action_msgs.msg import GoalStatus, GoalStatusArray
-from openral_core import CONTROL_MODE_TO_UINT8, ControlMode
+from openral_core import CONTROL_MODE_TO_UINT8, ControlMode, TimeoutEvidence
 from openral_msgs.msg import ActionChunk, FailureTrigger, SafetyStatus
 from openral_safety_watchdog.deadman_watchdog_node import (
     DeadmanWatchdogNode,
@@ -1635,6 +1637,205 @@ def test_a_forward_clock_step_is_not_a_lost_stream(
         assert _spin_until(harness.executor, lambda: harness.node._window_open)
         _step_wall_clock(monkeypatch, 3600.0)
         harness.idle(0.3)
+        assert harness.estop == []
+    finally:
+        harness.close()
+
+
+def _with_stop_sources(node: Any, names: str) -> Any:
+    from rclpy.parameter import Parameter
+
+    node.set_parameters([Parameter("stop_sources", Parameter.Type.STRING, names)])
+    return node
+
+
+def _source_gone_evidence(harness: _Harness) -> TimeoutEvidence:
+    """As the recorder and the reasoner read it: the schema must take it."""
+    assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
+    evidence = TimeoutEvidence.model_validate_json(
+        _timeout_failures(harness.failures)[0].evidence_json
+    )
+    assert evidence.operation == "stop_source_gone"
+    return evidence
+
+
+def test_a_stop_source_that_dies_stops_the_robot_and_again_after_a_reset(
+    ros_context: None,
+) -> None:
+    """A press on it would do nothing, also while no goal runs."""
+    node = _with_stop_sources(_gated_node("deadman_source_dies"), "a_pendant, never_started")
+    harness = _Harness(node, "deadman_source_dies")
+    pendant = rclpy.create_node("a_pendant")
+    pendant.create_publisher(Empty, "/openral/estop", 10)
+    try:
+        harness.activate()
+        harness.status_pub.publish(_safety_status(harness.helper, latched=False))
+        harness.idle(3.5)
+        assert harness.estop == [], "a source that is there, or never was, stops nothing"
+
+        pendant.destroy_node()
+        assert _spin_until(harness.executor, lambda: bool(harness.estop), timeout_s=10.0)
+        assert _source_gone_evidence(harness).elapsed_s > 2.0
+
+        harness.kernel_latches(epoch=1)
+        harness.idle(0.5)  # repeats sent before the kernel's answer
+        harness.estop.clear()
+        harness.idle(1.5)
+        assert harness.estop == [], "one stop until the reset"
+        harness.status_pub.publish(_safety_status(harness.helper, latched=False, epoch=1))
+        assert _spin_until(harness.executor, lambda: bool(harness.estop), timeout_s=10.0)
+    finally:
+        harness.close()
+
+
+def test_a_stop_source_that_died_is_still_known_after_a_new_start_of_the_deadman(
+    ros_context: None,
+) -> None:
+    node = _with_stop_sources(_gated_node("deadman_starts_again"), "a_pendant, never_started")
+    harness = _Harness(node, "deadman_starts_again")
+    pendant = rclpy.create_node("a_pendant")
+    pendant.create_publisher(Empty, "/openral/estop", 10)
+    try:
+        harness.activate()
+        harness.idle(2.5)  # it is seen
+        node.trigger_deactivate()
+        node.trigger_cleanup()
+        pendant.destroy_node()
+        harness.idle(1.0)
+        assert harness.estop == []
+        harness.activate()
+        assert _spin_until(harness.executor, lambda: bool(harness.estop), timeout_s=10.0)
+        _source_gone_evidence(harness)
+    finally:
+        harness.close()
+
+
+def test_a_pause_of_the_deadman_is_not_the_time_a_stop_source_is_gone(ros_context: None) -> None:
+    """After the pause the source is rediscovered: one look misses it, then it is there again."""
+    node = _with_stop_sources(_gated_node("deadman_paused"), "a_slow_pendant")
+    harness = _Harness(node, "deadman_paused")
+    pendant = rclpy.create_node("a_slow_pendant")
+    publisher = pendant.create_publisher(Empty, "/openral/estop", 10)
+    try:
+        harness.activate()
+        harness.idle(2.5)
+        pendant.destroy_publisher(publisher)
+        time.sleep(3.0)  # nothing of the deadman runs
+        harness.idle(1.2)
+        pendant.create_publisher(Empty, "/openral/estop", 10)
+        harness.idle(3.5)
+        assert harness.estop == []
+    finally:
+        pendant.destroy_node()
+        harness.close()
+
+
+@pytest.mark.parametrize("dies", ["the chunk stream", "a stop source"])
+def test_a_ros_clock_that_stands_still_does_not_hold_the_deadman_up(
+    ros_context: None, dies: str
+) -> None:
+    """As a computer clock that time sync sets back: no ROS timer fires until it has caught up."""
+    from rclpy.parameter import Parameter
+
+    node = _with_stop_sources(_gated_node("deadman_no_clock"), "a_lost_pendant")
+    node.set_parameters([Parameter("use_sim_time", Parameter.Type.BOOL, True)])  # and no /clock
+    harness = _Harness(node, "deadman_no_clock")
+    pendant = rclpy.create_node("a_lost_pendant")
+    pendant.create_publisher(Empty, "/openral/estop", 10)
+    try:
+        harness.activate()
+        if dies == "a stop source":
+            harness.idle(2.5)
+            assert harness.estop == []
+            pendant.destroy_node()
+        else:
+            harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+            assert _spin_until(harness.executor, lambda: node._window_open)
+            harness.stream(0.02)
+        assert _spin_until(harness.executor, lambda: bool(harness.estop), timeout_s=10.0)
+    finally:
+        pendant.destroy_node()
+        harness.close()
+
+
+def test_a_dead_stop_source_does_not_hide_an_unconfirmed_cancel(ros_context: None) -> None:
+    """The stop names the goal that may still drive; the source's own stop follows the reset."""
+    node = _with_stop_sources(_result_only_node("deadman_both"), "a_dead_pendant")
+    harness = _ResultOnlyHarness(node, "deadman_both")
+
+    def operations() -> list[str]:
+        return [
+            json.loads(t.evidence_json)["operation"] for t in _timeout_failures(harness.failures)
+        ]
+
+    try:
+        msg = harness.announce(1, bound_s=50.0)
+        msg.cancel_unconfirmed = True
+        node._on_result_only_goal(msg)  # both between two checks
+        node.note_source_ended()
+        assert _spin_until(harness.executor, lambda: bool(operations()))
+        assert operations() == ["cancel_unconfirmed"]
+        msg.cancel_unconfirmed = False
+        node._on_result_only_goal(msg)
+        harness.kernel_latches(epoch=1)
+        harness.kernel_releases(epoch=1)
+        assert _spin_until(harness.executor, lambda: len(operations()) > 1)
+        assert operations()[1:] == ["stop_source_gone"]
+    finally:
+        harness.close()
+
+
+def test_the_launchs_word_that_a_stop_source_died_stops_the_robot_at_once(
+    ros_context: None,
+) -> None:
+    """A real SIGUSR1; the dead source is still on the graph, as with DDS for 10 to 20 s."""
+    node = _with_stop_sources(_gated_node("deadman_source_word"), "a_dead_pendant")
+    harness = _Harness(node, "deadman_source_word")
+    dead = rclpy.create_node("a_dead_pendant")
+    dead.create_publisher(Empty, "/openral/estop", 10)
+    before = signal.signal(signal.SIGUSR1, node.note_source_ended)
+    try:
+        harness.activate()
+        harness.status_pub.publish(_safety_status(harness.helper, latched=False))
+        harness.idle(1.0)
+        assert harness.estop == []
+
+        os.kill(os.getpid(), signal.SIGUSR1)
+        assert _spin_until(harness.executor, lambda: bool(harness.estop), timeout_s=1.0)
+        assert _source_gone_evidence(harness).elapsed_s == 0.0
+
+        harness.kernel_latches(epoch=1)
+        harness.idle(0.5)  # repeats sent before the kernel's answer
+        harness.estop.clear()
+        harness.status_pub.publish(_safety_status(harness.helper, latched=False, epoch=1))
+        assert _spin_until(harness.executor, lambda: bool(harness.estop)), "a reset frees it"
+    finally:
+        signal.signal(signal.SIGUSR1, before)
+        dead.destroy_node()
+        harness.close()
+
+
+def test_a_silent_kernel_is_reported_again_and_again_and_stops_nothing(
+    ros_context: None, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    from openral_safety_watchdog import deadman_watchdog_node as deadman
+
+    monkeypatch.setattr(deadman, "SAFETY_STATUS_LIVENESS_S", 1.0)
+    monkeypatch.setattr(deadman, "KERNEL_SILENT_REPORT_S", 1.0)
+    harness = _Harness(_gated_node("deadman_kernel_silent"), "deadman_kernel_silent")
+    try:
+        harness.activate()
+        harness.idle(2.5)
+        assert "safety.kernel_silent" not in capfd.readouterr().err, "it may still be starting"
+        monkeypatch.setattr(deadman, "_KERNEL_STARTS_S", 1.0)
+        harness.idle(2.0)
+        assert "safety.kernel_silent" in capfd.readouterr().err, "never heard, long after it"
+
+        harness.status_pub.publish(_safety_status(harness.helper, latched=False))
+        harness.idle(5.0)
+        said = capfd.readouterr().err
+        assert said.count("safety.kernel_silent") >= 2, said
+        assert "restart the deploy" in said
         assert harness.estop == []
     finally:
         harness.close()

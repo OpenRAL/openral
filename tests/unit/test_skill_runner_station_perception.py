@@ -642,6 +642,7 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
 
     node: Any = SimpleNamespace(
         _home_after_goal=SimpleNamespace(is_cancel_requested=True),
+        _action_server=object(),  # still configured
         _estop_latched=False,
         _goal_stopped=lambda: node._estop_latched,
         _cancel_requested=True,

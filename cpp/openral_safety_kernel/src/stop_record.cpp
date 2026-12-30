@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
+#include <string_view>
 #include <system_error>
 
 #include <fcntl.h>
@@ -202,6 +203,32 @@ std::vector<std::string> records_not_clear(const std::string& pattern) {
     found.push_back(pattern);
   }
   return found;
+}
+
+bool note_exists(const std::string& path, std::string& text) {
+  constexpr std::size_t kMaxNote = 200;
+  text.clear();
+  const Fd note(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  if (note.get() < 0) {
+    return errno != ENOENT;
+  }
+  std::array<char, kMaxNote> buf{};
+  const ssize_t n = ::pread(note.get(), buf.data(), buf.size(), 0);
+  text.assign(buf.data(), n < 0 ? 0 : static_cast<std::size_t>(n));
+  text.resize(std::min(text.find('\n'), text.size()));
+  std::replace_if(text.begin(), text.end(), [](char c) { return c < ' ' || c > '~'; }, '?');
+  return true;
+}
+
+std::string unit_that_noted(const std::string& path) {
+  constexpr std::string_view kEnd = ".unplanned";
+  constexpr std::string_view kRecord = ".stop";
+  if (path.size() < kEnd.size() ||
+      path.compare(path.size() - kEnd.size(), kEnd.size(), kEnd) != 0) {
+    return "";
+  }
+  const std::size_t at = path.rfind(std::string(kRecord) + ".");
+  return at == std::string::npos ? "" : path.substr(0, at + kRecord.size());
 }
 
 bool forget_record(const std::string& path) {

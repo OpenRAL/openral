@@ -49,7 +49,7 @@ Main launch arguments (see the `DeclareLaunchArgument` list for all of them):
 | Group | Arguments |
 |---|---|
 | Robot / HAL | `robot_yaml`, `hal_package`, `hal_executable`, `hal_node_name`, `hal_params_file`, `hal_mode`, `hardware_estop_device`, `gripper_convention` |
-| Scene | `deploy_config`, `workcell_json`, `static_geometry_file`, `map_path`, `clock_origin`, `initial_task_prompt`, `start_record_file` |
+| Scene | `deploy_config`, `workcell_json`, `static_geometry_file`, `map_path`, `clock_origin`, `initial_task_prompt`, `start_record_file`, `unplanned_end_file` |
 | Declarations | `grasp_declaration_json`, `place_declaration_json`, `place_zones_json`, `success_conditions_json`, `object_queries_json`, `nav_goals_json` |
 | Object tracking | `object_tracking` (`off` / `tracking` / `on`), `object_tracking_cameras`, `grounding_wait_s`, `grounding_required`, `tracked_release_timeout_s` |
 | Perception | `enable_octomap`, `enable_octomap_kernel_check`, `octomap_cloud_topic`, `world_voxel_deadline_s`, `max_octree_age_s`, `robot_self_filter_padding_m`, `enable_object_detector`, `enable_vision_attachment`, `enable_slam`, `enable_nav2` |
@@ -111,9 +111,9 @@ again. A restarted kernel counts higher and ends the running goal the same way.
 `_raise_if_safety_aborted(where)` is the one guard every blocking wait calls. It raises
 `ROSEStopRequested`, which ends the goal as `FAILURE_SAFETY_ESTOP`.
 
-On a real robot (`hal_mode` anything but `sim`, read once at configure) the runner refuses
-every goal, before loading or moving anything, until it hears a live safety kernel: a status
-no older than 3 s that is not latched (`_require_kernel`) and carries a newer stamp than the one
+On a real robot (`hal_mode` anything but `sim`, read once at configure), and in every simulation
+that `openral deploy` starts (`graph_has_kernel`), the runner refuses every goal, before loading
+or moving anything, until it hears a live safety kernel: a status no older than 3 s that is not latched (`_require_kernel`) and carries a newer stamp than the one
 before it. The first status alone is no proof, because DDS also delivers the last word of a kernel
 that was deactivated; a goal that comes right after it waits up to 1.5 s for the next. The goal ends
 `FAILURE_RUNTIME_ERROR` with `ControllerEvidence` state `safety_kernel_absent` and says what to

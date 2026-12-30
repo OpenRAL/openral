@@ -99,21 +99,44 @@ Both nodes are spawned by `packages/openral_rskill_ros/launch/deploy_e2e.launch.
 `hal_mode:=real`. Node names on the graph:
 `/openral_deadman_watchdog`, `/openral_hardware_estop`.
 
-The deadman is driven to ACTIVE by `tools/lifecycle_autostart.py --required`,
-and **the graph shuts down if it does not get there, or if the node later
-exits for any reason.** Both the autostart and the node itself carry an
-`OnProcessExit` handler, so a crash after arming, or a SIGINT to the watchdog alone
-(which exits 0), ends the deploy rather than leaving it running unprotected. The poll-based path is
-the one the safety kernel uses, because a dropped `ACTIVATE` would leave a
-brake source silently in INACTIVE. `--required` turns "the node was never there"
-(an overlay built without this package) into a non-zero exit, which the
-`OnProcessExit` handler turns into a refusal to run: a deploy that cannot arm its
-only independent watchdog must not come up.
+**The robot's driver starts last.** The launch first brings up everything that can stop the robot:
+the safety kernel, the deadman, the pendant when `hardware_estop_device` is set, and on a real robot
+the human forwarder. Only when all of them are ACTIVE, and the kernel is not stopped, does it configure
+and activate the HAL, and start the vendor's `ros2_control` bringup of a robot that has one (OpenArm,
+the dual Rizon, G1, H2).
+A driver that this deploy does not start, such as a controller already running on the robot, does
+not wait for them. If
+one does not get there, the deploy ends with exit code 1 and one `FATAL` line that names the node
+and repeats its last error. In simulation a missing forwarder, or one that dies before that, is
+only an ERROR (`deploy.human_estop_forwarder_missing`), as nothing real would miss its stop.
 
-The pendant is only autostarted when `hardware_estop_device` is non-empty. With
-no device declared its configure failure is *expected*, and emitting that
-failure on every deploy would train an operator to ignore the one log line that
-also means "the deadman failed to activate".
+**A kernel that starts stopped holds the driver back** (after a crash, or on a first start). No arm is
+powered before a person has looked. The console says why, at once and then every 30 s, and names the
+command: `openral estop reset`. After the reset the driver starts by itself. There is no time limit;
+Ctrl+C ends the wait and the deploy. The kernel's live status decides
+(`tools/wait_for_free_kernel.py`): one that is missing or older than 3 s counts as stopped, and so does
+an open jog session. So the HAL never inherits the old stop, and one reset is enough on every robot,
+also on one whose HAL needs a restart after a stop. A stop that comes once the driver has started works
+as always. The kernel is checked last some ms before the driver starts. The same holds in simulation,
+where a kernel starts stopped only if somebody pressed a stop meanwhile; `/clock` stands still until
+the simulated HAL runs, and neither the reset nor the wait needs it.
+
+**What happens when one dies later:**
+
+| It dies | What happens |
+|---|---|
+| the deadman | the whole deploy ends |
+| the pendant bridge or the human forwarder | the deadman stops the robot (`operation=stop_source_gone`), and again after every reset, until the deploy is restarted |
+| the safety kernel | no command passes any more. The deadman logs `safety.kernel_silent` at ERROR every 5 s. The deploy stays up, because ending it could drop an arm. Nothing restarts the kernel by itself |
+
+The launch tells the deadman at once when the process of a source exits (SIGUSR1). For a source the
+launch did not start, or one on another computer, the deadman waits until DDS drops it: about 10 s on
+Cyclone DDS and 20 s on Fast DDS, and 2 s more. The 2 s count from the first look that misses the
+source, so a pause of the deadman itself stops nothing. It does not notice one that hangs. The parameter `stop_sources` names the nodes; a node
+that never appeared does not stop anything.
+
+The pendant is only started when `hardware_estop_device` is set. Without a device its configure
+fails as expected, and that failure on every deploy would hide a real one.
 
 ## Deadman: the execution window
 
