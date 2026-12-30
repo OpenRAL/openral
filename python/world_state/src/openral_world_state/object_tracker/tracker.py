@@ -76,7 +76,11 @@ from openral_world_state.object_tracker.fit import (
 from openral_world_state.object_tracker.grounding import QueryBook, QueryEscalation, StandingQuery
 from openral_world_state.object_tracker.hidden_side import grow_hidden_side
 from openral_world_state.object_tracker.multi_view import intersect_views
-from openral_world_state.object_tracker.refused_prompts import IMAGE_REFUSALS, RefusedPrompts
+from openral_world_state.object_tracker.refused_prompts import (
+    IMAGE_REFUSALS,
+    RefusedPrompts,
+    box_iou,
+)
 from openral_world_state.object_tracker.scheduler import (
     PRIORITY_BOUND,
     PRIORITY_DISAGREE,
@@ -541,6 +545,13 @@ REFUSED_PROMPT_IOU = _T.refused_prompt_iou
 REFUSED_PROMPT_DEPTH_TOL_M = _T.refused_prompt_depth_tol_m
 REFUSED_PROMPT_CHANGED_FRACTION = _T.refused_prompt_changed_fraction
 REFUSED_PROMPT_CAPACITY = _T.refused_prompt_capacity
+#: Rows of the track table only a query with nothing found yet may fill: one per class a
+#: grasp declaration can name.
+_KEPT_ROWS = GraspDeclaration.MAX_TARGET_QUERIES
+#: Image IoU at which a new search's detector box is one that already had its turn
+#: (``ObjectTracker._last_turn_ns``), and how many turns are remembered.
+PROMPT_TURN_IOU = _T.prompt_turn_iou
+PROMPT_TURN_CAPACITY = _T.prompt_turn_capacity
 #: Negative point prompts placed on the robot in such a box.
 ROBOT_BOX_NEGATIVES = _T.robot_box_negatives
 #: A prompt box scored under this grounds a track that is logged when it confirms.
@@ -707,6 +718,9 @@ class ObjectTracker:
         self.bound_prompts: dict[str, PlaceRegion] = {}
         self.held_ids: frozenset[str] = frozenset()  # candidates of live holds: never aged
         self._pending: list[TrackerRequest] = []
+        # Detector boxes already sent to the segmenter (query, camera, box, source stamp),
+        # oldest first: a later search's boxes wait in turn behind the ones not sent yet.
+        self._turns: list[tuple[tuple[str, str], str, tuple[float, float, float, float], int]] = []
         self._prompted: dict[tuple[str, str], set[tuple[int, int, int]]] = {}
         self._now_ns = 0
         self._grid_ns = -1
@@ -741,6 +755,7 @@ class ObjectTracker:
         """End every query of ``goal_id``; tracks persist across goals."""
         self.queries.close_goal(goal_id)
         self._pending = [r for r in self._pending if not r.query_key or r.query_key[0] != goal_id]
+        self._turns = [turn for turn in self._turns if turn[0][0] != goal_id]
 
     def rebase(
         self,
@@ -799,6 +814,7 @@ class ObjectTracker:
         self._prompted.clear()
         self._sched.abandon()
         self._pending = []
+        self._turns = []
 
     def drop_requests(self) -> None:
         """Forget the in-flight request, every pending prompt and every placed record.
@@ -808,6 +824,7 @@ class ObjectTracker:
         """
         self._sched.abandon()
         self._pending = []
+        self._turns = []
         self._placed.clear()
 
     def feed(  # noqa: PLR0912, PLR0915  # reason: flat pass over steps 0-7 with refusal propagation
@@ -873,8 +890,8 @@ class ObjectTracker:
                 for b, sc in zip(res.boxes_xyxy, scores, strict=True):
                     seg = self._robot_box_reprompt(
                         replace(
-                            req, service="segment_in_view", box_xyxy=b, served_ns=-1,
-                            request_id=0, prompt_score=sc,
+                            req, service="segment_in_view", box_xyxy=b,
+                            served_ns=self._last_turn_ns(req, b), request_id=0, prompt_score=sc,
                         ),
                         frame,
                         grid,
@@ -979,6 +996,25 @@ class ObjectTracker:
         """Remember a track minted from a prompt box under ``LOW_PROMPT_SCORE``."""
         if score is not None and score < LOW_PROMPT_SCORE:
             self._low_score[object_id] = score
+
+    def _last_turn_ns(self, req: TrackerRequest, box: tuple[float, float, float, float]) -> int:
+        """When ``req``'s query last had ``box`` segmented on this camera; -1 = never.
+
+        openral-pro#130: every box of a search used to tie, so the scheduler took them in the
+        detector's order; only ``max_age_s * segment_hz`` of them are sent before the rest
+        expire, and the next search began again with the same ones. With 12 cartons in view 8
+        were never segmented. The boxes are matched in the image alone: no scene data.
+        """
+        return max(
+            (
+                stamp
+                for key, camera, sent, stamp in self._turns
+                if key == req.query_key
+                and camera == req.camera
+                and box_iou(sent, box) >= PROMPT_TURN_IOU
+            ),
+            default=-1,
+        )
 
     def _robot_box_reprompt(
         self, req: TrackerRequest, frame: CameraFrame, grid: VoxelLattice | None
@@ -1540,9 +1576,11 @@ class ObjectTracker:
         if q is None:
             log.info("object_tracker.refit_unassociated", label=req.label)
             return None
-        if self.store.free <= 0:
+        kept = _KEPT_ROWS if q.status is ObjectQueryStatus.RESOLVED else 0
+        if self.store.free <= kept:
             # Refused like any other fit: ``mint`` raises on a full table, and nothing between
-            # here and the node's camera callback catches it.
+            # here and the node's camera callback catches it. More of what a query already
+            # found leaves room for every class the next goal may name.
             self._refuse(f"{req.label}@{req.camera}", "track_table_full", req=req, frame=frame)
             return None
         if (
@@ -3153,6 +3191,9 @@ class ObjectTracker:
             # bound of a point: served once, then dropped from the pending prompts.
             served_box = req.box_xyxy or req.within_xyxy
             if req.service == "segment_in_view" and served_box is not None:
+                if req.seed_cell is None:
+                    self._turns.append((req.query_key, req.camera, served_box, self._now_ns))
+                    del self._turns[:-PROMPT_TURN_CAPACITY]
                 self._pending = [
                     r for r in self._pending
                     if (r.query_key, r.box_xyxy or r.within_xyxy) != (req.query_key, served_box)
