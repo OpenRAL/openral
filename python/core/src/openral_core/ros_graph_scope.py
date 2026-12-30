@@ -141,17 +141,17 @@ def _vendor_peers(env: Mapping[str, str]) -> str | None:
 def ros_domain(env: Mapping[str, str]) -> str:
     """The ROS domain ``env`` names, as rcl reads it (C's ``strtoul``, any base).
 
-    What rcl refuses stays as it is.
+    Anything but a whole number in one of C's spellings stays as it is, so it is not taken
+    for a domain (rcl reads the ``4`` of ``4_3``, and ``08`` as 0).
 
     Example:
-        >>> [ros_domain({"ROS_DOMAIN_ID": text}) for text in ("", "31", "0156", "0x9c", "a")]
-        ['0', '31', '110', '156', 'a']
+        >>> [ros_domain({"ROS_DOMAIN_ID": text}) for text in ("", "31", "0156", "0x9c", "4_3")]
+        ['0', '31', '110', '156', '4_3']
     """
     text = (env.get("ROS_DOMAIN_ID") or "").strip() or "0"
-    try:
-        return str(int(text, 8 if text.startswith("0") and text.isdigit() else 0))
-    except ValueError:
+    if not re.fullmatch(r"0[0-7]*|[1-9][0-9]*|0[xX][0-9a-fA-F]+", text):
         return text
+    return str(int(text, 8 if text.isdigit() and text[0] == "0" else 0))
 
 
 def discovery_range_is_ros_default(env: Mapping[str, str]) -> bool:

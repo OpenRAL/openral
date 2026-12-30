@@ -32,7 +32,7 @@ OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
   uv run openral sim run --config scenes/sim/libero_spatial.yaml --rskill smolvla-libero
 ```
 
-Or let one side spawn the other: `openral dashboard --inprocess "openral sim run ..."`, or pass `--dashboard` to `sim run`, `deploy run` and `benchmark run` (the child dashboard exits with the workload). For a real robot name it on both sides, or the command refuses: `openral dashboard --robot <id> --inprocess "openral deploy run ..."`. Without it the dashboard is on the simulation's domain and its E-STOP does not reach the robot.
+Or let one side spawn the other: `openral dashboard --inprocess "openral sim run ..."`, or pass `--dashboard` to `sim run`, `deploy run` and `benchmark run` (the child dashboard exits with the workload). For a real robot name it on both sides, or the command refuses: `openral dashboard --robot <id> --inprocess "openral deploy run ..."`. Without it the dashboard is on the simulation's domain and its E-STOP does not reach the robot; for a script that starts the robot it can only warn. The spawned command gets this terminal's environment, not the dashboard's ROS domain: give an `openral prompt` or `openral estop` there its own `--robot <id>`.
 
 **Telemetry only.** With a DDS configuration of your own that OpenRAL must not use on this computer (for example a `CYCLONEDDS_URI` that names a network interface), a dashboard without `--robot` still shows telemetry, but joins no ROS graph. It warns at start, `/api/config` says why (`ros_off`), and every action answers 503; E-STOP answers "E-STOP NOT AVAILABLE ... use the robot's hardware E-stop" and is never shown as pressed. With `--robot` the command refuses to start.
 

@@ -355,7 +355,8 @@ def _scan_graph_bound_and_not(env: dict[str, str]) -> dict[str, list[object]] | 
 
     On Cyclone DDS a launch bound to loopback does not see a same-host graph that is not
     (a vendor driver started by hand). It still drives the same robot, so it still
-    counts. An unreadable graph on either side is unreadable.
+    counts. A robot that one look found counts although the other look failed; without one,
+    an unreadable graph on either side is unreadable.
     """
     unbound = dict(env)
     if not unbind_host_only_graph(unbound):
@@ -363,13 +364,15 @@ def _scan_graph_bound_and_not(env: dict[str, str]) -> dict[str, list[object]] | 
     with ThreadPoolExecutor(max_workers=2) as pool:
         views = list(pool.map(_scan_graph, (env, unbound)))
     merged: dict[str, list[object]] = {}
+    failed: list[str | None] = []
     for view in views:
         if not isinstance(view, dict):
-            return view
+            failed.append(view)
+            continue
         for key, found in view.items():
             known = merged.setdefault(key, [])
             known.extend(item for item in found if item not in known)
-    return merged
+    return failed[0] if failed and not merged.get("joint_state_publishers") else merged
 
 
 def _looks_like_hardware(nodes: list[str]) -> bool:

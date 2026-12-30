@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -167,6 +168,18 @@ class TestDeployHint:
         env["CYCLONEDDS_URI"] = "file:///etc/openral/site.xml"
         assert "CYCLONEDDS_URI=file:///etc/openral/site.xml" in self._printed(env, "real", capsys)
 
+    def test_a_path_in_brackets_survives_in_the_printed_commands(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Rich reads `[lab]` as markup; the stop would look for its keys in another folder."""
+        env = {"ROS_SECURITY_KEYSTORE": "/data/[lab]/:robot:/keys"}
+        _dds_scope.confine_real_scope(env, robot_id="openarm")
+        lines = self._printed(env, "real", capsys).splitlines()
+        for command in ("openral estop --robot", "openral deploy env --robot", "ros scope:"):
+            assert "/data/[lab]/:robot:/keys" in next(line for line in lines if command in line), (
+                command
+            )
+
     def test_an_exported_domain_or_a_sim_gets_no_hint(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -215,6 +228,15 @@ def test_a_robot_running_under_sros2_is_joined_with_its_own_keystore(
     assert line.endswith(
         f", SROS2 keystore {secured['ROS_SECURITY_KEYSTORE']} of the running robot"
     )
+
+
+def test_a_secured_robots_domain_is_compared_as_ros_reads_it(
+    secured_kernel: Callable[..., dict[str, str]],
+) -> None:
+    secured = secured_kernel("43", ROS_DOMAIN_ID="053")
+    env = {"ROS_DOMAIN_ID": "0x2b"}
+    _dds_scope.join_robot_scope(env, robot_id="openarm")
+    assert env.get("ROS_SECURITY_KEYSTORE") == secured["ROS_SECURITY_KEYSTORE"]
 
 
 @pytest.mark.parametrize("host_has_the_path", [False, True])
@@ -362,3 +384,57 @@ def test_a_keystore_that_does_not_fit_is_refused_and_leaves_the_env_alone(
     with pytest.raises(ROSConfigError, match=str(tmp_path / "gone")):  # its cwd, not ours
         _dds_scope.join_robot_scope(env, robot_id="openarm")
     assert env == {"ROS_SECURITY_STRATEGY": "Permissive"}
+
+
+def test_a_line_of_the_prompt_leaves_no_domain_for_the_next_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`estop`, then `estop --robot openarm`: the second went to the simulation's domain."""
+    from openral_cli.main import _dispatch_repl_line, _ros_env
+
+    for name in _ros_env():
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "SUBNET")
+    monkeypatch.setitem(sys.modules, "rclpy", None)  # nothing goes out, also with ROS sourced
+    _dispatch_repl_line("estop")
+    assert f"ROS_DOMAIN_ID={_dds_scope.SIM_DOMAIN_ID}" in capsys.readouterr().err
+    assert _ros_env() == {"ROS_AUTOMATIC_DISCOVERY_RANGE": "SUBNET"}
+    _dispatch_repl_line("estop --robot openarm")
+    said = capsys.readouterr().err
+    assert f"ROS_DOMAIN_ID={_dds_scope.real_domain_id('openarm')}" in said
+    assert "exported" not in said
+
+
+@pytest.mark.parametrize("domain", ["0x4d", "0115", "77"])
+def test_a_stop_takes_a_domain_as_ros_reads_it(domain: str) -> None:
+    """Hex and octal are domains to ROS: the robot runs there, so the stop must go there."""
+    done = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.modules['rclpy'] = None\n"
+         "from openral_cli.main import app; app()", "estop"],
+        env={**os.environ, "ROS_DOMAIN_ID": domain}, capture_output=True, text=True,
+        timeout=60, check=False,
+    )  # fmt: skip
+    assert "is not a number" not in done.stderr
+    assert "source ROS first" in done.stderr, "it got as far as ROS"
+
+
+@pytest.mark.parametrize("domain", ["4_3", "08", "0x4_3", "0b101", "233", "-1"])
+def test_a_stop_refuses_a_domain_that_ros_reads_as_another_or_not_at_all(domain: str) -> None:
+    done = CliRunner().invoke(app, ["estop"], env={"ROS_DOMAIN_ID": domain})
+    assert done.exit_code == 2
+    assert "STOP NOT SENT" in done.stderr and "is not a number from 0 to 232" in done.stderr
+
+
+def test_a_real_robots_domain_is_compared_as_ros_reads_it() -> None:
+    from openral_cli.estop import _real_robots_here
+
+    launch = ("deploy_e2e.launch.py", "hal_mode:=real", "hal_node_name:=openral_hal_octal_test")
+    with subprocess.Popen(
+        [sys.executable, "-c", "print(flush=True); input()", *launch],
+        env={**os.environ, "ROS_DOMAIN_ID": "077"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    ) as deploy:  # fmt: skip
+        assert deploy.stdout is not None
+        deploy.stdout.readline()
+        found = _real_robots_here()
+        deploy.kill()
+    assert ("octal_test", "63") in found

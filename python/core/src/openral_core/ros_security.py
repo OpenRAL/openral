@@ -239,8 +239,10 @@ def require_secure_ros_graph(env: Mapping[str, str]) -> Path:
                 )
     except (OSError, ET.ParseError, ValueError) as exc:
         raise ROSConfigError(f"cannot read keystore {keystore}: {exc}. {remedy}") from exc
-    raw_domain = env.get("ROS_DOMAIN_ID", "").strip() or "0"
-    if not raw_domain.isdigit():
+    from openral_core.ros_graph_scope import ros_domain  # noqa: PLC0415  # reason: a cycle
+
+    raw_domain = ros_domain(env)
+    if not raw_domain.isdigit() or str(int(raw_domain)) != raw_domain:
         raise ROSConfigError(f"ROS_DOMAIN_ID={raw_domain!r} is not a domain number.")
     domain = int(raw_domain)
     if domain not in domains:
@@ -361,12 +363,14 @@ def _kernels_on(
     domain: str, robot_hal: str | None
 ) -> tuple[list[tuple[Path, dict[str, str]]], bool]:
     """The safety kernels on ``domain`` not marked for another robot, and if one is unreadable."""
+    from openral_core.ros_graph_scope import ros_domain  # noqa: PLC0415  # reason: a cycle
+
     kernels: list[tuple[Path, dict[str, str]]] = []
     foreign = False
     for proc, env in _kernel_processes():
         if env is None:
             foreign = True
-        elif (env.get("ROS_DOMAIN_ID") or "0") == (domain or "0") and (
+        elif ros_domain(env) == ros_domain({"ROS_DOMAIN_ID": domain}) and (
             not robot_hal or env.get(ROBOT_HAL_ENV, robot_hal) == robot_hal
         ):
             kernels.append((proc, env))
@@ -446,8 +450,9 @@ def running_robot_security(domain: str, *, robot_hal: str | None = None) -> dict
         raise ROSConfigError(
             f"the robot on ROS_DOMAIN_ID={domain or '0'} runs under SROS2 and its keystore "
             f"{elsewhere} is not on this file system. Run the command where the robot runs: "
-            "inside the container (`docker exec`). Or copy the keystore out and export the "
-            "ROS_SECURITY_* values that its deploy printed, with the new path."
+            "inside the container (`docker exec <name> /entrypoint.sh openral ...`). Or copy the "
+            "keystore out and export the ROS_SECURITY_* values that its deploy printed, with the "
+            "new path."
         )
     return {}
 

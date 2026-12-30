@@ -50,7 +50,13 @@ from urllib.parse import urlparse
 
 import click
 import typer
+from openral_core.dds_loopback import (
+    CYCLONEDDS_URI_ENV,
+    FASTDDS_PROFILES_ENV,
+    FASTDDS_SKIP_DEFAULT_ENV,
+)
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
+from openral_core.ros_graph_scope import ALLOW_NETWORK_ROS_ENV, ros_domain
 from openral_core.schemas import RSkillLicensePosture
 from openral_observability import (
     cli_command_span,
@@ -294,6 +300,9 @@ def _dispatch_repl_line(line: str) -> None:
     if head in {"help", "?"}:
         # Re-enter with --help so Typer prints the full surface.
         tokens = ["--help"]
+    # A command joins its robot's graph in this process: the next line must not take that domain
+    # for one the operator exported, or `estop --robot` would stop another graph.
+    before = _ros_env()
     try:
         app(args=tokens, prog_name="openral", standalone_mode=False)
     except click.exceptions.UsageError as exc:
@@ -305,6 +314,21 @@ def _dispatch_repl_line(line: str) -> None:
         pass
     except Exception as exc:  # reason: keep REPL alive on subcommand crashes
         console.print(f"[red]error:[/red] {exc}")
+    finally:
+        for name in _ros_env():
+            del os.environ[name]
+        os.environ.update(before)
+
+
+def _ros_env() -> dict[str, str]:
+    """This process's variables that decide which ROS graph it joins, and with which keys."""
+    names = (
+        CYCLONEDDS_URI_ENV,
+        FASTDDS_PROFILES_ENV,
+        FASTDDS_SKIP_DEFAULT_ENV,
+        ALLOW_NETWORK_ROS_ENV,
+    )
+    return {k: v for k, v in os.environ.items() if k in names or k.startswith(("ROS_", "RMW_"))}
 
 
 def _path_completer(text: str, state: int) -> str | None:
@@ -4117,7 +4141,9 @@ def dashboard(
             "OTEL_EXPORTER_OTLP_ENDPOINT pointed at this dashboard. Pass the "
             "whole command as one string (shlex-tokenised), e.g. "
             "`--inprocess 'openral sim run --config scenes/sim/pusht.yaml"
-            " --rskill diffusion-pusht'`. `openral deploy run` there needs --robot too."
+            " --rskill diffusion-pusht'`. It gets this terminal's environment, not the "
+            "dashboard's ROS domain. `openral deploy run` there, also inside a script, needs "
+            "--robot too, or this dashboard's E-STOP does not reach the robot."
         ),
     ),
 ) -> None:
@@ -4128,18 +4154,28 @@ def dashboard(
 
     cmd = "openral dashboard"
     inprocess_cmd = shlex.split(inprocess) if inprocess else None
-    inprocess_env: dict[str, str] | None = None
-    if "deploy run" in " ".join(inprocess_cmd or ()):
-        # It derives its robot's own domain, but would take this dashboard's for an exported one.
-        inprocess_env = os.environ.copy()
-        if robot is None and not os.environ.get("ROS_DOMAIN_ID", "").strip():
-            typer.echo(
-                f"{cmd}: --inprocess starts a real robot, so add --robot <robot_id>: without it "
-                "this dashboard is on the simulation's ROS domain and its E-STOP does not reach "
-                "the robot.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
+    # From before this dashboard joins a graph: a deploy in there, also one inside a script, would
+    # take the dashboard's domain for an exported one.
+    inprocess_env = os.environ.copy()
+    if (
+        "deploy run" in " ".join(inprocess_cmd or ())
+        and robot is None
+        and not os.environ.get("ROS_DOMAIN_ID", "").strip()
+    ):
+        typer.echo(
+            f"{cmd}: --inprocess starts a real robot, so add --robot <robot_id>: without it "
+            "this dashboard is on the simulation's ROS domain and its E-STOP does not reach "
+            "the robot.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if inprocess_cmd and robot is None and not os.environ.get("ROS_DOMAIN_ID", "").strip():
+        typer.echo(
+            f"{cmd}: WARNING: this dashboard is on the simulation's ROS domain. If a script in "
+            "--inprocess starts a real robot, the E-STOP here does not reach it: add "
+            "--robot <robot_id>.",
+            err=True,
+        )
     # Before any rclpy.init(), and printed: on another domain its E-STOP reaches nothing.
     ros_off: str | None = None
     try:
@@ -4270,7 +4306,7 @@ def deploy_env(
     """
     from openral_core.exceptions import ROSConfigError
 
-    from openral_cli._dds_scope import join_robot_scope, real_domain_id
+    from openral_cli._dds_scope import SIM_DOMAIN_ID, join_robot_scope, real_domain_id
     from openral_cli.deploy_sim import scope_exports
 
     env = os.environ.copy()
@@ -4279,8 +4315,10 @@ def deploy_env(
     except ROSConfigError as exc:
         typer.echo(f"openral deploy env: {exc}", err=True)
         raise typer.Exit(code=2) from exc
-    if robot and env["ROS_DOMAIN_ID"] != real_domain_id(robot):
+    if ros_domain(env) != (real_domain_id(robot) if robot else SIM_DOMAIN_ID):
         # An earlier `deploy env` for another robot leaves its domain exported.
+        if not robot:
+            scope += f". This is NOT the simulation's {SIM_DOMAIN_ID}: it may be a real robot's"
         typer.echo(f"openral deploy env: {scope}. To drop it: unset ROS_DOMAIN_ID", err=True)
     typer.echo(scope_exports(env, os.environ))
 

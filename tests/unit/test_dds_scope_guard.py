@@ -481,6 +481,27 @@ class TestGraphOccupancyGuard:
             _dds_scope.assert_graph_unoccupied({}, hal_mode="sim")
         assert "could not read the ROS graph" in str(excinfo.value)
 
+    @pytest.mark.parametrize("failed", [None, _dds_scope._NO_ROS])
+    @pytest.mark.parametrize("bound_failed", [True, False])
+    def test_a_robot_that_one_look_found_counts_when_the_other_failed(
+        self, monkeypatch: pytest.MonkeyPatch, failed: str | None, bound_failed: bool
+    ) -> None:
+        """No variable waives an occupied graph, also not the one for an unreadable graph."""
+        env = {"RMW_IMPLEMENTATION": "rmw_cyclonedds_cpp"}
+        _dds_scope.confine_sim_scope(env)
+        monkeypatch.setenv(_dds_scope.ALLOW_UNVERIFIED_GRAPH_ENV, "1")
+        looks: list[str] = []
+
+        def look(seen: dict[str, str]) -> dict[str, list[object]] | str | None:
+            looks.append(seen.get("CYCLONEDDS_URI", ""))
+            bound = "127.0.0.1" in looks[-1]
+            return failed if bound is bound_failed else self._ROBOT_GRAPH
+
+        monkeypatch.setattr(_dds_scope, "_scan_graph", look)
+        with pytest.raises(ROSConfigError, match="/joint_states already has 1 publisher"):
+            _dds_scope.assert_graph_unoccupied(env, hal_mode="sim")
+        assert len(set(looks)) == 2, "one look with the binding, one without"
+
     def test_a_host_without_ros_is_not_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """No ``rclpy`` means no graph to collide with — do not block the launch.
 

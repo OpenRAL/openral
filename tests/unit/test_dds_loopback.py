@@ -123,7 +123,7 @@ def test_a_process_started_by_hand_gets_room_beside_a_large_deploy(sourced: dict
 
 def test_a_dds_file_that_is_not_utf8_does_not_end_a_stop_source(tmp_path: Path) -> None:
     own = tmp_path / "site.xml"
-    text = "<CycloneDDS><Domain><!-- caf\xe9 -->{}</Domain></CycloneDDS>"
+    text = "<CycloneDDS><Domain><!-- \xe9 -->{}</Domain></CycloneDDS>"
     own.write_bytes(text.format("").encode("latin-1"))
     env = {"RMW_IMPLEMENTATION": _CYCLONE, "CYCLONEDDS_URI": f"file://{own}"}
     assert bind_robot_graph(env)
@@ -450,6 +450,16 @@ def test_deploy_env_says_when_an_exported_domain_is_not_the_robots() -> None:
     assert "ROS_DOMAIN_ID=43" in result.stdout
     assert "overrides robot 'so101_follower'" in result.stderr
     assert "unset ROS_DOMAIN_ID" in result.stderr
+
+
+@pytest.mark.parametrize(("domain", "warned"), [("43", True), ("0x4d", False)])
+def test_deploy_env_for_the_simulation_says_when_it_is_not_there(domain: str, warned: bool) -> None:
+    """A terminal that joined a robot stays there: its next `ros2 topic pub` would drive the arm."""
+    env = {"ROS_DOMAIN_ID": domain, "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"}
+    result = CliRunner().invoke(app, ["deploy", "env"], env=env)
+    assert f"ROS_DOMAIN_ID={domain}" in result.stdout
+    assert ("may be a real robot's" in result.stderr) is warned
+    assert ("unset ROS_DOMAIN_ID" in result.stderr) is warned
 
 
 def test_deploy_env_prints_everything_the_binding_sets() -> None:

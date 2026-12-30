@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+import pytest
 from openral_cli.main import app
 from typer.testing import CliRunner
 
@@ -110,15 +111,25 @@ def test_a_real_deploy_started_by_a_dashboard_needs_the_robots_id(tmp_path: Path
     assert "add --robot <robot_id>" in done.stderr and "E-STOP does not reach" in done.stderr
 
 
-def test_a_real_deploy_started_by_a_dashboard_picks_its_own_domain(tmp_path: Path) -> None:
-    """`openral estop --robot ID` looks for the robot there, not on the dashboard's domain."""
+@pytest.mark.parametrize(
+    ("args", "words"),
+    [(("--robot", "openarm"), " deploy run"), (("--robot", "openarm"), ""), ((), "")],
+)
+def test_what_a_dashboard_starts_picks_its_own_domain(
+    tmp_path: Path, args: tuple[str, ...], words: str
+) -> None:
+    """`openral estop --robot ID` looks for the robot there, also when a script deploys it."""
     say = tmp_path / "say"
     say.write_text(
         '#!/bin/sh\necho "CHILD domain=${ROS_DOMAIN_ID-none} $OTEL_EXPORTER_OTLP_PROTOCOL"'
     )
     say.chmod(0o755)
-    args = ("--robot", "openarm", "--inprocess", f"{say} deploy run")
-    with _dashboard(*args, env=_terminal(tmp_path)) as (url, process):
+    with _dashboard(*args, "--inprocess", f"{say}{words}", env=_terminal(tmp_path)) as (
+        url,
+        process,
+    ):
         assert _ask(url + "healthz")[0] == 200
     assert process.stdout is not None
-    assert "CHILD domain=none http/protobuf" in process.stdout.read()
+    said = process.stdout.read()
+    assert "CHILD domain=none http/protobuf" in said
+    assert ("WARNING: this dashboard is on the simulation's" in said) is ("--robot" not in args)

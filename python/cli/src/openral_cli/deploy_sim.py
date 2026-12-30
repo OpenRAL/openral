@@ -2853,7 +2853,9 @@ def _print_ros_scope(env: Mapping[str, str], *, hal_mode: str = "sim", robot_id:
     shown = {"ROS_DOMAIN_ID": "0 (unset)", **scope}
     if scope.get("ROS_LOCALHOST_ONLY") != "1":  # it overrides the range, as in rcl
         shown.setdefault("ROS_AUTOMATIC_DISCOVERY_RANGE", "SUBNET (unset)")
-    _console.print("  ros scope: " + " ".join(f"{k}={v}" for k, v in shown.items()))
+    _console.print(
+        "  ros scope: " + " ".join(f"{k}={v}" for k, v in shown.items()), markup=False, emoji=False
+    )
     networked = networked_ros_scope(env) is not None
     if networked:
         scope[ALLOW_NETWORK_ROS_ENV] = "1"  # without it a command there would confine itself
@@ -2863,6 +2865,7 @@ def _print_ros_scope(env: Mapping[str, str], *, hal_mode: str = "sim", robot_id:
             f"  other terminals (openral prompt / estop reset): export {exports}",
             soft_wrap=True,
             markup=False,
+            emoji=False,
         )
     real = hal_mode != "sim" and bool(robot_id)
     derived = real_domain_id(robot_id) if real else SIM_DOMAIN_ID
@@ -2884,11 +2887,18 @@ def _print_ros_scope(env: Mapping[str, str], *, hal_mode: str = "sim", robot_id:
     _console.print(
         f"  to stop the robot from a terminal: {stop}" + (f" --robot {robot_id}" if real else ""),
         soft_wrap=True,
+        markup=False,
+        emoji=False,  # a keystore path or DDS configuration may have [brackets]
     )
     if not networked:
         # Bound to loopback: on Cyclone DDS a shell without the binding reaches nobody.
         command = f"{prefix}openral deploy env" + (f" --robot {robot_id}" if real else "")
-        _console.print(f'  before any `ros2` command there: eval "$({command})"', soft_wrap=True)
+        _console.print(
+            f'  before any `ros2` command there: eval "$({command})"',
+            soft_wrap=True,
+            markup=False,
+            emoji=False,
+        )
     if (
         hal_mode == "real"
         and robot_id

@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 import typer
 from openral_core.dds_loopback import scope_prefix
 from openral_core.exceptions import ROSConfigError
-from openral_core.ros_graph_scope import ALLOW_NETWORK_ROS_ENV
+from openral_core.ros_graph_scope import ALLOW_NETWORK_ROS_ENV, ros_domain
 from openral_core.ros_log_dir import writable_ros_log_dir
 from openral_core.unread_output import never_block_on_output
 
@@ -139,7 +139,7 @@ def estop_command(
     finally:
         with contextlib.suppress(Exception):  # reason: must not hide the outcome
             rclpy.try_shutdown()
-    domain = os.environ.get("ROS_DOMAIN_ID", "").strip() or "0"
+    domain = ros_domain(os.environ)
     for other, its_domain in _real_robots_here() if robot is None else ():
         if its_domain != domain:
             _say(
@@ -166,7 +166,8 @@ def estop_command(
 def _join_scope(cmd: str, robot: str | None) -> None:
     """Put this process on the graph to stop, and say which one it is."""
     exported = os.environ.get("ROS_DOMAIN_ID", "").strip()
-    if exported and not (exported.isdigit() and int(exported) <= _MAX_DOMAIN):
+    number = ros_domain(os.environ)  # hex and octal too, as ROS reads them
+    if number not in map(str, range(_MAX_DOMAIN + 1)):
         # Fast DDS ends the whole process on one that is too high, before anything can be said.
         raise ROSConfigError(f"ROS_DOMAIN_ID={exported} is not a number from 0 to {_MAX_DOMAIN}")
     if robot is not None:
@@ -210,7 +211,7 @@ def _real_robots_here() -> list[tuple[str, str]]:
         robots.add(
             (
                 hal.removeprefix("hal_node_name:=").removeprefix(hal_node_name("")) or "<id>",
-                domain.removeprefix("ROS_DOMAIN_ID=").strip() or "0",
+                ros_domain({"ROS_DOMAIN_ID": domain.removeprefix("ROS_DOMAIN_ID=")}),
             )
         )
     return sorted(robots)
