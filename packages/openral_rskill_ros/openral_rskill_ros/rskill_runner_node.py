@@ -46,8 +46,17 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, cast, runtime_checkable
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    NamedTuple,
+    NoReturn,
+    Protocol,
+    cast,
+    runtime_checkable,
+)
 
 import structlog
 from openral_core import (
@@ -693,6 +702,18 @@ _RESULT_ONLY_REPEAT_S = 0.5
 """How often a result-only goal's announcement is repeated while the runner waits for the wrapped
 goal. The deadman stops the robot when the repeats end (its ``RESULT_ONLY_SILENCE_S``)."""
 
+_GOAL_WATCHED_TOPIC = "/openral/result_only_goal_watched"
+"""Deadman watchdog -> runner: it is active and has that announcement (``GoalInfo``)."""
+
+_DEADMAN_HEARS_S = 2.0
+"""How long a result-only goal waits for the deadman to answer its announcement."""
+
+_DEADMAN_ASKED_AGAIN_S = 0.2
+"""How often the announcement goes out again meanwhile: either topic may still be connecting."""
+
+_DEADMAN_STOPS_S = 1.0
+"""How long the runner waits to see an unconfirmed cancel stop the robot, before it says so."""
+
 
 def _failure_kind_for_exception(exc: BaseException) -> int:
     """Map a caught exception onto an ``ExecuteRskill.Result.failure_kind``.
@@ -824,6 +845,9 @@ if _ROS2_AVAILABLE:
             # safety kernel (`_require_kernel`); only "sim" runs without one. Read once, at
             # configure, so setting it later cannot lift the refusal.
             self.declare_parameter("hal_mode", "real")
+            # Whether this graph has a deadman watchdog: a result-only goal (Nav2) then starts
+            # only once it watches the goal (`_require_deadman`). Read likewise.
+            self.declare_parameter("needs_deadman", False)
             # Speed (rad/s) and arrival tolerance (rad) of the kernel-checked move from
             # the live pose to an rSkill's starting_pose, for NON-prismatic joints only.
             # 0 = the manifest's safety.starting_pose_max_joint_speed_rad_s /
@@ -1036,6 +1060,7 @@ if _ROS2_AVAILABLE:
             self._safety_evidence_cv = threading.Condition()
             self._goal_evidence: tuple[int, str] | None = None
             self._needs_kernel = True  # `hal_mode`, read at configure
+            self._needs_deadman = False  # the parameter, likewise
             self._base_motion_refusal = BASE_MOTION_NOT_STATED  # the parameter, likewise
             # ROSRskillGoalSatisfied text of the current goal -> Result.outcome_summary.
             self._goal_outcome_summary = ""
@@ -1045,6 +1070,11 @@ if _ROS2_AVAILABLE:
             # Announces a goal that publishes no chunks (a wrapped result-only skill) to the
             # deadman watchdog, with the runner's own wall bound on it (ADR-0127 D5).
             self._result_only_pub: Any = None
+            self._goal_watched_sub: Any = None
+            self._goal_watched: tuple[bytes, float] = (b"", 0.0)  # (goal uuid, monotonic)
+            # Goals whose cancel was once unconfirmed, by uuid: what was last said of each.
+            self._unconfirmed_cancels: dict[bytes, Any] = {}
+            self._end_repeated_at = 0.0  # monotonic
             self._episode_counter: int = 0
             # Set once a goal-end publish found the context already shut down.
             self._shutdown_publish_logged: bool = False
@@ -1199,6 +1229,7 @@ if _ROS2_AVAILABLE:
                 )
                 return TransitionCallbackReturn.FAILURE
             self._needs_kernel = self.get_parameter("hal_mode").value != "sim"
+            self._needs_deadman = bool(self.get_parameter("needs_deadman").value)
             self._base_motion_refusal = str(self.get_parameter("base_motion_refusal").value)
             if not self._needs_kernel and self._base_motion_refusal == BASE_MOTION_NOT_STATED:
                 self._base_motion_refusal = ""
@@ -1451,17 +1482,26 @@ if _ROS2_AVAILABLE:
 
             # One message per result-only goal, read by the deadman watchdog. Latched
             # (TRANSIENT_LOCAL) so a watchdog that joins mid-goal still sees it.
+            from action_msgs.msg import GoalInfo
             from openral_msgs.msg import ResultOnlyGoal
 
-            self._result_only_pub = self.create_publisher(
-                ResultOnlyGoal,
-                _RESULT_ONLY_GOAL_TOPIC,
-                QoSProfile(
-                    reliability=QoSReliabilityPolicy.RELIABLE,
-                    durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
-                    depth=1,
-                ),
-            )
+            if self._result_only_pub is None:  # both outlive a cleanup
+                self._result_only_pub = self.create_publisher(
+                    ResultOnlyGoal,
+                    _RESULT_ONLY_GOAL_TOPIC,
+                    QoSProfile(
+                        reliability=QoSReliabilityPolicy.RELIABLE,
+                        durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                        depth=1,
+                    ),
+                )
+                self._goal_watched_sub = self.create_subscription(
+                    GoalInfo,
+                    _GOAL_WATCHED_TOPIC,
+                    self._on_goal_watched,
+                    QoSProfile(reliability=QoSReliabilityPolicy.RELIABLE, depth=10),
+                    callback_group=MutuallyExclusiveCallbackGroup(),
+                )
 
             # Announce the executing instruction on
             # /openral/reward/active_task so the reward monitor's scoring heartbeat
@@ -1864,12 +1904,12 @@ if _ROS2_AVAILABLE:
             if self._episode_pub is not None:
                 self.destroy_publisher(self._episode_pub)
                 self._episode_pub = None
-            if self._result_only_pub is not None:
-                self.destroy_publisher(self._result_only_pub)
-                self._result_only_pub = None
+            # Not ``_result_only_pub`` nor ``_goal_watched_sub``: a wrapped goal whose cancel is
+            # unconfirmed may end later, and the deadman holds the robot until it is told.
             if self._action_server is not None:
                 self._action_server.destroy()
                 self._action_server = None
+            self._unlatch_announcement()  # now, or when the goal that still runs has ended
             if self._hal is not None:
                 self._hal.disconnect()
                 self._hal = None
@@ -1890,7 +1930,12 @@ if _ROS2_AVAILABLE:
                 self._stop_held_pub = None
 
         def on_shutdown(self, state: LifecycleState) -> TransitionCallbackReturn:
-            """Force cleanup."""
+            """Cancel any in-flight goal and force cleanup.
+
+            From ACTIVE no ``on_deactivate`` comes first. After the cleanup the goal would hear
+            no stop any more, while its repeats tell the deadman that all is well.
+            """
+            self.on_deactivate(state)
             return self.on_cleanup(state)
 
         def _acquire_skill(
@@ -2039,7 +2084,7 @@ if _ROS2_AVAILABLE:
                     self.get_logger().error(
                         f"rskill_runner.goal_rejected: wrapped goal of {name!r} was never "
                         "confirmed ended after its cancel and may still be driving the robot; "
-                        "stop it at its own server (or restart that server) first"
+                        "stop it at its own server, or restart the whole deploy, first"
                     )
                     return GoalResponse.REJECT
                 self._unterminated_wrapped = None
@@ -2467,6 +2512,18 @@ if _ROS2_AVAILABLE:
                         raise
                     except ROSError as exc:
                         self._note_unterminated_wrapped(skill)
+                        safety_reason = self._stop_reason()
+                        if safety_reason is not None and not isinstance(exc, ROSConfigError):
+                            # Such as the deadman's stop for a cancel that was not confirmed.
+                            self._end_safety_stopped(
+                                goal_handle,
+                                result,
+                                span,
+                                ROSEStopRequested(
+                                    f"safety stop latched ({safety_reason}): {exc!s}"
+                                ),
+                            )
+                            return result
                         if self._cancel_requested or goal_handle.is_cancel_requested:
                             # A wrapped wait that gave up because the goal was
                             # cancelled (``ROSActionRskill.stop_check``) ends as a
@@ -2951,13 +3008,19 @@ if _ROS2_AVAILABLE:
 
                 skill.stop_check = _goal_ended
                 skill.while_waiting = None
+                skill.report_unconfirmed_cancel = None
                 if skill.result_only:
-                    skill.while_waiting = self._announce_result_only_goal(
+                    announced = self._result_only_goal(
                         goal_handle,
                         str(skill.name),
                         float(budget.wall_bound_s),
                         wall_start_ns=budget_wall_start_ns,
                     )
+                    skill.while_waiting = self._announce_result_only_goal(announced)
+                    skill.report_unconfirmed_cancel = partial(
+                        self._report_unconfirmed_cancel, announced
+                    )
+                    self._require_deadman(announced)
             # Absolute deadlines absorb tick work into the configured period.
             chunk_index, next_tick_deadline = 0, time.perf_counter()
             skill_info = getattr(skill, "info", None)
@@ -3157,14 +3220,17 @@ if _ROS2_AVAILABLE:
 
             ``FAILURE_OBJECT_NOT_FOUND`` when the tracker exhausted the goal's object
             (issue #418), ``FAILURE_RUNTIME_ERROR`` when the base moved under an arm skill
-            (issue #790): the causes of those cancels.
+            (issue #790): the causes of those cancels. A latched stop outranks them all: only a
+            person's reset lets the robot go on.
             """
             from openral_msgs.action import ExecuteRskill
 
             result.success = False
             not_found = self._object_not_found
             base_moved = self._base_moved
-            safety_reason = self._safety_abort_reason() if base_moved is not None else None
+            safety_reason = (
+                self._stop_reason() if base_moved is None else self._safety_abort_reason()
+            )
             if safety_reason is not None:
                 # The kernel can latch a stop a millisecond after the exit that ended this goal
                 # (the hand already in a contact the retired allowance covered): the stop is
@@ -3175,7 +3241,9 @@ if _ROS2_AVAILABLE:
                     goal_handle,
                     result,
                     span,
-                    ROSEStopRequested(f"{base_moved!s}; then a safety stop ({safety_reason})"),
+                    ROSEStopRequested(
+                        f"{base_moved or 'cancelled'!s}; then a safety stop ({safety_reason})"
+                    ),
                 )
                 return
             if base_moved is not None:
@@ -3548,11 +3616,13 @@ if _ROS2_AVAILABLE:
             bound = getattr(approach, "dispatch_wall_bound_s", None)
             if isinstance(bound, float):
                 self._announce_result_only_goal(
-                    goal_handle,
-                    str(getattr(approach, "name", "moveit")),
-                    bound,
-                    wall_start_ns=time.time_ns(),
-                    until_next_chunk=True,
+                    self._result_only_goal(
+                        goal_handle,
+                        str(getattr(approach, "name", "moveit")),
+                        bound,
+                        wall_start_ns=time.time_ns(),
+                        until_next_chunk=True,
+                    )
                 )
             # The replay holds a waypoint until it is due / reached, so it must be ticked at
             # the control rate like the main loop, not spun.
@@ -3783,7 +3853,7 @@ if _ROS2_AVAILABLE:
                 return False
             return True
 
-        def _announce_result_only_goal(
+        def _result_only_goal(
             self,
             goal_handle: Any,  # reason: rclpy ServerGoalHandle is untyped
             rskill_id: str,
@@ -3791,21 +3861,13 @@ if _ROS2_AVAILABLE:
             *,
             wall_start_ns: int,
             until_next_chunk: bool = False,
-        ) -> Callable[[], None] | None:
-            """Tell the deadman watchdog this goal publishes no chunks, and its wall bound.
+        ) -> Any:  # reason: rosidl message class, imported lazily
+            """The ``ResultOnlyGoal`` for a goal that publishes no chunks.
 
-            Without it the watchdog's first-chunk window e-stops every Nav2 goal longer
-            than that window. The bound is the one this runner enforces itself
-            (``ExecutionBudget.wall_bound_s``); a disabled budget announces nothing, so the
-            goal keeps the first-chunk window. ``until_next_chunk``: only one blocking
-            step publishes none (a MoveIt plan), and the window ends at the next chunk.
-
-            Returns what repeats the announcement, at most every ``_RESULT_ONLY_REPEAT_S``:
-            the wait for the wrapped goal calls it (``ROSActionRskill.while_waiting``), so the
-            repeats end when nobody waits any more. ``None`` when nothing was announced.
+            The bound is the one this runner enforces itself (``ExecutionBudget.wall_bound_s``).
+            ``until_next_chunk``: only one blocking step publishes none (a MoveIt plan), and
+            the window ends at the next chunk.
             """
-            if self._result_only_pub is None or bound_s <= 0.0:
-                return None
             from openral_msgs.msg import ResultOnlyGoal
 
             msg = ResultOnlyGoal()
@@ -3815,11 +3877,111 @@ if _ROS2_AVAILABLE:
             msg.rskill_id = rskill_id
             msg.wall_bound_s = bound_s
             msg.ends_at_next_chunk = until_next_chunk
+            return msg
+
+        def _report_unconfirmed_cancel(self, msg: Any, unconfirmed: bool) -> None:
+            """Have the deadman watchdog stop the robot, or tell it that the goal has ended.
+
+            ``ROSActionRskill.report_unconfirmed_cancel``. The deadman keeps the robot stopped
+            through every reset until then, also when this runner's goal is long over or the
+            runner has died. ``msg`` is the one the repeats send, so they carry it too. Waits up
+            to ``_DEADMAN_STOPS_S`` for its answer and the stop: the goal then ends as stopped.
+            Without an active deadman nothing stops the robot, and the log says so.
+            """
+            msg.cancel_unconfirmed = unconfirmed
+            if not unconfirmed:
+                msg.wall_bound_s = 0.0  # over: a deadman that starts now has nothing to watch
+            self._unconfirmed_cancels[bytes(msg.goal_uuid)] = msg
+            name, sent_at = msg.rskill_id, time.monotonic()
+            try:
+                if self._result_only_pub is not None:
+                    self._publish_unless_shut_down(self._result_only_pub, msg, "unconfirmed cancel")
+            except (InvalidHandle, RCLError) as exc:
+                # Never out of the wait for the wrapped goal.
+                self.get_logger().error(f"rskill_runner.cancel_report_failed error={exc!r}")
+            if unconfirmed:
+                while time.monotonic() - sent_at < _DEADMAN_STOPS_S and not (
+                    self._is_watched(msg, sent_at) and self._goal_stopped()
+                ):
+                    time.sleep(0.02)
+                if not self._is_watched(msg, sent_at):
+                    stops = (
+                        "NOTHING STOPS IT: no active deadman watchdog has answered on "
+                        f"{_GOAL_WATCHED_TOPIC}. Press the E-stop"
+                    )
+                elif self._goal_stopped():
+                    stops = "the deadman stops it, again after every reset"
+                else:
+                    stops = (
+                        "the deadman has heard of it, but NO STOP HAS BEEN SEEN within "
+                        f"{_DEADMAN_STOPS_S:g} s. Press the E-stop if the robot still moves"
+                    )
+                self.get_logger().error(
+                    f"rskill_runner.cancel_unconfirmed: the server of {name!r} refused the cancel "
+                    "or has not confirmed that the goal ended, and may still drive the robot; "
+                    f"{stops}. Stop the goal at its own server, or restart the whole deploy. If "
+                    "the platform drives its own base, this stop does not reach the base: use the "
+                    "platform's own stop"
+                )
+            else:
+                self.get_logger().info(f"rskill_runner.cancel_confirmed_late: {name!r} has ended")
+
+        def _unlatch_announcement(self) -> None:
+            """Replace the announcement that DDS keeps for a deadman that starts later.
+
+            For a runner that is cleaned up: no goal status says any more that the goal is over,
+            and such a deadman would stop the robot for it. An open unconfirmed cancel stays, and
+            so does the last word that one has ended: it may not have been read yet.
+            """
+            if self._result_only_pub is None:
+                return
+            from openral_msgs.msg import ResultOnlyGoal
+
+            said = sorted(
+                self._unconfirmed_cancels.copy().values(), key=lambda m: m.cancel_unconfirmed
+            )
+            with contextlib.suppress(InvalidHandle, RCLError):  # ROS is closing: nothing is kept
+                self._publish_unless_shut_down(
+                    self._result_only_pub, said[-1] if said else ResultOnlyGoal(), "no goal"
+                )
+
+        def _on_goal_watched(self, msg: Any) -> None:  # reason: rclpy message
+            goal, now = bytes(msg.goal_id.uuid), time.monotonic()
+            self._goal_watched = (goal, now)
+            # The deadman still holds the robot for a goal that has ended: it missed the message.
+            said = self._unconfirmed_cancels.get(goal)
+            if said is None or said.cancel_unconfirmed or now - self._end_repeated_at < 1.0:
+                return
+            self._end_repeated_at = now
+            with contextlib.suppress(InvalidHandle, RCLError):  # it asks again after a reset
+                self._publish_unless_shut_down(self._result_only_pub, said, "end of a goal")
+
+        def _is_watched(self, msg: Any, since: float) -> bool:  # reason: rosidl message
+            """Whether an active deadman has answered the ``ResultOnlyGoal`` ``msg`` since then."""
+            goal, at = self._goal_watched
+            return goal == bytes(msg.goal_uuid) and at >= since
+
+        def _announce_result_only_goal(
+            self,
+            msg: Any,  # reason: rosidl message class, imported lazily
+        ) -> Callable[[], None] | None:
+            """Tell the deadman watchdog this goal publishes no chunks, and its wall bound.
+
+            Without it the watchdog's first-chunk window e-stops every Nav2 goal longer
+            than that window. A disabled budget announces nothing, so the goal keeps the
+            first-chunk window.
+
+            Returns what repeats the announcement, at most every ``_RESULT_ONLY_REPEAT_S``:
+            the wait for the wrapped goal calls it (``ROSActionRskill.while_waiting``), so the
+            repeats end when nobody waits any more. ``None`` when nothing was announced.
+            """
+            if self._result_only_pub is None or msg.wall_bound_s <= 0.0:
+                return None
             if self._publish_unless_shut_down(self._result_only_pub, msg, "result-only goal"):
                 self.get_logger().info(
-                    f"rskill_runner.result_only_goal: {rskill_id!r} publishes no chunks"
-                    + (" until its plan returns" if until_next_chunk else "")
-                    + f"; deadman bound {bound_s:.1f} s wall"
+                    f"rskill_runner.result_only_goal: {msg.rskill_id!r} publishes no chunks"
+                    + (" until its plan returns" if msg.ends_at_next_chunk else "")
+                    + f"; deadman bound {msg.wall_bound_s:.1f} s wall"
                 )
             publisher, repeated_at = self._result_only_pub, -math.inf
 
@@ -5823,6 +5985,8 @@ if _ROS2_AVAILABLE:
                 self._home_at_goal_end()
             finally:
                 self._clear_goal_state()
+                if self._action_server is None:  # cleaned up meanwhile
+                    self._unlatch_announcement()
 
         def _switch_gravity_compensation(self, *, enabled: bool) -> None:
             """Publish the twin's gravity feed-forward switch (``/openral/sim/...``).
@@ -6250,9 +6414,7 @@ if _ROS2_AVAILABLE:
                 ROSRuntimeError: No kernel, or none lately. Retryable, never a config error:
                     that would retire a usable skill from the reasoner's palette.
             """
-            from openral_core import ControllerEvidence
-            from openral_core.exceptions import ROSEStopRequested, ROSRuntimeError
-            from openral_msgs.action import ExecuteRskill
+            from openral_core.exceptions import ROSEStopRequested
 
             if not self._needs_kernel:
                 return
@@ -6275,10 +6437,58 @@ if _ROS2_AVAILABLE:
                 "move without it. Start it (`openral deploy run` does; it must reach ACTIVE: "
                 "`ros2 lifecycle get /openral_safety_kernel`), then send the goal again"
             )
+            self._refuse_unguarded("safety_kernel", "safety_kernel_absent", detail)
+
+        def _require_deadman(
+            self,
+            msg: Any,  # reason: rosidl message class, imported lazily
+        ) -> None:
+            """Refuse a goal without chunks until the deadman watches it.
+
+            Nav2 moves the base by itself. If this runner died before the deadman had heard of
+            the goal, nothing would stop the robot: in the first seconds of a deploy the two may
+            not be connected yet. Waits up to ``_DEADMAN_HEARS_S`` for an answer to the
+            announcement ``msg``. Only an active deadman gives one; another reader of the topic
+            (a recorded bag) does not.
+
+            Raises:
+                ROSEStopRequested: A stop is latched.
+                ROSRuntimeError: No answer. Retryable, like a missing kernel.
+            """
+            if not self._needs_deadman:
+                return
+            asked = time.monotonic()
+            until, ask_at = asked + _DEADMAN_HEARS_S, asked
+            while (now := time.monotonic()) < until:
+                self._raise_if_safety_aborted("waiting for the deadman watchdog")
+                if self._is_watched(msg, asked):
+                    return
+                if now >= ask_at and self._result_only_pub is not None:
+                    ask_at = now + _DEADMAN_ASKED_AGAIN_S
+                    with contextlib.suppress(InvalidHandle, RCLError):  # ROS is closing: refuse
+                        self._publish_unless_shut_down(
+                            self._result_only_pub, msg, "result-only goal"
+                        )
+                time.sleep(0.02)
+            self._refuse_unguarded(
+                "deadman_watchdog",
+                "deadman_absent",
+                f"no active deadman watchdog answered on {_GOAL_WATCHED_TOPIC} "
+                f"within {_DEADMAN_HEARS_S:.0f} s; the server of this goal moves the robot by "
+                "itself, and nothing would stop it if this runner died. Just after a start: send "
+                "the goal again. Otherwise check `ros2 lifecycle get /openral_deadman_watchdog`",
+            )
+
+        def _refuse_unguarded(self, guard: str, state: str, detail: str) -> NoReturn:
+            """End the goal: the node that would stop the robot is not there."""
+            from openral_core import ControllerEvidence
+            from openral_core.exceptions import ROSRuntimeError
+            from openral_msgs.action import ExecuteRskill
+
             self._goal_evidence = (
                 int(ExecuteRskill.Result.FAILURE_RUNTIME_ERROR),
                 ControllerEvidence(
-                    controller_name="safety_kernel", state="safety_kernel_absent", detail=detail
+                    controller_name=guard, state=state, detail=detail
                 ).model_dump_json(),
             )
             raise ROSRuntimeError(detail)
@@ -6291,6 +6501,16 @@ if _ROS2_AVAILABLE:
             """
             known = self._goal_stops_known
             return self._estop_latched or (known is not None and self._stops_latched > known)
+
+        def _stop_reason(self) -> str | None:
+            """``_safety_abort_reason``, but only for a stop that was made.
+
+            A kernel status that is merely old forbids motion. It is no reason to send a goal
+            that ended for another cause to a person's reset.
+            """
+            status = self._safety_status
+            stopped = self._goal_stopped() or (status is not None and bool(status.latched))
+            return self._safety_abort_reason() if stopped else None
 
         def _safety_abort_reason(self) -> str | None:
             """Return why a safety stop is in effect here, or ``None``.

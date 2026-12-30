@@ -252,6 +252,7 @@ def test_a_runtime_fault_with_a_known_cause_does_not_say_retry() -> None:
     assert "ran out of memory" in runtime("gpu_out_of_memory")
     assert "not armed" in runtime("drop_envelope_unconfigured")
     assert "capacity" in runtime("drop_voxel_overflow")
+    assert "a few seconds" in runtime("deadman_absent")
     for state in ("gpu_out_of_memory", "drop_envelope_unconfigured", "drop_voxel_overflow"):
         assert "retry once" not in runtime(state), state
     # An unknown state, or no evidence, keeps the kind's own hint.

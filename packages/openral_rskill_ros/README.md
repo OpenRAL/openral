@@ -120,6 +120,13 @@ that was deactivated; a goal that comes right after it waits up to 1.5 s for the
 start. A latched kernel's goals are rejected as before. `deploy_e2e.launch.py` always starts
 the kernel; a launch of your own must too.
 
+With `needs_deadman` (off by default, read once at configure; `deploy_e2e.launch.py` sets it) a goal
+whose server drives the robot itself (Nav2) starts only once an active deadman watchdog has answered
+its announcement on `/openral/result_only_goal_watched`, for which the runner waits up to 2 s. Another
+reader of the announcement (`ros2 bag record`) does not count. Otherwise nothing would stop the robot if the
+runner died in the first seconds of a deploy. The goal ends `FAILURE_RUNTIME_ERROR` with
+`ControllerEvidence` state `deadman_absent`; send it again.
+
 A server that drives the base itself (Nav2, docking) is refused there unless the launch says that
 its velocity goes through the kernel: `base_motion_refusal` set to `""`, read once at configure
 like `hal_mode`. `deploy_e2e.launch.py` sets it, to the reason when the twist is not relayed.
@@ -144,7 +151,12 @@ A wrapped `ros_action` / `ros_service` skill blocked on its server polls the sam
 `stop_check`, so a latch stops it within one 20 ms poll. An action skill cancels the wrapped
 goal and waits up to 5 s each for the cancel response and the result. If the server rejects
 the cancel or never confirms it, the runner **rejects every new goal**, through an e-stop
-reset too, until that goal's result arrives. A service skill cannot be cancelled: the goal
+reset too, until that goal's result arrives. When such a goal moves the robot itself (Nav2),
+a refused cancel (unless the goal ends within 0.5 s), or no end within 2 s, also has the deadman stop the robot, and again after
+every reset until the result arrives (`rskill_runner.cancel_unconfirmed`,
+[watchdog README](../openral_safety_watchdog/README.md)). The runner's goal then ends
+`FAILURE_SAFETY_ESTOP`. Without an active deadman nothing stops the
+robot, and that error says so. The runner reports the late end also after its own cleanup. A service skill cannot be cancelled: the goal
 ends and the reason says the call "may still be running". A latched stop outranks a
 completion or a cancel; such a goal ends `FAILURE_SAFETY_ESTOP`, never as a success.
 

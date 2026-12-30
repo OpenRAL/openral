@@ -7,6 +7,8 @@
 # While the runner waits for the wrapped goal it repeats the message unchanged every 0.5 s;
 # the watchdog stops the robot when it hears none for 5 s, counted from the first message
 # (a planning step, ends_at_next_chunk, is not repeated).
+# A watchdog that watches the goal, and can stop the robot, answers each such message on /openral/result_only_goal_watched
+# (action_msgs/GoalInfo); the runner of a deploy starts no goal without that answer.
 #
 # Topic: /openral/result_only_goal (RELIABLE, TRANSIENT_LOCAL, KEEP_LAST 1).
 
@@ -25,3 +27,9 @@ float64 wall_bound_s
 # plan inside a goal), and ends at the goal's next chunk, when the stream deadline applies
 # again. False (Nav2's whole goal): the window lasts until the goal ends.
 bool ends_at_next_chunk
+# True: the runner cancelled the wrapped goal, and its server refused or has not confirmed the
+# end for about 2 s. The server may still drive the robot, so the watchdog stops it, and stops
+# it again after every reset. It ends when the runner sends the goal again with False: the
+# server has reported the end. That releases no stop. Sent with True also for a goal that was
+# never announced (its budget is off, wall_bound_s is 0).
+bool cancel_unconfirmed

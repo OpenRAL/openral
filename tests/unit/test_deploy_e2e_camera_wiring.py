@@ -317,6 +317,29 @@ def test_the_reasoner_learns_the_runners_preload(
     assert params.get("preloaded_rskill_id") == (preload or None)
 
 
+@pytest.mark.parametrize("hal_mode", ["real", "sim"])
+def test_the_runner_is_told_of_the_deadman_that_every_deploy_has(
+    launch_module: object, monkeypatch: pytest.MonkeyPatch, hal_mode: str
+) -> None:
+    """``needs_deadman``: no Nav2 goal before the deadman has heard of it."""
+    from launch_ros.utilities import evaluate_parameters
+
+    actions, context = _compose_actions(
+        launch_module,
+        monkeypatch,
+        robot_yaml=str(REPO_ROOT / "robots/so100_follower/robot.yaml"),
+        hal_mode=hal_mode,
+    )
+    nodes = {getattr(a, "node_executable", None): a for a in actions}
+    assert "deadman_watchdog_node.py" in nodes
+    # Without a node name in the launch, the values reach every node that runtime_node composes.
+    params: dict[str, object] = {}
+    for p in evaluate_parameters(context, nodes["runtime_node"]._Node__parameters):  # type: ignore[attr-defined]
+        if isinstance(p, dict):
+            params.update(p)
+    assert (params["hal_mode"], params["needs_deadman"]) == (hal_mode, True)
+
+
 def test_a_releasing_runner_gives_the_reasoner_no_residency(
     launch_module: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:

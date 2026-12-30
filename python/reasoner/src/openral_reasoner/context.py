@@ -330,6 +330,10 @@ _CONTROLLER_STATE_REFLECTIONS: dict[str, str] = {
         "the safety kernel is not running, so this robot runs no skill at all — report it to "
         "the operator; retrying or substituting skills will not help until it is up."
     ),
+    "deadman_absent": (
+        "the deadman watchdog has not heard of this goal, so the robot does not drive — retry "
+        "once after a few seconds; if it repeats, report it to the operator."
+    ),
     "drop_voxel_overflow": (
         "the scene exceeds the safety kernel's capacity (too many occupied voxels), so it "
         "refuses every motion here — report it to the operator; retrying will not help."

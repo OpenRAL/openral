@@ -208,6 +208,33 @@ When they stop for 5 s (`RESULT_ONLY_SILENCE_S`, not a parameter) the deadman st
   died: the deadman never hears of the goal. A planning step (`ends_at_next_chunk`) is not repeated;
   the robot stands still during it.
 
+**A goal whose cancel is not confirmed.** The runner cancels the wrapped goal when its own goal ends
+early: an operator's cancel, a budget that ran out, a stop. If the server refuses that and the goal
+does not end within 0.5 s, or if its end is not reported 2 s later, it may still drive the robot. The
+runner then sends the announcement with
+`cancel_unconfirmed`, and the deadman stops the robot with `operation="cancel_unconfirmed"`, whether
+or not anybody pressed a stop.
+
+- It stops the robot again after every reset until the server has reported the end, also when the
+  runner's own goal is long over or the runner has died. The end itself releases nothing: the next
+  reset does, and holds. Its ERROR names the skill and says to stop the goal at its own server or to
+  restart the whole deploy.
+- Where the platform drives its own base (ADR-0127), this stop does not reach the base: only the
+  platform's own stop does. The ERROR says that too, since the deadman does not know which it is.
+- In that ERROR and in the `FailureTrigger` the elapsed time is how long the goal has run, and the
+  deadline is the bound it had.
+- When it stops the robot for such a goal it also answers for it again. A runner that has reported the
+  end already then repeats that: a deadman that was frozen can have missed it.
+- The deadman answers an announcement on `/openral/result_only_goal_watched`
+  (`action_msgs/GoalInfo`) while it is active, watches that goal and can stop the robot for it: after
+  a stop not before it has heard the reset. The runner of a deploy starts no such goal without that answer
+  (`needs_deadman`), so a deadman of an older release, which never answers, keeps Nav2 goals from
+  starting.
+- **A false stop:** a server that only takes longer than 2 s to report an end it has reached.
+- **Not covered:** a goal that the server accepts after the runner gave up waiting for the answer,
+  and a wrapped service call: neither can be cancelled. A deadman that is restarted while the
+  runner is gone does not learn of the open goal.
+
 The node also **subscribes** `/openral/estop`: an estop from any other source
 latches its internal `_triggered` flag so it never storms the topic behind the
 kernel. That latch is released on the kernel's own `latched=True` → `latched=False`

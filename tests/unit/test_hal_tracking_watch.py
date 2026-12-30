@@ -202,14 +202,17 @@ def test_prismatic_joints_use_the_metre_tolerance() -> None:
 
 
 @pytest.mark.usefixtures("_rclpy_ctx")
-def test_the_hal_node_raises_estop_on_a_fault() -> None:
-    """The real lifecycle node: a joint held off its command publishes /openral/estop."""
+def test_the_hal_node_raises_estop_on_a_fault(capfd: pytest.CaptureFixture[str]) -> None:
+    """The real lifecycle node: a joint held off its command publishes /openral/estop, and the
+    log names a command topic without a controller: the drives are not at fault then."""
     pytest.importorskip("rclpy")
+    pytest.importorskip("controller_manager_msgs")
     import time
 
     import rclpy
     from openral_core.schemas import JointState
     from openral_hal.lifecycle import _ManifestHALLifecycleNode
+    from openral_hal.ros_control_transport import RosControlTransport
     from rclpy.parameter import Parameter
     from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
     from std_msgs.msg import Empty
@@ -236,6 +239,12 @@ def test_the_hal_node_raises_estop_on_a_fault() -> None:
         node._arm_tracking_watch()
         assert node._tracking is not None
         node._tracking.observe_command(_command(["left_joint4"], [0.5]))
+        node._ros_control_transport = RosControlTransport(
+            node, command_topics=["/left/commands"], joint_names=["left_joint4"]
+        )
+        node._ros_control_transport.publish(
+            "/left/commands", {"joint_targets": [[0.5]], "time_from_start_s": 0.1}
+        )
         names = [j.name for j in node._hal.description.joints]
         still = JointState(name=names, position=[0.0] * len(names), stamp_ns=0)
         node._judge_tracking(still)
@@ -246,6 +255,7 @@ def test_the_hal_node_raises_estop_on_a_fault() -> None:
             rclpy.spin_once(listener, timeout_sec=0.05)
         assert got, "no /openral/estop after a tracking fault"
         assert node._estopped, "the HAL did not latch its own e-stop"
+        assert "no controller listens on /left/commands" in capfd.readouterr().err
     finally:
         listener.destroy_node()
         node.destroy_node()
