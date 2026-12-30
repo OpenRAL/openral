@@ -108,6 +108,17 @@ class TrackStore:
         """Every row, in mint order."""
         return list(self._rows.values())
 
+    @property
+    def free(self) -> int:
+        """Rows ``mint`` can still add: a LOST row makes way, any other keeps its place.
+
+        Example:
+            >>> TrackStore("base").free == TrackedObjectSet.MAX_OBJECTS
+            True
+        """
+        live = sum(t.status is not TrackStatus.LOST for t in self._rows.values())
+        return TrackedObjectSet.MAX_OBJECTS - live
+
     def replace(self, obj: TrackedObject) -> None:
         """Swap the row ``obj.object_id`` for ``obj``; bumps ``revision``.
 
