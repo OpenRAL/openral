@@ -1413,7 +1413,10 @@ if _ROS2_AVAILABLE:
             )
             estop_topic: str = self.get_parameter("estop_topic").get_parameter_value().string_value
             self._estop_sub = self.create_subscription(
-                Empty, estop_topic, self._on_estop, estop_qos
+                Empty,
+                estop_topic,
+                lambda msg, info: self._on_estop(msg, int(info["source_timestamp"])),
+                estop_qos,
             )
             # Reset-cleared broadcast — clear the runner latch so a new goal runs
             # after the operator resets (symmetric to /openral/estop; see
@@ -6181,7 +6184,7 @@ if _ROS2_AVAILABLE:
             own: its "clear" would cover a latched kernel, and a kernel between two of them
             would never count as alive. A latched one still stops this runner.
             """
-            from openral_core.stop_epoch import PASSTHROUGH_FRAME_ID
+            from openral_core.stop_epoch import PASSTHROUGH_FRAME_ID, launch_gone_at_ns
 
             passthrough = msg.header.frame_id == PASSTHROUGH_FRAME_ID  # type: ignore[attr-defined]  # reason: untyped ROS message
             with self._safety_evidence_cv:
@@ -6212,7 +6215,9 @@ if _ROS2_AVAILABLE:
             # ADR-0140: a latched status names a stop a release must cover, and latches
             # this runner for a stop whose /openral/estop never reached it.
             if self._stop_gate.note_status(
-                latched=latched, stop_epoch=int(getattr(msg, "stop_epoch", 0))
+                latched=latched,
+                stop_epoch=int(getattr(msg, "stop_epoch", 0)),
+                launch_gone_at_ns=launch_gone_at_ns(msg),
             ):
                 self._latch_for_stop()
             if beside_kernel:
@@ -6773,7 +6778,7 @@ if _ROS2_AVAILABLE:
             self.get_logger().error(f"rskill_runner.safety_abort: {where} ({reason})")
             raise ROSEStopRequested(f"safety stop latched ({reason}) while {where}")
 
-        def _on_estop(self, _msg: object) -> None:
+        def _on_estop(self, _msg: object, sent_ns: int = 0) -> None:
             """``/openral/estop`` callback: latch + abort the active goal.
 
             Idempotent: ``/openral/estop`` is published repeatedly by design
@@ -6782,7 +6787,9 @@ if _ROS2_AVAILABLE:
             this guard one e-stop click logged one "aborting in-flight goal" per
             published message, which read as several skill failures.
             """
-            self._stop_gate.note_stop()  # every copy counts, latched already or not (ADR-0140)
+            # Every copy counts, latched already or not (ADR-0140), except the kernel's own one of
+            # a stop for a gone launch: reported back, it would end the HAL's lowering.
+            self._stop_gate.note_stop(sent_ns=sent_ns)
             self._latch_for_stop()
 
         def _report_stop_held(self) -> None:

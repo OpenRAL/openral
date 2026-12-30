@@ -35,7 +35,7 @@ import os
 import threading
 import time
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 from openral_core.exceptions import (
@@ -70,7 +70,12 @@ from openral_hal._base import (
     resolve_staleness_limit_s,
 )
 from openral_hal._sensor_wiring import with_sensors
-from openral_hal.feetech_torque_watcher import FeetechTorqueWatcher
+from openral_hal.feetech_torque_watcher import (
+    FeetechTorqueWatcher,
+    let_driver_in,
+    release_port,
+    take_port,
+)
 from openral_hal.protocol import EStopRecovery
 from openral_hal.ros_control import DownstreamStopReport
 
@@ -109,6 +114,10 @@ _ESTOP_TORQUE_RETRIES = 5
 # Torque_Enable register value meaning "torque off" (Feetech STS/SCS).
 _TORQUE_DISABLED = 0
 _TORQUE_ENABLED = 1
+# The torque watcher lowers the arm for at most 5 s and then cuts. This process cuts itself when
+# the watcher is not done by the first, or does not answer a stop within the second.
+_LOWERING_LIMIT_S = 5.5
+_WATCHER_ANSWER_S = 0.5
 
 # ── Canonical RobotDescription for the SO-100 follower arm ────────────────────
 
@@ -327,8 +336,12 @@ def _hold_pose_on_torque_enable(bus: object) -> None:
     and every lerobot torque-on, goes through) so each motor first gets
     ``Goal_Position := Present_Position``, read back, before its torque-on.
 
+    First its ``Torque_Limit`` is set to ``Max_Torque_Limit``, as a power-up does, and read back.
+    An arm that was lowered when an earlier HAL ended (``feetech_lowering``) may still have a
+    limit near 0, which nothing else writes: it would hold nothing, or let go later.
+
     Raises:
-        ROSRuntimeError: (from the wrapped call) when a goal does not read
+        ROSRuntimeError: (from the wrapped call) when a limit or a goal does not read
             back as written; torque is then never enabled.
     """
     enable = bus.enable_torque  # type: ignore[attr-defined]  # reason: lerobot MotorsBus
@@ -343,6 +356,17 @@ def _hold_pose_on_torque_enable(bus: object) -> None:
         else:
             names = list(motors)  # type: ignore[call-overload]  # reason: Sequence[str]
         for motor in names:
+            full = read("Max_Torque_Limit", motor, normalize=False, num_retry=num_retry)
+            limit = read("Torque_Limit", motor, normalize=False, num_retry=num_retry)
+            if int(limit) != int(full):
+                log.warning("hal.torque_limit.restored", motor=motor, was=int(limit), now=int(full))
+                write("Torque_Limit", motor, full, normalize=False, num_retry=num_retry)
+                limit = read("Torque_Limit", motor, normalize=False, num_retry=num_retry)
+            if int(limit) != int(full):
+                raise ROSRuntimeError(
+                    f"{motor}: Torque_Limit reads back {limit} after writing {full}; "
+                    "refusing to enable torque"
+                )
             present = read("Present_Position", motor, normalize=False, num_retry=num_retry)
             write("Goal_Position", motor, present, normalize=False, num_retry=num_retry)
             goal = read("Goal_Position", motor, normalize=False, num_retry=num_retry)
@@ -355,6 +379,11 @@ def _hold_pose_on_torque_enable(bus: object) -> None:
 
     enable_holding_pose.holds_pose = True  # type: ignore[attr-defined]  # reason: marker for reset_estop
     bus.enable_torque = enable_holding_pose  # type: ignore[attr-defined]  # reason: instance seam
+
+
+def _lower_ids(bus: Any) -> list[int]:  # noqa: ANN401  # reason: lerobot MotorsBus
+    """The servos to lower: all but the gripper, which holds what it has until the cut."""
+    return [m.id for name, m in bus.motors.items() if name != "gripper"]
 
 
 # ── SO100FollowerHAL ────────────────────────────────────────────────────────────────
@@ -459,6 +488,8 @@ class SO100FollowerHAL(HALBase):
         self._last_stop_report: DownstreamStopReport | None = None
         # Out-of-process torque-off on HAL death (issue #545); real bus only.
         self._torque_watcher: FeetechTorqueWatcher | None = None
+        # Held while this HAL may have torque on; whoever cuts torque for it needs it.
+        self._port_lock: int | None = None
         # After a proven torque-off: the lerobot session kept open for reads only
         # (``read_state_estopped``) and for ``reset_estop``. Never used to command.
         self._estop_robot: _LeRobotRobot | None = None
@@ -469,6 +500,21 @@ class SO100FollowerHAL(HALBase):
         # Bumped by every ``estop()``: a re-arm that waited outside the lock (spawning
         # the torque watcher) aborts when an e-stop arrived meanwhile.
         self._estop_gen = 0
+        # The torque watcher is lowering the arm: this HAL has given the bus away for good.
+        self._lowering = False
+        self._lowering_ends_at = 0.0
+
+    @property
+    def lowering(self) -> bool:
+        """Whether the arm is being lowered now (``start_lowering``). Records the outcome once.
+
+        Asked again and again until it is ``False``, it also ends a lowering whose watcher hangs.
+        """
+        watcher = self._torque_watcher
+        late = time.monotonic() > self._lowering_ends_at
+        if self._lowering and (late or watcher is None or not watcher.alive):
+            self._end_lowering()
+        return self._lowering
 
     @property
     def last_stop_report(self) -> DownstreamStopReport | None:
@@ -477,6 +523,7 @@ class SO100FollowerHAL(HALBase):
         The ``DownstreamStopReporting`` surface the lifecycle node reads to log
         ERROR "hardware estop completed" (acknowledged) or FATAL (not).
         """
+        _ = self.lowering  # may have just ended
         return self._last_stop_report
 
     # ── Lifecycle ──────────────────────────────────────────────────────────────
@@ -507,6 +554,7 @@ class SO100FollowerHAL(HALBase):
         else:
             robot = self._build_robot()
             _hold_pose_on_torque_enable(robot.bus)
+            self._lock_port()
             # Arm the out-of-process torque-off watcher BEFORE lerobot's
             # connect() enables torque, so no window exists in which a SIGKILL
             # leaves the servos energized (issue #545). No watcher, no torque.
@@ -515,8 +563,10 @@ class SO100FollowerHAL(HALBase):
                     self._port,
                     [m.id for m in robot.bus.motors.values()],
                     robot.bus.default_baudrate,
+                    lower_ids=_lower_ids(robot.bus),
                 )
             except (OSError, RuntimeError) as exc:
+                self._unlock_port()
                 raise ROSRuntimeError(
                     f"SO-100 torque watcher failed to arm for {self._port!r}; refusing to "
                     f"energize the servos: {exc}"
@@ -546,6 +596,29 @@ class SO100FollowerHAL(HALBase):
         self._last_obs_time = time.monotonic()
         self._last_stop_report = None
         log.info("hal.connect", robot="so100_follower", port=self._port)
+
+    def _lock_port(self) -> None:
+        """Before torque goes on: from here on nobody else cuts it, or lowers this arm.
+
+        Raises:
+            ROSRuntimeError: Somebody still does, or has the port open for himself.
+        """
+        try:
+            self._port_lock = take_port(self._port)
+            let_driver_in(self._port_lock)
+        except OSError as exc:
+            raise ROSRuntimeError(
+                f"The arm on {self._port!r} is not free ({exc.strerror}). Another deploy or "
+                "program uses it, or its last deploy has just ended: then it is still being "
+                "lowered (a few seconds) or its torque is still being cut. Start again when it "
+                "hangs limp. If it stays stiff and nothing uses it, the port is stuck: support the "
+                "arm, switch its power off, unplug the USB cable and plug it in again."
+            ) from exc
+
+    def _unlock_port(self) -> None:
+        lock, self._port_lock = self._port_lock, None
+        if lock is not None:
+            release_port(lock)
 
     def _build_robot(self) -> SO100Follower:
         """Build lerobot's ``SO100Follower`` for the port, without opening it.
@@ -675,6 +748,9 @@ class SO100FollowerHAL(HALBase):
         self._close_estop_session()
         if not self._connected and self._robot is None and self._torque_watcher is None:
             return
+        if self.lowering:  # asked to end while the arm is on its way down: cut now
+            self._end_lowering()
+            return
         torque_cut = False
         if self._robot is not None:
             try:
@@ -687,7 +763,60 @@ class SO100FollowerHAL(HALBase):
         # A disconnect that raised has not proven torque off: let the watcher
         # run its own torque-off pass on the now-released port (fail closed).
         self._stop_torque_watcher(clean=torque_cut)
+        self._unlock_port()
         log.info("hal.disconnect", robot="so100_follower", port=self._port)
+
+    def start_lowering(self) -> bool:
+        """End for good, but let the arm sink instead of fall. Returns at once.
+
+        For an end that no person asked for as a stop: Ctrl-C, SIGTERM, a launch that is gone.
+        The bus is closed with torque on and the torque watcher takes over: it holds the pose,
+        takes the torque limit away and cuts torque after at most ``LOWER_LIMIT_S``. This HAL
+        commands nothing any more. ``estop()`` and ``disconnect()`` cut at once meanwhile.
+        ``lowering`` says when it is over and ``last_stop_report`` how it ended.
+
+        Returns:
+            ``False`` when there is nothing to lower with (torque is off, no real bus, the bus
+            did not close): the caller stops as usual.
+        """
+        watcher = self._torque_watcher
+        if not self._connected or watcher is None or not watcher.alive:
+            return False
+        self._connected = False  # before the lock, as in estop()
+        with self._bus_lock:
+            robot = self._robot
+            if robot is None:
+                return False
+            try:
+                robot.bus.disconnect(disable_torque=False)
+            except Exception as exc:  # reason: the caller cuts torque instead
+                log.error("hal.lowering.bus_not_closed", port=self._port, error=str(exc))
+                return False
+            self._unlock_port()  # the lowering process needs it
+            self._lowering = True
+            self._lowering_ends_at = time.monotonic() + _LOWERING_LIMIT_S
+            watcher.lower()
+            self._robot = None
+        log.warning("hal.lowering.started", robot=self.description.name, port=self._port)
+        return True
+
+    def _end_lowering(self) -> None:
+        """Cut torque now if the watcher has not done so yet, and record how it ended."""
+        watcher, self._torque_watcher = self._torque_watcher, None
+        if watcher is None:
+            return
+        off = watcher.cut(timeout_s=_WATCHER_ANSWER_S)
+        self._lowering = False
+        self._last_stop_report = DownstreamStopReport(
+            stopped=off,
+            controllers=tuple(_SO100_JOINT_NAMES),
+            vendor_stop=_ESTOP_VENDOR_STOP,
+            detail="arm lowered, torque off on every servo (read back)"
+            if off
+            else "torque off not proven after lowering the arm, neither by the torque watcher nor "
+            "by this process",
+        )
+        log.critical("hal.lowering.ended", port=self._port, torque_off=off)
 
     def _require_torque_watcher(self) -> None:
         """E-stop before a bus write if the armed torque watcher has died (Entry 081).
@@ -714,10 +843,15 @@ class SO100FollowerHAL(HALBase):
             )
 
     def _stop_torque_watcher(self, *, clean: bool) -> None:
-        """Retire the torque watcher; ``clean=False`` makes it cut torque first."""
+        """Retire the torque watcher; ``clean=False`` has torque cut first."""
         watcher, self._torque_watcher = self._torque_watcher, None
-        if watcher is not None:
-            watcher.stop(clean=clean)
+        if clean:
+            if watcher is not None:
+                watcher.stop(clean=True)
+        else:
+            self._unlock_port()  # the watcher needs it
+            if watcher is not None:
+                watcher.cut()
 
     # ── Hot path ───────────────────────────────────────────────────────────────
 
@@ -832,6 +966,15 @@ class SO100FollowerHAL(HALBase):
         # Before the lock: a command waiting for the bus sees it and is refused.
         self._connected = False
         self._estop_gen += 1
+        if self._torque_watcher is not None:
+            # Should this process hang in the bus and be killed, the arm is not lowered first.
+            self._torque_watcher.no_lowering()
+        if self._lowering:
+            self._end_lowering()
+            raise ROSEStopRequested(
+                f"Emergency stop on '{self.description.name}' at port '{self._port}' while the "
+                f"arm was being lowered: {'torque off' if self._stop_proven() else 'NOT proven'}."
+            )
         with self._bus_lock:
             # The live session, or the read-only one a previous proven stop kept: a
             # second stop cuts torque through it again rather than dropping it unclosed.
@@ -852,6 +995,9 @@ class SO100FollowerHAL(HALBase):
             f"Emergency stop triggered on SO-100/SO-101 ('{self.description.name}') at port "
             f"'{self._port}' (downstream stop {verdict}: {report.detail})."
         )
+
+    def _stop_proven(self) -> bool:
+        return self._last_stop_report is not None and self._last_stop_report.stopped
 
     def _cut_torque(self, robot: _LeRobotRobot | None) -> DownstreamStopReport:
         """Write and read back ``Torque_Enable=0`` per servo, report.
@@ -977,6 +1123,7 @@ class SO100FollowerHAL(HALBase):
                     self._port,
                     [m.id for m in bus.motors.values()],
                     bus.default_baudrate,
+                    lower_ids=_lower_ids(bus),
                 )
             except (OSError, RuntimeError) as exc:
                 raise ROSRuntimeError(
@@ -1072,6 +1219,7 @@ class SO100FollowerHAL(HALBase):
                 robot.disconnect()
             except Exception as exc:  # reason: torque is already proven off; log the close
                 log.error("hal.estop.session_close_failed", port=self._port, error=str(exc))
+            self._unlock_port()
 
     # ── Internal helpers ───────────────────────────────────────────────────────
 

@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import select
+import shutil
 import signal
 import subprocess
 import sys
 import termios
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -289,6 +292,30 @@ def test_a_live_hal_that_drops_the_pipe_is_killed_and_torque_is_cut(
     assert {(addr, value) for _, addr, value in bus.writes} == {(TORQUE_ENABLE_ADDR, 0)}
 
 
+def test_a_hal_whose_driver_keeps_the_port_when_it_asks_for_the_cut_is_killed(
+    bus: FakeFeetechSerial,
+) -> None:
+    """Its driver's lock would keep every cut away for as long as it lives."""
+    code = _HAL_CHILD.replace(
+        "time.sleep(60)",
+        "import fcntl, os\nfd = os.open(sys.argv[2], os.O_RDWR | os.O_NOCTTY)\n"
+        "fcntl.flock(fd, fcntl.LOCK_EX)\nw.cut()\ntime.sleep(60)",
+    )
+    hal = subprocess.Popen(  # reason: fixed argv
+        [
+            *(sys.executable, "-c", code),
+            *(feetech_torque_watcher.__file__, bus.path, ",".join(map(str, _IDS))),
+        ],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert hal.wait(timeout=10) == -signal.SIGKILL
+        assert _off_within(bus, _CUT_BOUND_S)
+    finally:
+        hal.kill()
+        hal.wait()
+
+
 def test_a_dark_servo_makes_the_watcher_exit_nonzero(bus: FakeFeetechSerial) -> None:
     watcher = FeetechTorqueWatcher.spawn(bus.path, (*_IDS, 7), _BAUD)
     assert watcher.stop(clean=False) == 1
@@ -296,26 +323,30 @@ def test_a_dark_servo_makes_the_watcher_exit_nonzero(bus: FakeFeetechSerial) -> 
     assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS)
 
 
-#: The watcher, on a device that goes away right after servo 1 is off and read back: waiting for
-#: the bytes to leave then fails with EIO, which is no ``OSError`` (seen on a closed pty).
+#: The watcher, on a device that fails for 3 s right after servo 1 is off and read back, with an
+#: error that is no ``OSError`` (EIO from a closed pty).
 _WATCHER_LOSES_THE_DEVICE = """
-import runpy, termios
-drain, left = termios.tcdrain, [1, 2]
-def tcdrain(fd):
-    if not left:
-        raise termios.error(5, "Input/output error")
-    left.pop(); drain(fd)
-termios.tcdrain = tcdrain
+import runpy, serial, termios, time
+write, left, ends = serial.Serial.write, [1, 2], []
+def fails(self, data):
+    if left:
+        left.pop()
+    else:
+        ends[:] = ends or [time.monotonic() + 3.0]
+        if time.monotonic() < ends[0]:
+            raise termios.error(5, "Input/output error")
+    return write(self, data)
+serial.Serial.write = fails
 runpy.run_path({watcher!r}, run_name="__main__")
 """
 
 
 @pytest.mark.parametrize("stderr", ["read", "pipe full"])
-def test_a_device_that_goes_away_during_the_cut_is_in_the_log(
+def test_a_device_that_fails_during_the_cut_is_in_the_log_and_the_cut_goes_on(
     bus: FakeFeetechSerial, tmp_path: Path, stderr: str
 ) -> None:
-    """Every line about the incident was lost, and with nobody reading stderr the traceback
-    kept the watcher there for ever."""
+    """Every line about the incident was lost, the other servos stayed on, and with nobody reading
+    stderr the traceback kept the watcher there for ever."""
     script = tmp_path / "watcher.py"
     script.write_text(_WATCHER_LOSES_THE_DEVICE.format(watcher=feetech_torque_watcher.__file__))
     reader, writer = _full_pipe() if stderr == "pipe full" else os.pipe()
@@ -337,52 +368,42 @@ def test_a_device_that_goes_away_during_the_cut_is_in_the_log(
         hal.kill()
         hal.wait()
         with os.fdopen(reader, "rb") as pipe:
-            log = _read_until_eof(pipe, _CUT_BOUND_S) if stderr == "read" else b""
-            assert _exits_within(watcher_pid, _CUT_BOUND_S), "the watcher hangs"
+            log = _read_until_eof(pipe, 3.0 + _CUT_BOUND_S) if stderr == "read" else b""
+            assert _exits_within(watcher_pid, 3.0 + _CUT_BOUND_S), "the watcher hangs"
     finally:
         hal.kill()
         hal.wait()
         if watcher_pid and _is_running(watcher_pid):
             os.kill(watcher_pid, signal.SIGKILL)
-    assert bus.torque(1) == 0
+    assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS)
     if stderr == "read":
         assert b"hal.torque_watcher.triggered" in log and b"parent_died" in log, log
         assert b"hal.torque_watcher.torque_off_unproven" in log, log
-        assert b"'1': 'torque_off'" in log and b"'6': \"torque_unknown: error(5" in log, log
+        assert b"tries_on=True" in log and b"port failed" in log, log
+        assert b"hal.torque_watcher.torque_off " in log.replace(b"\x1b[0m", b""), log
 
 
-def test_one_failed_flush_does_not_end_the_cut(
-    bus: FakeFeetechSerial, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "error",
+    [termios.error(5, "Input/output error"), OSError("multiple access on port?")],
+    ids=["a failed flush", "another process reads the port"],
+)
+def test_one_port_error_does_not_leave_a_servo_on(
+    bus: FakeFeetechSerial, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
-    """The SDK still has the port marked as busy then, and refuses every later packet."""
-    drain, errors = termios.tcdrain, [termios.error(5, "Input/output error")]
+    """The first servo it hits is tried again, on a port that was opened anew."""
+    from scservo_sdk import PortHandler
 
-    def fails_once(fd: int) -> None:
+    write, errors = PortHandler.writePort, [error]
+
+    def fails_once(self: object, packet: bytes) -> object:
         if errors:
             raise errors.pop()
-        drain(fd)
+        return write(self, packet)
 
-    monkeypatch.setattr(termios, "tcdrain", fails_once)
+    monkeypatch.setattr(PortHandler, "writePort", fails_once)
     states = feetech_torque_watcher.cut_torque(bus.path, _IDS, _BAUD)
     assert states == dict.fromkeys(_IDS, "torque_off")
-    assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS)
-
-
-def test_a_port_that_another_process_reads_is_reported_after_the_cut(
-    bus: FakeFeetechSerial, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The retry can succeed. A HAL that asked for the cut and still holds the port was then left
-    alive with it, could command the servos again, and nothing said so."""
-    drain, errors = termios.tcdrain, [OSError("multiple access on port?")]
-
-    def fails_once(fd: int) -> None:
-        if errors:
-            raise errors.pop()
-        drain(fd)
-
-    monkeypatch.setattr(termios, "tcdrain", fails_once)
-    with pytest.raises(OSError, match="multiple access on port"):
-        feetech_torque_watcher.cut_torque(bus.path, _IDS, _BAUD)
     assert [bus.torque(i) for i in _IDS] == [0] * len(_IDS)
 
 
@@ -419,3 +440,183 @@ def test_a_dead_watcher_estops_the_hal_before_the_next_write(bus: FakeFeetechSer
         hal.send_action(action)
     assert not hal._connected
     assert hal._torque_watcher is None
+
+
+@contextlib.contextmanager
+def _dead_hal(bus_path: str) -> Iterator[None]:
+    """A HAL that armed a watcher and was killed; afterwards the watcher is ended too."""
+    hal = subprocess.Popen(  # reason: fixed argv
+        [sys.executable, "-c", _HAL_CHILD, feetech_torque_watcher.__file__, bus_path,
+         ",".join(map(str, _IDS))],
+        stdout=subprocess.PIPE,
+    )  # fmt: skip
+    assert hal.stdout is not None
+    watcher_pid = int(hal.stdout.readline())
+    hal.kill()
+    hal.wait()
+    try:
+        yield
+    finally:
+        if _is_running(watcher_pid):
+            os.kill(watcher_pid, signal.SIGKILL)
+
+
+def _off_within(bus: FakeFeetechSerial, timeout_s: float) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while any(bus.torque(i) for i in _IDS):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def test_torque_is_cut_when_a_stuck_port_recovers_late(bus: FakeFeetechSerial) -> None:
+    """The HAL is dead: nobody else would ever cut it."""
+    bus.get_stuck()
+    with _dead_hal(bus.path):
+        assert not _off_within(bus, 12.0)
+        bus.recover()
+        assert _off_within(bus, _CUT_BOUND_S)
+
+
+def test_a_late_cut_never_hits_an_arm_that_a_new_hal_has_powered(bus: FakeFeetechSerial) -> None:
+    """The old watcher waits while the new HAL starts, and goes once that one must have its own."""
+    lock = feetech_torque_watcher.take_port(bus.path)  # a new HAL: powers the arm from here on
+    with _dead_hal(bus.path):
+        time.sleep(1.0)
+        assert bus.writes == []
+        feetech_torque_watcher.release_port(lock)  # it died before it had a watcher
+        assert _off_within(bus, _CUT_BOUND_S)
+    for sid in _IDS:
+        bus.registers[sid][TORQUE_ENABLE_ADDR] = 1
+    bus.writes.clear()
+    lock = feetech_torque_watcher.take_port(bus.path)
+    with _dead_hal(bus.path):
+        time.sleep(feetech_torque_watcher._TAKEN_OVER_S + 1.0)
+        feetech_torque_watcher.release_port(lock)
+        time.sleep(0.5)
+    assert bus.writes == []
+
+
+def test_a_new_hal_does_not_start_while_an_old_watcher_still_cuts(
+    bus: FakeFeetechSerial,
+) -> None:
+    from openral_core.exceptions import ROSRuntimeError
+
+    hal = SO100FollowerHAL(port=bus.path)
+    old_cut = feetech_torque_watcher._locked_port(bus.path, _BAUD)
+    with old_cut, pytest.raises(ROSRuntimeError, match="not free"):
+        hal._lock_port()
+    hal._lock_port()
+    with pytest.raises(OSError, match="cannot open"):
+        feetech_torque_watcher.cut_torque(bus.path, _IDS, _BAUD)
+    assert bus.writes == []
+    # It gives the port back before anybody has to cut.
+    hal._torque_watcher = FeetechTorqueWatcher.spawn(bus.path, _IDS, _BAUD)
+    hal._stop_torque_watcher(clean=False)
+    assert _off_within(bus, 0.0)
+
+
+def test_a_hal_that_gives_up_leaves_somebody_who_cuts_later(bus: FakeFeetechSerial) -> None:
+    watcher = FeetechTorqueWatcher.spawn(bus.path, _IDS, _BAUD)
+    bus.get_stuck()
+    asked = time.monotonic()
+    assert not watcher.cut(timeout_s=0.5)
+    assert time.monotonic() - asked < 4.0, "it must report the stop, not hang in the port"
+    assert not watcher.alive
+    bus.recover()
+    assert _off_within(bus, _CUT_BOUND_S)
+
+
+# A HAL that could not prove a cut (servo 7 is dark) and connects again, with lerobot's exclusive
+# open, as `cleanup` + `configure` do.
+_HAL_CONNECTING_AGAIN = """
+import fcntl, importlib.util, os, sys, termios, time
+import structlog
+structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=sys.stderr))
+spec = importlib.util.spec_from_file_location("watcher", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+w = mod.FeetechTorqueWatcher.spawn(sys.argv[2], [1, 2, 3, 4, 5, 6, 7], 1000000)
+assert not w.cut()
+while True:
+    try:
+        lock = mod.take_port(sys.argv[2])
+        break
+    except BlockingIOError:
+        time.sleep(0.001)
+mod.let_driver_in(lock)
+fcntl.ioctl(os.open(sys.argv[2], os.O_RDWR | os.O_NOCTTY), termios.TIOCEXCL)
+print("connected", flush=True)
+time.sleep(60)
+"""
+
+
+def _users_of(port: str) -> list[int]:
+    """The running watcher processes that were started for ``port``."""
+    found = []
+    for entry in Path("/proc").glob("[0-9]*"):
+        with contextlib.suppress(OSError):
+            if f"--port={port}\0".encode() in (entry / "cmdline").read_bytes():
+                found.append(int(entry.name))
+    return [pid for pid in found if _is_running(pid)]
+
+
+def test_the_process_that_goes_on_trying_never_kills_a_hal_that_connects_again(
+    bus: FakeFeetechSerial,
+) -> None:
+    """A process that may ignore the exclusive open (root) never sees the port as busy."""
+    as_a_user: list[str] = []
+    caps = re.search(r"^CapEff:\s*(\w+)", Path("/proc/self/status").read_text(), re.MULTILINE)
+    if caps is not None and int(caps[1], 16) & 1 << 21:  # CAP_SYS_ADMIN
+        if shutil.which("setpriv") is None:
+            pytest.skip("needs setpriv to give up CAP_SYS_ADMIN")
+        as_a_user = ["setpriv", "--bounding-set=-sys_admin", "--inh-caps=-sys_admin"]
+    hal = subprocess.Popen(  # reason: fixed argv
+        [*as_a_user, sys.executable, "-c", _HAL_CONNECTING_AGAIN,
+         feetech_torque_watcher.__file__, bus.path],
+        stdout=subprocess.PIPE,
+    )  # fmt: skip
+    try:
+        assert hal.stdout is not None
+        assert hal.stdout.readline() == b"connected\n"
+        assert _users_of(bus.path), "nobody goes on trying"
+        writes = len(bus.writes)
+        with pytest.raises(subprocess.TimeoutExpired):
+            hal.wait(timeout=3)
+        assert len(bus.writes) == writes, "the old process wrote to the new HAL's arm"
+    finally:
+        hal.kill()
+        hal.wait()
+        bus.release_exclusive()
+        for pid in _users_of(bus.path):
+            os.kill(pid, signal.SIGKILL)
+
+
+def test_a_port_that_fails_halfway_does_not_keep_the_other_servos_on(tmp_path: Path) -> None:
+    """A USB adapter that drops off the bus and comes back under its name, as udev links it."""
+    before = FakeFeetechSerial(servo_ids=_IDS, torque_off_delay_s=0.1)
+    after = FakeFeetechSerial(servo_ids=_IDS)
+    port = tmp_path / "arm"
+    port.symlink_to(before.path)
+    watcher = FeetechTorqueWatcher.spawn(str(port), _IDS, _BAUD)
+
+    def drop() -> None:
+        give_up = time.monotonic() + 5.0
+        while before.torque(2) and time.monotonic() < give_up:
+            time.sleep(0.001)
+        port.unlink()
+        before.close()
+        time.sleep(0.5)
+        port.symlink_to(after.path)
+
+    dropper = threading.Thread(target=drop)
+    dropper.start()
+    try:
+        # Whether the watcher itself still proves it depends on where in a packet the port dropped.
+        watcher.cut()
+        assert _off_within(after, _CUT_BOUND_S)
+    finally:
+        dropper.join()
+        before.close()
+        after.close()

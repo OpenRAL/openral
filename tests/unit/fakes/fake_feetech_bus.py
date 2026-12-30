@@ -57,6 +57,13 @@ class FakeFeetechBus:
     goal: dict[str, int] = field(default_factory=lambda: dict.fromkeys(SO_FOLLOWER_MOTORS, 0))
     #: Servos whose ``Goal_Position`` write is acknowledged but does not take.
     stuck_goal: frozenset[str] = frozenset()
+    #: ``Torque_Limit``; the power-up value is ``Max_Torque_Limit``.
+    limit: dict[str, int] = field(default_factory=lambda: dict.fromkeys(SO_FOLLOWER_MOTORS, 1000))
+    max_limit: dict[str, int] = field(
+        default_factory=lambda: dict.fromkeys(SO_FOLLOWER_MOTORS, 1000)
+    )
+    #: Servos whose ``Torque_Limit`` write is acknowledged but does not take.
+    stuck_limit: frozenset[str] = frozenset()
     #: ``Goal_Position`` of each servo at the moment its torque was enabled.
     goal_at_enable: dict[str, int] = field(default_factory=dict)
 
@@ -88,6 +95,8 @@ class FakeFeetechBus:
             self.torque[motor] = int(value)
         if data_name == "Goal_Position" and motor not in self.stuck_goal:
             self.goal[motor] = int(value)
+        if data_name == "Torque_Limit" and motor not in self.stuck_limit:
+            self.limit[motor] = int(value)
 
     def enable_torque(self, motors: str | list[str] | None = None, num_retry: int = 0) -> None:
         """lerobot's torque-on: ``Torque_Enable=1`` per motor (records the goal it drives to)."""
@@ -113,6 +122,7 @@ class FakeFeetechBus:
         self.reads.append((data_name, motor))
         registers = {"Torque_Enable": self.torque, "Present_Position": self.present}
         registers["Goal_Position"] = self.goal
+        registers |= {"Torque_Limit": self.limit, "Max_Torque_Limit": self.max_limit}
         if data_name not in registers:
             raise KeyError(data_name)
         return registers[data_name][motor]

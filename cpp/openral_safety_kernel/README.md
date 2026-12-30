@@ -92,6 +92,7 @@ without a `tick_index`, or while a stop is latched or a jog session is open.
 | jog step refused (every refusal; `detail` is `jog step <n>[ id=<step_id>] refused: <reason>`) | `false` | `DROP_JOG_REFUSED` |
 | jog step admitted (every admission; `detail` is `jog step <n>[ id=<step_id>] admitted: <joint> <delta> rad`; `step_id` is the step's `JogStep.step_id` when it is a token of up to 64 `[A-Za-z0-9_-]`) | `false` | `DROP_JOG_ACTIVE` |
 | jog session left idle | `true` | `DROP_JOG_IDLE` |
+| whoever started the kernel is gone | `true` | `DROP_OUTPUT_GONE` |
 
 While a jog session is open, every status is `DROP_JOG_ACTIVE`, `DROP_JOG_REFUSED` or latched: a
 step whose input is missing publishes only its refusal, which names the input.
@@ -311,6 +312,34 @@ up latched, but does not know why the last one had stopped. `deploy_e2e.launch.p
 each deploy is a new world. A node started with the parameter empty and `hal_mode` not `sim` logs a
 warning and never says `never_stopped`, so a start prompt waits for a person.
 
+**Output that nobody reads.** The kernel never waits for a reader of its stdout and stderr. If
+`ros2 launch` hangs (Ctrl+S in its terminal, a stalled ssh session), console lines that
+do not fit are lost; `/rosout` and the ROS log file still get them. Without this, the kernel's only
+thread hung on the next log line and took no stop until somebody read again. A stop is also latched
+and published before any line about it. If the output cannot be made non-blocking, the first line
+says `safety.output_can_block`.
+
+**Whoever started the kernel is gone.** A kernel and a runner that outlive their launch (`kill -9` of
+`ros2 launch`) would go on moving the robot with nobody there to supervise it. So the kernel looks
+every 0.5 s whether stdout and stderr still have a reader. Seen gone twice in a row, it latches like
+any other stop, with `DROP_OUTPUT_GONE`, once, and stays up. Every reset is refused: end the
+remaining nodes (the next `openral deploy` does) and start again. An SO-100/SO-101
+sinks for up to 5 s, then torque goes off (`python/hal/README.md`); after any other stop it falls.
+
+- Only a pipe or a terminal is watched. To run a kernel detached, send its output to a file or to the
+  journal, not to a terminal you close.
+- One of the two is enough: `ros2 run openral_safety_kernel safety_kernel_node | head` latches once
+  `head` has ended.
+- A deploy that ends normally leaves no stop behind, also when the reader goes first.
+- Under systemd keep `KillMode=control-group` (the default). `mixed` and `process` send SIGTERM to
+  `ros2 launch` alone: the kernel can outlive it, latch, and leave a "stopped" record that the next
+  start obeys.
+
+A full disk under the ROS log file costs log lines only. A disk that hangs (a dead network mount, a
+failing SD card) does not hold up the stop of a violation, but the kernel hangs on the `ERROR` line
+that follows it until the disk answers. A kernel that hung before a stop cannot latch it: the HAL
+hears `/openral/estop` itself. Keep `ROS_LOG_DIR` on a local disk.
+
 **Release (ADR-0140).** The kernel counts every `/openral/estop` message on the wire: the one it
 publishes when it latches, and every one another node publishes (its own copy, heard back, is not
 counted twice). The count is seeded from the wall clock (microseconds) at configure, so a restarted
@@ -331,7 +360,9 @@ released (a newer stop may overtake the status). A stop the kernel never counted
 up, or lost that message) leaves a node ahead of every release. While latched and ahead, the node
 sends its count on `/openral/stop_held` every 0.2 s; a count above the kernel's own latches the
 kernel, restarts the cooldown and becomes its count (`safety.stop_held_reported`), so the next reset
-covers it. An older report changes nothing, and nothing on that topic can release. `ROSEStopRequested` is never
+covers it. An older report changes nothing, and nothing on that topic can release. The one message
+a node does not count is the kernel's own `/openral/estop` for a `DROP_OUTPUT_GONE` latch, known by
+when it was sent: reported back, it would cut the torque of an arm that is sinking. `ROSEStopRequested` is never
 auto-cleared (CLAUDE.md §3 "Safety"). The kernel has no flag that disables a check and no debug
 path that bypasses E-stop.
 

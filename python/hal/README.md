@@ -237,11 +237,12 @@ terminal, a stalled ssh session) or is gone, console lines that do not fit are l
 this, a full pipe would hold up the e-stop. The node's own lines still reach `/rosout` and the
 ROS log files; the lines of the HAL classes only OTLP. A simulated HAL still waits, because its
 simulator processes share the output. So does a HAL on a terminal of another user (`sudo -u`).
-The safety kernel, the deadman and the other stop nodes can still wait on their output, so
-do not leave a deploy's terminal frozen.
+The safety kernel and the other nodes that can stop the robot do not wait for a reader either.
 
-**An SO-100/SO-101 has no brakes: whenever torque goes off, a raised arm falls.** Support it
-before you stop or end a deploy.
+**An SO-100/SO-101 has no brakes: a raised arm comes down when its deploy ends.** At an e-stop, or
+when the safety kernel stops it, torque goes off at once and the arm falls. When nobody asked for
+a stop (Ctrl-C, SIGTERM, a closed terminal, a dead HAL, a dead launch) it sinks for up to 5 s
+first; see below. Support a raised arm before you end a deploy.
 
 ### SO-100/SO-101: torque off when the HAL process dies
 
@@ -255,22 +256,67 @@ it). It waits on the HAL's `pidfd` and on a stdin pipe from the HAL:
 
 | Event | Watcher action |
 | --- | --- |
-| HAL process dies (any signal, OOM) | open the port (the kernel closed the HAL's fd), `Torque_Enable=0` per servo with 5 tries each, read back, log `hal.torque_watcher.torque_off` (or `..._unproven`), exit 0 only if every servo reads 0 |
+| HAL process dies (any signal, OOM), or says `l` (told to end, it closed its bus) | let the arm be lowered for at most 5 s, see below. Then open the port (the kernel closed the HAL's fd), `Torque_Enable=0` per servo with 5 tries each, read back, log `hal.torque_watcher.torque_off` (or `..._unproven`), exit 0 only if every servo reads 0 |
 | `disconnect()` / `estop()` proved torque off | HAL sends `q`: the watcher exits without touching the bus (`hal.torque_watcher.clean_exit`) |
 | `disconnect()` raised, or `estop()` was unacknowledged | HAL closes its bus and sends `c`: the watcher runs its own torque-off pass (fail closed). The HAL stays up to report the stop, and is killed only if it still holds the port |
 | The HAL drops the pipe without a byte while still running | SIGKILL the HAL (`hal.torque_watcher.killing_hal`), then the torque-off pass. Left alive it could command the servos again. A program that throws away a connected `SO100FollowerHAL` without `disconnect()` is killed this way too |
 | The watcher itself exits while the HAL runs | the HAL checks it before every bus write (`send_action`) and e-stops (`hal.torque_watcher.lost`, torque off, `ROSEStopRequested`) |
 
-The watcher writes nothing but `Torque_Enable=0`. The HIL bound from SIGKILL to
-every servo reading back `Torque_Enable=0` is 1 s
+The watcher itself writes nothing but `Torque_Enable=0`. The HIL bound of the cut alone, from a
+SIGKILL without lowering to every servo reading back `Torque_Enable=0`, is 1 s
 (`tests/hil/test_so101_torque_watcher_live.py`; the bench arm measures far
 inside it). It cuts first and logs after, so a log that nobody reads (the
 `ros2 launch` gone or hung, a full pipe, a closed stderr) only costs the log lines.
+A servo that fails does not keep the others on, and a port that fails halfway is opened again.
+A cut that is not proven is tried again: for as long as the port takes no bytes, and for 60 s when
+the port is gone or the servos do not answer. So a USB adapter that hangs and recovers later still
+ends with torque off, also when the HAL lives and has reported the stop as not proven. A HAL starts
+that process before its watcher leaves, so there is always one that tries.
+Whoever writes torque holds a lock on the port, a HAL from before it switches torque on until it
+has closed the bus. So a late cut never hits an arm that a new deploy has powered, and a new deploy
+refuses to connect ("is not free") while an old cut or lowering goes on. While the port hangs the
+servos stay on: only the power switch helps. After that, unplug the USB cable too: it feeds a hung
+adapter, and every start is refused until the adapter works again.
+The lock belongs to the device file. Two containers, or a container and the computer, share it only
+with `/dev:/dev`; with `--device` each has a file of its own and does not see the other's lock.
+When a container ends, the process that goes on trying ends with it.
+A start that failed because a servo said nothing leaves a process that goes on trying. If the next
+start works and that deploy ends within 15 s, the arm drops at once instead of sinking.
 It ignores SIGTERM, which `systemd stop` sends to the HAL and to it. It does not
 survive a SIGKILL of the whole cgroup (a stop that timed out, a container stop); that case stays with the hardware
 E-stop. The STS3215 has no communication-loss timeout: a servo with torque on
 holds its goal indefinitely with the host silent, so the host-side watcher and
 the hardware E-stop are the only cuts.
+
+### SO-100/SO-101: the arm sinks instead of falling
+
+Nothing holds this arm but its motors, and nothing may leave them on without a program behind them
+that can stop them. So when a deploy ends without a stop, the arm is let down with a time limit:
+
+1. Every servo but the gripper gets `Goal := Present`: it holds where it is. No motion is commanded.
+2. Its `Torque_Limit` goes to 35 % and from there to 0 within 4.4 s. The arm slips down under its
+   own weight. The gripper holds what it has.
+3. Torque goes off on every servo, read back. The limits are put back.
+
+| | |
+| --- | --- |
+| Which process | A third one (`feetech_lowering.py`) lowers. The torque watcher runs none of its code: it waits, at most 5 s, then kills it and cuts torque itself |
+| Cuts at once instead | an e-stop (within 1 s also when the watcher hangs), any latch of the safety kernel but `DROP_OUTPUT_GONE`, a servo that three times in a row does not answer or does not keep a value, a lowering process that died or never started |
+| The watcher hangs or dies | the HAL kills it and cuts torque itself: 6 s after the start of the lowering, 0.5 s after an e-stop, at once when it died |
+| The servo bus itself hangs at Ctrl-C | the HAL is killed after 5 s and the lowering starts then: up to about 10 s in all |
+| A stop while it sinks | cuts at once if it reaches a living HAL: after a dead launch, whose other nodes live on. After Ctrl-C the dashboard, the kernel and the pendant and E-stop nodes have ended too, and after a dead HAL nobody listens. **Then only the power switch acts, for up to 5 s** |
+| A new deploy meanwhile | refuses to connect until the arm is down |
+| Never | raises a limit above what it was at the start, switches a servo on, runs twice |
+| How slow | in the MuJoCo model the tip sinks at 0.2 to 0.25 m/s where it falls at up to 0.56 m/s. A nearly upright arm balances until late: about the last 15 cm are still a fall. Not measured on a real arm |
+| What is left | both processes killed together (a container stop, power loss of the computer) or USB pulled: the servos stay on at their last limit. Only the power switch is certain |
+
+`Torque_Limit` stays as it was written until the servos lose power, and lerobot never writes it.
+So before every torque-on the HAL sets it to `Max_Torque_Limit`, as a power-up does, reads it back,
+and refuses to connect if it does not hold.
+
+Tests: `tests/unit/test_feetech_lowering.py` (a hung, stopped or dead lowering process, a dead bus),
+`tests/integration/test_so100_soft_lower_live.py` (the real HAL node),
+`tests/sim/test_so101_hal_mujoco_soft_lowering.py` (speeds).
 
 ### SO-100/SO-101: torque-on holds the current pose
 

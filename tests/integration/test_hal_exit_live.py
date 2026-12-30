@@ -48,13 +48,18 @@ port, calibration, how = sys.argv.pop(1), sys.argv.pop(1), sys.argv.pop(1)
 from openral_hal.lifecycle import make_lifecycle_main
 from openral_hal.so100_follower import SO100FollowerHAL
 
-class Hung(SO100FollowerHAL):
+class Cuts(SO100FollowerHAL):
+    # For the tests of the disconnect itself. The lowering: test_so100_soft_lower_live.py.
+    def start_lowering(self):
+        return False
+
+class Hung(Cuts):
     def connect(self):
         super().connect()
         # A driver call that never returns and holds the interpreter meanwhile.
         self._robot.disconnect = lambda: ctypes.PyDLL(None).sleep(600)
 
-class HungRunning(SO100FollowerHAL):
+class HungRunning(Cuts):
     def read_state(self):
         # A driver call that never returns, also not for a signal: a lock taken twice.
         print("hangs", flush=True)
@@ -62,13 +67,18 @@ class HungRunning(SO100FollowerHAL):
         for _ in range(2):
             ctypes.CDLL(None).pthread_mutex_lock(lock)
 
-class SlowDisconnect(SO100FollowerHAL):
+class HungEstop(SO100FollowerHAL):
+    def _cut_torque(self, robot):
+        print("estop hangs", flush=True)
+        time.sleep(600)
+
+class SlowDisconnect(Cuts):
     def disconnect(self):
         print("disconnecting", flush=True)
         time.sleep(2)
         super().disconnect()
 
-class SlowConnect(SO100FollowerHAL):
+class SlowConnect(Cuts):
     def _preflight_servo_ping(self, robot):
         print("connecting", flush=True)
         time.sleep(600)
@@ -86,7 +96,9 @@ if how == "late":
 
 hal = {"hang": Hung, "hang running": HungRunning, "slow connect": SlowConnect}
 hal["slow disconnect"] = SlowDisconnect
-hal = hal.get(how, SO100FollowerHAL)
+hal["hang estop"] = HungEstop
+hal["lower"] = SO100FollowerHAL
+hal = hal.get(how, Cuts)
 make_lifecycle_main(
     "openral_hal_exit_test",
     lambda: hal(port=port, id="exit_test", calibration_dir=calibration),
@@ -298,7 +310,7 @@ def test_a_hung_bus_is_left_to_the_torque_watcher(tmp_path: Path) -> None:
         assert _until(lambda: hal.poll() is not None, 10), log.read_text()
         assert hal.returncode == -signal.SIGALRM, log.read_text()
         bus.release_exclusive()  # the kernel's part on a real tty
-        assert _until(lambda: _energised(bus) == 0, 5), log.read_text()
+        assert _until(lambda: _energised(bus) == 0, 6), log.read_text()  # lowered first
         assert _until(lambda: "torque_watcher.torque_off" in log.read_text(), 5), log.read_text()
 
 
@@ -312,7 +324,7 @@ def test_a_driver_call_that_hangs_before_the_signal_does_not_keep_the_hal(
         assert _until(lambda: hal.poll() is not None, 8), log.read_text()
         assert hal.returncode == -signal.SIGALRM, log.read_text()
         bus.release_exclusive()  # the kernel's part on a real tty
-        assert _until(lambda: _energised(bus) == 0, 5), log.read_text()
+        assert _until(lambda: _energised(bus) == 0, 6), log.read_text()  # lowered first
 
 
 def test_an_interrupted_connect_is_disconnected(tmp_path: Path) -> None:

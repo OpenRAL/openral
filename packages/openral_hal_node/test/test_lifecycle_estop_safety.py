@@ -294,6 +294,80 @@ def test_so101_estop_logs_error_when_acknowledged_and_fatal_when_a_write_fails(
         rclpy.try_shutdown()
 
 
+def test_an_estop_that_cannot_read_its_reason_still_cuts_torque() -> None:
+    """The kernel's status that would say why is read first; its subscription is dead here."""
+    from openral_msgs.msg import SafetyStatus
+
+    rclpy.init()
+    try:
+        node = ManifestHALLifecycleNode("openral_hal_so101_follower")
+        node._hal = cast(HAL, _so101_hal_on_fake_bus(frozenset()))
+        node._safety_status_sub = node.create_subscription(
+            SafetyStatus, "/openral/safety_status", lambda _: None, 1
+        )
+        node._safety_status_sub.destroy()
+        try:
+            node._on_estop(object())
+            assert node._estopped
+            assert node._downstream_stop_fields()["downstream_stop"] == "acknowledged"
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_a_lowering_that_cannot_start_when_the_launch_is_gone_is_a_full_stop() -> None:
+    """The launch is gone and the torque watcher died with an error of its own."""
+    from openral_hal.so100_follower import SO100FollowerHAL
+    from openral_msgs.msg import SafetyStatus
+
+    def broken() -> bool:
+        raise OSError("no watcher")
+
+    rclpy.init()
+    try:
+        node = ManifestHALLifecycleNode("openral_hal_so101_follower")
+        hal = cast(SO100FollowerHAL, _so101_hal_on_fake_bus(frozenset()))
+        hal.start_lowering = broken  # type: ignore[method-assign]
+        node._hal = cast(HAL, hal)
+        try:
+            node._on_safety_status(SafetyStatus(stop_epoch=100, latched=False))
+            gone = SafetyStatus(
+                stop_epoch=101, latched=True, drop_reason=SafetyStatus.DROP_OUTPUT_GONE
+            )
+            node._on_safety_status(gone)
+            assert node._estopped
+            assert node._downstream_stop_fields()["downstream_stop"] == "acknowledged"
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_a_lowering_that_cannot_start_is_a_full_stop() -> None:
+    """The torque watcher died with an error of its own when the process is told to end."""
+    from openral_hal.so100_follower import SO100FollowerHAL
+
+    def broken() -> bool:
+        raise OSError("no watcher")
+
+    rclpy.init()
+    try:
+        node = ManifestHALLifecycleNode("openral_hal_so101_follower")
+        hal = cast(SO100FollowerHAL, _so101_hal_on_fake_bus(frozenset()))
+        hal.start_lowering = broken  # type: ignore[method-assign]
+        node._hal = cast(HAL, hal)
+        try:
+            assert not node.start_lowering_for_exit()  # so main() goes on to disconnect() ...
+            node._on_estop(object())  # ... and a stop before that is the full one
+            assert node._estopped
+            assert node._downstream_stop_fields()["downstream_stop"] == "acknowledged"
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
 def test_estopped_observable_real_hal_keeps_publishing_and_a_release_resumes_it() -> None:
     """A real HAL whose stop leaves a read path (``EStopObservableHAL``) stays visible.
 

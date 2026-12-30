@@ -62,6 +62,62 @@ def test_a_release_is_honoured_only_when_it_covers_every_stop_received(
     assert last is honoured
 
 
+_AT = BASE * 1000  # ns: when the kernel latched because its launch is gone
+_COPY = _AT + 1_000_000  # the kernel sends its own /openral/estop within 18 ms (measured)
+
+
+@pytest.mark.parametrize(
+    ("events", "counted", "stops"),
+    [
+        (["status", _COPY], [False], 1),
+        (["status", _COPY, "status"], [False], 1),  # its 1 Hz repeat
+        (["status", _AT - 200_000], [False], 1),  # a repeat took the place of the first status
+        # The copy is lost: a press is a press.
+        (["status", _AT + 300_000_000], [True], 2),
+        (["status", _AT - 300_000_000], [True], 2),
+        (["status", 0], [True], 2),  # nothing says when it was sent
+        # A press between the status and the copy: one is taken for the copy, never both.
+        (["status", _AT + 500_000, _COPY], [False, True], 2),
+        (["status", _AT - 300_000_000, _COPY], [True, False], 2),  # sent before, came between
+        # The copy first: counted, so the status has none left to expect.
+        ([_COPY, "status"], [True], 1),
+        ([_COPY, "status", _COPY + 1], [True, True], 2),
+        # Two presses.
+        (["status", _COPY, _AT + 300_000_000, _AT + 900_000_000], [False, True, True], 3),
+    ],
+)
+def test_only_the_kernels_own_copy_of_a_launch_gone_stop_does_not_count(
+    events: list[object], counted: list[bool], stops: int
+) -> None:
+    """Reported back as one more stop it would raise the count, and an arm that is being lowered
+    for it would fall. In doubt it counts: a swallowed press would be worse."""
+    gate = _gate()
+    got = []
+    for event in events:
+        if event == "status":
+            gate.note_status(latched=True, stop_epoch=BASE + 1, launch_gone_at_ns=_AT)
+        else:
+            assert isinstance(event, int)
+            got.append(gate.note_stop(sent_ns=event))
+    assert got == counted
+    assert gate.floor == BASE + stops
+
+
+def test_the_copy_of_any_other_latch_counts() -> None:
+    """Every other stop reason: the kernel's own copy counts as it always did."""
+    gate = _gate()
+    gate.note_status(latched=True, stop_epoch=BASE + 1)
+    assert gate.note_stop(sent_ns=_COPY)
+    assert gate.unheard_floor(latched=True) == BASE + 2
+
+
+def test_a_release_forgets_the_copy() -> None:
+    gate = _gate()
+    gate.note_status(latched=True, stop_epoch=BASE + 1, launch_gone_at_ns=_AT)
+    assert gate.accept_release(BASE + 1)
+    assert gate.note_stop(sent_ns=_COPY)
+
+
 def test_a_newer_latched_status_latches_and_a_republished_old_one_does_not() -> None:
     gate = _gate()
     assert gate.note_status(latched=True, stop_epoch=BASE + 1)

@@ -29,6 +29,7 @@ __all__ = [
     "HALHealthProvider",
     "HALHealthReport",
     "LifecycleEStopHAL",
+    "LowerableHAL",
     "ResettableLifecycleEStopHAL",
 ]
 
@@ -128,6 +129,25 @@ class EStopObservableHAL(Protocol):
             ROSRuntimeError: No read path is open (e.g. the stop was not proven,
                 so the transport was closed). The node then skips the tick.
         """
+        ...
+
+
+@runtime_checkable
+class LowerableHAL(Protocol):
+    """Optional extension: a brakeless arm that can end by sinking instead of falling.
+
+    The lifecycle node uses it only for an end that is nobody's stop: a signal, or a launch
+    that is gone. An e-stop never does. While ``lowering``, ``estop()`` and ``disconnect()``
+    must cut at once.
+    """
+
+    @property
+    def lowering(self) -> bool:
+        """Whether the arm is on its way down now."""
+        ...
+
+    def start_lowering(self) -> bool:
+        """Give the arm away to be lowered and end; ``False`` when the caller must stop it."""
         ...
 
 

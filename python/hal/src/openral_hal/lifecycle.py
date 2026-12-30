@@ -106,6 +106,11 @@ _MAX_CARRIED_SAMPLE_AGE_NS = 5_000_000_000
 # Sim: a simulator may close slowly, but within the 12 s ``openral deploy`` waits before SIGKILL.
 _REAL_DISCONNECT_LIMIT_S = 5.0
 _SIM_DISCONNECT_LIMIT_S = 10.0
+# The same while an arm is lowered first. Not needed for the arm, which another process lowers,
+# but for hearing an e-stop meanwhile. Below the 10 s after which ``ros2 launch`` kills.
+# The HAL cuts torque itself after 6 s when the torque watcher hangs, which may take 3.6 s.
+_LOWERING_EXIT_LIMIT_S = 9.8
+_LOWERING_POLL_S = 0.05
 _SELF_FILTER_PERIOD_HANDOFF_TIMEOUT_ATTEMPTS = 50  # 10 s at the 0.2 s retry interval
 
 
@@ -660,6 +665,15 @@ def make_lifecycle_main(
     return main
 
 
+def _take_waiting(sub: Any) -> list[Any]:  # noqa: ANN401  # reason: rclpy subscription
+    """Every message that waits for this subscription now, oldest first."""
+    taken = []
+    with sub.handle:
+        while (one := sub.handle.take_message(sub.msg_type, sub.raw)) is not None:
+            taken.append(one[0])
+    return taken
+
+
 def _run_hal_node(build_node: Callable[[], Any]) -> None:
     """Run a HAL node until a signal ends it, then disconnect its HAL and exit.
 
@@ -708,6 +722,10 @@ def _run_hal_node(build_node: Callable[[], Any]) -> None:
     def disconnect() -> None:
         nonlocal disconnected
         limit_exit()
+        # An arm without brakes sinks first, and an e-stop is still heard (``LowerableHAL``).
+        if real and node.start_lowering_for_exit():
+            signal.setitimer(signal.ITIMER_REAL, _LOWERING_EXIT_LIMIT_S)
+            node.spin_while_lowering()
         node.shutdown_hal()
         disconnected = True
         signal.setitimer(signal.ITIMER_REAL, 0)
@@ -923,6 +941,10 @@ if _ROS2_AVAILABLE:
             self._estopped: bool = False
             # Latched, and the HAL's own stop has not run to its end.
             self._hal_stop_owed: bool = False
+            # The arm is being lowered (``LowerableHAL``) for the kernel's stop with this count;
+            # 0: for the end of this process. Anything newer cuts at once.
+            self._lowering_for: int | None = None
+            self._lowering_timer: Any = None
             # Set while configured but not active: a release is kept for the next activate,
             # so an inactive robot can be stopped but never re-energised.
             self._holds_releases: bool = False
@@ -1285,7 +1307,10 @@ if _ROS2_AVAILABLE:
             )
             self._estop_pub = self.create_publisher(Empty, "/openral/estop", estop_qos)
             self._estop_sub = self.create_subscription(
-                Empty, "/openral/estop", self._on_estop, estop_qos
+                Empty,
+                "/openral/estop",
+                lambda msg, info: self._on_estop(msg, int(info["source_timestamp"])),
+                estop_qos,
             )
             # The safety kernel's release (ADR-0140): published on every reset or jog start
             # it accepts, naming the newest stop it covers. Without it this node would stay
@@ -1624,6 +1649,42 @@ if _ROS2_AVAILABLE:
         def on_shutdown(self, state: object) -> TransitionCallbackReturn:
             """Force-disconnect on shutdown — mirrors ``on_cleanup``."""
             return self.on_cleanup(state)
+
+        def _start_lowering(self) -> bool:
+            from openral_hal.protocol import LowerableHAL
+
+            try:
+                return isinstance(self._hal, LowerableHAL) and self._hal.start_lowering()
+            except Exception as exc:  # reason: whatever it is, the caller then stops at once
+                self.get_logger().error(f"openral_hal.lowering_not_started: {exc}")
+                return False
+
+        def start_lowering_for_exit(self) -> bool:
+            """This process was told to end: lower a brakeless arm, if it holds one up."""
+            if self._lowering_for is not None:
+                return True
+            if self._estopped or not self._start_lowering():
+                return False
+            self._estopped = True  # no further command, and any stop from here on cuts
+            self._lowering_for = 0
+            return True
+
+        def spin_while_lowering(self) -> None:
+            """Keep hearing an e-stop until the arm is down."""
+            executor = rclpy.get_global_executor()
+            executor.add_node(self)
+            try:
+                while executor.context.ok() and getattr(self._hal, "lowering", False):
+                    executor.spin_once(timeout_sec=_LOWERING_POLL_S)
+            finally:
+                executor.remove_node(self)
+
+        def _poll_lowering(self) -> None:
+            """Ask the HAL about its lowering until it is over: that is what ends a hung one."""
+            timer = self._lowering_timer
+            if timer is not None and not getattr(self._hal, "lowering", False):
+                self._lowering_timer = None
+                self.destroy_timer(timer)
 
         def shutdown_hal(self) -> None:
             """Disconnect the HAL on a signal-driven process teardown.
@@ -2387,10 +2448,31 @@ if _ROS2_AVAILABLE:
                 )
             return applied
 
-        def _on_estop(self, _msg: object) -> None:
+        def _on_estop(self, _msg: object, sent_ns: int = 0) -> None:
             """Latch and invoke downstream stop for HALs that explicitly opt in."""
-            self._stop_gate.note_stop()  # every copy counts, latched already or not (ADR-0140)
-            self._latch_for_stop()
+            self._read_reason_for_stop()
+            # Every copy counts, latched already or not (ADR-0140), except the kernel's own one
+            # of the stop for which this node is latched, and may be lowering its arm.
+            if self._stop_gate.note_stop(sent_ns=sent_ns) or not self._estopped:
+                self._latch_for_stop()
+
+        def _read_reason_for_stop(self) -> None:
+            """Handle a kernel status that waits behind the e-stop it explains.
+
+            The kernel says why it stops just before it does. When both wait, the executor hands
+            over the e-stop first, and an arm that may sink would fall. Never fails: the stop
+            comes next.
+            """
+            from openral_hal.protocol import LowerableHAL
+
+            sub = self._safety_status_sub
+            if sub is None or self._estopped or not isinstance(self._hal, LowerableHAL):
+                return
+            try:
+                for status in _take_waiting(sub):
+                    self._on_safety_status(status)
+            except Exception as exc:  # reason: whatever it is, the stop must follow
+                self.get_logger().error(f"openral_hal.stop_reason_unread: {exc}")
 
         def _report_stop_held(self) -> None:
             """Tell the kernel of a stop this node holds that the kernel has not counted."""
@@ -2400,18 +2482,37 @@ if _ROS2_AVAILABLE:
 
         def _on_safety_status(self, msg: object) -> None:
             """Latch for a kernel stop newer than the last release honoured (ADR-0140)."""
-            if self._stop_gate.note_status(
-                latched=bool(getattr(msg, "latched", False)),
-                stop_epoch=int(getattr(msg, "stop_epoch", 0)),
-            ):
-                self._latch_for_stop()
+            from openral_core.stop_epoch import launch_gone_at_ns
 
-        def _latch_for_stop(self) -> None:
-            """Latch and stop; idempotent while latched."""
+            stop_epoch = int(getattr(msg, "stop_epoch", 0))
+            launch_gone_at = launch_gone_at_ns(msg)
+            if not self._stop_gate.note_status(
+                latched=bool(getattr(msg, "latched", False)),
+                stop_epoch=stop_epoch,
+                launch_gone_at_ns=launch_gone_at,
+            ):
+                return
+            if self._lowering_for is not None and stop_epoch <= self._lowering_for:
+                return  # its 1 Hz repeat
+            # Whoever started the deploy is gone. That is nobody's e-stop: no hurry, so an arm
+            # without brakes may sink.
+            self._latch_for_stop(lower_for=None if launch_gone_at is None else stop_epoch)
+
+        def _latch_for_stop(self, *, lower_for: int | None = None) -> None:
+            """Latch and stop; idempotent while latched, except that it ends a lowering.
+
+            ``lower_for``: the count of a stop for which a ``LowerableHAL`` may let its arm sink.
+            """
             from openral_hal.protocol import FinishEStopHAL
 
             self._release_held = False  # granted before this stop
             if self._estopped:
+                if self._lowering_for is not None:
+                    self._lowering_for = None
+                    self._hal_stop_owed = True
+                    self._invoke_hal_estop()
+                    self._hal_stop_owed = False
+                    self.get_logger().error("openral_hal.estop_received; lowering cut short.")
                 return
             self._hal_stop_owed = True
             self._estopped = True
@@ -2428,13 +2529,24 @@ if _ROS2_AVAILABLE:
             # (the early return in `_invoke_hal_estop`) — an uncounted e-stop
             # is exactly the blind spot this exists to close.
             try:
-                self._invoke_hal_estop()
-                # An interrupt can come back as an error of rclpy, which the HAL reports as a
-                # stop that is not acknowledged.
-                self._hal_stop_owed = (
-                    isinstance(self._hal, FinishEStopHAL)
-                    and self._downstream_stop_fields()["downstream_stop"] == "unacknowledged"
-                )
+                if lower_for is not None and self._start_lowering():
+                    self._lowering_for = lower_for
+                    from rclpy.clock import Clock, ClockType
+
+                    self._lowering_timer = self.create_timer(
+                        _LOWERING_POLL_S,
+                        self._poll_lowering,
+                        clock=Clock(clock_type=ClockType.STEADY_TIME),
+                    )
+                    self._hal_stop_owed = False  # the torque watcher finishes it
+                else:
+                    self._invoke_hal_estop()
+                    # An interrupt can come back as an error of rclpy, which the HAL reports as a
+                    # stop that is not acknowledged.
+                    self._hal_stop_owed = (
+                        isinstance(self._hal, FinishEStopHAL)
+                        and self._downstream_stop_fields()["downstream_stop"] == "unacknowledged"
+                    )
                 self._stop_stale_motion("estop")
             finally:
                 self._discard_staged_slots("estop")

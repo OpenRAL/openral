@@ -811,29 +811,30 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
 
 ### `python/core/src/openral_core/stop_epoch.py`
 
-- `PASSTHROUGH_FRAME_ID: Final[str]` (L57) — the `header.frame_id` in every `SafetyStatus` of `SafetyPassthroughNode` (the kernel leaves it empty): on a real robot the runner does not take that node for the kernel.
-- `STOP_HELD_TOPIC: Final[str]` (L61) — `/openral/stop_held` (`std_msgs/UInt64`): the stop count a latched HAL or runner holds and the kernel has not shown; the kernel latches and takes it.
-- `STOP_HELD_PERIOD_S: Final[float]` (L63) — 0.2 s between reports, below the kernel's reset cooldown.
-- `ENDED_GOAL_LISTED_S: Final[float]` (L68) — 900 s: how long the runner's `ExecuteRskill` server goes on listing an ended goal (its `result_timeout`). The deadman keeps watching a younger goal that a status does not list.
+- `PASSTHROUGH_FRAME_ID: Final[str]` (L63) — the `header.frame_id` in every `SafetyStatus` of `SafetyPassthroughNode` (the kernel leaves it empty): on a real robot the runner does not take that node for the kernel.
+- `STOP_HELD_TOPIC: Final[str]` (L67) — `/openral/stop_held` (`std_msgs/UInt64`): the stop count a latched HAL or runner holds and the kernel has not shown; the kernel latches and takes it.
+- `STOP_HELD_PERIOD_S: Final[float]` (L69) — 0.2 s between reports, below the kernel's reset cooldown.
+- `ENDED_GOAL_LISTED_S: Final[float]` (L74) — 900 s: how long the runner's `ExecuteRskill` server goes on listing an ended goal (its `result_timeout`). The deadman keeps watching a younger goal that a status does not list.
+- `def launch_gone_at_ns(status) -> int | None` (L83) — when the kernel sent a `SafetyStatus` latched with `DROP_OUTPUT_GONE`; `None` for every other status.
 
-- `START_GATE_NODE: Final[str]` (L197) — `openral_start_gate`, the node of `tools/wait_for_free_kernel.py`: on the graph while a deploy holds its robot's driver back until the kernel is reset. `openral estop reset` then says that the driver starts.
-- `class StopEpochGate` — ADR-0140: one latching node's view of the kernel's stop count (`SafetyStatus.stop_epoch`), deciding which `/openral/estop_cleared` (`openral_msgs/EstopCleared`) may release it. `note_stop` moves the floor one past everything heard so far; a release whose `stop_epoch` is below that floor (granted before a stop this node holds) is refused. Not thread-safe. (L71)
-  - **(property)** `floor -> int` — the lowest `stop_epoch` a release must carry to be honoured now. (L110)
-  - `unheard_floor(self, *, latched) -> int | None` (L169) — what a latched node publishes on `STOP_HELD_TOPIC`: its floor while the kernel's newest count is below it, else `None`.
-  - `note_stop(self) -> None` — record one `/openral/estop` message (every copy counts). (L114)
-  - `note_status(self, *, latched, stop_epoch) -> bool` — record a kernel status; `True` when a latched status names a stop newer than the last release honoured (the node must latch). An unlatched status moves the base forward only while no received stop is unreleased (a newer stop may overtake it, #881 review). One status that the release of a later stop overtook does not take the count back (#926 review). `stop_epoch` 0 changes nothing. (L123)
-  - `missed_stop(self, stop_epoch) -> bool` — whether a release or an unlatched status shows a stop this node never heard (the count moved on while it held nothing). Asked before `note_status` / `accept_release`; the first count is only the baseline. (L151)
-  - `accept_release(self, stop_epoch) -> bool` — whether to honour a release; records it when honoured. (L159)
+- `START_GATE_NODE: Final[str]` (L253) — `openral_start_gate`, the node of `tools/wait_for_free_kernel.py`: on the graph while a deploy holds its robot's driver back until the kernel is reset. `openral estop reset` then says that the driver starts.
+- `class StopEpochGate` — ADR-0140: one latching node's view of the kernel's stop count (`SafetyStatus.stop_epoch`), deciding which `/openral/estop_cleared` (`openral_msgs/EstopCleared`) may release it. `note_stop` moves the floor one past everything heard so far; a release whose `stop_epoch` is below that floor (granted before a stop this node holds) is refused. Not thread-safe. (L102)
+  - **(property)** `floor -> int` — the lowest `stop_epoch` a release must carry to be honoured now. (L148)
+  - `unheard_floor(self, *, latched) -> int | None` (L225) — what a latched node publishes on `STOP_HELD_TOPIC`: its floor while the kernel's newest count is below it, else `None`.
+  - `note_stop(self, *, sent_ns=0) -> bool` — record one `/openral/estop` message, sent at `sent_ns` (every copy counts). `False` only for the kernel's own copy of its stop for a gone launch: the first one sent within 0.1 s of that status, if no stop came before it. (L152)
+  - `note_status(self, *, latched, stop_epoch, launch_gone_at_ns=None) -> bool` — record a kernel status; `True` when a latched status names a stop newer than the last release honoured (the node must latch). An unlatched status moves the base forward only while no received stop is unreleased (a newer stop may overtake it, #881 review). One status that the release of a later stop overtook does not take the count back (#926 review). `stop_epoch` 0 changes nothing. (L168)
+  - `missed_stop(self, stop_epoch) -> bool` — whether a release or an unlatched status shows a stop this node never heard (the count moved on while it held nothing). Asked before `note_status` / `accept_release`; the first count is only the baseline. (L205)
+  - `accept_release(self, stop_epoch) -> bool` — whether to honour a release; records it when honoured. (L213)
 
-- `restarted_between(known, now) -> bool` (L183) — Whether two `stop_epoch` counts are of two kernels, or of one configured anew (its count starts at its clock in microseconds).
-- `class KernelStatus(NamedTuple)` (L203) — The newest `/openral/safety_status` as a stop acknowledgement: `received` (how many came), `latched`, `stop_epoch`.
-  - **(property)** `is_free -> bool` (L212) — Not latched, and not merely opened by a jog session.
-  - `acknowledges_after(self, before) -> bool` (L223) — Newer than `before`, latched, and the kernel's stop count advanced; a kernel latched before the stop is not enough.
-- `class UnansweredReset(asked: KernelStatus, timed_out: KernelStatus)` (L241) — What a reset whose answer never came did. Wait up to `WAIT_S`. Shared by `openral estop reset` and the dashboard's `estop_reset`.
-  - `by(self, status, now_s) -> bool | None` (L277) — `True` released, `False` still stopped (needs a second status 0.5 s or more after the first), `None` not known (treat as released; also a restarted kernel's status).
-- `class StopAcknowledgement(before: KernelStatus)` (L300) — Whether the kernel acted on a stop published after it was made. Shared by the dashboard's E-STOP, `openral jog start` stopping again and `StopRepeater`.
-  - `by(self, status) -> bool` (L324) — Asked with the newest status; the first status ever only sets the base (it may be an old durable sample), and so does a status with a lower count (the kernel restarted with an earlier clock).
-  - `by_release(self, stop_epoch, reason) -> bool` (L337) — Whether an `EstopCleared` shows a stop counted since, then released; a `not_latched` grant proves none.
+- `restarted_between(known, now) -> bool` (L239) — Whether two `stop_epoch` counts are of two kernels, or of one configured anew (its count starts at its clock in microseconds).
+- `class KernelStatus(NamedTuple)` (L259) — The newest `/openral/safety_status` as a stop acknowledgement: `received` (how many came), `latched`, `stop_epoch`.
+  - **(property)** `is_free -> bool` (L268) — Not latched, and not merely opened by a jog session.
+  - `acknowledges_after(self, before) -> bool` (L279) — Newer than `before`, latched, and the kernel's stop count advanced; a kernel latched before the stop is not enough.
+- `class UnansweredReset(asked: KernelStatus, timed_out: KernelStatus)` (L297) — What a reset whose answer never came did. Wait up to `WAIT_S`. Shared by `openral estop reset` and the dashboard's `estop_reset`.
+  - `by(self, status, now_s) -> bool | None` (L333) — `True` released, `False` still stopped (needs a second status 0.5 s or more after the first), `None` not known (treat as released; also a restarted kernel's status).
+- `class StopAcknowledgement(before: KernelStatus)` (L356) — Whether the kernel acted on a stop published after it was made. Shared by the dashboard's E-STOP, `openral jog start` stopping again and `StopRepeater`.
+  - `by(self, status) -> bool` (L380) — Asked with the newest status; the first status ever only sets the base (it may be an old durable sample), and so does a status with a lower count (the kernel restarted with an earlier clock).
+  - `by_release(self, stop_epoch, reason) -> bool` (L393) — Whether an `EstopCleared` shows a stop counted since, then released; a `not_latched` grant proves none.
 
 ### `python/core/src/openral_core/sidecar_identity.py`
 _Which sidecar process a request is for, and whether the reply comes from that one. Shared by `openral_sim.sidecar.SidecarClient` and `ZmqSidecarMixin`; the servers in `tools/` put `identity` into every reply._

@@ -361,7 +361,8 @@ The release names the newest stop it covers. A HAL or runner that holds a newer
 stop refuses it and stays latched (`estop_clear_refused` in its log). Use the CLI
 or the dashboard rather than the bare service call: they record who reset the
 robot, and the CLI's `--robot` finds the right ROS domain. Exit code 1 means the
-kernel refused the reset, usually because its cooldown has not passed. If the
+kernel refused the reset; the message says why. A cooldown passes. If whoever
+started the kernel is gone, end the deploy and start it again. If the
 kernel's answer is lost, both go by the kernel's next statuses. When those do not tell
 (none came, or the kernel was restarted), they say that the state is unknown (exit code
 3): treat the robot as free to move until the status keeps saying stopped.

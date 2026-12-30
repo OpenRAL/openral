@@ -9,6 +9,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -16,10 +17,12 @@
 #include <functional>
 #include <iomanip>
 #include <limits>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <opentelemetry/common/attribute_value.h>
 #include <opentelemetry/context/runtime_context.h>
@@ -400,6 +403,64 @@ bool decode_attached_primitive(const openral_msgs::msg::AttachedCollisionPrimiti
 }
 
 }  // namespace
+
+// Log lines made during a check and written when the check is over, so that a stop found by
+// the same check never waits for them. Allocates nothing.
+class LateLines {
+public:
+  explicit LateLines(rclcpp::Logger logger) : logger_(std::move(logger)) {}
+  ~LateLines() {
+    for (std::size_t i = 0; i < n_; ++i) {
+      const char* const text = lines_[i].text.data();
+      if (lines_[i].warn) {
+        RCLCPP_WARN(logger_, "%s", text);
+      } else {
+        RCLCPP_INFO(logger_, "%s", text);
+      }
+    }
+    if (lost_ > 0) {
+      RCLCPP_WARN(logger_, "safety.lines_lost n=%zu: too many in one check", lost_);
+    }
+  }
+  LateLines(const LateLines&) = delete;
+  LateLines& operator=(const LateLines&) = delete;
+  LateLines(LateLines&&) = delete;
+  LateLines& operator=(LateLines&&) = delete;
+
+  __attribute__((format(printf, 2, 3))) void info(const char* format, ...) noexcept {
+    va_list args;
+    va_start(args, format);
+    add(false, format, args);
+    va_end(args);
+  }
+  __attribute__((format(printf, 2, 3))) void warn(const char* format, ...) noexcept {
+    va_list args;
+    va_start(args, format);
+    add(true, format, args);
+    va_end(args);
+  }
+
+private:
+  struct Line {
+    std::array<char, 512> text;
+    bool warn;
+  };
+
+  void add(bool warn, const char* format, va_list args) noexcept {
+    if (n_ == lines_.size()) {
+      ++lost_;
+      return;
+    }
+    Line& line = lines_[n_++];
+    std::vsnprintf(line.text.data(), line.text.size(), format, args);
+    line.warn = warn;
+  }
+
+  rclcpp::Logger logger_;
+  std::array<Line, 16> lines_;  // left unset on purpose: made once per chunk
+  std::size_t n_{0};
+  std::size_t lost_{0};
+};
 
 SafetyKernelLifecycleNode::SafetyKernelLifecycleNode(const std::string& node_name,
                                                      const rclcpp::NodeOptions& options)
@@ -1733,6 +1794,8 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
 
   diagnostics_timer_ = this->create_wall_timer(
       std::chrono::seconds(1), std::bind(&SafetyKernelLifecycleNode::publish_diagnostics, this));
+  output_timer_ = this->create_wall_timer(
+      std::chrono::milliseconds(500), std::bind(&SafetyKernelLifecycleNode::watch_output, this));
 
   return CallbackReturn::SUCCESS;
 }
@@ -1812,6 +1875,7 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
     last_drop_reason_ = "jog_idle";
   }
   diagnostics_timer_.reset();
+  output_timer_.reset();
   voxel_grid_.provider_gate = ProviderGate{};
   provider_replaces_region_ = false;
   if (jog_active_) {
@@ -2078,6 +2142,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
     const bool rows_full_dof = view.n_dof >= collision_required_dof_ && view.flat_data != nullptr;
     if (geom_enabled &&
         ((is_position && rows_full_dof) || (is_velocity && rows_full_dof) || is_cartesian)) {
+      LateLines late{this->get_logger()};  // written when this block is left: a stop is out by then
       // World/seed availability gate: a chunk we cannot verify against a fresh
       // world model — or, for a seed-requiring mode, a fresh+complete measured
       // state — is dropped (fail-closed) but NOT latched; motion resumes once a
@@ -2198,14 +2263,14 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           // Both ways, as the peer grid's: a world stamped further ahead than the
           // budget is from a clock that disagrees with this one and would never age.
           if (std::abs(data_age_ms) > world_voxel_data_age_budget_s_ * 1e3) {
-            RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
-                                 "safety.voxel_stale data_age_ms=%.0f budget_ms=%.0f", data_age_ms,
-                                 world_voxel_data_age_budget_s_ * 1e3);
             // The magnitude the gate used; the direction in the reason (the span keeps the sign).
             unavailable(data_age_ms < 0.0 ? "voxel_from_future" : "voxel_stale",
                         openral_msgs::msg::SafetyStatus::DROP_VOXEL_UNAVAILABLE,
                         "/openral/world_voxels", std::abs(data_age_ms),
                         world_voxel_data_age_budget_s_ * 1e3);
+            RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                                 "safety.voxel_stale data_age_ms=%.0f budget_ms=%.0f", data_age_ms,
+                                 world_voxel_data_age_budget_s_ * 1e3);
             return;
           }
         } else {
@@ -2557,8 +2622,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             update_support_contact_witnesses(attached_model_, collision_scratch_, voxel_grid_,
                                              support_witness_live_, attached_collision_margin_m_);
         if (support_witness_live_ != before) {
-          RCLCPP_INFO(this->get_logger(), "safety.support_witness_separated live=0x%x was=0x%x",
-                      static_cast<unsigned>(support_witness_live_), static_cast<unsigned>(before));
+          late.info("safety.support_witness_separated live=0x%x was=0x%x",
+                    static_cast<unsigned>(support_witness_live_), static_cast<unsigned>(before));
         }
       }
       voxel_grid_.support_witness_live = support_witness_live_;
@@ -2587,7 +2652,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
                             link.t.y + link.r[3] * p.x + link.r[4] * p.y + link.r[5] * p.z,
                             link.t.z + link.r[6] * p.x + link.r[7] * p.y + link.r[8] * p.z};
           if (!grasp_region_contains(grasp_region_, origin)) {
-            retire_grasp_declaration("handover_exit");
+            retire_grasp_declaration("handover_exit", &late);
             grasp_live = false;
           }
         }
@@ -2619,7 +2684,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
       if (provider_ != nullptr) {
         // The cover check first (once per grid; the provider's cover hold is decided in it), so
         // every view carries this grid's `cover_ok`.
-        const bool tracked_frame_ok = tracked_n_ > 0 && refresh_tracked_cover();
+        const bool tracked_frame_ok = tracked_n_ > 0 && refresh_tracked_cover(late);
         std::size_t n_view = 0;
         provider_view_index_.fill(-1);
         for (std::size_t i = 0; i < tracked_n_ && n_view < provider_tracked_.size(); ++i) {
@@ -2774,15 +2839,14 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         if (l < workspace_last_warn_.size() &&
             wall - workspace_last_warn_[l] >= std::chrono::seconds(1)) {
           workspace_last_warn_[l] = wall;
-          RCLCPP_WARN(this->get_logger(),
-                      "safety.workspace_contact link=%s%s cell=%d depth_mm=%.1f "
-                      "speed_mps=%.3f speed_source=%s max_mps=%g lead_m=%.4f "
-                      "lead_allow_m=%.4f max_lead_m=%g pairs=%d step=%d target=%s",
-                      who, link_name(hit.workspace_link).c_str(), hit.workspace_cell,
-                      std::max(0.0, -hit.workspace_min_distance) * 1e3, speed,
-                      ws_speed_measured_row_ ? "measured" : "commanded", workspace_max_speed_mps_,
-                      lead, ws_lead_allow_m_, workspace_max_lead_m_, hit.workspace_pairs, step,
-                      workspace_target_.c_str());
+          late.warn("safety.workspace_contact link=%s%s cell=%d depth_mm=%.1f "
+                    "speed_mps=%.3f speed_source=%s max_mps=%g lead_m=%.4f "
+                    "lead_allow_m=%.4f max_lead_m=%g pairs=%d step=%d target=%s",
+                    who, link_name(hit.workspace_link).c_str(), hit.workspace_cell,
+                    std::max(0.0, -hit.workspace_min_distance) * 1e3, speed,
+                    ws_speed_measured_row_ ? "measured" : "commanded", workspace_max_speed_mps_,
+                    lead, ws_lead_allow_m_, workspace_max_lead_m_, hit.workspace_pairs, step,
+                    workspace_target_.c_str());
         }
         span->SetAttribute("safety.workspace_contact_pairs",
                            static_cast<int64_t>(workspace_chunk_pairs));
@@ -2811,12 +2875,10 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         const auto wall = std::chrono::steady_clock::now();
         if (wall - provider_last_warn_ >= std::chrono::seconds(1)) {
           provider_last_warn_ = wall;
-          RCLCPP_WARN(this->get_logger(),
-                      "safety.exemption_provider_contact provider=%s link=%s%s other=%d "
-                      "depth_mm=%.1f pairs=%d step=%d",
-                      provider_->name(), who, link_name(hit.provider_link).c_str(),
-                      hit.provider_cell, -hit.provider_min_distance * 1e3, hit.provider_pairs,
-                      step);
+          late.warn("safety.exemption_provider_contact provider=%s link=%s%s other=%d "
+                    "depth_mm=%.1f pairs=%d step=%d",
+                    provider_->name(), who, link_name(hit.provider_link).c_str(), hit.provider_cell,
+                    -hit.provider_min_distance * 1e3, hit.provider_pairs, step);
         }
       };
       // `workspace_prev`: the hand links' poses at the previous row of the same
@@ -3001,13 +3063,13 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             // force numbers travel in the log line below instead.
             fhit.min_distance = std::numeric_limits<double>::infinity();
             fhit.sweep_min_distance = std::numeric_limits<double>::infinity();
+            report("world", WsName{'a', force.object_index}, WsName{'f', 0}, step, fhit);
             RCLCPP_ERROR(this->get_logger(),
                          "safety.contact_force_gate object=%s target=%s magnitude_n=%g "
                          "threshold_n=%g step=%d",
                          attached_label(force.object_index).c_str(),
                          place_declaration_target_.c_str(), force.magnitude_n, force.threshold_n,
                          step);
-            report("world", WsName{'a', force.object_index}, WsName{'f', 0}, step, fhit);
             return true;
           }
         }
@@ -3557,6 +3619,15 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             return;
           }
           if (as_is) {
+            // Stops as before, on the dry run's own first trip: reported as recorded,
+            // at the configuration and hand readings it was measured at, not re-checked
+            // (#349 review F: no re-run, no second disclosure).
+            const WsTrip t = ws_first_trip_;
+            std::copy(ws_trip_q_.begin(), ws_trip_q_.end(), q_fk_.begin());
+            voxel_grid_.workspace_region.hand_speed_mps = t.hand_speed_mps;
+            voxel_grid_.workspace_region.hand_lead_m = t.hand_lead_m;
+            ws_speed_measured_row_ = t.speed_measured;
+            report(t.kind, t.a, t.b, t.step, t.hit);
             if (slowed) {
               RCLCPP_WARN_THROTTLE(
                   this->get_logger(), *this->get_clock(), 1000,
@@ -3572,15 +3643,6 @@ void SafetyKernelLifecycleNode::on_candidate_action(
                                    workspace_measured_speed_mps_,
                                    trip_str(ws_refused_trip_).c_str());
             }
-            // Stops as before, on the dry run's own first trip: reported as recorded,
-            // at the configuration and hand readings it was measured at, not re-checked
-            // (#349 review F: no re-run, no second disclosure).
-            const WsTrip t = ws_first_trip_;
-            std::copy(ws_trip_q_.begin(), ws_trip_q_.end(), q_fk_.begin());
-            voxel_grid_.workspace_region.hand_speed_mps = t.hand_speed_mps;
-            voxel_grid_.workspace_region.hand_lead_m = t.hand_lead_m;
-            ws_speed_measured_row_ = t.speed_measured;
-            report(t.kind, t.a, t.b, t.step, t.hit);
             return;
           }
         }
@@ -3824,12 +3886,12 @@ void SafetyKernelLifecycleNode::on_candidate_action(
     } else {
       // Leaving the band is a transition worth one line too, so a reader can
       // see the slowdown end rather than infer it from silence.
+      publish_safe(*msg);
+      annotate_steps();
       if (last_logged_scale_ < 1.0) {
         last_logged_scale_ = 1.0;
         RCLCPP_INFO(this->get_logger(), "safety.collision_scaled scale=1 (cleared the band)");
       }
-      publish_safe(*msg);
-      annotate_steps();
     }
     // #847: a gripper-mode command is in the HAL's gripper units, not the joint's: the
     // kernel no longer knows the jaw's command in joint units, and measured would loosen a
@@ -4163,10 +4225,10 @@ void SafetyKernelLifecycleNode::leave_station(std::int64_t now_ns, const char* r
                   "release=%d",
                   reason, dof, delta, limit, had_grasp ? 1 : 0, had_place ? 1 : 0,
                   had_workspace ? 1 : 0, had_tracked ? 1 : 0, had_release ? 1 : 0);
-    RCLCPP_WARN(this->get_logger(), "safety.station_left %s", line.data());
     ++status_msg_.station_epoch;
     status_msg_.station_detail = line.data();
     publish_safety_status_now();
+    RCLCPP_WARN(this->get_logger(), "safety.station_left %s", line.data());
   }
   if (had_place) {
     RCLCPP_WARN(this->get_logger(), "safety.place_region_dropped reason=%s target=%s", reason,
@@ -4455,8 +4517,8 @@ void SafetyKernelLifecycleNode::trip_force_limit(std::size_t dof, double residua
   const std::string& joint = external_torque_msg_.name[dof];
   last_drop_reason_ = "force";
   fault_latch_ = true;
-  ++stop_epoch_;             // ADR-0140: the /openral/estop published below
-  end_jog_on_stop("force");  // #847: any stop ends a jog session, and its unplayed rows
+  ++stop_epoch_;                             // ADR-0140: the /openral/estop published below
+  const bool jog_ended = end_jog_on_stop();  // #847: any stop ends it, and its unplayed rows
   last_estop_at_ = std::chrono::steady_clock::now();
   clear_workspace_commands(ResetReason::kLatch);
 
@@ -4480,6 +4542,9 @@ void SafetyKernelLifecycleNode::trip_force_limit(std::size_t dof, double residua
   RCLCPP_ERROR(this->get_logger(),
                "safety.force_limit joint=%s external_torque_nm=%g limit_nm=%g rskill_id=%s",
                joint.c_str(), residual_nm, limit_nm, envelope_.rskill_id.c_str());
+  if (jog_ended) {
+    log_jog_ended("force", false);
+  }
 }
 
 void SafetyKernelLifecycleNode::on_estop_message(const std_msgs::msg::Empty::SharedPtr msg,
@@ -4498,7 +4563,7 @@ void SafetyKernelLifecycleNode::on_estop_message(const std_msgs::msg::Empty::Sha
 
 void SafetyKernelLifecycleNode::on_external_estop(const std_msgs::msg::Empty::SharedPtr /*msg*/,
                                                   bool own, bool counted) {
-  end_jog_on_stop("estop");  // #847: any stop ends a jog session, and its unplayed rows
+  const bool jog_ended = end_jog_on_stop();  // #847: any stop ends it, and its unplayed rows
   // The reset / jog cooldown runs from the newest stop received, latched already or not
   // (#877 review); the kernel's own latch publication started it when it latched.
   if (!own || !fault_latch_) {
@@ -4521,6 +4586,9 @@ void SafetyKernelLifecycleNode::on_external_estop(const std_msgs::msg::Empty::Sh
                       kNoCorrelationId);
     RCLCPP_WARN(this->get_logger(), "safety.external_estop_received: latching kernel");
   }
+  if (jog_ended) {
+    log_jog_ended("estop", false);
+  }
 }
 
 void SafetyKernelLifecycleNode::on_stop_held(const std_msgs::msg::UInt64::SharedPtr msg) {
@@ -4529,9 +4597,8 @@ void SafetyKernelLifecycleNode::on_stop_held(const std_msgs::msg::UInt64::Shared
   }
   // A stop that a HAL or runner holds and this kernel never counted. It latches like the
   // /openral/estop it stands for, and the raised count lets the next reset cover it.
-  RCLCPP_WARN(this->get_logger(), "safety.stop_held_reported count=%llu reported=%llu latched=%d",
-              static_cast<unsigned long long>(stop_epoch_),
-              static_cast<unsigned long long>(msg->data), static_cast<int>(fault_latch_));
+  const std::uint64_t count = stop_epoch_;
+  const bool latched = fault_latch_;
   // A jump past half the range could let a later ++stop_epoch_ wrap: it only latches. A count a
   // little ahead is real wherever it is: refused, its reporter could never be released.
   constexpr std::uint64_t kHalf = std::numeric_limits<std::int64_t>::max();
@@ -4541,6 +4608,9 @@ void SafetyKernelLifecycleNode::on_stop_held(const std_msgs::msg::UInt64::Shared
   }
   on_external_estop(nullptr, false, false);
   publish_safety_status_now();  // latched already: the reporter waits for the new count
+  RCLCPP_WARN(this->get_logger(), "safety.stop_held_reported count=%llu reported=%llu latched=%d",
+              static_cast<unsigned long long>(count), static_cast<unsigned long long>(msg->data),
+              static_cast<int>(latched));
 }
 
 void SafetyKernelLifecycleNode::on_estop_reset(
@@ -4555,7 +4625,7 @@ void SafetyKernelLifecycleNode::on_estop_reset(
     return;
   }
   std::string why;
-  if (!reset_cooldown_elapsed(why) || !mark_record_running("", why)) {
+  if (!release_allowed(why) || !mark_record_running("", why)) {
     response->success = false;
     response->message = why;
     return;
@@ -4589,7 +4659,12 @@ void SafetyKernelLifecycleNode::on_estop_reset(
   RCLCPP_INFO(this->get_logger(), "safety.estop_reset succeeded");
 }
 
-bool SafetyKernelLifecycleNode::reset_cooldown_elapsed(std::string& why) const {
+bool SafetyKernelLifecycleNode::release_allowed(std::string& why) const {
+  if (output_.reader_gone()) {
+    why = "whoever started this kernel is gone and nobody reads its output: end this deploy and "
+          "start it again";
+    return false;
+  }
   const auto elapsed = std::chrono::steady_clock::now() - last_estop_at_;
   const auto cooldown = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
       std::chrono::duration<double>(estop_reset_cooldown_s_));
@@ -4650,7 +4725,7 @@ void SafetyKernelLifecycleNode::on_jog_start(
     return;
   }
   std::string why;
-  if (!reset_cooldown_elapsed(why) || !mark_record_running("", why)) {
+  if (!release_allowed(why) || !mark_record_running("", why)) {
     response->success = false;
     response->message = why;
     return;
@@ -4821,12 +4896,12 @@ void SafetyKernelLifecycleNode::play_jog_row() {
   if (std::chrono::duration<double>(std::chrono::steady_clock::now() - jog_play_admitted_at_)
           .count() > kJogMaxRampS) {
     stop_jog_playback();
-    RCLCPP_WARN(this->get_logger(),
-                "safety.jog_ramp_truncated played=%zu of %u rows (past the %g s ramp)",
-                jog_play_next_, static_cast<unsigned>(jog_play_.horizon), kJogMaxRampS);
     set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
                       "operator jog active: only /openral/jog_step moves the robot",
                       kNoCorrelationId, kNoCorrelationId);
+    RCLCPP_WARN(this->get_logger(),
+                "safety.jog_ramp_truncated played=%zu of %u rows (past the %g s ramp)",
+                jog_play_next_, static_cast<unsigned>(jog_play_.horizon), kJogMaxRampS);
     return;
   }
   const std::size_t n = jog_play_.n_dof;
@@ -4945,18 +5020,22 @@ void SafetyKernelLifecycleNode::jog_provider_session(bool open) noexcept {
   }
 }
 
-void SafetyKernelLifecycleNode::end_jog_on_stop(const char* reason) {
+bool SafetyKernelLifecycleNode::end_jog_on_stop() {
   stop_jog_playback();
   jog_session_id_.clear();
   if (!jog_active_) {
-    return;
+    return false;
   }
   jog_active_ = false;
   jog_provider_session(false);
+  return true;
+}
+
+void SafetyKernelLifecycleNode::log_jog_ended(const char* reason, bool relatch) {
   RCLCPP_WARN(this->get_logger(),
-              "safety.jog_ended reason=%s admitted=%llu refused=%llu relatch=0 (the stop latched)",
-              reason, static_cast<unsigned long long>(jog_steps_admitted_),
-              static_cast<unsigned long long>(jog_steps_refused_));
+              "safety.jog_ended reason=%s admitted=%llu refused=%llu relatch=%d", reason,
+              static_cast<unsigned long long>(jog_steps_admitted_),
+              static_cast<unsigned long long>(jog_steps_refused_), static_cast<int>(relatch));
 }
 
 void SafetyKernelLifecycleNode::stop_jog_playback() noexcept {
@@ -4986,17 +5065,9 @@ std::string SafetyKernelLifecycleNode::new_jog_session_id() {
 }
 
 void SafetyKernelLifecycleNode::end_jog(const char* reason, bool relatch) {
-  stop_jog_playback();
-  jog_session_id_.clear();
-  if (!jog_active_) {
+  if (!end_jog_on_stop()) {
     return;
   }
-  jog_active_ = false;
-  jog_provider_session(false);
-  RCLCPP_WARN(this->get_logger(),
-              "safety.jog_ended reason=%s admitted=%llu refused=%llu relatch=%d", reason,
-              static_cast<unsigned long long>(jog_steps_admitted_),
-              static_cast<unsigned long long>(jog_steps_refused_), static_cast<int>(relatch));
   if (relatch) {
     fault_latch_ = true;
     last_drop_reason_ = "jog_idle";
@@ -5008,11 +5079,12 @@ void SafetyKernelLifecycleNode::end_jog(const char* reason, bool relatch) {
                       kNoCorrelationId, kNoCorrelationId);
     std_msgs::msg::Empty estop_msg;
     estop_pub_->publish(estop_msg);
-    return;
+  } else {
+    set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE,
+                      (std::string("operator jog ended: ") + reason).c_str(), kNoCorrelationId,
+                      kNoCorrelationId);
   }
-  set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE,
-                    (std::string("operator jog ended: ") + reason).c_str(), kNoCorrelationId,
-                    kNoCorrelationId);
+  log_jog_ended(reason, relatch);
 }
 
 void SafetyKernelLifecycleNode::refuse_jog_step(const std::string& detail) {
@@ -5043,8 +5115,8 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
   if (msg == nullptr) {
     return;
   }
-  if (fault_latch_) {
-    end_jog_on_stop("latched");
+  if (fault_latch_ && end_jog_on_stop()) {
+    log_jog_ended("latched", false);
   }
   if (!jog_active_) {
     RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
@@ -5243,8 +5315,6 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
     return;
   }
   ++jog_steps_admitted_;
-  RCLCPP_INFO(this->get_logger(), "safety.jog_admitted joint=%s delta_rad=%g rows=%zu",
-              joint.c_str(), delta, horizon);
   // The session stays open until the operator says done (/openral/jog_stop), an E-stop, or
   // the idle timeout: clearance alone never hands the robot back to a policy. Published on
   // every admission, like every refusal: each step's verdict, numbered (refuse_jog_step).
@@ -5255,6 +5325,35 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
   status_msg_.rskill_id = kNoCorrelationId;
   status_msg_.trace_id = kNoCorrelationId;
   publish_safety_status_now();
+  RCLCPP_INFO(this->get_logger(), "safety.jog_admitted joint=%s delta_rad=%g rows=%zu",
+              joint.c_str(), delta, horizon);
+}
+
+void SafetyKernelLifecycleNode::watch_output() {
+  // Seen twice, half a second apart: when everything ends together (Ctrl+C on `ros2 run ... |
+  // tee`), the reader may go some milliseconds before this kernel, and that is no stop.
+  const bool seen_before = std::exchange(output_gone_, output_.reader_gone());
+  if (!output_gone_ || !seen_before || fault_latch_) {
+    return;
+  }
+  fault_latch_ = true;
+  last_drop_reason_ = "output_gone";
+  ++stop_epoch_;                             // ADR-0140: the /openral/estop published below
+  const bool jog_ended = end_jog_on_stop();  // #847: any stop ends it, and its unplayed rows
+  last_estop_at_ = std::chrono::steady_clock::now();
+  clear_workspace_commands(ResetReason::kLatch);
+  set_safety_status(true, openral_msgs::msg::SafetyStatus::DROP_OUTPUT_GONE,
+                    "whoever started the safety kernel is gone: nobody supervises the robot",
+                    kNoCorrelationId, kNoCorrelationId);
+  if (estop_pub_->is_activated()) {
+    estop_pub_->publish(std_msgs::msg::Empty{});
+  }
+  RCLCPP_ERROR(this->get_logger(),
+               "safety.output_gone: the reader of the kernel's output (`ros2 launch`, a terminal) "
+               "is gone; latched until this deploy is ended and started again");
+  if (jog_ended) {
+    log_jog_ended("output_gone", false);
+  }
 }
 
 void SafetyKernelLifecycleNode::publish_diagnostics() {
@@ -6542,14 +6641,7 @@ void SafetyKernelLifecycleNode::on_world_state(
   const bool stamp_valid = msg->attachment_stamp_ns > 0;
   const rclcpp::Time producer_stamp(stamp_valid ? msg->attachment_stamp_ns : 0, clock_type);
   const auto fail_closed = [this, producer_stamp](const char* reason) {
-    // Never silent (CLAUDE.md §1.4): a producer stuck on a message the kernel
-    // refuses looks, from outside, like a kernel that lost its payload model.
-    const auto wall = std::chrono::steady_clock::now();
-    if (wall - attached_fail_closed_last_warn_ >= std::chrono::seconds(1)) {
-      attached_fail_closed_last_warn_ = wall;
-      RCLCPP_WARN(this->get_logger(), "safety.attachment_fail_closed reason=%s objects=%zu", reason,
-                  attached_model_.n_objects);
-    }
+    const std::size_t dropped = attached_model_.n_objects;
     attached_model_.n_objects = 0;
     attached_overflow_ = true;
     attached_received_ = true;
@@ -6564,6 +6656,14 @@ void SafetyKernelLifecycleNode::on_world_state(
     place_region_ = PlaceApproachRegion{};
     if (grasp_identity_armed()) {
       retire_grasp_declaration("attachment_rejected");
+    }
+    // Never silent (CLAUDE.md §1.4): a producer stuck on a message the kernel
+    // refuses looks, from outside, like a kernel that lost its payload model.
+    const auto wall = std::chrono::steady_clock::now();
+    if (wall - attached_fail_closed_last_warn_ >= std::chrono::seconds(1)) {
+      attached_fail_closed_last_warn_ = wall;
+      RCLCPP_WARN(this->get_logger(), "safety.attachment_fail_closed reason=%s objects=%zu", reason,
+                  dropped);
     }
   };
 
@@ -7806,14 +7906,12 @@ bool SafetyKernelLifecycleNode::grasp_identity_armed() const noexcept {
           grasp_armed_stamp_ns_ == grasp_declaration_stamp_ns_);
 }
 
-void SafetyKernelLifecycleNode::retire_grasp_declaration(const char* reason) {
-  if (grasp_region_.valid) {
-    RCLCPP_INFO(this->get_logger(), "safety.grasp_region_dropped reason=%s target=%s", reason,
-                grasp_declaration_target_.c_str());
-  } else {
-    RCLCPP_INFO(this->get_logger(), "safety.grasp_declaration_retired reason=%s target=%s", reason,
-                grasp_declaration_target_.c_str());
-  }
+void SafetyKernelLifecycleNode::retire_grasp_declaration(const char* reason, LateLines* late) {
+  std::optional<LateLines> here;  // outside a check: written when this returns
+  LateLines& lines = late != nullptr ? *late : here.emplace(this->get_logger());
+  lines.info("safety.%s reason=%s target=%s",
+             grasp_region_.valid ? "grasp_region_dropped" : "grasp_declaration_retired", reason,
+             grasp_declaration_target_.c_str());
   grasp_region_ = GraspTargetRegion{};
   voxel_grid_.grasp_region = GraspTargetRegion{};
   // #418 K6: the latched handover's tracked identity retires with it (a no-op
@@ -7825,10 +7923,9 @@ void SafetyKernelLifecycleNode::retire_grasp_declaration(const char* reason) {
                                              grasp_declaration_stamp_ns_);
   if (evicted && !grasp_retired_overflow_logged_) {
     grasp_retired_overflow_logged_ = true;
-    RCLCPP_WARN(this->get_logger(),
-                "safety.grasp_retired_overflow capacity=%zu target=%s: the oldest retired "
-                "identity was evicted (still bounded by its goal's timeout_s)",
-                kGraspRetiredCapacity, grasp_declaration_target_.c_str());
+    lines.warn("safety.grasp_retired_overflow capacity=%zu target=%s: the oldest retired "
+               "identity was evicted (still bounded by its goal's timeout_s)",
+               kGraspRetiredCapacity, grasp_declaration_target_.c_str());
   }
 }
 
@@ -8182,7 +8279,7 @@ void SafetyKernelLifecycleNode::ingest_tracked_declaration_key(
   tracked_decl_active_ = true;
 }
 
-bool SafetyKernelLifecycleNode::refresh_tracked_cover() {
+bool SafetyKernelLifecycleNode::refresh_tracked_cover(LateLines& late) {
   const bool frame_ok = !voxel_frame_id_.empty() && tracked_set_frame_ == voxel_frame_id_;
   if (tracked_cover_dirty_) {
     // Once per grid (or set): the kernel's own cover check, on its own grid.
@@ -8230,11 +8327,10 @@ bool SafetyKernelLifecycleNode::refresh_tracked_cover() {
           rec.pass_ns = prev->pass_ns;  // never re-stamped: the hold ends at the age bound
           rec.held = true;
           if (!prev->held) {
-            RCLCPP_WARN(this->get_logger(),
-                        "safety.exemption_provider_cover_held provider=%s object=%s epoch=%u "
-                        "last_pass_age_s=%.3f max_age_s=%.3f (ADR-0121)",
-                        provider_->name(), e.object_id.c_str(), e.epoch,
-                        static_cast<double>(now - prev->pass_ns) * 1e-9, grasp_region_max_age_s_);
+            late.warn("safety.exemption_provider_cover_held provider=%s object=%s epoch=%u "
+                      "last_pass_age_s=%.3f max_age_s=%.3f (ADR-0121)",
+                      provider_->name(), e.object_id.c_str(), e.epoch,
+                      static_cast<double>(now - prev->pass_ns) * 1e-9, grasp_region_max_age_s_);
           }
         }
       }

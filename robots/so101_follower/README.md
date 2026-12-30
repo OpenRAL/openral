@@ -196,9 +196,14 @@ limp, and **Release e-stop** resumes it in place (`RESETTABLE`): torque comes ba
 holding the arm's present pose, never driving to an old goal. If the stop was not
 proven, the bus is closed and recovery needs a lifecycle restart.
 
+When the deploy ends without a stop (Ctrl-C, a dead launch or HAL), the arm **sinks for up to
+5 s** before torque goes off; the last centimetres are still a fall. After Ctrl-C or a dead HAL no
+E-stop button acts any more in that time: only the power plug stops the arm. After a dead launch an
+E-stop still cuts at once. Not yet tried on a real arm.
+
 If the HAL process itself dies (SIGKILL, OOM), a separate torque watcher the
-HAL armed at connect writes `Torque_Enable=0` to every servo (measured 118.6 ms
-on the bench arm; `tests/hil/test_so101_torque_watcher_live.py`, run with
+HAL armed at connect lowers the arm and writes `Torque_Enable=0` to every servo (the cut alone:
+118.6 ms on the bench arm; `tests/hil/test_so101_torque_watcher_live.py`, run with
 `SO101_TORQUE_HIL=1 just hil so101_torque_watcher_live`, attended). The servos have no communication timeout of
 their own, and the watcher does not survive a whole-cgroup kill, so the
 physical power switch stays the backstop. Details:

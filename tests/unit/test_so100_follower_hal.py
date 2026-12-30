@@ -609,6 +609,27 @@ class TestHoldPoseOnTorqueEnable:
         assert bus.torque["elbow_flex"] == 0
         assert ("Torque_Enable", "elbow_flex", 1) not in bus.writes
 
+    def test_a_limit_left_by_a_lowering_is_restored_before_torque(self) -> None:
+        bus = FakeFeetechBus(torque=dict.fromkeys(SO_FOLLOWER_MOTORS, 0))
+        bus.limit = {m: 20 * i for i, m in enumerate(SO_FOLLOWER_MOTORS)}
+        bus.max_limit["gripper"] = 500
+        _hold_pose_on_torque_enable(bus)
+        bus.enable_torque()
+        assert bus.limit == bus.max_limit
+        for motor in SO_FOLLOWER_MOTORS:
+            limit_at = bus.writes.index(("Torque_Limit", motor, bus.max_limit[motor]))
+            assert limit_at < bus.writes.index(("Torque_Enable", motor, 1))
+
+    def test_a_limit_that_cannot_be_restored_refuses_torque_on(self) -> None:
+        bus = FakeFeetechBus(
+            torque=dict.fromkeys(SO_FOLLOWER_MOTORS, 0), stuck_limit=frozenset({"elbow_flex"})
+        )
+        bus.limit["elbow_flex"] = 0
+        _hold_pose_on_torque_enable(bus)
+        with pytest.raises(ROSRuntimeError, match="elbow_flex: Torque_Limit"):
+            bus.enable_torque()
+        assert set(bus.torque.values()) == {0}
+
 
 # ── E-stop: read-only observation and in-process release ──────────────────────
 

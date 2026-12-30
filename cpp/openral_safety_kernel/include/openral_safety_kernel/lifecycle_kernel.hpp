@@ -11,6 +11,7 @@
 #include "openral_safety_kernel/exemption_provider.hpp"
 #include "openral_safety_kernel/force_observer.hpp"
 #include "openral_safety_kernel/otel.hpp"
+#include "openral_safety_kernel/output.hpp"
 #include "openral_safety_kernel/stop_record.hpp"
 #include "openral_safety_kernel/validator.hpp"
 
@@ -209,6 +210,8 @@ inline constexpr double kDefaultStationRotationRad = 0.01;
 inline constexpr double kMaxStationTranslationM = 0.05;
 inline constexpr double kMaxStationRotationRad = 0.05;
 
+class LateLines;  // log lines held back until a check is over (lifecycle_kernel.cpp)
+
 class SafetyKernelLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
 public:
   /// Test seam (#349 review F): when set, called with `true` as the workspace brake
@@ -316,9 +319,11 @@ private:
   void measure_steps(const openral_msgs::msg::ActionChunk& chunk) noexcept;
   void play_jog_row();
   void stop_jog_playback() noexcept;
-  /// A stop (E-stop, force trip, any latch) ends the open session: logged, id cleared, its
-  /// unplayed rows dropped. The stop itself latches; this never re-latches or publishes.
-  void end_jog_on_stop(const char* reason);
+  /// A stop (E-stop, force trip, any latch) ends the open session: id cleared, its unplayed
+  /// rows dropped. The stop itself latches; this never re-latches or publishes.
+  /// @return whether a session was open: `log_jog_ended` once the stop is out.
+  bool end_jog_on_stop();
+  void log_jog_ended(const char* reason, bool relatch);
   void record_jog_hold(const openral_msgs::msg::ActionChunk& chunk);
   // Refuse one jog step: counted, logged, on /openral/safety_status; never latches.
   void refuse_jog_step(const std::string& detail);
@@ -326,8 +331,11 @@ private:
   std::string jog_verdict_label() const;
   // Clear the latch exactly as /openral/estop_reset does (cooldown checked by the caller).
   void clear_latch();
-  // Whether the post-stop cooldown has elapsed; `why` names the shortfall when not.
-  bool reset_cooldown_elapsed(std::string& why) const;
+  // Whether a reset or a jog may end the latch: the post-stop cooldown has elapsed and somebody
+  // still reads the output. `why` names what is missing.
+  bool release_allowed(std::string& why) const;
+  // Latch once nobody can read the output any more: whoever started this kernel is gone.
+  void watch_output();
 
   // Diagnostics heartbeat (1 Hz).
   void publish_diagnostics();
@@ -492,7 +500,7 @@ private:
   // Issue #418 — the kernel's cover check on the current grid, re-run once per
   // new grid or set (a provider's `cover_ok`, and the provider cover hold).
   // Returns whether the set's frame is still the grid's.
-  bool refresh_tracked_cover();
+  bool refresh_tracked_cover(LateLines& late);
   // The tracked set's stream (world_state_fast) is received, accepted and within
   // the attached-collision deadline.
   bool tracked_stream_fresh() const noexcept;
@@ -522,7 +530,7 @@ private:
   // Logs `safety.grasp_region_dropped reason=<reason>` when a region was armed,
   // else `safety.grasp_declaration_retired` (an armed identity failing its last check).
   // Allocation-free: it runs on the candidate path (`handover_exit`).
-  void retire_grasp_declaration(const char* reason);
+  void retire_grasp_declaration(const char* reason, LateLines* late = nullptr);
   // Station mode. A mobile manipulator standing still is a fixed-base station:
   // every allowance (grasp region, place region, #349 workspace, the tracked
   // grasp key, K5 release windows) is declared in the base frame and holds only
@@ -678,6 +686,9 @@ private:
   rclcpp::Service<openral_msgs::srv::JogSession>::SharedPtr jog_stop_srv_;
   rclcpp::Subscription<openral_msgs::msg::JogStep>::SharedPtr jog_step_sub_;
   rclcpp::TimerBase::SharedPtr diagnostics_timer_;
+  rclcpp::TimerBase::SharedPtr output_timer_;
+  const OutputReaders output_;
+  bool output_gone_{false};
 
   // Every parameter is configuration, fixed once the node leaves UNCONFIGURED:
   // `ros2 param set` on a running kernel (joint_velocity_max, workspace_box_*,

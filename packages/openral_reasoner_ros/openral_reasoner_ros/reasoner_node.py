@@ -6285,8 +6285,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         since = self._latched_since
         if not (reply_s > 0 and now - since >= reply_s) or mission is None or active is None:
             return
+        way_out = (
+            "no reset releases it: end the deploy and start it again"
+            if self._renderer.safety_needs_restart
+            else "only an operator resets it"
+        )
         verdict = (
-            f"blocked: the safety stop stayed latched {reply_s:.0f}s; only an operator resets it"
+            f"blocked: the safety stop stayed latched {reply_s:.0f}s; {way_out}"
             if latched
             else f"blocked: no operator prompt in {reply_s:.0f}s after the safety stop"
         )

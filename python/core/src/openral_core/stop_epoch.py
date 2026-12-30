@@ -29,6 +29,11 @@ unlatched status or on a release, shows it afterwards (``StopEpochGate.missed_st
 then would be wrong, as the kernel has nothing left to release; what ran before the stop must
 end.
 
+One message does not count: the kernel's own ``/openral/estop`` for a stop it made because its
+launch is gone. No reset is granted for that one, and reported back as a stop of its own it would
+cut the torque of an arm that is being lowered. The message is empty, so it is known by when it
+was sent (``launch_gone_at_ns``). Any other message counts, also when that copy was lost.
+
 The same count tells whoever publishes a stop whether the kernel acted on it
 (``StopAcknowledgement``): the dashboard's E-STOP, ``openral jog start``, and the sources that
 repeat a stop until the kernel has it (deadman watchdog, hardware pendant, human forwarder).
@@ -48,6 +53,7 @@ __all__ = [
     "StopAcknowledgement",
     "StopEpochGate",
     "UnansweredReset",
+    "launch_gone_at_ns",
     "restarted_between",
 ]
 
@@ -67,25 +73,55 @@ STOP_HELD_PERIOD_S: Final[float] = 0.2
 #: younger goal that a status does not list stays watched.
 ENDED_GOAL_LISTED_S: Final[float] = 900.0
 
+#: How far the kernel's status for a gone launch and its own ``/openral/estop`` may be apart.
+#: Both carry this host's clock; 18 ms was the most measured, on an overloaded machine. A later
+#: copy counts as a stop. A press taken for a lost copy still stops: the kernel counts it, and its
+#: next status, at most 1 s later, says so.
+_COPY_WITHIN_NS: Final[int] = 100_000_000
+
+
+def launch_gone_at_ns(status: object) -> int | None:
+    """When the kernel sent this ``SafetyStatus``, if it stopped because its launch is gone.
+
+    ``None`` for every other status; 0 for one without a stamp.
+
+    Example:
+        >>> from types import SimpleNamespace
+        >>> launch_gone_at_ns(SimpleNamespace(latched=True, drop_reason=4)) is None
+        True
+    """
+    reason = getattr(type(status), "DROP_OUTPUT_GONE", None)
+    if reason is None or getattr(status, "drop_reason", None) != reason:
+        return None
+    if not getattr(status, "latched", False):
+        return None
+    stamp = status.header.stamp  # type: ignore[attr-defined]  # reason: untyped ROS message
+    return int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
+
 
 class StopEpochGate:
     """One latching node's view of the kernel's stop count. Not thread-safe; use one lock.
+
+    ``note_stop`` answers whether the message counted, ``note_status`` whether to latch.
 
     Example:
         >>> gate = StopEpochGate()
         >>> gate.note_status(latched=False, stop_epoch=100)  # the kernel, running
         False
         >>> gate.note_stop()  # stop 101 reaches this node
+        True
         >>> gate.note_status(latched=True, stop_epoch=101)  # the kernel's latch for it
         True
         >>> gate.accept_release(101)  # granted after stop 101: covers it
         True
         >>> gate.note_stop()  # stop 102 reaches this node...
+        True
         >>> gate.accept_release(101)  # ...so a late copy of the old release is refused
         False
         >>> gate.accept_release(102)
         True
         >>> gate.note_stop()  # stop 103 overtakes the kernel's older unlatched status...
+        True
         >>> gate.note_status(latched=False, stop_epoch=102)
         False
         >>> gate.accept_release(102)  # ...so the release it went out with is still refused
@@ -105,22 +141,33 @@ class StopEpochGate:
         self._honoured = 0  # the epoch of the last release honoured
         self._kernel = 0  # the kernel's newest count, as its last status or release said
         self._status = 0  # that of its last status; 0: none, or one from before a release
+        self._copy_due_ns = 0  # when the kernel sent its status for a gone launch; 0: none due
+        self._launch_gone = False  # that status came; its 1 Hz repeats announce no new copy
 
     @property
     def floor(self) -> int:
         """The lowest ``stop_epoch`` a release must carry to be honoured now."""
         return self._floor
 
-    def note_stop(self) -> None:
-        """Record one ``/openral/estop`` message this node received.
+    def note_stop(self, *, sent_ns: int = 0) -> bool:
+        """Record one ``/openral/estop`` message this node received, sent at ``sent_ns``.
+
+        ``False`` for the kernel's own copy of a stop for a gone launch: it changes nothing.
+        At most one message is taken for it, and only one sent when the kernel sent its status.
 
         Always past the newest epoch heard: that status or release may predate this stop, and
         the kernel's own count may run ahead of the copies that reached this node.
         """
+        if self._copy_due_ns and abs(sent_ns - self._copy_due_ns) <= _COPY_WITHIN_NS:
+            self._copy_due_ns = 0
+            return False
         self._floor = max(self._floor, self._kernel) + 1
         self._holds_stop = True
+        return True
 
-    def note_status(self, *, latched: bool, stop_epoch: int) -> bool:
+    def note_status(
+        self, *, latched: bool, stop_epoch: int, launch_gone_at_ns: int | None = None
+    ) -> bool:
         """Record a kernel ``SafetyStatus``; ``True`` when this node must latch for it.
 
         A status without the field (``stop_epoch`` 0) changes nothing. An unlatched status
@@ -131,9 +178,16 @@ class StopEpochGate:
         one and the release, where a restarted kernel's count, a clock in microseconds, does not
         come to lie. It does not take the count back, or ``missed_stop`` would tell of the released
         stop. Only one such status is believed: with a second one the stop wins.
+
+        ``launch_gone_at_ns`` (the function of that name) says that the kernel's own copy of this
+        stop is still to come, unless a stop came before it.
         """
         if stop_epoch <= 0:
             return False
+        if launch_gone_at_ns is not None and not self._launch_gone:
+            self._launch_gone = True
+            if latched and not self._holds_stop:
+                self._copy_due_ns = launch_gone_at_ns
         if self._kernel == 0 and self._holds_stop and not latched:
             # Stopped before any kernel was heard, and this kernel does not hold that stop.
             self._floor = max(self._floor, stop_epoch + 1)
@@ -164,6 +218,8 @@ class StopEpochGate:
         self._kernel = max(self._kernel, stop_epoch)
         self._floor = stop_epoch
         self._holds_stop = False
+        self._copy_due_ns = 0
+        self._launch_gone = False
         return True
 
     def unheard_floor(self, *, latched: bool) -> int | None:
