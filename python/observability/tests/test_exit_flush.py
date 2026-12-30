@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import grpc
+import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
 import pytest
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
@@ -418,7 +418,8 @@ def test_a_grpc_collector_that_is_back_just_after_the_exit_began_gets_everything
             return ExportTraceServiceResponse()
 
     server = grpc.server(ThreadPoolExecutor(2))
-    add_TraceServiceServicer_to_server(Traces(), server)
+    # reason: generated gRPC code has no types
+    add_TraceServiceServicer_to_server(Traces(), server)  # type: ignore[no-untyped-call]
 
     def start_late() -> None:
         while not ends.exists():

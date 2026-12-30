@@ -58,7 +58,7 @@ def test_a_restart_does_not_add_the_reading_again(
     memory_metric_reader: InMemoryMetricReader,
 ) -> None:
     """The second ``--dashboard`` in one session showed twice the installed RAM."""
-    import psutil
+    import psutil  # type: ignore[import-untyped,unused-ignore]  # reason: no stubs
 
     for _ in range(2):
         start_system_metrics_collector(interval_s=0.1)
