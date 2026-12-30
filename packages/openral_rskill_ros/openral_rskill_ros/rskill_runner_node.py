@@ -2538,7 +2538,11 @@ if _ROS2_AVAILABLE:
                         if self._cancel_requested or goal_handle.is_cancel_requested:
                             # A wrapped wait that gave up because the goal was
                             # cancelled (``ROSActionRskill.stop_check``) ends as a
-                            # cancel, not an abort.
+                            # cancel, not an abort. What failed is not lost.
+                            span.record_exception(exc)
+                            self.get_logger().warning(
+                                f"rskill_runner.failed_as_cancelled: {type(exc).__name__}: {exc!s}"
+                            )
                             self._drain_and_idle_hold(skill)
                             self._end_cancelled(goal_handle, result, span)
                             return result
@@ -3127,10 +3131,16 @@ if _ROS2_AVAILABLE:
                     except ROSError as exc:
                         # The end of the grasp allowance as a plan failed is why the goal ends.
                         if (
-                            isinstance(exc, ROSDeadlineMissed | ROSConfigError)
+                            not isinstance(skill, ROSActionRskill)
+                            or isinstance(exc, ROSDeadlineMissed | ROSConfigError)
                             or not _grasp_lapsing()
                         ):
                             raise
+                        self.get_logger().warning(
+                            "rskill_runner.plan_failed as the grasp allowance ended: "
+                            f"{type(exc).__name__}: {exc!s}"
+                        )
+                        inf_span.record_exception(exc)
                         self._note_unterminated_wrapped(skill)
                         return "deadline"
                     # ``step()`` may return a single ``Action``
@@ -3622,7 +3632,7 @@ if _ROS2_AVAILABLE:
                 )
             return None
 
-        def _run_approach_skill(
+        def _run_approach_skill(  # noqa: PLR0912, PLR0915  # reason: one replay loop and what may end it
             self, approach: rSkillBase, goal_handle: Any, *, cancellable: bool = True
         ) -> bool:
             """Tick the approach skill to completion, publishing each waypoint.
@@ -3661,8 +3671,15 @@ if _ROS2_AVAILABLE:
                     self._cancel_requested or goal_handle.is_cancel_requested
                 )
 
+            def _planning_ended() -> str | None:
+                # Nothing moves while MoveIt plans: only a stop that was made ends that. A kernel
+                # status that is merely old may be back by the first waypoint, which needs it.
+                if self._stop_reason() is not None:
+                    self._raise_if_safety_aborted("planning a MoveIt move")
+                return _goal_ended()
+
             def _approach_ended() -> str | None:
-                self._raise_if_safety_aborted("planning or replaying a MoveIt move")
+                self._raise_if_safety_aborted("replaying a MoveIt move")
                 return _goal_ended()
 
             def _goal_ended() -> str | None:
@@ -3685,7 +3702,7 @@ if _ROS2_AVAILABLE:
             if isinstance(approach, ROSActionRskill):
                 # The planning step blocks for as long as MoveIt searches: what ends the goal
                 # ends the search instead of waiting for it.
-                approach.stop_check = _approach_ended
+                approach.stop_check = _planning_ended
                 # A plan that may take longer would make a contact allowance end later.
                 approach.keep_result_deadline = allowance
             # The first step plans (MoveIt) and publishes nothing until the plan returns: the
@@ -3738,7 +3755,12 @@ if _ROS2_AVAILABLE:
             except ROSError as exc:
                 # A stop or a cancel as the plan failed is why the goal ends, not the plan. Only a
                 # stop that was made (`_stop_reason`), as for a goal of the reasoner.
-                if self._stop_reason() is not None and not isinstance(exc, ROSConfigError):
+                if isinstance(exc, ROSConfigError):
+                    raise
+                self.get_logger().warning(
+                    f"rskill_runner.moveit_move_failed: {type(exc).__name__}: {exc!s}"
+                )
+                if self._stop_reason() is not None:
                     self._raise_if_safety_aborted(f"a MoveIt move failed ({exc!s})")
                 if _goal_ended() is not None:
                     return False

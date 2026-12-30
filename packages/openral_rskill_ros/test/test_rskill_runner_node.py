@@ -3711,11 +3711,16 @@ def test_a_stop_does_not_wait_for_a_moveit_plan(ends: str) -> None:
         ),
         ("backing out", "found", "goal"),
         ("old status", "failed", "runner's own"),
+        ("old status", "found", "runner's own"),
         ("old status", "failed", "goal"),
     ],
 )
 def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(
-    monkeypatch: pytest.MonkeyPatch, ends: str, plan: str, move: str
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    ends: str,
+    plan: str,
+    move: str,
 ) -> None:
     """A goal that ends just as its plan comes back sends no waypoint of that plan.
 
@@ -3744,6 +3749,9 @@ def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(
         def step(self, world_state: Any) -> Any:  # type: ignore[misc]  # reason: the seam that blocks
             planned.set()
             assert may_return.wait(10.0)
+            if ends == "old status" and move != "goal":
+                assert self.stop_check is not None
+                assert self.stop_check() is None, "nothing moves while MoveIt plans"
             if plan == "failed":
                 raise ROSRuntimeError("wrapped server returned status=STATUS_ABORTED")
             n_dof = len(runner._description.joints)
@@ -3820,6 +3828,8 @@ def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(
             rig.close()
 
     assert not observed["candidate"], "a waypoint went out after the goal had ended"
+    if plan == "failed" and ends in ("cancel", "grasp"):
+        assert "STATUS_ABORTED" in capfd.readouterr().err, "the plan's own failure is lost"
     if move == "goal":
         kinds = {
             "estop": ExecuteRskill.Result.FAILURE_SAFETY_ESTOP,
@@ -3834,13 +3844,53 @@ def test_no_waypoint_goes_out_when_the_goal_ended_with_the_plan(
     assert runner._approach_actions_sent == 0
     if ends == "cancel":
         assert ended == [False]
-    elif ends == "estop":
+    elif ends == "estop" or (ends, plan) == ("old status", "found"):
         assert isinstance(ended[0], ROSEStopRequested), ended
     elif ends == "old status":
         assert "STATUS_ABORTED" in str(ended[0])
     else:
         assert isinstance(ended[0], ROSRuntimeError), ended
         assert "grasp declaration is about to lapse" in str(ended[0])
+
+
+def test_a_policys_own_failure_stays_the_reason_as_its_grasp_allowance_ends() -> None:
+    """Only a MoveIt plan that fails then is reported as the end of the allowance."""
+    from openral_core.exceptions import ROSPerceptionStale
+    from openral_msgs.action import ExecuteRskill
+    from openral_rskill import rSkillBase
+
+    class _Stale(rSkillBase):
+        def _configure_impl(self) -> None: ...
+        def _activate_impl(self) -> None: ...
+        def _deactivate_impl(self) -> None: ...
+        def _shutdown_impl(self) -> None: ...
+
+        def _step_impl(self, _world_state: Any) -> Any:
+            runner._active_grasp_declaration = _lapsing_grasp(runner)
+            raise ROSPerceptionStale("the wrist camera is 3 s old")
+
+    def _resolver(**_k: Any) -> Any:
+        skill = _Stale(
+            name="openral/test-stale", version="0.1.0", role="s1",
+            embodiment_tags=["so100_follower"],
+        )  # fmt: skip
+        skill.configure()
+        skill.activate()
+        return skill
+
+    with _compose_harness(resolver=_resolver) as (executor, runtime, _s, observed):
+        runner = runtime.skill_runner_node
+        rig = _EstopRig(executor, runtime)
+        goal = ExecuteRskill.Goal(rskill_id="openral/test-stale", prompt="go", deadline_s=30.0)
+        try:
+            result = rig.result(rig.send(goal), 10.0)
+        finally:
+            runner._active_grasp_declaration = None
+            rig.close()
+
+    assert not observed["candidate"]
+    assert "the wrist camera is 3 s old" in result.failure_reason
+    assert result.failure_kind != ExecuteRskill.Result.FAILURE_DEADLINE_MISSED
 
 
 @pytest.mark.parametrize("move", ["runner's own", "goal"])
