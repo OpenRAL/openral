@@ -16,7 +16,9 @@ fake ``Popen``).
 
 from __future__ import annotations
 
+import signal
 import subprocess
+import threading
 from collections.abc import Iterator
 from typing import Any
 
@@ -54,13 +56,14 @@ def _isolate_reaper_state() -> Iterator[None]:
 def test_register_spawned_child_tracks_and_installs_atexit(monkeypatch: pytest.MonkeyPatch) -> None:
     registered: list[Any] = []
     monkeypatch.setattr("openral_sim.sidecar.atexit.register", registered.append)
-    # Force the worker-thread branch (current != main) so no real SIGTERM
-    # handler is installed: each ``object`` call returns a distinct instance.
-    monkeypatch.setattr("openral_sim.sidecar.threading.current_thread", object)
-    monkeypatch.setattr("openral_sim.sidecar.threading.main_thread", object)
+    handler = signal.getsignal(signal.SIGTERM)
 
     child = _FakeChild(333)
-    sc._register_spawned_child(child)  # type: ignore[arg-type]
+    # From a worker thread, as in a ROS callback: it cannot install a SIGTERM handler.
+    worker = threading.Thread(target=sc._register_spawned_child, args=(child,))
+    worker.start()
+    worker.join(timeout=10)
+    assert signal.getsignal(signal.SIGTERM) is handler
 
     spawned: list[object] = [*sc._spawned_children]
     assert child in spawned
@@ -70,10 +73,7 @@ def test_register_spawned_child_tracks_and_installs_atexit(monkeypatch: pytest.M
     assert registered.count(sc._reap_spawned_children) == 1
 
 
-def test_terminate_child_deregisters_from_reaper(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("openral_sim.sidecar.atexit.register", lambda _fn: None)
-    monkeypatch.setattr("openral_sim.sidecar.threading.current_thread", object)
-    monkeypatch.setattr("openral_sim.sidecar.threading.main_thread", object)
+def test_terminate_child_deregisters_from_reaper() -> None:
     client = SidecarClient(
         name="rldx",
         host="127.0.0.1",

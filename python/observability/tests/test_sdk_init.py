@@ -129,7 +129,9 @@ def test_shutdown_ends_every_exporter(monkeypatch: pytest.MonkeyPatch) -> None:
     shutdown_observability()
 
     assert _sdk._pipelines == []
-    assert all(retries.is_set() for _, retries in pipeline.parts.values())  # exporters are closed
+    for _, retries in pipeline.parts.values():  # the exporters are closed
+        assert isinstance(retries, _sdk._Retries)
+        assert retries.is_set()
     # Calling shutdown again is harmless.
     shutdown_observability()
 
