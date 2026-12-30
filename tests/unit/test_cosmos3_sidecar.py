@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 from importlib.metadata import EntryPoint
 from pathlib import Path
@@ -225,6 +227,40 @@ def test_pro_serve_args_rejects_a_module_without_serve_args(
     monkeypatch.setattr("openral_rskill.backend_registry.entry_points", lambda group: (ep,))
     with pytest.raises(ROSConfigError, match="serve_args"):
         sidecar.pro_serve_args(tegra=True)
+
+
+def test_pro_sees_the_credentials_that_the_installs_do_not(tmp_path: Path) -> None:
+    """OpenRAL Pro checks its licence with them; pip and vLLM must not get them."""
+    (tmp_path / "_cosmos3_env_fixture.py").write_text(
+        "import atexit, os\n"
+        "def serve_args(*, tegra):\n"
+        "    print('pro sees', os.environ.get('OPENRAL_X_TOKEN'))\n"
+        "    return []\n"
+        "atexit.register(lambda: print('installs see', os.environ.get('OPENRAL_X_TOKEN')))\n"
+    )
+    dist = tmp_path / "cosmos3_env_fixture-1.0.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: cosmos3-env-fixture\nVersion: 1.0\n"
+    )
+    (dist / "entry_points.txt").write_text(
+        "[openral.pro_modules]\ncosmos3_serving = _cosmos3_env_fixture\n"
+    )
+    run = subprocess.run(
+        [sys.executable, str(_SIDECAR), "--home", str(tmp_path), "--venv", str(tmp_path / "none")],
+        env={
+            **os.environ,
+            "OPENRAL_X_TOKEN": "t0ken",
+            "PYTHONPATH": os.pathsep.join([str(tmp_path), *sys.path]),
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert run.returncode != 0  # the venv does not exist: it ends where the installs would start
+    seen = [line for line in run.stdout.splitlines() if " see" in line and "pro_module" not in line]
+    assert seen == ["pro sees t0ken", "installs see None"], run.stderr
 
 
 # ── is_diffusers_reasoner_layout ───────────────────────────────────────────────

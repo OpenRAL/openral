@@ -1527,17 +1527,7 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
   estop_sub_ = this->create_subscription<std_msgs::msg::Empty>(
       "/openral/estop", estop_qos(),
       [this](const std_msgs::msg::Empty::SharedPtr msg, const rclcpp::MessageInfo& info) {
-        bool own = false;
-        // ADR-0140: a comparison that fails cannot tell the kernel's own copy from a new
-        // stop. Not counting it keeps the count low, which only makes a HAL refuse a release.
-        bool counted = true;
-        if (estop_pub_ != nullptr &&
-            rmw_compare_gids_equal(&info.get_rmw_message_info().publisher_gid,
-                                   &estop_pub_->get_gid(), &own) != RMW_RET_OK) {
-          own = false;
-          counted = false;
-        }
-        on_external_estop(msg, own, counted);
+        on_estop_message(msg, info);
       });
   stop_held_sub_ = this->create_subscription<std_msgs::msg::UInt64>(
       "/openral/stop_held", estop_qos(),
@@ -1770,6 +1760,13 @@ SafetyKernelLifecycleNode::on_deactivate(const rclcpp_lifecycle::State& state) {
 SafetyKernelLifecycleNode::CallbackReturn
 SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) {
   params_locked_ = true;
+  // A stop may still wait unread: a signal ended the spinning, or this transition ran first. It
+  // counts, or the record would say "clear". Bounded, against a source that never pauses.
+  std_msgs::msg::Empty waiting;
+  rclcpp::MessageInfo info;
+  for (int i = 0; i < 100 && estop_sub_ != nullptr && estop_sub_->take(waiting, info); ++i) {
+    on_estop_message(nullptr, info);
+  }
   // A restart is not a reset: the latch, its time and its reason stay. A jog session still
   // open here (shutdown skips deactivate) began from a stop, so it ends stopped.
   if (jog_active_ && !fault_latch_) {
@@ -4448,6 +4445,20 @@ void SafetyKernelLifecycleNode::trip_force_limit(std::size_t dof, double residua
                joint.c_str(), residual_nm, limit_nm, envelope_.rskill_id.c_str());
 }
 
+void SafetyKernelLifecycleNode::on_estop_message(const std_msgs::msg::Empty::SharedPtr msg,
+                                                 const rclcpp::MessageInfo& info) {
+  bool own = false;
+  // ADR-0140: a comparison that fails cannot tell the kernel's own copy from a new
+  // stop. Not counting it keeps the count low, which only makes a HAL refuse a release.
+  bool counted = true;
+  if (estop_pub_ != nullptr && rmw_compare_gids_equal(&info.get_rmw_message_info().publisher_gid,
+                                                      &estop_pub_->get_gid(), &own) != RMW_RET_OK) {
+    own = false;
+    counted = false;
+  }
+  on_external_estop(msg, own, counted);
+}
+
 void SafetyKernelLifecycleNode::on_external_estop(const std_msgs::msg::Empty::SharedPtr /*msg*/,
                                                   bool own, bool counted) {
   end_jog_on_stop("estop");  // #847: any stop ends a jog session, and its unplayed rows
@@ -5305,6 +5316,12 @@ void SafetyKernelLifecycleNode::set_safety_status(bool latched, std::uint8_t dro
   ever_stopped_ = ever_stopped_ || latched || fault_latch_;  // an inactive kernel latches too
   if (latched && latched_by_.empty()) {
     latched_by_ = last_drop_reason_;  // every chunk dropped from here on overwrites that one
+  }
+  // An open jog session reads as one in every status, or a reader takes the robot for reset. What
+  // a step lacked is in its refusal, which names last_drop_reason_ (on_jog_step).
+  if (!latched && jog_active_ && drop_reason != openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE &&
+      drop_reason != openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED) {
+    return;
   }
   if (status_msg_.latched == latched && status_msg_.drop_reason == drop_reason) {
     return;  // not a transition — see the header comment for why this gates

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """F1 — `rskill_runner_node` lifecycle node.
 
-Owns the ``openral_msgs/action/ExecuteRskill`` action server and the in-process
-``openral_runner.DeployRunner`` mandated by the F1 design. One node per robot.
+Owns the ``openral_msgs/action/ExecuteRskill`` action server and steps the skill.
+One node per robot.
 
 Action-goal lifecycle (CLAUDE.md §3 rSkill packaging + the F1 design):
 
@@ -12,7 +12,7 @@ Action-goal lifecycle (CLAUDE.md §3 rSkill packaging + the F1 design):
    ``ROSConfigError``, CLAUDE.md §5) stamp both the prose ``failure_reason`` and the
    uint8 ``failure_kind`` for the reasoner's replanning ladder
    (``_failure_kind_for_exception`` maps the §5 hierarchy).
-2. **execute_cb** — instantiate/reuse a ``openral_runner.DeployRunner`` with the
+2. **execute_cb** — step the skill against the
    ``openral_runner.ROSPublishingHAL`` sink and the shared
    ``openral_world_state.WorldStateAggregator``; run until completion or ``deadline_s``.
 3. **cancel_cb** — drain the in-flight chunk (≤100 ms), then idle-hold the last commanded
@@ -2903,9 +2903,8 @@ if _ROS2_AVAILABLE:
                 by up to one step duration. Reported ``elapsed_s`` is the true elapsed time, not
                 the budget, so the overrun stays visible.
 
-            Trimmed sibling of ``openral_runner.DeployRunner._tick_impl``'s inner loop
-            (skips per-stage timing); the full integration lands with F2's
-            ``WorldStateStamped`` typed staleness array.
+            Skips per-stage timing; staleness is read from the aggregator snapshot, not a
+            ``WorldStateStamped`` typed array.
             """
             from openral_core.exceptions import ROSEStopRequested, ROSRskillGoalSatisfied
             from openral_msgs.action import ExecuteRskill
@@ -4308,10 +4307,12 @@ if _ROS2_AVAILABLE:
         def _start_retreat(self, skill: Any, tracked: Any = None) -> bool:
             """Keep the goal running while the policy backs out of the placement box.
 
-            False (the goal ends now, as before) with something still held, no placement box
-            or no hand inside it. Otherwise the arms are freed, the grasp declaration (and
-            its workspace region) is extended, and the policy is pointed at the scene's home
-            prompt when it declares one (a ``SuccessCondition.arms_at_home``); without one it
+            False (the goal ends now, as graded) with something still held, no placement box,
+            no hand inside it, or a policy that cannot be reset for the home prompt (logged
+            and noted in the outcome summary). Otherwise the arms are freed, the grasp
+            declaration (and its workspace region) is extended, and the policy is pointed at
+            the scene's home prompt when it declares one (a
+            ``SuccessCondition.arms_at_home``); without one it
             keeps its prompt. The goal then ends when every hand is out of the box, or
             ``retreat_wait_s`` later, or ``DECLARATION_EXPIRY_MARGIN_S`` before the grasp
             declaration (capped at ``GraspDeclaration.MAX_TIMEOUT_S``) or the place declaration
@@ -4356,7 +4357,21 @@ if _ROS2_AVAILABLE:
                     return False  # a declaration is lapsing already: end now, as before
                 by_ns = min(by_ns, lapse_ns)
             if home is not None and callable(set_prompt):
-                set_prompt(home)
+                try:
+                    set_prompt(home)
+                except ROSSafetyViolation:
+                    raise  # CLAUDE.md §1: never a note
+                except ROSError as exc:
+                    # A policy that could not be reset takes no further step. The placement is
+                    # graded: a failed goal would have the reasoner place it again.
+                    note = f"retreat_not_started: {type(exc).__name__}: {exc!s}"
+                    self.get_logger().error(
+                        f"rskill_runner.{note} (hands_in_box={inside}); the goal ends as graded"
+                    )
+                    self._goal_outcome_summary = (self._goal_outcome_summary or note)[
+                        :_OUTCOME_SUMMARY_MAX_CHARS
+                    ]
+                    return False
             self._placed_hold = None
             self._retreat_started_ns, self._retreat_by_ns = now_ns, by_ns
             self.get_logger().info(

@@ -389,6 +389,16 @@ def test_a_faulting_precheck_still_sends_the_swap() -> None:
     assert "pre-check failed (RuntimeError: list client destroyed)" in report.detail
 
 
+def test_a_finished_estop_never_leaves_the_joints_unclaimed() -> None:
+    """Plain deactivation would drop the robot."""
+    hal, transport = _wired()
+    before = len(transport.switch_calls)
+    with pytest.raises(ROSEStopRequested, match="downstream stop acknowledged"):
+        hal.finish_estop(timeout_s=1.0)
+    assert transport.controller_state("freeze_controller") == "active"
+    assert not any(call[0] == "deactivate" for call in transport.switch_calls[before:])
+
+
 def test_a_second_estop_finds_the_joints_already_held() -> None:
     """STRICT refuses deactivating a controller that is already out; the listing — freeze
     active, chain inactive — is the verdict, so a repeat e-stop is still acknowledged."""

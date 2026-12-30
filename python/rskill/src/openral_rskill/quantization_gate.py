@@ -26,6 +26,7 @@ benchmarks describe its declared dtype (CLAUDE.md §1.4).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from collections.abc import Iterable, Mapping
@@ -333,7 +334,9 @@ def _checkpoint_config(  # noqa: PLR0911  # reason: one return per place it can 
     try:
         import httpx  # noqa: PLC0415  # reason: optional at import, comes with huggingface_hub
         from huggingface_hub import (  # noqa: PLC0415  # reason: optional at import
+            get_hf_file_metadata,
             hf_hub_download,
+            hf_hub_url,
             try_to_load_from_cache,
         )
         from huggingface_hub.errors import (  # noqa: PLC0415  # reason: optional at import
@@ -346,6 +349,13 @@ def _checkpoint_config(  # noqa: PLR0911  # reason: one return per place it can 
         return None, False
     name = f"{subfolder}/{file}" if subfolder else file
     try:
+        if _COMMIT_SHA.fullmatch(revision):
+            known = try_to_load_from_cache(repo, name, revision=revision)
+            if known is not None:  # its path, or the note that the commit has no such file
+                return (_read_config(Path(known)) if isinstance(known, str) else None), True
+        # Without an answer the download would ask six times, for 23 s.
+        with contextlib.suppress(EntryNotFoundError):  # the download notes that in the cache
+            get_hf_file_metadata(hf_hub_url(repo, name, revision=revision or None))
         downloaded = hf_hub_download(repo, name, revision=revision or None)
     except (httpx.HTTPError, OSError, EntryNotFoundError, HFValidationError) as exc:
         if isinstance(exc, (EntryNotFoundError, HFValidationError)) and not isinstance(
@@ -521,7 +531,7 @@ def _hub_refusal(source: str, exc: Exception) -> ROSConfigError:
     )
 
 
-def _at_commit(source: str) -> str | None:
+def checkpoint_at_commit(source: str) -> str | None:
     """``source`` with a branch, a tag or no revision replaced by the commit it names now.
 
     The check and the load ask the Hub at different times, and a branch can move in between.
@@ -567,7 +577,7 @@ def _at_commit(source: str) -> str | None:
 def _hub_tensors(source: str, subfolder: str, *, loader: Loader) -> tuple[dict[str, Any], bool]:
     """The header entries of a Hub checkpoint, and whether every file could be looked up.
 
-    ``source`` names a commit (:func:`_at_commit`). One known to be whole in the cache is
+    ``source`` names a commit (:func:`checkpoint_at_commit`). One known to be whole in the cache is
     read there. Otherwise only the headers are fetched, a range request per file. A Hub that
     answers with an error may still serve the download that follows, so that is refused
     unless the cache can load.
@@ -719,7 +729,7 @@ def require_pro_for_checkpoint(
     if local.suffix == ".onnx" and local.is_file():
         require_pro_for_onnx(local, what=what)
         return CheckedCheckpoint(source, finished=True)
-    commit = _at_commit(source)
+    commit = checkpoint_at_commit(source)
     if commit is None:  # logged; the load that follows cannot reach the Hub either
         return CheckedCheckpoint(source, finished=False)
     config, config_read = _checkpoint_config(commit, subfolder)
@@ -739,9 +749,9 @@ def require_pro_for_checkpoint(
 def require_finished_check(
     source: str, *, what: str, subfolder: str = "", loader: Loader = "transformers"
 ) -> str:
-    """:func:`require_pro_for_checkpoint` for a process that opens the weights itself.
+    """:func:`require_pro_for_checkpoint` right before a load, by a library or a sidecar.
 
-    A sidecar may reach the Hub after the check did not, so an unfinished check is no answer:
+    The load may reach the Hub after the check did not, so an unfinished check is no answer:
     the Hub has to answer, or the cache has to hold the weights. Offline use stays possible.
 
     Args:

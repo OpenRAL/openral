@@ -1411,6 +1411,27 @@ def test_no_retreat_with_no_hand_in_the_box(retreat: Any) -> None:
     assert retreat.done() is True and retreat.node._retreat_by_ns is None
 
 
+def test_a_policy_that_cannot_be_reset_ends_the_retreat_but_a_safety_stop_goes_through(
+    retreat: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The graded goal ends without a retreat; a safety violation is never such a note (§1)."""
+    from openral_core.exceptions import ROSEStopRequested, ROSRuntimeError
+
+    failure: list[Exception] = [ROSEStopRequested("e-stop while the policy was reset")]
+
+    def _raise(_prompt: str) -> None:
+        raise failure[0]
+
+    monkeypatch.setattr(retreat.skill, "set_goal_prompt", _raise)
+    with pytest.raises(ROSEStopRequested, match="while the policy was reset"):
+        retreat.done()
+    assert not retreat.node._goal_outcome_summary and retreat.node._retreat_by_ns is None
+
+    failure[0] = ROSRuntimeError("sidecar did not answer 'reset'")
+    assert retreat.done() is True and retreat.node._retreat_by_ns is None
+    assert retreat.node._goal_outcome_summary.startswith("retreat_not_started: ROSRuntimeError")
+
+
 def test_a_hand_volume_offset_from_its_origin_keeps_the_retreat_going(retreat: Any) -> None:
     """CodeRabbit on #875: a hand's origin can leave the box while its collision volume, posed
     off that origin, is still inside. A box clear of every hand origin but around the right

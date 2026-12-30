@@ -306,3 +306,29 @@ def test_a_helper_shared_with_a_healthy_plugin_is_loaded_again_for_it(
         assert fresh.get("zero/x") is mock._build_zero_policy
     with pytest.raises(ROSConfigError, match="licence refused"):
         fresh.get("zero/y")
+
+
+def test_a_plugin_that_refuses_for_now_is_asked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, events_of: Callable[[str], list[Any]]
+) -> None:
+    events = events_of("openral_sim.registry._log")
+    network, asked = tmp_path / "network", tmp_path / "asked"
+    body = (
+        "from pathlib import Path\n"
+        f"with open({str(asked)!r}, 'a') as f:\n    f.write('x')\n"
+        "class Refused(ImportError):\n    temporary = True\n"
+        f"if not Path({str(network)!r}).exists():\n    raise Refused('no network')\n"
+        "POLICIES.register('zero/wam')(mock._build_zero_policy)"
+    )
+    fresh = _with_plugins(monkeypatch, wam=_plugin_module(tmp_path, monkeypatch, "asks", body))
+    for _ in range(2):
+        with pytest.raises(ROSConfigError, match=r"'wam' did not load .*no network"):
+            fresh.get("zero/wam")
+    assert [e["event"] for e in events] == ["registry.plugin_unusable"]
+    assert asked.read_text() == "x"  # each question may wait for a network timeout
+    network.touch()
+    with pytest.raises(ROSConfigError, match="no network"):
+        fresh.get("zero/wam")
+    monkeypatch.setattr("openral_sim.registry._ASK_AGAIN_S", 0.0)
+    assert fresh.get("zero/wam") is mock._build_zero_policy
+    assert fresh.plugin_error("zero/wam") is None

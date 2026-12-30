@@ -8,6 +8,7 @@ is exercised in a child interpreter to keep them out of this test process.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -41,6 +42,42 @@ def test_non_prequantized_checkpoint_raises_ros_config_error(tmp_path: Path) -> 
     )
     assert "ROSConfigError:" in out.stdout
     assert "is not an NF4 pack" in out.stdout
+
+
+def test_a_processor_without_its_vocabulary_is_refused(tmp_path: Path) -> None:
+    """transformers loads it with special tokens only, so the text of the task is dropped."""
+    pytest.importorskip("safetensors")
+    pytest.importorskip("torch")
+    import torch
+    from safetensors.torch import save_file
+
+    save_file({"a": torch.zeros(4, 4, dtype=torch.bfloat16)}, tmp_path / "model.safetensors")
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(_REPO / 'tools')!r})\n"
+        "import _robometer_scorer as s\n"
+        "from openral_core.exceptions import ROSConfigError\n"
+        "repo, commit = s._BF16_PROCESSOR_REPO.split('@')\n"
+        f"cached = Path({str(tmp_path)!r}, 'hub', 'models--' + repo.replace('/', '--'))\n"
+        "folder = cached / 'snapshots' / commit\n"
+        "folder.mkdir(parents=True)\n"
+        "(folder / 'video_preprocessor_config.json').write_text('{}')\n"
+        "try:\n"
+        f"    s.Scorer({str(tmp_path)!r}, device='cpu', quantization='none')\n"
+        "except ROSConfigError as exc:\n"
+        "    print('ROSConfigError:', exc)\n"
+    )
+    env = {**os.environ, "HF_HUB_CACHE": str(tmp_path / "hub"), "HF_HUB_OFFLINE": "1"}
+    out = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+        env=env,
+    )
+    assert "lacks tokenizer.json" in out.stdout
 
 
 def test_warm_up_loads_the_model_at_configure_not_at_the_first_score(tmp_path: Path) -> None:

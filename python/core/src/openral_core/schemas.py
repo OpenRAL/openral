@@ -126,6 +126,21 @@ class _StrictKeys(BaseModel):
         return data
 
 
+def _errors_under(exc: ValidationError, *loc: str) -> ValidationError:
+    """``exc`` with ``loc`` in front of each error's own place."""
+    return ValidationError.from_exception_data(
+        exc.title,
+        [
+            InitErrorDetails(
+                type=PydanticCustomError(e["type"], "{message}", {"message": e["msg"]}),
+                loc=(*loc, *e["loc"]),
+                input=e["input"],
+            )
+            for e in exc.errors()
+        ],
+    )
+
+
 def _load_yaml_model(model: type[_ModelT], path: str) -> _ModelT:
     """Load ``path`` as YAML and validate it against ``model``.
 
@@ -3544,7 +3559,14 @@ def _resolve_collision_geometry_imports(data: dict[str, Any], path: Path) -> dic
     targets: set[str] = set()
     for raw in data.get("collision_geometry_imports") or []:
         imp = CollisionGeometryImport.model_validate(raw)
-        source = RobotDescription.from_yaml(str(path.parent.parent / imp.robot / "robot.yaml"))
+        try:
+            source = RobotDescription.from_yaml(str(path.parent.parent / imp.robot / "robot.yaml"))
+        except ValidationError as exc:  # pydantic would report its keys as this file's own
+            raise _errors_under(exc, "collision_geometry_imports", imp.robot) from exc
+        except UnicodeDecodeError as exc:  # it does not name its file
+            raise ValueError(
+                f"collision_geometry_imports.{imp.robot}: its robot.yaml is not UTF-8 text: {exc}"
+            ) from exc
         for src_link, link in imp.link_map.items():
             if link in targets:
                 raise ValueError(f"collision_geometry_imports map two links onto {link!r}")
@@ -15835,8 +15857,8 @@ class TickResult(BaseModel):
     violations without re-instrumenting.
 
     The hardware fields (``sensors_ms``..``hal_ms``, ``safety_violations``,
-    ``action_applied``) are the original (v1) surface used by
-    ``DeployRunner``. The sim-specific fields
+    ``action_applied``) are the original (v1) hardware
+    surface. The sim-specific fields
     (``step_idx``..``truncated``) were added when
     ``SimRunner`` adopted per-step tick semantics; hardware leaves
     them at their defaults (``None``), so a hardware tick serialises

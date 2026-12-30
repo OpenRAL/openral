@@ -2,8 +2,8 @@
 
 `openral.inference.duration` and the two `openral.hal.*.duration`
 histograms used to be recorded only inside
-`openral_runner.InferenceRunnerBase` / `DeployRunner`. The ROS deploy graph
-never instantiates those — `rskill_runner_node` runs its own tick loop and
+the library runner (`openral_runner.InferenceRunnerBase`). The ROS deploy graph
+never instantiates it — `rskill_runner_node` runs its own tick loop and
 opens the spans directly — so a live `openral deploy run` produced the
 spans and **no latency histograms at all**. Verified on an SO-101 before
 the fix: the Metrics panel carried `openral.system.*` and the OTel SDK's

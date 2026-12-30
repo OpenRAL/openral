@@ -64,10 +64,10 @@ the MoE expert in bf16 (``--quantization nf4``, the default); ``none`` (request
 
 from __future__ import annotations
 
-import contextlib
 import os
 import sys
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -84,8 +84,12 @@ from openral_rskill._vla_core import (
     resolve_image_preprocessing,
 )
 
-from openral_sim._quantization import resolve_quant_plan, sidecar_quant_token
-from openral_sim._sidecar_common import sidecar_port_for_key
+from openral_sim._quantization import (
+    finish_sidecar_check,
+    resolve_quant_plan,
+    sidecar_quant_token,
+)
+from openral_sim._sidecar_common import sidecar_options_key, sidecar_port_for_key
 from openral_sim.registry import POLICIES
 from openral_sim.sidecar import SidecarClient
 
@@ -127,15 +131,24 @@ def _opt_int(value: object, default: int) -> int:
         return default
 
 
-def _policy_default_port(model_id: str, robo_name: str, variant: str = "v2") -> int:
-    """Deterministically map (variant, model, embodiment) to a default sidecar port.
+def _policy_default_port(
+    model_id: str,
+    robo_name: str,
+    variant: str,
+    quantization: str,
+    options: Mapping[str, Any] | None = None,
+) -> int:
+    """Deterministically map (variant, model, embodiment, precision) to a default sidecar port.
 
-    Two runs of the same checkpoint + embodiment share one sidecar; distinct
-    checkpoints (and variants) land on distinct ports so they never adopt each
-    other's server. See ``sidecar_port_for_key`` for the shared derivation.
+    Two runs of the same checkpoint + embodiment + precision share one sidecar;
+    distinct ones land on distinct ports so they never meet each other's server. ``options``
+    is what else the sidecar was started with (device, attention).
+    See ``sidecar_port_for_key`` for the shared derivation.
     """
     return sidecar_port_for_key(
-        f"lingbot_{variant}|{model_id}|{robo_name}", port_min=_PORT_MIN, port_max=_PORT_MAX
+        sidecar_options_key(f"lingbot_{variant}|{model_id}|{robo_name}|{quantization}", options),
+        port_min=_PORT_MIN,
+        port_max=_PORT_MAX,
     )
 
 
@@ -202,12 +215,13 @@ def _resolve_model_id(
 def _loaded_checkpoint(model_id: str, env_prefix: str) -> str:
     """The checkpoint the sidecar opens: a ``<env_prefix>_CKPT`` folder wins over ``model_id``.
 
-    The same rule as ``_resolve_checkpoint`` in ``tools/_lingbot_vla2_server.py``, so the
-    quantization check reads the weights that are loaded.
+    The same rule as ``_opened_checkpoint`` in ``tools/_lingbot_vla2_server.py``, so the
+    quantization check reads the weights that are loaded, and a running sidecar that opened
+    another checkpoint is not used: every reply names what it opened.
     """
-    override = os.environ.get(f"{env_prefix}_CKPT")
-    if override and Path(override).expanduser().is_dir():
-        return str(Path(override).expanduser())
+    for folder in (os.environ.get(f"{env_prefix}_CKPT"), model_id):
+        if folder and Path(folder).expanduser().is_dir():
+            return str(Path(folder).expanduser().absolute())
     return model_id
 
 
@@ -258,8 +272,7 @@ class _LingBotVla2Adapter:
 
     def reset(self) -> None:
         self._queue.clear()
-        with contextlib.suppress(Exception):
-            self._client.call("reset", {"robo_name": _DEFAULT_ROBO_NAME})
+        self._client.call("reset", {"robo_name": _DEFAULT_ROBO_NAME})
 
     def step(self, observation: Observation, instruction: str) -> NDArray[np.float32]:
         if not self._queue:
@@ -270,9 +283,7 @@ class _LingBotVla2Adapter:
         return None if self._last_input is None else self._last_input.copy()
 
     def close(self) -> None:
-        with contextlib.suppress(Exception):
-            self._client.call("close")
-        self._client.close()
+        self._client.shutdown()
 
     def _refill(self, observation: Observation, instruction: str) -> None:
         images = observation.get("images", {})
@@ -361,14 +372,16 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
         what=f"lingbot ({env_prefix}_CKPT / vla.extra.model_id)",
     )
     plan = resolve_quant_plan(spec, load_manifest_for_spec(spec), default="nf4", checkpoint=asked)
+    plan = finish_sidecar_check(plan, what=f"LingBot-VLA {variant}")
     quantization = sidecar_quant_token(
         plan,
         frozenset({"none", "nf4"}),
         "lingbot_vla2" if variant == "v2" else "lingbot_vla",
     )
+    opened = asked
     if plan.weights not in (None, asked):
         # A branch or no revision: the sidecar loads the commit that was checked.
-        model_id = str(plan.weights)
+        opened = model_id = str(plan.weights)
     attn = str(os.environ.get(f"{env_prefix}_ATTN") or extra.get("attn", default_attn)).lower()
     # Inference device. ``cpu`` runs the model in bf16 on the CPU (NF4 needs
     # CUDA), freeing the GPU for a co-resident SAPIEN sim on an 8 GB card — at a
@@ -387,10 +400,15 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
 
     host = "127.0.0.1"
     port_env = os.environ.get(f"{env_prefix}_PORT")
+    # v1 runs with eager attention, whatever it is asked for.
+    options = {"device": device, "attn": "eager" if variant == "v1" else attn}
     port = (
         int(port_env)
         if port_env
-        else _opt_int(extra.get("port"), _policy_default_port(model_id, robo_name, variant))
+        else _opt_int(
+            extra.get("port"),
+            _policy_default_port(model_id, robo_name, variant, quantization, options),
+        )
     )
     auto_spawn = os.environ.get(f"{env_prefix}_AUTO_SPAWN", "1") != "0"
 
@@ -428,7 +446,14 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
         boot_timeout_s=_DEFAULT_BOOT_TIMEOUT_S,
         launch_argv=launch_argv,
         auto_spawn=auto_spawn,
-        expected_identity={"model": model_id, "robo_name": robo_name},
+        hint=f"Set {env_prefix}_PORT or vla.extra.port.",
+        expected_identity={
+            "model": opened.removeprefix("hf://"),
+            "robo_name": robo_name,
+            "variant": variant,
+            "quantization": quantization,
+            **options,
+        },
     )
     _log.info("lingbot_connecting", variant=variant, model=model_id, robo_name=robo_name, port=port)
     client.connect()

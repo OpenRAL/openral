@@ -2,6 +2,11 @@
 
 The real ``_serve`` loop on a real ZMQ socket, with a stand-in for the Isaac scene (the
 process boundary double CLAUDE.md §1.11 allows): no Isaac, no GPU.
+
+A robot silent for ``_BARRIER_TIMEOUT_S`` is dropped and the world steps without it, so on a
+busy machine a short timeout changes what is counted here. Only a test of a silent robot sets
+one; in every other nobody is ever late, and requests whose order matters go over one
+connection (``_in_order``), which keeps it.
 """
 
 from __future__ import annotations
@@ -16,11 +21,15 @@ from typing import Any
 
 import numpy as np
 import pytest
+from openral_core.sidecar_identity import SIDECAR_INSTANCE_ENV
 
 zmq = pytest.importorskip("zmq", reason="sidecar-wire group (pyzmq) not installed")
 msgpack = pytest.importorskip("msgpack", reason="sidecar-wire group (msgpack) not installed")
 
 _TOOL_PATH = Path(__file__).resolve().parents[2] / "tools" / "isaac_sidecar.py"
+_INSTANCE = "5f0c"
+_NEVER_LATE_S = 3600.0
+_SOON_LATE_S = 0.5  # for a test in which a robot is silent
 
 
 def _load_tool() -> Any:
@@ -42,6 +51,7 @@ class _Scene:
 
     action_dim = 2
     sim_dt_per_tick_s = 0.1
+    render_s = 0.0
 
     def __init__(self) -> None:
         self.steps = 0
@@ -63,12 +73,28 @@ class _Scene:
         }
 
     def render(self) -> dict[str, Any]:
+        time.sleep(self.render_s)
         return {"steps": self.steps}
 
 
+@pytest.fixture(autouse=True)
+def _given_instance(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(SIDECAR_INSTANCE_ENV, _INSTANCE)  # as ``SidecarClient`` gives its child
+
+
 @pytest.fixture
-def served(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, _Scene]]:
-    monkeypatch.setattr(sidecar, "_BARRIER_TIMEOUT_S", 0.5)
+def barrier_timeout_s(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> float:
+    timeout_s = float(getattr(request, "param", _NEVER_LATE_S))
+    monkeypatch.setattr(sidecar, "_BARRIER_TIMEOUT_S", timeout_s)
+    return timeout_s
+
+
+#: For a test in which a robot goes silent: the lockstep drops it soon.
+_a_robot_goes_silent = pytest.mark.parametrize("barrier_timeout_s", [_SOON_LATE_S], indirect=True)
+
+
+@pytest.fixture
+def served(barrier_timeout_s: float) -> Iterator[tuple[str, _Scene]]:
     scene = _Scene()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:  # a free port
         probe.bind(("127.0.0.1", 0))
@@ -96,32 +122,65 @@ def served(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, _Scene]]:
 
 def _req(url: str) -> Any:
     sock = zmq.Context.instance().socket(zmq.REQ)
-    sock.setsockopt(zmq.RCVTIMEO, 3000)
+    sock.setsockopt(zmq.RCVTIMEO, 60_000)  # only ends a test that hangs
     sock.setsockopt(zmq.LINGER, 0)
     sock.connect(url)
     return sock
 
 
+def _packed(endpoint: str, data: dict[str, Any] | None = None) -> bytes:
+    request = {"endpoint": endpoint, "data": data or {}, "instance": _INSTANCE}
+    packed: bytes = msgpack.packb(request, default=sidecar._encode_ndarray, use_bin_type=True)
+    return packed
+
+
 def _send(sock: Any, endpoint: str, data: dict[str, Any] | None = None) -> None:
-    sock.send(
-        msgpack.packb(
-            {"endpoint": endpoint, "data": data or {}},
-            default=sidecar._encode_ndarray,
-            use_bin_type=True,
-        )
-    )
+    sock.send(_packed(endpoint, data))
+
+
+def _in_order(url: str, *requests: tuple[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Send all ``requests`` at once over one connection; the replies as they came.
+
+    The sidecar takes them in this order, which nothing promises for two connections. A reply
+    that comes after a later request's was held back.
+    """
+    sock = zmq.Context.instance().socket(zmq.DEALER)
+    sock.setsockopt(zmq.RCVTIMEO, 60_000)
+    sock.setsockopt(zmq.LINGER, 0)
+    sock.connect(url)
+    try:
+        for endpoint, data in requests:
+            sock.send_multipart([b"", _packed(endpoint, data)])
+        return [_recv(sock) for _ in requests]
+    finally:
+        sock.close()
+
+
+def _step(robot: str, *action: float, **options: Any) -> tuple[str, dict[str, Any]]:
+    return "step", {"robot": robot, "action": list(action), **options}
 
 
 def _recv(sock: Any) -> dict[str, Any]:
-    reply: dict[str, Any] = msgpack.unpackb(
-        sock.recv(), object_hook=sidecar._decode_ndarray, raw=False
-    )
+    raw = sock.recv_multipart()[-1]  # a DEALER also gets the empty delimiter
+    reply: dict[str, Any] = msgpack.unpackb(raw, object_hook=sidecar._decode_ndarray, raw=False)
+    assert reply.pop("identity")["task"] == "t"  # in every reply, an error too
     return reply
 
 
 def _call(sock: Any, endpoint: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
     _send(sock, endpoint, data)
     return _recv(sock)
+
+
+def test_a_step_for_another_sidecar_moves_nothing(served: tuple[str, _Scene]) -> None:
+    """Not even the lockstep: its robot would hold the others back."""
+    url, scene = served
+    client = _req(url)
+    step = {"endpoint": "step", "data": {"robot": "b", "action": [1.0, 0.0]}, "instance": "other"}
+    client.send(msgpack.packb(step, use_bin_type=True))
+    assert _recv(client) == {"error": "this request is for another sidecar"}
+    assert scene.steps == 0
+    assert _call(client, "step", {"robot": "a", "action": [1.0, 0.0]})["step"] == 1
 
 
 def test_one_robot_steps_as_before(served: tuple[str, _Scene]) -> None:
@@ -139,34 +198,31 @@ def test_one_robot_steps_as_before(served: tuple[str, _Scene]) -> None:
 
 def test_a_step_waits_for_the_other_commanding_robot(served: tuple[str, _Scene]) -> None:
     url, scene = served
-    a, b = _req(url), _req(url)
-    assert _call(a, "step", {"robot": "a", "action": [1.0, 0.0]})["step"] == 1  # a alone
-    _send(b, "step", {"robot": "b", "action": [2.0, 0.0]})  # a commands: b waits for it
-    assert b.poll(200) == 0
-    assert _call(_req(url), "render") == {"frame": {"steps": 1}}  # answered while b waits
-    _send(a, "step", {"robot": "a", "action": [3.0, 0.0]})
-    replies = [_recv(b), _recv(a)]
-    assert sorted(r["action"][0] for r in replies) == [2.0, 3.0]
-    assert scene.steps == 2  # one world advance answers both
+    alone, frame, b, a = _in_order(
+        url, _step("a", 1.0, 0.0), _step("b", 2.0, 0.0), ("render", {}), _step("a", 3.0, 0.0)
+    )
+    assert alone["step"] == 1 and alone["action"][0] == 1.0
+    assert frame == {"frame": {"steps": 1}}  # answered while b waits for a, which commands
+    assert b["action"][0] == 2.0 and a["action"][0] == 3.0
+    assert b["step"] == a["step"] == scene.steps == 2  # one world advance answers both
 
 
 def test_a_waiting_step_is_answered_when_the_other_robot_steps(served: tuple[str, _Scene]) -> None:
     url, scene = served
+    _in_order(url, _step("a", 0.0, 0.0), _step("b", 0.0, 0.0), _step("a", 0.0, 0.0))
+    assert scene.steps == 2  # a alone, then both: from here on each waits for the other
     a, b = _req(url), _req(url)
-    _call(a, "step", {"robot": "a", "action": [0.0, 0.0]})
-    _call(b, "step", {"robot": "b", "action": [0.0, 0.0]})
     _send(a, "step", {"robot": "a", "action": [1.0, 0.0]})
     _send(b, "step", {"robot": "b", "action": [2.0, 0.0]})
-    ra, rb = _recv(a), _recv(b)
-    assert {ra["action"][0], rb["action"][0]} == {1.0, 2.0}
+    assert _recv(a)["action"][0] == 1.0 and _recv(b)["action"][0] == 2.0  # each its own
     assert scene.steps == 3
 
 
 def test_an_idle_robot_never_holds_the_world_back(served: tuple[str, _Scene]) -> None:
     url, scene = served
-    a, b = _req(url), _req(url)
-    _call(a, "step", {"robot": "a", "action": [0.0, 0.0]})
-    _call(b, "step", {"robot": "b", "action": [0.0, 0.0], "idle": True})  # b holds
+    _in_order(url, _step("a", 0.0, 0.0), _step("b", 0.0, 0.0, idle=True), _step("a", 0.0, 0.0))
+    assert scene.steps == 2  # b held in the same period as a's second step
+    a = _req(url)
     for _ in range(3):  # a keeps commanding alone
         _call(a, "step", {"robot": "a", "action": [1.0, 0.0]})
     assert scene.steps == 5
@@ -211,40 +267,37 @@ def test_a_refused_step_does_not_join_the_barrier(served: tuple[str, _Scene]) ->
     assert sidecar._FRAME_MODES == scene_base.FRAME_MODES
 
 
+@_a_robot_goes_silent
 def test_a_busy_socket_does_not_hold_a_waiting_robot_past_the_timeout(
-    served: tuple[str, _Scene],
+    served: tuple[str, _Scene], barrier_timeout_s: float
 ) -> None:
-    url, _ = served
-    a, b = _req(url), _req(url)
-    spam = zmq.Context.instance().socket(zmq.DEALER)  # many requests in flight at once
-    spam.setsockopt(zmq.LINGER, 0)
-    spam.connect(url)
-    render = msgpack.packb({"endpoint": "render", "data": {}}, use_bin_type=True)
-    _call(a, "step", {"robot": "a", "action": [0.0, 0.0]})
-    _call(b, "step", {"robot": "b", "action": [0.0, 0.0]})  # b commands, then goes silent
-    _send(a, "step", {"robot": "a", "action": [1.0, 0.0]})  # waits for b ...
-    deadline = time.monotonic() + 2.5
-    while not a.poll(0) and time.monotonic() < deadline:
-        for _ in range(200):  # ... while other requests keep the socket readable
-            spam.send_multipart([b"", render])
-        for _ in range(200):
-            spam.recv_multipart()
-    assert a.poll(0), "a's step was held past b's 0.5 s timeout"
-    assert _recv(a)["action"][0] == 1.0
-    spam.close()
+    url, scene = served
+    # Other requests keep the socket readable for at least four times the timeout.
+    scene.render_s, renders = 0.01, int(4 * barrier_timeout_s / 0.01)
+    replies = _in_order(
+        url, _step("b", 0.0, 0.0), _step("a", 1.0, 0.0), *[("render", {})] * renders
+    )
+    assert replies[0]["action"][0] == 0.0  # b commands, then goes silent: a waits for it
+    waited = next(n for n, reply in enumerate(replies) if reply.get("step") == 2)
+    assert waited < len(replies) - 1, "a's step was held until the other requests ended"
+    assert scene.held == ["b"]
 
 
-def test_a_silent_robot_is_dropped_after_the_timeout(served: tuple[str, _Scene]) -> None:
+@_a_robot_goes_silent
+def test_a_silent_robot_is_dropped_after_the_timeout(
+    served: tuple[str, _Scene], barrier_timeout_s: float
+) -> None:
     """...and held: its last drive targets (a wheel-driven base's speeds) do not run on."""
     url, scene = served
     a, b = _req(url), _req(url)
-    _call(a, "step", {"robot": "a", "action": [0.0, 0.0]})
+    started = time.monotonic()
     _call(b, "step", {"robot": "b", "action": [0.0, 0.0]})  # b commands, then goes silent
-    reply = _call(a, "step", {"robot": "a", "action": [1.0, 0.0]})  # waits 0.5 s, then goes on
-    assert reply["action"][0] == 1.0
-    # a was dropped while b's first step waited for it, then b while a's waited: each held.
-    assert scene.held == ["a", "b"]
-    assert _call(a, "step", {"robot": "a", "action": [2.0, 0.0]})["step"] == 4  # no wait now
+    reply = _call(a, "step", {"robot": "a", "action": [1.0, 0.0]})  # waits, then goes on
+    assert time.monotonic() - started >= barrier_timeout_s
+    assert reply["action"][0] == 1.0 and reply["step"] == 2
+    assert scene.held == ["b"]
+    assert _call(a, "step", {"robot": "a", "action": [2.0, 0.0]})["step"] == 3
+    assert scene.held == ["b"]  # it is out: a no longer waits for it
 
 
 # ── several robots in one world: the real IsaacSceneBase.step_many behind _serve ──────
@@ -324,8 +377,7 @@ class _Robot(scene_base.IsaacSceneBase):  # type: ignore[misc,name-defined]  # r
 
 
 @pytest.fixture
-def two_robots(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, _World, _Robot, _Robot]]:
-    monkeypatch.setattr(sidecar, "_BARRIER_TIMEOUT_S", 0.5)
+def two_robots(barrier_timeout_s: float) -> Iterator[tuple[str, _World, _Robot, _Robot]]:
     world = _World()
     south, north = _Robot("south", world, 2), _Robot("north", world, 3)
     peers = {"south": south, "north": north}
@@ -354,6 +406,7 @@ def two_robots(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, _World, _
     )
     thread.start()
     url = f"tcp://127.0.0.1:{port}"
+    _call(_req(url), "ping")  # it serves: ``SidecarClient.connect`` does not wait for it
     yield url, world, south, north
     _call(_req(url), "close")
     thread.join(timeout=5)
@@ -363,16 +416,15 @@ def test_two_robots_released_together_advance_the_world_once(
     two_robots: tuple[str, _World, _Robot, _Robot],
 ) -> None:
     url, world, south, north = two_robots
-    s, n = _req(url), _req(url)
-    _call(s, "step", {"robot": "south", "action": [0.0, 0.0]})  # south alone: one period
-    _send(n, "step", {"robot": "north", "action": [0.0, 0.0, 0.0]})  # north waits for south
-    _call(s, "step", {"robot": "south", "action": [0.0, 0.0]})
-    _recv(n)
+    _in_order(url, _step("south", 0.0, 0.0), _step("north", 0.0, 0.0, 0.0), _step("south", 0, 0))
     assert world.steps == 4  # two periods: south alone, then both together
-    _send(s, "step", {"robot": "south", "action": [1.0, 2.0], "frames": "none"})
-    assert s.poll(200) == 0  # north commands: south waits for it
-    _send(n, "step", {"robot": "north", "action": [3.0]})  # short: padded with NaN (hold)
-    rs, rn = _recv(s), _recv(n)
+    ping, rs, rn = _in_order(
+        url,
+        _step("south", 1.0, 2.0, frames="none"),
+        ("ping", {"robot": "south"}),
+        _step("north", 3.0),  # short: padded with NaN (hold)
+    )
+    assert ping["ok"] is True  # answered first: north commands, so south waits for it
     assert world.steps == 6  # ONE more control period (2 substeps) for both robots
     assert south.substeps == north.substeps == 6  # every robot's hooks ran on every step
     assert rs["observation"]["state"].tolist() == [1.0, 2.0]
@@ -398,8 +450,9 @@ def test_each_endpoint_answers_for_the_robot_it_names(
     assert "no robot 'west'" in _call(c, "render", {"robot": "west"})["error"]
 
 
+@_a_robot_goes_silent
 def test_a_second_robots_reset_never_rewinds_the_shared_world(
-    two_robots: tuple[str, _World, _Robot, _Robot],
+    two_robots: tuple[str, _World, _Robot, _Robot], barrier_timeout_s: float
 ) -> None:
     url, world, south, north = two_robots
     s, n = _req(url), _req(url)
@@ -410,7 +463,7 @@ def test_a_second_robots_reset_never_rewinds_the_shared_world(
     assert world.resets == 1  # south keeps its world
     assert reply["observation"]["state"].size == 0  # north's own observation: no action yet
     assert reply["sim_time_ns"] == t  # the running world's clock
-    time.sleep(0.6)  # south silent past the barrier timeout
+    time.sleep(1.2 * barrier_timeout_s)  # south silent past the barrier timeout
     _call(n, "reset", {"robot": "north"})
     _call(s, "reset", {"robot": "south"})  # south's graph restarts too
     assert world.resets == 1  # neither graph's /clock ever goes back
@@ -446,7 +499,7 @@ def test_robot_clients_of_a_shared_sidecar(two_robots: tuple[str, _World, _Robot
             name="isaac",
             host="127.0.0.1",
             port=port,
-            timeout_ms=3000,
+            timeout_ms=60_000,
             boot_timeout_s=1.0,
             launch_argv=[],
             auto_spawn=False,

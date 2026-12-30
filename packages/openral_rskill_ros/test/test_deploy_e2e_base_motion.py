@@ -5,6 +5,7 @@ Real manifests, a real ``LaunchContext`` and the real ``compose_runtime_graph``.
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -122,6 +123,10 @@ def test_openrals_own_nav2_is_relayed_on_real_hardware(
     )
     monkeypatch.setenv("AMENT_PREFIX_PATH", f"{tmp_path}:{os.environ['AMENT_PREFIX_PATH']}")
     include = import_launch_module(_LAUNCH_FILE)._build_nav2_include(
-        "g1.yaml", use_sim_time=False, hal_mode=hal_mode
+        "g1.yaml", use_sim_time=False, hal_mode=hal_mode, base_speeds=(0.3, math.inf)
     )
-    assert dict(include.launch_arguments)["cmd_vel_relay"] == relay
+    arguments = dict(include.launch_arguments)
+    assert arguments["cmd_vel_relay"] == relay
+    # What the kernel enforces, a lower bound of the scene included; "" is "no bound".
+    assert arguments["max_base_linear_speed_m_s"] == "0.3"
+    assert arguments["max_base_angular_speed_rad_s"] == ""

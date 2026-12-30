@@ -658,8 +658,7 @@ if _ROS2_AVAILABLE:
             Emits a ``sensors.read_latest`` OTel span per frame so the
             dashboard's Perception card populates (modality, encoding,
             geometry, age, JPEG thumbnail). The span name + attribute
-            shape mirror ``DeployRunner._tick_impl``'s sensor read
-            so a single dashboard consumer handles both topologies.
+            shape are the ones every sensor read uses.
             """
             from openral_core.schemas import FrameEncoding, SensorFrame
             from openral_observability import producer as ral_producer

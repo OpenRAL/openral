@@ -48,6 +48,7 @@ from openral_rskill._diagnostics import gpu_allocated_mb
 from openral_rskill._vla_core import (
     hf_download_cached_first,
     local_snapshot_dir,
+    require_vlm_processor_files,
     split_repo_revision,
     split_repo_revision_or_main,
 )
@@ -107,6 +108,7 @@ __all__ = [
     "rSkill",
     "rSkillBase",
     "require_pro_module",
+    "require_vlm_processor_files",
     "resolve_pro_module",
     "resolve_runtime_backend",
     "search_hub_rskills",

@@ -2,10 +2,9 @@
 
 > Part of the OpenRAL [public-symbol inventory](../METHODS.md). Hand-curated; `(LNN)` markers are refreshed by `tools/refresh_methods_linenos.py`.
 
-The hardware-side counterpart to `openral_sim` — closes
-`WorldState → Skill.step → SafetyClient.check → HAL.send_action` at the runner
-tick rate. `DeployScene` is the deploy/workcell YAML used by the ROS deploy
-graph; `openral_runner` remains the library executor behind runtime nodes.
+The runner contract, sensor readers and the ROS action sink. No code here drives a
+motor: actions go to the C++ safety kernel through `ROSPublishingHAL`. `DeployScene` is the deploy/workcell YAML used by the ROS deploy
+graph; `openral_runner` is the library behind its runtime nodes.
 
 ### `python/runner/src/openral_runner/clock.py`
 _High-precision cadence helpers for the inference runner._
@@ -60,7 +59,7 @@ _Bus-attached LeRobot/rosbag recorder for the deploy graph (mirrors `WorldCloudB
 
 - `decode_inline_frame(frame: SensorFrame) -> np.ndarray | None` (L110) — Decode one aggregator `SensorFrame` with inline `data` into an `HxWxC` array whose **dtype comes from `frame.encoding`** (`DEPTH16` → uint16 millimetres; `BGR8` / `RGB8` / `MONO8` / `RAW` → uint8; `JPEG` / `PNG` decoded with Pillow to RGB, or mono when `channels == 1`). `None` silently for topic/handle delivery (`data is None`); `None` plus a `runner.frame_skipped` warning (sensor, encoding, reason) for anything it cannot decode — inline bytes on a device-handle encoding (CUDA_*), a corrupt or wrongly-sized compressed image, a raw payload whose byte count is off. Wrapped by `decode_policy_image`, which is what `decode_recordable_images` — keeping only `(H, W, 3) uint8` frames, the contract of `DatasetRecorder.record_frame` — and the runner's `_decode_image_frames` (raises `ROSPerceptionStale` when the skipped sensor feeds a required policy slot) both call. Reading everything as uint8 aborted the first real-hardware OpenArm dispatch (lab Orin, 2026-09-22): the ZED depth sensor's `16UC1` 1280x720 frame is two bytes per pixel and `reshape(720, 1280, 1)` raised `ValueError: cannot reshape array of size 1843200`.
 - `decode_policy_image(frame: SensorFrame) -> np.ndarray | None` (L154) — `decode_inline_frame` with a `BGR8` frame reversed to RGB (contiguous: torch rejects negative strides); every other encoding, and `None`, passes through. The one decoder the skill runner's `_decode_image_frames` and `decode_recordable_images` share, so the bag holds the frame the policy saw: OpenCV readers and the ZED's `bgra8` stream deliver `BGR8`, and the recorder used to write the raw bytes untagged while `openral dataset from-bag` read them back as RGB — every real-camera dataset came out channel-swapped.
-- `decode_recordable_images(image_frames, sensor_to_slot) -> dict[str, np.ndarray]` (L187) — `WorldState.image_frames` → `RolloutRecorder.record_frame` images: each frame through `decode_policy_image`, keyed by VLA slot (`sensor_name_to_slot`, unmapped sensors keep their name), keeping only `(H, W, 3) uint8` so a depth/mono frame beside them is dropped rather than rejected per frame. Capture resolution (the aggregator's native frame, never the sensor leg's downscaled topic). The one image path for `DatasetRecorderBridge` and `DeployRunner`'s attached recorder.
+- `decode_recordable_images(image_frames, sensor_to_slot) -> dict[str, np.ndarray]` (L187) — `WorldState.image_frames` → `RolloutRecorder.record_frame` images: each frame through `decode_policy_image`, keyed by VLA slot (`sensor_name_to_slot`, unmapped sensors keep their name), keeping only `(H, W, 3) uint8` so a depth/mono frame beside them is dropped rather than rejected per frame. Capture resolution (the aggregator's native frame, never the sensor leg's downscaled topic). The image path of `DatasetRecorderBridge`.
 
 - module constant `_PHASE_START = 0` (L68) — `Episode.phase` enum value; mirrors `packages/msgs/msg/Episode.msg`.
 - module constant `_PHASE_END = 1` (L69) — `Episode.phase` enum value; mirrors `packages/msgs/msg/Episode.msg`.
@@ -156,52 +155,54 @@ _Per-backend `SensorReader` implementations. Default `OpenCVThreadSensorReader` 
 ### `python/runner/src/openral_runner/backends/gstreamer/pipeline.py`
 _GStreamer pipeline-string builder + platform detection. Pure-Python — does **not** import `gi` at module load._
 
-- `TEE_NAME: Final[str]` (L56) — `"openral_cam_tee"`. Name of the per-camera `tee` — the perception-bus attach point `TeeManager` uses to add pads for reasoner-activated consumers at runtime.
-- `LEAKY_BRANCH_QUEUE: Final[str]` (L63) — `"queue leaky=downstream max-size-buffers=2"`. The single definition of the per-branch isolation policy, shared by the static builder and the runtime `TeeManager`.
-- `leaky_branch(elements, *, tee_name=TEE_NAME) -> str` (L66) — Returns one `tee` branch `<tee>. ! <leaky queue> ! <elements>`. The shared branch-construction primitive so the static builder and the dynamic `TeeManager` build branches identically.
-- module constant `_DEFAULT_APPSINK_NAME: Final[str] = "bh_sink"` (L48) — default name attached to the trailing appsink so the reader can look it up via `Gst.Bin.get_by_name`.
-- module constant `_GST_INSPECT_TIMEOUT_S: Final[float] = 5.0` (L93) — timeout for the `gst-inspect-1.0` probe.
-- module constant `_NVVIDEOCONVERT: Final[str] = "nvvideoconvert"` (L97) — the DeepStream NVMM colour-convert element.
-- module constant `_NVVIDCONV: Final[str] = "nvvidconv"` (L98) — the Tegra / L4T multimedia-stack NVMM colour-convert element.
-- module constant `_VIDEOCONVERT: Final[str] = "videoconvert"` (L99) — the stock system-memory / CPU colour-convert element.
-- module constant `_NVVIDCONV_BGR_BRIDGE_FORMAT: Final[str] = "BGRx"` (L103) — the closest packed format `nvvidconv` advertises; bridged to `BGR` via `bgr_convert_chain`.
-- `class PipelineSpec(BaseModel)` (L163) — Validated description of a GStreamer ingest pipeline; `jpeg` (MJPG UVC, USB-only) is exclusive with `encoded`, and `event_appsink_name` is validated as a legal GStreamer element name. `_validate_device` refuses a string `device` that is empty or holds whitespace, `!`, quotes or backslashes (it is spliced into `parse_launch` syntax); a CSI `device` must be an integer sensor-id.
-- `class Platform(str, Enum)` (L106) — GStreamer platform tier: `TEGRA` / `NVIDIA_DEEPSTREAM` / `NVIDIA_DESKTOP` / `CPU_ONLY`. `NVIDIA_DEEPSTREAM` is the x86 `ds-on` image, decoding and converting NVMM-native on GPU.
-- `class Source(str, Enum)` (L139) — `USB | CSI | RTSP | FILE | TESTSRC`.
-- `detect_platform() -> Platform` (L283) — Cached; detects the platform via `openral_core.is_tegra_host()` then probing `gst-inspect-1.0` for DeepStream/nvcodec elements.
-- `inspect_element_present(element_name) -> bool` (L318) — Generic `gst-inspect-1.0 --exists` probe with timeout.
-- `nvmm_convert_element() -> str | None` (L348) — Probes for the host's NVMM colour-convert element: `nvvideoconvert` (DeepStream/x86) preferred, else `nvvidconv` (Tegra/L4T), else `None`.
-- `bgr_convert_chain(convert) -> str` (L368) — Bridges a converter element to system-memory `BGR`: passthrough for `nvvideoconvert`/`videoconvert`, but `nvvidconv` needs a `BGRx`→`videoconvert` bridge since pinning `format=BGR` on it fails to link on a plain-L4T Jetson.
-- `ensure_appsink_name(pipeline, name) -> str` (L412) — Rewrites a trailing `appsink` to carry `name=<name>`.
-- `build_pipeline_string(spec, platform=None) -> str` (L464) — Builds the pipeline string, adding a `tee` leg per enabled `ros`/`event` branch via `leaky_branch` so a stalled observability or detector branch never backpressures the policy leg.
-- `_build_event_tee_branch(spec, platform) -> str` (L739) — Returns the event leg of the `tee`: lifts NVMM to system memory, pins `format=BGR`, rate-caps via `videorate` to `event_rate_hz`, terminates in `appsink name=event_sink`.
-- `_build_ros_tee_branch(spec, platform) -> str` (L723) — Returns the observability leg (system memory BGR `appsink name=ros_sink`).
-- `_platform_convert_element(platform) -> str` (L626) — The bare colour-convert element for a platform: `nvvidconv` (Tegra) / `nvvideoconvert` (DeepStream) / `videoconvert` (else). Shared by the policy leg and the tee legs.
-- `_use_nvmm(spec, platform) -> bool` (L650) — Single definition of "does the policy leg negotiate `memory:NVMM`", shared by `_build_convert` and `_build_caps` so converter and caps can never disagree.
-- `_build_convert(spec, platform) -> str` (L661) — The policy leg's conversion stage: the bare element on the NVMM path (`NV12`/`RGBA` are on its own src template), `bgr_convert_chain(...)` on the system-memory `BGR` path.
-- `_lift_convert(platform) -> str` (L764) — The chain a tee leg uses to lift NVMM → system-memory BGR: `_platform_convert_element` passed through `bgr_convert_chain`, so Tegra legs bridge via `BGRx` while DeepStream legs stay direct-to-`BGR`.
+- `TEE_NAME: Final[str]` (L58) — `"openral_cam_tee"`. Name of the per-camera `tee` — the perception-bus attach point `TeeManager` uses to add pads for reasoner-activated consumers at runtime.
+- `LEAKY_BRANCH_QUEUE: Final[str]` (L65) — `"queue leaky=downstream max-size-buffers=2"`. The single definition of the per-branch isolation policy, shared by the static builder and the runtime `TeeManager`.
+- `leaky_branch(elements, *, tee_name=TEE_NAME) -> str` (L68) — Returns one `tee` branch `<tee>. ! <leaky queue> ! <elements>`. The shared branch-construction primitive so the static builder and the dynamic `TeeManager` build branches identically.
+- module constant `_DEFAULT_APPSINK_NAME: Final[str] = "bh_sink"` (L50) — default name attached to the trailing appsink so the reader can look it up via `Gst.Bin.get_by_name`.
+- module constant `_GST_INSPECT_TIMEOUT_S: Final[float] = 5.0` (L95) — timeout for the `gst-inspect-1.0` probe.
+- module constant `_NVVIDEOCONVERT: Final[str] = "nvvideoconvert"` (L99) — the DeepStream NVMM colour-convert element.
+- module constant `_NVVIDCONV: Final[str] = "nvvidconv"` (L100) — the Tegra / L4T multimedia-stack NVMM colour-convert element.
+- module constant `_VIDEOCONVERT: Final[str] = "videoconvert"` (L101) — the stock system-memory / CPU colour-convert element.
+- module constant `_NVVIDCONV_BGR_BRIDGE_FORMAT: Final[str] = "BGRx"` (L105) — the closest packed format `nvvidconv` advertises; bridged to `BGR` via `bgr_convert_chain`.
+- `class PipelineSpec(BaseModel)` (L165) — Validated description of a GStreamer ingest pipeline; `jpeg` (MJPG UVC, USB-only) is exclusive with `encoded`, and `event_appsink_name` is validated as a legal GStreamer element name. `_validate_device` refuses a string `device` that is empty or holds whitespace, `!`, quotes or backslashes (it is spliced into `parse_launch` syntax); a CSI `device` must be an integer sensor-id.
+- `class Platform(str, Enum)` (L108) — GStreamer platform tier: `TEGRA` / `NVIDIA_DEEPSTREAM` / `NVIDIA_DESKTOP` / `CPU_ONLY`. `NVIDIA_DEEPSTREAM` is the x86 `ds-on` image, decoding and converting NVMM-native on GPU.
+- `class Source(str, Enum)` (L141) — `USB | CSI | RTSP | FILE | TESTSRC`.
+- `detect_platform() -> Platform` (L285) — Cached; detects the platform via `openral_core.is_tegra_host()` then probing `gst-inspect-1.0` for DeepStream/nvcodec elements.
+- `inspect_element_present(element_name) -> bool` (L320) — Generic `gst-inspect-1.0 --exists` probe with timeout.
+- `nvmm_convert_element() -> str | None` (L350) — Probes for the host's NVMM colour-convert element: `nvvideoconvert` (DeepStream/x86) preferred, else `nvvidconv` (Tegra/L4T), else `None`.
+- `bgr_convert_chain(convert) -> str` (L370) — Bridges a converter element to system-memory `BGR`: passthrough for `nvvideoconvert`/`videoconvert`, but `nvvidconv` needs a `BGRx`→`videoconvert` bridge since pinning `format=BGR` on it fails to link on a plain-L4T Jetson.
+- `ensure_appsink_name(pipeline, name) -> str` (L414) — Rewrites a trailing `appsink` to carry `name=<name>`.
+- `build_pipeline_string(spec, platform=None) -> str` (L466) — Builds the pipeline string, adding a `tee` leg per enabled `ros`/`event` branch via `leaky_branch` so a stalled observability or detector branch never backpressures the policy leg.
+- `_build_event_tee_branch(spec, platform) -> str` (L761) — Returns the event leg of the `tee`: lifts NVMM to system memory, pins `format=BGR`, rate-caps via `videorate` to `event_rate_hz`, terminates in `appsink name=event_sink`.
+- `_build_ros_tee_branch(spec, platform) -> str` (L745) — Returns the observability leg (system memory BGR `appsink name=ros_sink`).
+- `_platform_convert_element(platform) -> str` (L628) — The bare colour-convert element for a platform: `nvvidconv` (Tegra) / `nvvideoconvert` (DeepStream) / `videoconvert` (else). Shared by the policy leg and the tee legs.
+- `uses_nvmm(spec, platform) -> bool` (L652) — Single definition of "does the policy leg negotiate `memory:NVMM`", shared by `_build_convert` and `_build_caps` so converter and caps can never disagree.
+- `_build_convert(spec, platform) -> str` (L683) — The policy leg's conversion stage: the bare element on the NVMM path (`NV12`/`RGBA` are on its own src template), `bgr_convert_chain(...)` on the system-memory `BGR` path.
+- `_lift_convert(spec, platform) -> str` (L786) — The chain a tee leg uses to lift NVMM → system-memory BGR: `_platform_convert_element` passed through `bgr_convert_chain`, so Tegra legs bridge via `BGRx` while DeepStream legs stay direct-to-`BGR`. Plain `videoconvert` when the policy leg is in system memory: the tee then carries `BGR`, which `nvvidconv` does not take.
+- `nvmm_reader_missing() -> str` (L663) — Why nothing here can read `memory:NVMM` frames, or `""`: OpenRAL Pro's `nvbufsurface` module is absent, does not import, or does not open its vendor library (`load()`). Asked by `_readable_spec` and `select_detector_tier`.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/reader.py`
 _GStreamer-backed `SensorReader` (CPU appsink path + NVMM zero-copy path). Mirrors the latest-only contract of `OpenCVThreadSensorReader`. `Gst.init` runs immediately after the `gi` import, before anything else, to avoid a Fast-DDS/GStreamer thread-init SIGSEGV._
 
-- module constant `_BUS_POLL_TIMEOUT_NS: Final[int] = 100_000_000` (L71) — bus poll timeout (100 ms) when listening for ERROR / EOS.
-- module constant `_DEFAULT_MAX_AGE_MS: Final[int] = 100` (L74) — default staleness budget; matches the OpenCV reader default.
-- module constant `_GST_FORMAT_TO_ENCODING: Final[dict[str, FrameEncoding]]` (L80) — maps GStreamer caps `format=...` (`BGR`/`RGB`/`GRAY8`) to `FrameEncoding` for the CPU path; NV12 is deliberately absent (handled by the NVMM path instead).
-- `class GStreamerSensorReader` (L87) — `SensorReader` backed by a GStreamer pipeline; construct from an explicit `pipeline=` string or a generated `spec=` (`PipelineSpec`). CPU path delivers `SensorFrame(data=bytes)`; NVMM/CUDA zero-copy populates `handle` + `encoding` ∈ `{CUDA_NV12, CUDA_RGBA}`. `ros_topic` / `ros_rate_hz` / `ros_frame_id` / `ros_camera_info` configure the optional ROS tee (`RosImagePublisher`).
-  - `open() -> None` (L210) — Initialise GStreamer, parse the pipeline, start the ROS tee (if enabled) and the bus-drain thread, transition to PLAYING. Idempotent.
-  - `close() -> None` (L316) — Stop the ROS publisher (if any), tear down the pipeline, join the bus thread, release the latched frame/handle. Idempotent.
-  - `__enter__() / __exit__()` (L348) — Context-manager sugar; calls `open` / `close`.
-  - `read_latest(max_age_ms: int | None = None) -> SensorFrame` (L364) — Non-blocking snapshot of the latched frame; raises `ROSRuntimeError` on a bus-reported error, `ROSPerceptionStale` on no-frame-yet or staleness, `RuntimeError` on a closed reader.
-  - `_start_ros_publisher()` (L276) — Look up the `ros_sink` appsink and start a `RosImagePublisher`; tears the pipeline back down with an actionable `ROSConfigError` if `rclpy` is unavailable.
-  - `_on_new_sample(appsink) -> int` (L445) — Streaming-thread callback; branches on `memory:NVMM` caps features to the zero-copy or CPU handler.
-  - `_handle_cpu_buffer(buffer, structure) -> int` (L474) — Map → copy → latch `data`; unsupported format latches a bus error.
-  - `_handle_nvmm_buffer(buffer, structure) -> int` (L537) — Map → wrap as an `NvBufSurfaceHandle` (lazy `openral_pro_trt.nvbufsurface` import) → DtoD-mirror into a reader-owned `StableSurfaceMirror` → latch `handle`; an absent/unloadable NVMM backend latches a bus error rather than silently falling back.
-  - `_bus_loop()` (L627) — Background thread draining the GStreamer bus for ERROR / EOS.
-  - `_teardown_pipeline()` (L659) — Drop the pipeline and join the bus thread; shared by `close()` and `open()`'s rollback path.
-  - `_wrap_in_pipeline(element) -> Gst.Pipeline` (L671) [@staticmethod] — Wraps a bare `Gst.Element` from `Gst.parse_launch` in a `Pipeline` bin (single-element strings only).
-- module constant `_GST_INIT_LOCK` (L684) — one-shot-init guard lock.
-- module constant `_GST_INITIALISED` (L685) — one-shot-init guard flag.
-- `_ensure_gst_initialised() -> None` (L688) — Calls `Gst.init` exactly once per process, thread-safely.
+- module constant `_BUS_POLL_TIMEOUT_NS: Final[int] = 100_000_000` (L74) — bus poll timeout (100 ms) when listening for ERROR / EOS.
+- module constant `_DEFAULT_MAX_AGE_MS: Final[int] = 100` (L77) — default staleness budget; matches the OpenCV reader default.
+- module constant `_GST_FORMAT_TO_ENCODING: Final[dict[str, FrameEncoding]]` (L83) — maps GStreamer caps `format=...` (`BGR`/`RGB`/`GRAY8`) to `FrameEncoding` for the CPU path; NV12 is deliberately absent (handled by the NVMM path instead).
+- `class GStreamerSensorReader` (L90) — `SensorReader` backed by a GStreamer pipeline; construct from an explicit `pipeline=` string or a generated `spec=` (`PipelineSpec`). CPU path delivers `SensorFrame(data=bytes)`; NVMM/CUDA zero-copy populates `handle` + `encoding` ∈ `{CUDA_NV12, CUDA_RGBA}`. `ros_topic` / `ros_rate_hz` / `ros_frame_id` / `ros_camera_info` configure the optional ROS tee (`RosImagePublisher`).
+  - `open() -> None` (L215) — Initialise GStreamer, parse the pipeline, start the ROS tee (if enabled) and the bus-drain thread, transition to PLAYING. Idempotent.
+  - `close() -> None` (L321) — Stop the ROS publisher (if any), tear down the pipeline, join the bus thread, release the latched frame/handle. Idempotent.
+  - `__enter__() / __exit__()` (L353) — Context-manager sugar; calls `open` / `close`.
+  - `read_latest(max_age_ms: int | None = None) -> SensorFrame` (L369) — Non-blocking snapshot of the latched frame; raises `ROSRuntimeError` on a bus-reported error, `ROSPerceptionStale` on no-frame-yet or staleness, `RuntimeError` on a closed reader.
+  - `_start_ros_publisher()` (L281) — Look up the `ros_sink` appsink and start a `RosImagePublisher`; tears the pipeline back down with an actionable `ROSConfigError` if `rclpy` is unavailable.
+  - `_on_new_sample(appsink) -> int` (L450) — Streaming-thread callback; branches on `memory:NVMM` caps features to the zero-copy or CPU handler.
+  - `_handle_cpu_buffer(buffer, structure) -> int` (L479) — Map → copy → latch `data`; unsupported format latches a bus error.
+  - `_handle_nvmm_buffer(buffer, structure) -> int` (L542) — Map → wrap as an `NvBufSurfaceHandle` (lazy `openral_pro_trt.nvbufsurface` import) → DtoD-mirror into a reader-owned `StableSurfaceMirror` → latch `handle`; an absent/unloadable NVMM backend latches a bus error rather than silently falling back.
+  - `_bus_loop()` (L632) — Background thread draining the GStreamer bus for ERROR / EOS.
+  - `_teardown_pipeline()` (L664) — Drop the pipeline and join the bus thread; shared by `close()` and `open()`'s rollback path.
+  - `_wrap_in_pipeline(element) -> Gst.Pipeline` (L676) [@staticmethod] — Wraps a bare `Gst.Element` from `Gst.parse_launch` in a `Pipeline` bin (single-element strings only).
+- module constant `_GST_INIT_LOCK` (L689) — one-shot-init guard lock.
+- module constant `_GST_INITIALISED` (L690) — one-shot-init guard flag.
+- `_readable_spec(spec, platform, sensor_id) -> PipelineSpec` (L693) — `spec`, or a copy with `enable_nvmm=False` (logged as `gstreamer_reader.nvmm_fallback`) when NVMM frames would come out but nothing can read them (`nvmm_reader_missing`).
+- `_ensure_gst_initialised() -> None` (L713) — Calls `Gst.init` exactly once per process, thread-safely.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/ros_tee.py`
 _ROS 2 image-publisher tee for `GStreamerSensorReader`. Republishes the `ros_sink` appsink branch as `sensor_msgs/Image` on a configurable topic, independently rate-limited from the inference loop, plus — when manifest intrinsics are supplied — a companion `sensor_msgs/CameraInfo` on the sibling topic built by `openral_sensors.ros_publisher.build_camera_info_msg`. `rclpy` is lazy-imported inside `start()` so the module is import-safe without a sourced ROS env._
@@ -252,15 +253,15 @@ _Runtime tee-branch manager for the GStreamer perception bus. Attaches / detache
 ### `python/runner/src/openral_runner/backends/gstreamer/objects_detector.py`
 _CPU-tier object detector for the perception event tee. Implements `EventDetector` via ONNXRuntime on system-memory BGR frames (RT-DETR / D-FINE ONNX signature). `onnxruntime` lazy-imported at construction time. Zero-copy NVMM tiers are a planned follow-up; requesting them raises `ROSConfigError`._
 
-- module constant `_DETECTOR_TIERS_GROUP = "openral.detector_tiers"` (L75) — entry-point group name the `NVMM_AGGREGATOR` tier resolves against (registered by the private `openral-pro-trt` package).
-- `class DetectorTier(str, Enum)` (L81) — Execution tier for the object detector: `CPU_ONNX`, `NVINFER`, `NVMM_AGGREGATOR`, `VLM_SIDECAR` (out-of-process open-vocab VLM), `ZEROSHOT_HF` (in-process Transformers zero-shot over a fixed vocabulary), `OVB_SIDECAR`, `SAM3_HF` (in-process SAM 3 text-prompted locator). The in-process and sidecar tiers reuse the `CPU_ONNX` BGR appsink branch.
-- `select_detector_tier(platform=None) -> DetectorTier` (L139) — Probes `gst-inspect-1.0 nvinfer` (→ `NVINFER`), then checks for `Platform.TEGRA` (→ `NVMM_AGGREGATOR`), else `CPU_ONNX`. `nvinfer` probe always wins over explicit `platform`.
-- `identify_rtdetr_outputs(named_shapes: list[tuple[str, tuple[Any, ...]]]) -> tuple[str, str]` (L227) — Tier-agnostic helper: from a list of `(name, shape)` output pairs, returns `(logits_name, boxes_name)`. Among 3-D outputs, the one with last-dim==4 is boxes; if both (or neither) end in 4, falls back to index order (0=logits, 1=boxes). Raises `ROSConfigError` if fewer than two 3-D outputs are present.
-- `postprocess_rtdetr(logits, boxes, *, labels, model_id, sensor_id, score_threshold, frame_width, frame_height) -> ObjectsMetadata | None` (L265) — Tier-agnostic RT-DETR decode: sigmoid→argmax→threshold, cxcywh→xyxy pixels, degenerate-bbox guard, sorts descending by confidence, returns `None` on zero survivors.
-- `class ObjectsDetector` (L364) — `EventDetector` implementation. `__init__(onnx_path, *, labels, model_id, input_size=(640,640), score_threshold=0.5, device="cpu")`. Delegates logits/boxes identification to `identify_rtdetr_outputs`.
-  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L471) — BGR→RGB, NN-resize, float32/255, NCHW, ORT inference, delegates postprocessing to `postprocess_rtdetr`.
-  - `summarise(metadata) -> str` (L527) — Aggregates label counts as `"Nx label"` string.
-- `make_objects_detector(onnx_path, *, labels, model_id, tier=None, **kwargs) -> ObjectsDetector | object` (L568) — Resolves a detector by tier (auto-selected via `select_detector_tier` when unset): `CPU_ONNX` → `ObjectsDetector`; `NVMM_AGGREGATOR` → the `openral.detector_tiers` entry point (private `openral-pro-trt`); `NVINFER` and unknown tiers raise `ROSConfigError`.
+- module constant `_DETECTOR_TIERS_GROUP = "openral.detector_tiers"` (L73) — entry-point group name the `NVMM_AGGREGATOR` tier resolves against (registered by the private `openral-pro-trt` package).
+- `class DetectorTier(str, Enum)` (L79) — Execution tier for the object detector: `CPU_ONNX`, `NVINFER`, `NVMM_AGGREGATOR`, `VLM_SIDECAR` (out-of-process open-vocab VLM), `ZEROSHOT_HF` (in-process Transformers zero-shot over a fixed vocabulary), `OVB_SIDECAR`, `SAM3_HF` (in-process SAM 3 text-prompted locator). The in-process and sidecar tiers reuse the `CPU_ONNX` BGR appsink branch.
+- `select_detector_tier(platform=None, *, nvmm=None) -> DetectorTier` (L155) — The best tier this installation can build: `NVMM_AGGREGATOR` on a Jetson whose `openral.detector_tiers` entry point and `nvbufsurface` module load, else `CPU_ONNX` (logged as `detector_tier.fallback` on a Jetson). Never `NVINFER`, which is not built. `nvmm`, the memory of the frames where it is known, decides instead of the platform; `ROSConfigError` for NVMM frames that nothing here reads. A caller that feeds system-memory frames passes `CPU_ONNX` itself.
+- `identify_rtdetr_outputs(named_shapes: list[tuple[str, tuple[Any, ...]]]) -> tuple[str, str]` (L261) — Tier-agnostic helper: from a list of `(name, shape)` output pairs, returns `(logits_name, boxes_name)`. Among 3-D outputs, the one with last-dim==4 is boxes; if both (or neither) end in 4, falls back to index order (0=logits, 1=boxes). Raises `ROSConfigError` if fewer than two 3-D outputs are present.
+- `postprocess_rtdetr(logits, boxes, *, labels, model_id, sensor_id, score_threshold, frame_width, frame_height) -> ObjectsMetadata | None` (L299) — Tier-agnostic RT-DETR decode: sigmoid→argmax→threshold, cxcywh→xyxy pixels, degenerate-bbox guard, sorts descending by confidence, returns `None` on zero survivors.
+- `class ObjectsDetector` (L398) — `EventDetector` implementation. `__init__(onnx_path, *, labels, model_id, input_size=(640,640), score_threshold=0.5, device="cpu")`. Delegates logits/boxes identification to `identify_rtdetr_outputs`.
+  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L505) — BGR→RGB, NN-resize, float32/255, NCHW, ORT inference, delegates postprocessing to `postprocess_rtdetr`.
+  - `summarise(metadata) -> str` (L561) — Aggregates label counts as `"Nx label"` string.
+- `make_objects_detector(onnx_path, *, labels, model_id, tier=None, **kwargs) -> ObjectsDetector | object` (L602) — Resolves a detector by tier (auto-selected via `select_detector_tier` when unset): `CPU_ONNX` → `ObjectsDetector`; `NVMM_AGGREGATOR` → the `openral.detector_tiers` entry point (private `openral-pro-trt`); `NVINFER` and unknown tiers raise `ROSConfigError`.
 
 > **Moved to OpenRAL Pro:** the NVMM zero-copy consumers — `nvbufsurface.py`, `cuda_context.py`, `trt_nvmm.py` (`TrtNvmmExecutor`), `nvmm_detector.py` (`NvmmObjectsDetector`), `nvmm_vision_encoder.py`, `act_nvmm.py` — now live in the private `openral-pro-trt` package as `openral_pro_trt.*`; the `NVMM_AGGREGATOR` tier resolves via the `openral.detector_tiers` entry-point group. The open perception bus (`pipeline.py`, `reader.py`, `tee_manager.py`, CPU/VLM detector tiers) is unchanged.
 
@@ -268,7 +269,7 @@ _CPU-tier object detector for the perception event tee. Implements `EventDetecto
 _gi-free dispatch seam so the manifest→detector-backend selection is unit-testable without a live pipeline. `DetectorRunner` delegates construction here. No `gi`/`onnxruntime`/`zmq`/`torch` at import; the `pytorch`, `zeroshot_hf` and `sam3_hf` branches lazy-import their detector classes._
 
 - `weights_source_from_manifest(manifest, dtype: QuantizationDtype | None = None) -> str` (L133) — The repo or local path the backend loads: `quantization_gate.manifest_weights_source(manifest, dtype)` (`dtype=None` = the runtime dtype, `pro_default` under Pro; `build_manifest_detector` passes the one `runtime_dtype_for_manifest` returned). Keeps any `@revision`. Raises `ROSConfigError` when a `trust_remote_code` manifest does not pin an `@<sha>` revision.
-- `build_manifest_detector(manifest, *, onnx_path=None, tier=None) -> tuple[Any, DetectorTier]` (L165) — Dispatches on `manifest.detector.engine` (then `manifest.runtime`) to the matching backend — the `zeroshot_hf`/`sam3_hf`/`ovb_sidecar`/`pytorch` tiers need no `onnx_path`, `onnx`/`tensorrt` do. Raises `ROSConfigError` for a non-detector manifest, a missing `onnx_path` when required, or an `ovb_sidecar` whose weights are not a Hub repo pinned to a commit (its server takes no `local://` folder).
+- `build_manifest_detector(manifest, *, onnx_path=None, tier=None, nvmm=None) -> tuple[Any, DetectorTier]` (L165) — Dispatches on `manifest.detector.engine` (then `manifest.runtime`) to the matching backend — the `zeroshot_hf`/`sam3_hf`/`ovb_sidecar`/`pytorch` tiers need no `onnx_path`, `onnx`/`tensorrt` do. Raises `ROSConfigError` for a non-detector manifest, a missing `onnx_path` when required, or an `ovb_sidecar` whose weights are not a Hub repo pinned to a commit (its server takes no `local://` folder).
 - `class DetectorNodeWiring` (frozen dataclass) (L73) — `run_continuous_leg: bool`, `serve_on_demand: bool`; the perception node's wiring decision, pure and rclpy-free.
 - `detector_node_wiring(mode: DetectorMode, *, continuous_leg="auto") -> DetectorNodeWiring` (L92) — pure (rclpy-free, unit-testable) policy the perception node consumes: `continuous` → `run_continuous_leg=True, serve_on_demand=False` (publish leg, no query service); `on_demand` → `run_continuous_leg=False, serve_on_demand=True` (locate_in_view service + `detector_query` topic, no continuous publishing). `continuous_leg="on"` (the node's `continuous_leg` parameter) also runs the publish leg on an `on_demand` locator, over its persistent vocabulary (`detect`), while `locate_in_view` stays one-shot (`detect_with_query`); that vocabulary is the one the `detector_query` topic retargets, so the topic also retargets the publish leg; anything but `"auto"`/`"on"` raises `ROSConfigError`.
 
@@ -279,11 +280,11 @@ _In-process Transformers open-vocabulary detector — `omlab/omdet-turbo-swin-ti
 - `build_objects_metadata_from_results(*, labels, scores, boxes_xyxy, width, height, model_id, sensor_id, score_threshold, contours=None) -> ObjectsMetadata | None` (L59) — Pure (no torch): from decoded per-detection `labels`/`scores`/pixel `boxes_xyxy` (and optional parallel pixel `contours`, clipped to the frame), drops sub-threshold + degenerate/near-full-image (≥98%) boxes, clips + corner-orders to frame, sorts descending by confidence; `None` on zero survivors. Raises `ROSConfigError` on length mismatch.
 - `query_to_classes(query) -> list[str]` (L160) — Pure: parse a free-text on-demand query into OmDet's multi-label class list (split on commas / `</c>`; a single phrase is one class; whitespace dropped). Raises `ROSConfigError` if empty.
 - `class OmDetTurboDetector` (L192) — `__init__(*, labels, model_id, weights_source, score_threshold=0.3, nms_threshold=0.5, device="auto")` — stores config; model/processor load deferred to first `detect()` (lazy, side-effect-free; `device="auto"` → CUDA when available else CPU).
-  - `check_weights() -> None` (L243) — the ADR-0123 check of the weights it loads (`require_pro_for_checkpoint`). The detector node calls it on activation and `DetectorRunner` at construction; the load calls it too. A finished check is not repeated; one the Hub could not answer is.
-  - `set_query(text) -> None` (L337) — Retarget the persistent vocabulary (the `detector_query` topic; on-demand), parsed via `query_to_classes`.
-  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L349) — Detect over the current (persistent) vocabulary.
-  - `detect_with_query(frame_bgr, width, height, sensor_id, query, score_threshold=None) -> ObjectsMetadata | None` (L366) — One-shot detect for `query` WITHOUT mutating the persistent vocabulary (the read-only `locate_in_view` service). Both `detect` and `detect_with_query` delegate to `_detect_classes` (BGR→RGB PIL, processor over the class list, `model(**inputs)` under `no_grad`, `post_process_grounded_object_detection`, → `build_objects_metadata_from_results`). `score_threshold` overrides the floor for this call only (#418: the object tracker asks its locator down to `TrackerParams.locate_min_score`).
-  - `close() -> None` (L433) — Releases the model + `cuda.empty_cache()` if loaded on GPU; idempotent.
+  - `check_weights() -> None` (L243) — the ADR-0123 check of the weights it loads (`require_pro_for_checkpoint`). The detector node calls it on activation and `DetectorRunner` at construction; a finished check is not repeated; the load repeats one the Hub could not answer, and refuses to go on without an answer (`require_finished_check`).
+  - `set_query(text) -> None` (L341) — Retarget the persistent vocabulary (the `detector_query` topic; on-demand), parsed via `query_to_classes`.
+  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L353) — Detect over the current (persistent) vocabulary.
+  - `detect_with_query(frame_bgr, width, height, sensor_id, query, score_threshold=None) -> ObjectsMetadata | None` (L370) — One-shot detect for `query` WITHOUT mutating the persistent vocabulary (the read-only `locate_in_view` service). Both `detect` and `detect_with_query` delegate to `_detect_classes` (BGR→RGB PIL, processor over the class list, `model(**inputs)` under `no_grad`, `post_process_grounded_object_detection`, → `build_objects_metadata_from_results`). `score_threshold` overrides the floor for this call only (#418: the object tracker asks its locator down to `TrackerParams.locate_min_score`).
+  - `close() -> None` (L437) — Releases the model + `cuda.empty_cache()` if loaded on GPU; idempotent.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/sam3_detector.py`
 _In-process Meta SAM 3 (`facebook/sam3`, SAM License) text-prompted detector — `engine: sam3_hf`, `rskills/sam3-locator` (on demand) and `rskills/sam3-continuous` (always on). Same interface as `OmDetTurboDetector`; reuses its `query_to_classes` and `build_objects_metadata_from_results`. One forward pass per query label; each instance becomes one detection named with that label, its mask reduced to `ObjectDetection2D.contour` by `mask_contour`._
@@ -302,8 +303,8 @@ _One SAM 3 per process: a refcounted cache keyed by `(weights_source, device)` a
 
 - `SAM3_FORWARD_LOCK` (L34) — process-wide `threading.Lock` held around every SAM 3 forward pass (detector and tracker).
 - `class SharedSam3` (L41) — Dataclass: one loaded SAM 3 — `key`, `torch`, `device`, `dtype`, `model` (`Sam3Model`), `processor`, `tracker_model` / `tracker_processor` (`None` until asked for), `users`.
-- `acquire_sam3(weights_source, device="auto", *, tracker=False) -> SharedSam3` (L68) — Runs the ADR-0123 check and loads the commit it checked. Loads `Sam3Model` + `Sam3Processor` on first use (bf16 on CUDA), and with `tracker=True` a `Sam3TrackerModel` + `Sam3TrackerProcessor` whose backbone is replaced by the detector's; counts the user. Raises `ROSRuntimeError` without torch / transformers.
-- `release_sam3(entry) -> None` (L182) — Drops one user; the last frees the model (and the CUDA cache).
+- `acquire_sam3(weights_source, device="auto", *, tracker=False) -> SharedSam3` (L68) — Runs the ADR-0123 check (`require_finished_check`: the Hub answers or the cache holds the weights, else `ROSConfigError`) and loads the commit it checked. Loads `Sam3Model` + `Sam3Processor` on first use (bf16 on CUDA), and with `tracker=True` a `Sam3TrackerModel` + `Sam3TrackerProcessor` whose backbone is replaced by the detector's; counts the user. Raises `ROSRuntimeError` without torch / transformers.
+- `release_sam3(entry) -> None` (L183) — Drops one user; the last frees the model (and the CUDA cache).
 
 ### `python/runner/src/openral_runner/backends/gstreamer/sam3_segmenter.py`
 _SAM 3 point / box segmenter — `engine: sam3_hf` (`rskills/sam3-grasped-object-mask`). `Sam2Segmenter`'s public surface and prompt validation on `Sam3TrackerModel`, from the shared SAM 3._
@@ -334,47 +335,47 @@ _In-process Transformers SAM 2.1 promptable segmenter — `facebook/sam2.1-hiera
 ### `python/runner/src/openral_runner/backends/gstreamer/_zmq_sidecar.py`
 _Private. Shared ZMQ REQ/REP transport mixin for the two sidecar-client backends below — `_connect`/`_rpc`/`_try_ping` were byte-identical between `LocateAnythingDetector` and `QwenSceneVlm`; consolidated here (see `docs/methods/14-duplication-watch.md`). `_spawn_and_wait`, `_ensure_ready` and `close` stay per-class — they genuinely differ (CLI args, error messages, ports)._
 
-- `class ZmqSidecarMixin` (L17) — Shared transport mixin: `_connect()` opens a fresh `zmq.REQ` socket to `tcp://{host}:{port}`. `_rpc()` does a msgpack round-trip and recreates the socket on a timeout (REQ/REP can't recover from a missed reply); `_try_ping()` is a best-effort liveness check. After a timeout `_recheck_after_timeout()` compares the sidecar's identity again before the next request.
+- `class ZmqSidecarMixin` (L18) — Shared transport mixin: `_connect()` opens a fresh `zmq.REQ` socket to `tcp://{host}:{port}`. `_rpc()` does a msgpack round-trip and compares the `identity` in every reply with `_identity` (`openral_core.sidecar_identity`); every request carries the `instance` of the process it is for, so that one which took over the port refuses it before it does anything; while the last reply did not pass, a ping goes before the request. A timeout recreates the socket (REQ/REP can't recover from a missed reply), any other failure drops it (`_disconnect()`); `_try_ping()` is `False` when nobody answers and raises for another sidecar.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/locateanything_detector.py`
 _Open-vocabulary detector backend for the LocateAnything-3B sidecar. Same interface as `ObjectsDetector`, so it reuses the CPU BGR appsink branch. Connects lazily on first `detect()` and auto-spawns the sidecar (ping → `Popen` → poll → `close`); the model runs in an isolated `transformers==4.57.1` venv, this module is the ZMQ/msgpack client._
 
-- module constant `_TOKEN_RE` (L46) — compiled regex matching `<ref>label</ref>` or a 4-coord `<box>` token (point boxes are ignored).
-- module constant `_MIN_SIDE_FRAC = 0.02` (L51) — drops boxes thinner than 2% of the image in either axis (degenerate-box guard).
-- module constant `_MAX_AREA_FRAC = 0.85` (L52) — drops boxes covering more than 85% of the image (degenerate-box guard).
-- `parse_grounding_answer(answer, *, fallback_label="object", norm=1000) -> list[tuple[str, tuple[int,int,int,int]]]` (L55) — Parses `<ref>label</ref>` + `<box>` tokens in document order, binding each box to the most recent ref; coords stay normalized `[0,norm]`. Drops exact duplicates and degenerate boxes — the repeated-box tail a looping decode emits.
-- `build_objects_metadata(answer, *, width, height, model_id, sensor_id, fallback_label="object", norm=1000) -> ObjectsMetadata | None` (L97) — Scales `parse_grounding_answer` boxes into `width`×`height` pixels (clipped), builds `ObjectDetection2D` at `confidence=1.0` (a grounding model has no per-box score); `None` if no valid detections.
-- `class LocateAnythingDetector(ZmqSidecarMixin)` (L151) — `__init__(*, labels, model_id, weights_source="nvidia/LocateAnything-3B", host="127.0.0.1", port=5757, query=None, auto_spawn=True, boot_timeout_s=1200.0, request_timeout_s=180.0, max_side=1024, max_new_tokens=1024, mode="hybrid", quantization="none")` — stores config (`quantization` is the sidecar's `--quantization`: `none` = bf16, `nf4` = 4-bit under OpenRAL Pro); static default `query = "</c>".join(labels)`; no connection (lazy).
-  - `check_weights() -> None` (L210) — the ADR-0123 check of the weights it loads (`require_pro_for_checkpoint`). The detector node calls it on activation and `DetectorRunner` at construction; the load calls it too. A finished check is not repeated; one the Hub could not answer is.
-  - `set_query(text) -> None` (L305) — Runtime open-vocab override for the continuous leg.
-  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L311) — One-shot detect of the persistent query (delegates to `detect_with_query`).
-  - `detect_with_query(frame_bgr, width, height, sensor_id, query) -> ObjectsMetadata | None` (L317) — One-shot detect for `query` WITHOUT mutating the persistent query; used by the `locate_in_view` service so an on-demand reasoner query doesn't change what the continuous leg grounds.
-  - `close() -> None` (L357) — Closes the socket and terminates the sidecar if spawned; idempotent.
+- module constant `_TOKEN_RE` (L45) — compiled regex matching `<ref>label</ref>` or a 4-coord `<box>` token (point boxes are ignored).
+- module constant `_MIN_SIDE_FRAC = 0.02` (L50) — drops boxes thinner than 2% of the image in either axis (degenerate-box guard).
+- module constant `_MAX_AREA_FRAC = 0.85` (L51) — drops boxes covering more than 85% of the image (degenerate-box guard).
+- `parse_grounding_answer(answer, *, fallback_label="object", norm=1000) -> list[tuple[str, tuple[int,int,int,int]]]` (L54) — Parses `<ref>label</ref>` + `<box>` tokens in document order, binding each box to the most recent ref; coords stay normalized `[0,norm]`. Drops exact duplicates and degenerate boxes — the repeated-box tail a looping decode emits.
+- `build_objects_metadata(answer, *, width, height, model_id, sensor_id, fallback_label="object", norm=1000) -> ObjectsMetadata | None` (L96) — Scales `parse_grounding_answer` boxes into `width`×`height` pixels (clipped), builds `ObjectDetection2D` at `confidence=1.0` (a grounding model has no per-box score); `None` if no valid detections.
+- `class LocateAnythingDetector(ZmqSidecarMixin)` (L150) — `__init__(*, labels, model_id, weights_source="nvidia/LocateAnything-3B", host="127.0.0.1", port=5757, query=None, auto_spawn=True, boot_timeout_s=1200.0, request_timeout_s=180.0, max_side=1024, max_new_tokens=1024, mode="hybrid", quantization="none")` — stores config (`quantization` is the sidecar's `--quantization`: `none` = bf16, `nf4` = 4-bit under OpenRAL Pro); static default `query = "</c>".join(labels)`; no connection (lazy).
+  - `check_weights() -> None` (L209) — the ADR-0123 check of the weights it loads (`require_pro_for_checkpoint`). The detector node calls it on activation and `DetectorRunner` at construction; the load calls it too. A finished check is not repeated; one the Hub could not answer is.
+  - `set_query(text) -> None` (L304) — Runtime open-vocab override for the continuous leg.
+  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L310) — One-shot detect of the persistent query (delegates to `detect_with_query`).
+  - `detect_with_query(frame_bgr, width, height, sensor_id, query) -> ObjectsMetadata | None` (L316) — One-shot detect for `query` WITHOUT mutating the persistent query; used by the `locate_in_view` service so an on-demand reasoner query doesn't change what the continuous leg grounds.
+  - `close() -> None` (L356) — Closes the socket and terminates the sidecar if spawned; idempotent.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/ovb_detector.py`
 _On-demand referring-segmentation locator backed by the Open Vision Banana sidecar (`tools/ovb_sidecar.py`). The sidecar returns OVB's painted image; the prompt, colour decode and region split live here (unit-testable without a GPU). Same `detect`/`detect_with_query` interface as the other detector backends; lazy connect + auto-spawn via `ZmqSidecarMixin`. Every box is `confidence=1.0` (OVB emits no score)._
 
-- module constant `REFSEG_PAINT_RGB = (220, 30, 30)` (L60) — paint colour of the upstream quick-start referring-segmentation prompt.
-- `build_refseg_prompt(expression, paint_rgb=REFSEG_PAINT_RGB) -> str` (L67) — OVB's `[TASK: REFERRING_SEGMENTATION]` prompt for `expression`; raises `ROSConfigError` on an empty expression or one containing `"`.
-- `decode_painted_mask(rgb, paint_rgb=REFSEG_PAINT_RGB) -> NDArray[bool]` (L98) — snaps each pixel to the nearer of the paint colour or black (upstream's `rgb_to_foreground` rule).
-- `mask_regions_xyxy(mask, *, min_region_frac=0.001) -> list[tuple[int,int,int,int]]` (L123) — 4-connected regions → exclusive-corner pixel boxes in row-major first-appearance order; drops speckle below `min_region_frac` of the frame.
-- `build_objects_metadata_from_paint(rgb, *, label, model_id, sensor_id) -> ObjectsMetadata | None` (L167) — painted answer at frame size → one `ObjectDetection2D` per region; `None` when nothing is painted.
-- `class OpenVisionBananaDetector(ZmqSidecarMixin)` (L221) — `__init__(*, labels, model_id, weights_source, base_pipeline, transformer_subfolder, num_inference_steps=28, guidance_scale=3.5, seed=0, max_side=1024, host="127.0.0.1", port=5759, auto_spawn=True, boot_timeout_s=1800.0, request_timeout_s=300.0)` — stores config, no connection (lazy).
-  - `check_weights() -> None` (L271) — the ADR-0123 check of the weights it loads (`require_pro_for_checkpoint`). The detector node calls it on activation and `DetectorRunner` at construction; the load calls it too; covers the transformer folder and the base pipeline's `text_encoder` and `vae`. A finished check is not repeated; one the Hub could not answer is.
-  - `set_query(text) -> None` (L374) — overrides the persistent referring expression.
-  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L380) — delegates to `detect_with_query` with the persistent query.
-  - `detect_with_query(frame_bgr, width, height, sensor_id, query) -> ObjectsMetadata | None` (L386) — caps the frame at `max_side`, runs one `generate` RPC, resizes the answer back with nearest-neighbour and decodes it.
-  - `close() -> None` (L429) — closes the socket and terminates the sidecar if spawned; idempotent.
+- module constant `REFSEG_PAINT_RGB = (220, 30, 30)` (L59) — paint colour of the upstream quick-start referring-segmentation prompt.
+- `build_refseg_prompt(expression, paint_rgb=REFSEG_PAINT_RGB) -> str` (L66) — OVB's `[TASK: REFERRING_SEGMENTATION]` prompt for `expression`; raises `ROSConfigError` on an empty expression or one containing `"`.
+- `decode_painted_mask(rgb, paint_rgb=REFSEG_PAINT_RGB) -> NDArray[bool]` (L97) — snaps each pixel to the nearer of the paint colour or black (upstream's `rgb_to_foreground` rule).
+- `mask_regions_xyxy(mask, *, min_region_frac=0.001) -> list[tuple[int,int,int,int]]` (L122) — 4-connected regions → exclusive-corner pixel boxes in row-major first-appearance order; drops speckle below `min_region_frac` of the frame.
+- `build_objects_metadata_from_paint(rgb, *, label, model_id, sensor_id) -> ObjectsMetadata | None` (L166) — painted answer at frame size → one `ObjectDetection2D` per region; `None` when nothing is painted.
+- `class OpenVisionBananaDetector(ZmqSidecarMixin)` (L220) — `__init__(*, labels, model_id, weights_source, base_pipeline, transformer_subfolder, num_inference_steps=28, guidance_scale=3.5, seed=0, max_side=1024, host="127.0.0.1", port=5759, auto_spawn=True, boot_timeout_s=1800.0, request_timeout_s=300.0)` — stores config, no connection (lazy).
+  - `check_weights() -> None` (L270) — the ADR-0123 check of the weights it loads (`require_pro_for_checkpoint`). The detector node calls it on activation and `DetectorRunner` at construction; the load calls it too; covers the transformer folder and the base pipeline's `text_encoder` and `vae`. A finished check is not repeated; one the Hub could not answer is.
+  - `set_query(text) -> None` (L383) — overrides the persistent referring expression.
+  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L389) — delegates to `detect_with_query` with the persistent query.
+  - `detect_with_query(frame_bgr, width, height, sensor_id, query) -> ObjectsMetadata | None` (L395) — caps the frame at `max_side`, runs one `generate` RPC, resizes the answer back with nearest-neighbour and decodes it.
+  - `close() -> None` (L438) — closes the socket and terminates the sidecar if spawned; idempotent.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/qwen_scene_vlm.py`
 
 _Scene-VLM backend backed by the Qwen3.5-4B sidecar — the scene-reasoning counterpart of `LocateAnythingDetector`. Returns **text**, not `ObjectsMetadata` (a reasoning aid for task-progress / success verification, not a localizer). Same ZMQ lifecycle (lazy connect, auto-spawn, teardown only the child), transport shared via `ZmqSidecarMixin`. No `zmq`/`numpy`/`PIL` at import (all lazy)._
 
-- `class QwenSceneVlm(ZmqSidecarMixin)` (L55) — `__init__(*, model_id, weights_source="Qwen/Qwen3.5-4B", host="127.0.0.1", port=5759, auto_spawn=True, boot_timeout_s=1200.0, request_timeout_s=180.0, max_side=1024, max_new_tokens=None, quantization="none")` — stores config (`quantization` is the sidecar's `--quantization`: `none` = bf16, `nf4` = 4-bit under OpenRAL Pro); no connection (lazy).
-  - `warm_up() -> None` (L100) — Connects to (or spawns) the sidecar now (a spawned sidecar that never answers within `boot_timeout_s` is closed before the `ROSConfigError`); `scene_vlm_node` calls it at configure (Spark R225: the first query's spawn + load outlasted the completion check's hold). `max_new_tokens=None` leaves the sidecar's own 1024 budget (thinking on; a fixed 256 truncated every answer, R230).
-  - `query(frame_bgr, width, height, question) -> str` (L182) — Encode BGR→PNG, RPC `{"op":"query",...}`, return the whitespace-stripped answer; raises `ROSConfigError` on empty question or sidecar error.
-  - `close() -> None` (L226) — Closes the socket + terminates the spawned sidecar; idempotent.
-- `build_scene_vlm(manifest, *, host="127.0.0.1", port=5759) -> QwenSceneVlm` (L242) — build from a `kind:"vlm"` manifest; `model_id=manifest.name`, `weights_source` from `weights_uri` (the deployable pre-quant checkpoint) stripped of `hf://` but keeping any `@rev` pin, which `_qwen_vlm_server._load` passes as `revision=` to every loader. Raises `ROSConfigError` if `manifest.kind != "vlm"`. Lazy.
+- `class QwenSceneVlm(ZmqSidecarMixin)` (L54) — `__init__(*, model_id, weights_source="Qwen/Qwen3.5-4B", host="127.0.0.1", port=5759, auto_spawn=True, boot_timeout_s=1200.0, request_timeout_s=180.0, max_side=1024, max_new_tokens=None, quantization="none")` — stores config (`quantization` is the sidecar's `--quantization`: `none` = bf16, `nf4` = 4-bit under OpenRAL Pro); no connection (lazy).
+  - `warm_up() -> None` (L99) — Connects to (or spawns) the sidecar now (a spawned sidecar that never answers within `boot_timeout_s` is closed before the `ROSConfigError`); `scene_vlm_node` calls it at configure (Spark R225: the first query's spawn + load outlasted the completion check's hold). `max_new_tokens=None` leaves the sidecar's own 1024 budget (thinking on; a fixed 256 truncated every answer, R230).
+  - `query(frame_bgr, width, height, question) -> str` (L181) — Encode BGR→PNG, RPC `{"op":"query",...}`, return the whitespace-stripped answer; raises `ROSConfigError` on empty question or sidecar error.
+  - `close() -> None` (L225) — Closes the socket + terminates the spawned sidecar; idempotent.
+- `build_scene_vlm(manifest, *, host="127.0.0.1", port=5759) -> QwenSceneVlm` (L239) — build from a `kind:"vlm"` manifest; `model_id=manifest.name`, `weights_source` from `weights_uri` (the deployable pre-quant checkpoint) stripped of `hf://` but keeping any `@rev` pin, which `_qwen_vlm_server._load` passes as `revision=` to every loader. Raises `ROSConfigError` if `manifest.kind != "vlm"`. Lazy.
 
 ### `python/runner/src/openral_runner/backends/reward/frame_source.py`
 _Transport-agnostic rolling frame buffer for the reward monitor. Pure Python + stdlib only (no numpy/torch), so it unit-tests without ROS, torch, or a GPU._
@@ -405,32 +406,32 @@ _Robometer reward-monitor backend — loads lerobot 0.6.0's native Robometer mod
 ### `python/runner/src/openral_runner/backends/reward/topreward_reward.py`
 _In-process TOPReward (arXiv 2602.19313) reward monitor — a zero-shot reward reading `P("True" | video, instruction)` from an off-the-shelf Qwen3-VL VLM, no fine-tuned checkpoint and no ZMQ sidecar. Nothing here imports torch / transformers at module load._
 
-- `_pinned_snapshot_dir(repo, revision) -> str` (L47) — The rSkill repo's snapshot at `revision` as a local dir, skipping card/media/eval files; lerobot takes no `revision=`, so a pinned `weights_uri` is honoured by passing this dir as `vlm_name`. No `local_files_only` shortcut: it returns a partly cached snapshot dir.
+- `_snapshot_dir(repo, revision) -> str` (L47) — The rSkill repo's snapshot at `revision` (or the folder itself) as a local dir, skipping card/media/eval files; lerobot takes no `revision=`, so a pinned `weights_uri` is honoured by passing this dir as `vlm_name`. No `local_files_only` shortcut: it returns a partly cached snapshot dir.
 - `class TOPRewardMonitor` (L63) — `__init__(*, model_id, weights_source, success_threshold=0.8, max_frames=8, num_samples=6, fps=2.0, device="cuda")` — stores config; the VLM is loaded lazily on first `score`.
   - `warm_up() -> None` (L104) — Loads the VLM now (`reward_monitor_node` calls it at configure).
-  - `score(frames, task) -> (progress, success)` (L195) — Prefix-sweep: scores `frames[:L]` at `num_samples` anchor lengths, min-max normalizes raw log-probs within the queried window, then interpolates to one value per frame. `success` mirrors `progress` (TOPReward has a single head).
-  - `assess(frames, task) -> dict` (L245) — Scores `frames` and summarizes the window for the Reasoner; same keys as `RobometerInProcessReward.assess`.
-  - `close() -> None` (L258) — Releases the in-process model + frees CUDA memory.
-- `build_topreward_monitor(manifest, *, device="cuda") -> TOPRewardMonitor` (L273) — Build a `TOPRewardMonitor` from a `reward.backend == "topreward"` manifest (weights source, success threshold, target fps). Raises `ROSConfigError` on a non-reward manifest.
+  - `score(frames, task) -> (progress, success)` (L197) — Prefix-sweep: scores `frames[:L]` at `num_samples` anchor lengths, min-max normalizes raw log-probs within the queried window, then interpolates to one value per frame. `success` mirrors `progress` (TOPReward has a single head).
+  - `assess(frames, task) -> dict` (L247) — Scores `frames` and summarizes the window for the Reasoner; same keys as `RobometerInProcessReward.assess`.
+  - `close() -> None` (L260) — Releases the in-process model + frees CUDA memory.
+- `build_topreward_monitor(manifest, *, device="cuda") -> TOPRewardMonitor` (L275) — Build a `TOPRewardMonitor` from a `reward.backend == "topreward"` manifest (weights source, success threshold, target fps). Raises `ROSConfigError` on a non-reward manifest.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/detector_runner.py`
 _Runtime glue that wires a ``kind: detector`` rSkill to a live camera pipeline — loads the `DetectorContract`, delegates backend construction to `build_manifest_detector` (ONNX CPU/NVMM tiers or the `VLM_SIDECAR` open-vocab tier), attaches the appropriate branch to the bus tee via `TeeManager`, and fires the `on_detection` callback for each non-`None` `ObjectsMetadata`. Imports `gi` + `DetectorTier`/`build_manifest_detector` + `nvmm_convert_element` eagerly at load._
 
-- `class DetectorRunner` (L60) — `__init__(pipeline, manifest, *, onnx_path=None, sensor_id, on_detection, tee_name=TEE_NAME, tier=None)` — validates `manifest.kind == "detector"`, caches NVMM caps dims from `DetectorContract.input_size`, delegates backend construction to `build_manifest_detector`, runs the backend's `check_weights`, and creates a `TeeManager`.
-  - `start() -> None` (L163) — Attaches the tee branch matching the tier: `NVMM_AGGREGATOR` gets the NVMM RGBA appsink, every other tier a BGR appsink; raises `ROSRuntimeError` if the appsink isn't found after attach, or if the NVMM tier's Pro `nvbufsurface` module is absent or broken (resolved once here, not per frame).
-  - `_on_sample_bgr(appsink) -> int` (L232) — pulls BGR sample, format assert, buffer.map/unmap, calls `detector.detect`, fires `on_detection` on non-`None`; an error in either is logged, never raised in the streaming thread.
-  - `_on_sample_nvmm(appsink) -> int` (L295) — pulls NVMM sample, `wrap_buffer` (from the Pro `nvbufsurface` module `start` resolved), calls the entry-point-resolved NVMM detector's `detect_nvmm`, fires `on_detection`; always unmaps; errors guarded.
-  - `stop() -> None` (L348) — disconnects signal + detaches branch + calls `detector.close()` if present; idempotent.
+- `class DetectorRunner` (L73) — `__init__(pipeline, manifest, *, onnx_path=None, sensor_id, on_detection, tee_name=TEE_NAME, tier=None)` — validates `manifest.kind == "detector"`, caches NVMM caps dims from `DetectorContract.input_size`, delegates backend construction to `build_manifest_detector`, runs the backend's `check_weights`, and creates a `TeeManager`.
+  - `start() -> None` (L178) — Attaches the tee branch matching the tier: `NVMM_AGGREGATOR` gets the NVMM RGBA appsink, every other tier a BGR appsink; raises `ROSRuntimeError` if the appsink isn't found after attach, or if the NVMM tier's Pro `nvbufsurface` module is absent or broken (resolved once here, not per frame).
+  - `_on_sample_bgr(appsink) -> int` (L247) — pulls BGR sample, format assert, buffer.map/unmap, calls `detector.detect`, fires `on_detection` on non-`None`; an error in either is logged, never raised in the streaming thread.
+  - `_on_sample_nvmm(appsink) -> int` (L310) — pulls NVMM sample, `wrap_buffer` (from the Pro `nvbufsurface` module `start` resolved), calls the entry-point-resolved NVMM detector's `detect_nvmm`, fires `on_detection`; always unmaps; errors guarded.
+  - `stop() -> None` (L363) — disconnects signal + detaches branch + calls `detector.close()` if present; idempotent.
 
 ### `python/runner/src/openral_runner/__init__.py`
-_Public surface of the inference runner. Imports are PEP 562 lazy: heavy symbols (`InferenceRunnerBase`, `factory.*`, `DeployRunner`, `safety.*`) are resolved on first attribute access so importing any subpackage does not eagerly drag in torch or trigger downstream glib conflicts._
+_Public surface of the inference runner. Imports are PEP 562 lazy: heavy symbols (`InferenceRunnerBase`, `factory.*`, `ROSPublishingHAL`) are resolved on first attribute access so importing any subpackage does not eagerly drag in torch or trigger downstream glib conflicts._
 
 - light eager imports: `precise_sleep`, `sleep_until`, `InferenceRunner` (Protocol), `SensorReader` (Protocol).
-- `_LAZY_ATTRS: dict[str, tuple[str, str]]` — `attr → (module, name)` map driving the `__getattr__` resolver. (L72)
-- `__getattr__(name) -> Any` — Resolves heavy symbols on first access (torch / glib-sensitive deferral). (L87)
+- `_LAZY_ATTRS: dict[str, tuple[str, str]]` — `attr → (module, name)` map driving the `__getattr__` resolver. (L63)
+- `__getattr__(name) -> Any` — Resolves heavy symbols on first access (torch / glib-sensitive deferral). (L75)
 
 ### `python/runner/src/openral_runner/factory.py`
-_Library deploy runner used by runtime nodes; the public deploy CLI now shells the ROS graph from a `DeployScene`._
+_Builds skills and sensor readers from config for the runtime nodes._
 
 - `SKILL_REGISTRY: dict[str, Callable[[dict[str, object]], rSkillBase]]` — `vla.id` → skill factory. Today: `hello`, `gpu_passthrough`. (L98)
 - `SENSOR_BACKEND_REGISTRY: dict[str, Callable[[SensorReaderConfig], SensorReader]]` — `backend` id → reader factory. Today: `opencv_thread`, `ros2_image`, `gstreamer`, `galaxea_a1_camera_bridge`. (`ros2_image` was in the `SensorReaderBackend` enum but absent here, so selecting it raised `unknown sensor reader backend`.) (L387)
@@ -446,45 +447,21 @@ _Library deploy runner used by runtime nodes; the public deploy CLI now shells t
   preserves config order and shares one A1 paired-camera session across both
   views. Other backends still dispatch through `SENSOR_BACKEND_REGISTRY`.
 
-### `python/runner/src/openral_runner/deploy_runner.py`
-_``DeployRunner`` — concrete `InferenceRunnerBase` subclass composing HAL + Skill + WorldStateAggregator + SensorReaders + SafetyClient._
-
-- module constant `_THUMBNAIL_HZ = 25.0` (L72) — fixed cadence for the dashboard JPEG thumbnail emission.
-- `class DeployRunner(InferenceRunnerBase)` — Closes the `WorldState → Skill → safety → HAL` loop on real hardware / digital twins. It is the safety-supervisor boundary: catches `ROSSafetyViolation` from the `SafetyClient`, records it on the `TickResult`, and withholds `HAL.send_action` rather than re-raising — withholding is today's mitigation. (L77)
-  - `__init__(*, hal, skill, aggregator, sensor_readers=(), safety_client=None, recorder=None, **base_kwargs)` — Caller must pre-`configure()`+`activate()` the skill; runner manages HAL + reader open/close. Defaults `safety_client` to `NullSafetyClient`. Dashboard JPEG thumbnails are emitted at a private fixed cadence. Optional `recorder` is a `openral_dataset.RolloutRecorder`; when set, `episode_start` / `episode_end` drive its lifecycle and every tick fans out via `record_frame` with the snapshot's camera frames (`decode_recordable_images`; it wrote 1x1 zero placeholders until #354). (L120)
-  - `episode_start(task_string: str) -> int` — Open a new episode on the attached recorder; returns the new `episode_idx` (or `-1` when no recorder is attached). Raises `RuntimeError` if called twice without `episode_end`. (L194)
-  - `episode_end(*, success: bool) -> None` — Close the current recorder episode with the success flag. No-op when no recorder is attached. Raises `RuntimeError` if called without `episode_start`. (L222)
-  - `activate() -> None` — `super().activate()` + `hal.connect()` + open every `SensorReader`. (L248)
-  - `deactivate() -> None` — Close every `SensorReader` (best-effort; logs + continues), `hal.disconnect()`, `super().deactivate()`. (L267)
-  - `_tick_impl(tick_idx) -> TickResult` — Five-phase tick: sensors → world_state → inference → safety → hal, each phase timed onto the `TickResult`/OTel span. Catches `ROSPerceptionStale` per reader and `ROSSafetyViolation` at the supervisor boundary, recording each rather than letting it crash the tick. (L372)
-  - `_tracer` [@property] — Per-call `trace.get_tracer("openral")` (never cached at `__init__`, would bind to the provider live at construction time). (L239)
-  - `_hal_adapter_label` — Lower-cased class name of the HAL adapter, used as the closed-set `openral.hal.adapter` value on spans + metrics. (L178)
-
-### `python/runner/src/openral_runner/safety.py`
-_``SafetyClient`` stub — Python-side seam for the future C++ safety kernel._
-
-- `class SafetyClient(Protocol)` — `@runtime_checkable` Protocol. `check_action(action)` returns `None` to allow or raises `ROSSafetyViolation` to reject; the inference runner catches it only at its supervisor boundary, never silently. (L44)
-  - attr `envelope: SafetyEnvelope` — the envelope checked against.
-  - `check_action(action: Action) -> None` (L60)
-- `class NullSafetyClient` — no-op stub that always allows. Every call opens a `safety.check` OTel span at `severity="info"` carrying `control_mode`, `horizon`, `envelope_max_ee_speed_m_s`, `envelope_max_force_n`. Used by digital-twin runs and pre-hardware tests so traces show the seam is wired before the C++ kernel arrives. (L76)
-  - `__init__(envelope: SafetyEnvelope | None = None)` — defaults to a stock `SafetyEnvelope`. (L101)
-  - `check_action(action: Action) -> None` (L105)
-
 ### `python/runner/src/openral_runner/base.py`
 _Shared base for inference runners. Subclasses override `_tick_impl`._
 
-- module constant `_DEADLINE_LOG_PERIOD_S = 5.0` (L44) — minimum spacing between consecutive deadline-miss WARN log lines (rate-limit period consumed by `_deadline_log_due`).
-- `_percentile(samples: list[float], q: float) -> float` — Linear-interpolation percentile (`0.0` for empty list). Used by `_build_run_result`. (L47)
-- `class InferenceRunnerBase(ABC)` — Owns the rate-limited loop, `rskill.tick` OTel parent span, `RunResult` aggregation, deadline-overrun policy. (L65)
-  - `__init__(*, rate_hz=30.0, deadline_overrun_policy=WARN, runner_name="inference_runner", latency_budget_ms=None, save_dir=None)` — Reject `rate_hz <= 0`. (L101)
-  - `activate() -> None` — Reset tick counter; mark active. (L128)
-  - `deactivate() -> None` — Stop ticking; idempotent. (L133)
-  - `_tick_impl(tick_idx: int) -> TickResult` [@abstractmethod] — Subclass hook; the base wraps it in a `rskill.tick` span. (L140)
-  - `episode_start(task_string: str) -> int` — Optional explicit episode boundary; default raises `NotImplementedError`. `DeployRunner` overrides to drive the recorder; `SimRunner` overrides as a no-op (sim derives episode boundaries from `env.step` flags). (L177)
-  - `episode_end(*, success: bool) -> None` — Optional explicit episode boundary; default raises `NotImplementedError`. See `episode_start`. (L202)
-  - `_should_terminate() -> bool` — Subclass early-exit hook (default False) consulted after each tick inside `run()`. `SimRunner` overrides to stop once `n_episodes` complete. (L154)
-  - `tick() -> TickResult` — Span-wrapped single-tick entry; attaches per-stage timings as `skill.{tick_ms, inference_ms, sensors_ms, world_state_ms, safety_ms, hal_ms, action_applied, safety_violations}` attributes plus sim-only `skill.{step_idx, episode_idx, reward, terminated, truncated}` when set, plus `openral.tick.idx`. Records `openral.tick.duration` / `openral.inference.duration` histograms (label: `skill.id`) and increments `openral.safety.violations{check_name="runtime", severity="violation"}` for each violation on the tick. (L221)
-  - `run(max_ticks: int | None = None) -> RunResult` — Rate-limited loop using `sleep_until`. Applies `DeadlineOverrunPolicy` (`warn` / `drop` / `raise`). Records `latency_budget_ms` violations and increments `openral.tick.budget_violations` per violation. Honors `_should_terminate()` after each tick. (L308)
-  - `_on_deadline_overrun(result: TickResult) -> None` — Apply policy: structlog warn / drop / raise `ROSDeadlineMissed`. Always increments `openral.tick.deadline_misses` and emits `openral.event.deadline_missed` on the current parent span; on `RAISE`, also calls `record_exception` + `set_status(ERROR)` on the parent span before re-raising. The `WARN` / `DROP` **log lines** are rate-limited via `_deadline_log_due`; the metric and the span event are not. (L393)
+- module constant `_DEADLINE_LOG_PERIOD_S = 5.0` (L42) — minimum spacing between consecutive deadline-miss WARN log lines (rate-limit period consumed by `_deadline_log_due`).
+- `_percentile(samples: list[float], q: float) -> float` — Linear-interpolation percentile (`0.0` for empty list). Used by `_build_run_result`. (L45)
+- `class InferenceRunnerBase(ABC)` — Owns the rate-limited loop, `rskill.tick` OTel parent span, `RunResult` aggregation, deadline-overrun policy. (L63)
+  - `__init__(*, rate_hz=30.0, deadline_overrun_policy=WARN, runner_name="inference_runner", latency_budget_ms=None, save_dir=None)` — Reject `rate_hz <= 0`. (L99)
+  - `activate() -> None` — Reset tick counter; mark active. (L126)
+  - `deactivate() -> None` — Stop ticking; idempotent. (L131)
+  - `_tick_impl(tick_idx: int) -> TickResult` [@abstractmethod] — Subclass hook; the base wraps it in a `rskill.tick` span. (L138)
+  - `episode_start(task_string: str) -> int` — Optional explicit episode boundary; default raises `NotImplementedError`. `SimRunner` overrides as a no-op (sim derives episode boundaries from `env.step` flags). (L175)
+  - `episode_end(*, success: bool) -> None` — Optional explicit episode boundary; default raises `NotImplementedError`. See `episode_start`. (L200)
+  - `_should_terminate() -> bool` — Subclass early-exit hook (default False) consulted after each tick inside `run()`. `SimRunner` overrides to stop once `n_episodes` complete. (L152)
+  - `tick() -> TickResult` — Span-wrapped single-tick entry; attaches per-stage timings as `skill.{tick_ms, inference_ms, sensors_ms, world_state_ms, safety_ms, hal_ms, action_applied, safety_violations}` attributes plus sim-only `skill.{step_idx, episode_idx, reward, terminated, truncated}` when set, plus `openral.tick.idx`. Records `openral.tick.duration` / `openral.inference.duration` histograms (label: `skill.id`) and increments `openral.safety.violations{check_name="runtime", severity="violation"}` for each violation on the tick. (L219)
+  - `run(max_ticks: int | None = None) -> RunResult` — Rate-limited loop using `sleep_until`. Applies `DeadlineOverrunPolicy` (`warn` / `drop` / `raise`). Records `latency_budget_ms` violations and increments `openral.tick.budget_violations` per violation. Honors `_should_terminate()` after each tick. (L305)
+  - `_on_deadline_overrun(result: TickResult) -> None` — Apply policy: structlog warn / drop / raise `ROSDeadlineMissed`. Always increments `openral.tick.deadline_misses` and emits `openral.event.deadline_missed` on the current parent span; on `RAISE`, also calls `record_exception` + `set_status(ERROR)` on the parent span before re-raising. The `WARN` / `DROP` **log lines** are rate-limited via `_deadline_log_due`; the metric and the span event are not. (L390)
   - `_deadline_log_due(tick_ms: float) -> tuple[bool, int, float]` — Rate-limits the deadline-miss WARN log to one line per `_DEADLINE_LOG_PERIOD_S` (5 s) per runner, since a genuinely slow host misses every tick and would otherwise flood the dashboard Event Log. No miss is lost — suppressed counts and the window's `worst_tick_ms` fold into the next logged line, and `openral.tick.deadline_misses` still counts every miss regardless.
-  - `_build_run_result(results, *, budget_violations, trace_id) -> RunResult` — Aggregate per-tick records into `RunResult` (mean / p99). (L454)
+  - `_build_run_result(results, *, budget_violations, trace_id) -> RunResult` — Aggregate per-tick records into `RunResult` (mean / p99). (L451)

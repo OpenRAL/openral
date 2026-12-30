@@ -25,7 +25,6 @@ metric; this backend only runs the referring-segmentation task.
 
 from __future__ import annotations
 
-import contextlib
 import io
 import os
 import subprocess
@@ -273,44 +272,52 @@ class OpenVisionBananaDetector(ZmqSidecarMixin):
 
         The owner calls it once at start-up; the load repeats an unfinished check and insists
         on an answer. A finished one is not repeated, so a load that fails later asks the Hub
-        nothing more. Both repos are pinned to a commit, so what is checked is what the
-        sidecar loads.
+        nothing more. The sidecar gets the commit that was checked, where a repo is named by
+        a branch.
 
         Raises:
             ROSConfigError: See ``quantization_gate.require_pro_for_checkpoint``.
         """
         if self._weights_checked:
             return
-        checked = [
-            require_pro_for_checkpoint(
-                source, what=f"rSkill {self._model_id!r}", subfolder=folder, loader=loader
+        finished = []
+        for name, folder, loader in self._loads():
+            source, done = require_pro_for_checkpoint(
+                getattr(self, name),
+                what=f"rSkill {self._model_id!r}",
+                subfolder=folder,
+                loader=loader,
             )
-            for source, folder, loader in self._loads()
-        ]
-        self._weights_checked = all(check.finished for check in checked)
+            setattr(self, name, source)
+            finished.append(done)
+        self._weights_checked = all(finished)
 
     def _loads(self) -> list[tuple[str, str, Loader]]:
         """What the sidecar opens: one folder of the model and two of the base pipeline.
 
-        diffusers loads all but the text encoder.
+        By the attribute that names the repo. A check puts the commit it read there, so both
+        folders of the base are checked at one commit. diffusers loads all but the text encoder.
         """
         return [
-            (self._weights_source, self._transformer_subfolder, "diffusers"),
-            (self._base_pipeline, "text_encoder", "transformers"),
-            (self._base_pipeline, "vae", "diffusers"),
+            ("_weights_source", self._transformer_subfolder, "diffusers"),
+            ("_base_pipeline", "text_encoder", "transformers"),
+            ("_base_pipeline", "vae", "diffusers"),
         ]
 
     def _ensure_ready(self) -> None:
         """Connect to the sidecar (spawning it if needed) on first use."""
         if self._sock is not None:
-            self._recheck_after_timeout()
             return
         # Before connecting: a sidecar that already runs has these weights loaded.
         if not self._weights_checked:
-            for source, folder, loader in self._loads():
-                require_finished_check(
-                    source, what=f"rSkill {self._model_id!r}", subfolder=folder, loader=loader
+            for name, folder, loader in self._loads():
+                source = require_finished_check(
+                    getattr(self, name),
+                    what=f"rSkill {self._model_id!r}",
+                    subfolder=folder,
+                    loader=loader,
                 )
+                setattr(self, name, source)
             self._weights_checked = True
         try:
             import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # noqa: PLC0415 — lazy: keep zmq off the module import path
@@ -321,6 +328,14 @@ class OpenVisionBananaDetector(ZmqSidecarMixin):
             ) from exc
         self._zmq = zmq
         self._ctx = zmq.Context.instance()
+        self._identity = (
+            "Open Vision Banana",
+            {
+                "model": self._weights_source,
+                "subfolder": self._transformer_subfolder,
+                "base": self._base_pipeline,
+            },
+        )
         self._connect()
         if not self._try_ping():
             if not self._auto_spawn:
@@ -335,12 +350,6 @@ class OpenVisionBananaDetector(ZmqSidecarMixin):
                 # would use whatever answers on the port by then without a check.
                 self.close()
                 raise
-        self._require_sidecar_identity(
-            "Open Vision Banana",
-            model=self._weights_source,
-            subfolder=self._transformer_subfolder,
-            base=self._base_pipeline,
-        )
 
     def _spawn_and_wait(self) -> None:
         import sys  # noqa: PLC0415 — lazy: only needed on the auto-spawn path
@@ -432,8 +441,6 @@ class OpenVisionBananaDetector(ZmqSidecarMixin):
             self._sock.close(linger=0)
             self._sock = None
         if self._child is not None and self._child.poll() is None:
-            with contextlib.suppress(Exception):
-                self._rpc({"op": "shutdown"}, recv_timeout_ms=2000)
             try:
                 self._child.terminate()
                 self._child.wait(timeout=10)

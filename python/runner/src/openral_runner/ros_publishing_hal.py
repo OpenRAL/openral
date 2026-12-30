@@ -13,9 +13,8 @@ not drive motors directly**:
   into the host's executor keeps QoS / lifecycle / shutdown in one place
   per CLAUDE.md §3).
 
-Single change to the in-process hot path: ``DeployRunner._tick_impl`` still
-calls ``hal.send_action(action)`` — only the sink moves from motors to a
-ROS topic, behind which sits ``safety_node`` → ``<robot>_hal_node``.
+The runner calls ``hal.send_action(action)`` as on any HAL, but the sink is a
+ROS topic, behind which sits the safety kernel → ``<robot>_hal_node``.
 
 ``trace_id`` is sourced from the active OTel context; ``rskill_id`` /
 ``rskill_revision`` are set per goal by ``rskill_runner_node`` (an
@@ -129,7 +128,7 @@ class ROSPublishingHAL:
             ``disconnect`` are no-ops outside this node's lifecycle.
         description: The ``RobotDescription`` for the robot this
             adapter represents. Surfaced via the ``HAL.description``
-            attribute consumed by `DeployRunner` for span attributes
+            attribute, used for span attributes
             and per-joint limit lookups.
         skill_id_getter: Zero-arg callable returning the in-flight
             skill id (filled into ``ActionChunk.rskill_id``). The

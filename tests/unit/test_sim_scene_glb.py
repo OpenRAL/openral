@@ -278,11 +278,14 @@ def test_a_timed_out_sidecar_call_reopens_the_req_socket() -> None:
     slow_done = threading.Event()
 
     def serve() -> None:
-        for delay in (0.6, 0.0):  # the first reply comes after the client gave up
+        for delay in (0.0, 0.6, 0.0, 0.0):  # the second reply comes after the client gave up
             msg = msgpack.unpackb(rep.recv())
             threading.Event().wait(delay)
-            rep.send(msgpack.packb({"ok": True, "endpoint": msg["endpoint"]}))
-            slow_done.set()
+            identity = {"instance": "1"}
+            reply = {"ok": True, "endpoint": msg["endpoint"], "identity": identity}
+            rep.send(msgpack.packb(reply))
+            if delay:
+                slow_done.set()
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()

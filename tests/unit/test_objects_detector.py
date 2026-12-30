@@ -21,7 +21,7 @@ Fixture constants:
 from __future__ import annotations
 
 import pathlib
-from importlib.metadata import entry_points
+from importlib.metadata import EntryPoint, entry_points
 
 import numpy as np
 import pytest
@@ -37,6 +37,9 @@ from openral_core import (  # noqa: E402  # reason: after importorskip guard
     ObjectsMetadata,
 )
 from openral_core.exceptions import ROSConfigError  # noqa: E402  # reason: after importorskip guard
+from openral_runner.backends.gstreamer import (  # noqa: E402  # reason: after importorskip guard
+    objects_detector,
+)
 from openral_runner.backends.gstreamer.objects_detector import (  # noqa: E402  # reason: after importorskip guard
     DetectorTier,
     ObjectsDetector,
@@ -47,7 +50,6 @@ from openral_runner.backends.gstreamer.objects_detector import (  # noqa: E402  
 )
 from openral_runner.backends.gstreamer.pipeline import (  # noqa: E402  # reason: after importorskip guard
     Platform,
-    inspect_element_present,
 )
 
 from tests.unit.conftest import _write_rtdetr_like_onnx  # noqa: E402
@@ -62,6 +64,16 @@ _LABELS = ["person", "bicycle", "car", "dog"]
 # production shape-based identification (last_dim != 4 → logits). This is the
 # path every COCO/80-class model hits.
 _LABELS_5 = ["person", "bicycle", "car", "dog", "cat"]
+
+
+def _nvbuf(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, *, library: bool = True) -> str:
+    """The name of a zero-copy frame reader module: it only opens its library on ``load()``."""
+    name = f"nvbuf_{'loads' if library else 'no_library'}"
+    body = "pass" if library else "raise RuntimeError('no libnvbufsurface.so')"
+    (tmp_path / f"{name}.py").write_text(f"def load(): {body}\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    return name
+
 
 # ── ONNX fixture helper ───────────────────────────────────────────────────────
 # The 4-class fixture (``_write_rtdetr_like_onnx``) lives in
@@ -300,12 +312,65 @@ class TestObjectsDetectorSummarise:
 class TestTierSelection:
     """Tests for ``select_detector_tier`` and ``make_objects_detector``."""
 
-    def test_select_tier_cpu_without_nvinfer(self) -> None:
-        """On CPU_ONLY platform, tier is CPU_ONNX — unless nvinfer is present."""
-        if inspect_element_present("nvinfer"):
-            pytest.skip("nvinfer is present on this host — NVINFER tier would be returned")
-        result = select_detector_tier(platform=Platform.CPU_ONLY)
-        assert result is DetectorTier.CPU_ONNX
+    def test_select_tier_cpu(self) -> None:
+        """Off a Jetson the tier is CPU_ONNX, also on a host with DeepStream."""
+        assert select_detector_tier(platform=Platform.CPU_ONLY) is DetectorTier.CPU_ONNX
+
+    def test_a_jetson_without_the_zero_copy_tier_selects_one_it_can_build(
+        self, onnx_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An open install on a Jetson used to select a tier that always refused."""
+        monkeypatch.setattr(objects_detector, "entry_points", lambda group: ())
+        tier = select_detector_tier(platform=Platform.TEGRA)
+        assert tier is DetectorTier.CPU_ONNX
+        det = make_objects_detector(onnx_path, labels=_LABELS, model_id="m", tier=tier)
+        assert isinstance(det, ObjectsDetector)
+
+    def test_known_frame_memory_decides_instead_of_the_platform(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """NVMM frames that nothing reads are refused: the CPU tier's branch cannot take them."""
+        monkeypatch.setattr(objects_detector, "entry_points", lambda group: ())
+        with pytest.raises(ROSConfigError, match=r"openral-pro-trt\) is not installed"):
+            select_detector_tier(platform=Platform.TEGRA, nvmm=True)
+        monkeypatch.setattr(objects_detector, "_nvmm_tier_missing", lambda: "")
+        assert select_detector_tier(Platform.TEGRA, nvmm=False) is DetectorTier.CPU_ONNX
+        assert select_detector_tier(Platform.TEGRA, nvmm=True) is DetectorTier.NVMM_AGGREGATOR
+
+    def test_a_jetson_with_the_zero_copy_tier_selects_it(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ep = EntryPoint(
+            name=DetectorTier.NVMM_AGGREGATOR.value,
+            value="openral_runner.backends.gstreamer.objects_detector:ObjectsDetector",
+            group="openral.detector_tiers",
+        )
+        nvbuf = EntryPoint("nvbufsurface", _nvbuf(tmp_path, monkeypatch), "openral.pro_modules")
+        monkeypatch.setattr(objects_detector, "entry_points", lambda group: (ep,))
+        monkeypatch.setattr("openral_rskill.backend_registry.entry_points", lambda group: (nvbuf,))
+        assert select_detector_tier(platform=Platform.TEGRA) is DetectorTier.NVMM_AGGREGATOR
+        assert select_detector_tier(platform=Platform.CPU_ONLY) is DetectorTier.CPU_ONNX
+
+    @pytest.mark.parametrize("broken", ["tier", "nvbufsurface", "library"])
+    def test_a_jetson_whose_zero_copy_tier_does_not_load_still_detects(
+        self,
+        broken: str,
+        onnx_path: pathlib.Path,
+        tmp_path: pathlib.Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Installed is not enough: a lapsed licence or a missing library refuses the import."""
+        value = {"tier": "openral_runner.backends.gstreamer.objects_detector:ObjectsDetector",
+                 "nvbufsurface": _nvbuf(tmp_path, monkeypatch, library=broken != "library"),
+                 broken: "openral_no_such_module_xyz"}  # fmt: skip
+        tier_ep = EntryPoint("nvmm_aggregator", value["tier"], "openral.detector_tiers")
+        nvbuf = EntryPoint("nvbufsurface", value["nvbufsurface"], "openral.pro_modules")
+        monkeypatch.setattr(objects_detector, "entry_points", lambda group: (tier_ep,))
+        monkeypatch.setattr("openral_rskill.backend_registry.entry_points", lambda group: (nvbuf,))
+        monkeypatch.setattr(objects_detector, "detect_platform", lambda: Platform.TEGRA)
+        assert select_detector_tier() is DetectorTier.CPU_ONNX
+        det = make_objects_detector(onnx_path, labels=_LABELS, model_id="m")
+        assert isinstance(det, ObjectsDetector)
 
     def test_make_detector_cpu_default(self, onnx_path: pathlib.Path) -> None:
         """Passing tier=CPU_ONNX explicitly returns an ObjectsDetector."""
@@ -361,8 +426,6 @@ class TestTierSelection:
         real, importable class), independent of whether openral-pro-trt
         itself is installed on this host.
         """
-        from importlib.metadata import EntryPoint
-
         ep = EntryPoint(
             name=DetectorTier.NVMM_AGGREGATOR.value,
             value="openral_runner.backends.gstreamer.objects_detector:ObjectsDetector",

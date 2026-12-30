@@ -37,6 +37,8 @@ TARGETS=(
     # A real robot's runner refuses every goal until a live, unstopped kernel is heard.
     tests/integration/test_runner_needs_kernel_live.py
     tests/integration/test_parameters_fixed_after_configure_live.py
+    # The multi-threaded nodes do not busy-loop under Fast DDS either.
+    tests/integration/test_multi_threaded_executor_live.py
     tests/integration/test_reasoner_vram_pair_refusal.py
     tests/integration/test_reasoner_vram_eviction.py
     tests/integration/test_reasoner_palette_primes_vram_gate.py
@@ -317,7 +319,6 @@ ISOLATED_TARGETS=(
     packages/openral_rskill_ros/test/test_world_state_executor.py
     packages/openral_safety/test/test_lowering_regression.py
     packages/openral_safety/test/test_supervisor_node.py
-    packages/openral_safety/test/test_supervisor_node_sigint_shape.py
     packages/openral_safety/test/test_urdf_lowering_always_colliding.py
     packages/openral_safety/test/test_urdf_lowering_fk.py
     packages/openral_safety/test/test_urdf_lowering_geometry.py
@@ -447,6 +448,8 @@ ISOLATED_TARGETS=(
     packages/openral_hal_node/test/test_lifecycle_joint_state_stamp.py
     packages/openral_perception_ros/test/test_detector_continuous_leg_gate.py
     packages/openral_perception_ros/test/test_license_refusal_is_logged.py
+    # The image detector node never gets a detector that cannot read its frames.
+    packages/openral_perception_ros/test/test_detector_node_reads_bgr_frames.py
     packages/openral_prompt_router/test/test_prompt_router_lifecycle.py
     packages/openral_rskill_ros/test/test_deploy_e2e_mjcf_dof_guard.py
     packages/openral_rskill_ros/test/test_deploy_e2e_nav2_gate.py

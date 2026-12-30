@@ -152,10 +152,9 @@ def safety_span(
 ) -> Iterator[Span]:
     """Span around one safety check.
 
-    The Python-side ``NullSafetyClient`` uses
-    this helper; the C++ safety kernel (planned at ``packages/safety/``)
-    will emit a sibling ``safety.check`` span via ``opentelemetry-cpp``
-    parented to the same ``rskill.tick`` via the W3C ``traceparent``
+    ``openral_safety``'s ``SafetyPassthroughNode`` uses
+    this helper; the C++ safety kernel emits a sibling ``safety.check`` span via
+    ``opentelemetry-cpp`` parented to the same ``rskill.tick`` via the W3C ``traceparent``
     carried on ``ActionChunk.msg`` (see ``openral_observability.propagation``).
 
     Args:
