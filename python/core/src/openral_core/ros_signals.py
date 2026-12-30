@@ -144,7 +144,7 @@ def spin_until_signal(node: Any) -> None:  # noqa: ANN401  # reason: rclpy ships
     On a signal rclpy wakes its executors first and closes the context after that. An executor
     that looks in between finds the context open and waits again, for ever if the node has no
     timer: 1 of 10 nodes on a loaded machine needed a second signal. This one looks again every
-    ``_LOOK_AGAIN_S``. Use it with ``let_callbacks_finish``.
+    ``_LOOK_AGAIN_S``. A stop source uses it with ``let_callbacks_finish``.
 
     Args:
         node: The ``rclpy`` node, on an initialised context.

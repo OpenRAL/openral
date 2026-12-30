@@ -9050,6 +9050,7 @@ def main(args: list[str] | None = None) -> int:
         RobotDescription,
         SafetyEnvelope,
     )
+    from openral_core.ros_signals import spin_until_signal
     from openral_world_state import WorldStateAggregator
 
     rclpy.init(args=args)
@@ -9077,7 +9078,7 @@ def main(args: list[str] | None = None) -> int:
     )
     try:
         try:
-            rclpy.spin(node)
+            spin_until_signal(node)
         except (KeyboardInterrupt, ExternalShutdownException):
             pass  # context already shut down by the SIGINT handler
         finally:
