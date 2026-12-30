@@ -68,7 +68,9 @@ rule to match the defaults above — or pass `left_can_interface:=` /
 > `real_bringup.launch.py` refuses an `openarm_hardware` built without it. It has only been run
 > against simulated motors, so until the attended test below has passed on your arm, treat every
 > bringup as if it moves both arms: clear the cell, never run it unattended, and keep a hand on
-> the hardware E-stop. The deploy graph's software E-stop sources do not cover bringup.
+> the hardware E-stop. **At every bringup, also after that test, rest both arms on supports:** a
+> motor that fails right after enable makes the bringup switch its arm off, while the other arm
+> may still hold. The deploy graph's software E-stop sources do not cover bringup.
 
 ### First bringup on a real arm with patch 0002 (attended)
 

@@ -361,7 +361,7 @@ def test_a_participant_without_keys_can_neither_stop_nor_reach_the_kernel(graph:
     """The cost of closing the hole: an unsecured terminal's stop is refused, not delayed."""
     released, before = graph.ask("clear")
     assert released
-    graph.run(
+    sent = graph.run(
         None,
         """
 from std_msgs.msg import Empty
@@ -373,6 +373,7 @@ for _ in range(30):
     time.sleep(0.1)
 """,
     )
+    assert sent.returncode == 0, sent.stdout + sent.stderr
     assert graph.ask(f"stopped {before} 1")[0] is False
 
 

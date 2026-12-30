@@ -93,12 +93,13 @@ def _require_host_confined_graph(context: LaunchContext) -> list[Any]:
 def _require_hold_on_activate(context: LaunchContext) -> list[Any]:
     """Refuse an `openarm_hardware` built without patches/0002: it moves both arms to zero."""
     from ament_index_python.packages import get_package_prefix
+    from openral_core.exceptions import ROSConfigError
 
     # The library, not a file beside it: `colcon build --symlink-install` links those to the
     # source, which may be patched and not rebuilt.
     library = Path(get_package_prefix("openarm_hardware")) / "lib/libopenarm_hardware.so"
     if not library.is_file() or _HOLDS_ITS_POSE.encode() not in library.read_bytes():
-        raise RuntimeError(
+        raise ROSConfigError(
             f"{library} is missing or was built without openral_hal_openarm's "
             "patches/0002-openarm-hardware-hold-present-pose-on-activate.patch: activating it "
             "moves both arms to zero, unramped. Apply the patch to openarm_ros2 and rebuild "

@@ -359,10 +359,23 @@ def skip_without_sros2() -> None:
 def visible(process: subprocess.Popen[bytes]) -> subprocess.Popen[bytes]:
     """``process`` once ``/proc`` shows its environment: ``Popen`` returns a moment before."""
     deadline = time.monotonic() + 5.0
-    while not Path(f"/proc/{process.pid}/environ").read_bytes():
-        assert time.monotonic() < deadline, "the process never showed its environment"
-        time.sleep(0.001)
+    try:
+        while not _shown(process.pid):
+            assert time.monotonic() < deadline, "the process never showed its environment"
+            time.sleep(0.001)
+    except BaseException:
+        process.kill()
+        process.wait()
+        raise
     return process
+
+
+def _shown(pid: int) -> bytes:
+    """Root in a container may not read another user's environment, but its command line."""
+    try:
+        return Path(f"/proc/{pid}/environ").read_bytes()
+    except PermissionError:
+        return Path(f"/proc/{pid}/cmdline").read_bytes()
 
 
 @pytest.fixture(scope="session")

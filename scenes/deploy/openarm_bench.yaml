@@ -16,7 +16,8 @@
 # bringup as motion until the attended test in that package's README passed.
 #
 # So: clear the cell, keep a hand on the hardware E-stop, and start the graph
-# with the arms already near zero. The deploy graph launches three independent
+# with the arms already near zero and both on supports, at every start: one that
+# fails can leave one arm limp while the other still holds. The deploy graph launches three independent
 # /openral/estop sources (deadman watchdog, hardware_estop bridge, human_estop
 # forwarder), but none of them covers bringup: the watchdog arms only once an
 # ExecuteRskill goal is accepted, the hardware_estop node stays UNCONFIGURED

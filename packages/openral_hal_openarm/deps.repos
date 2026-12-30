@@ -16,7 +16,7 @@
 #       packages/openral_hal_openarm/patches/0001-openarm-v20-forward-can-interface-args.patch
 #   git apply --directory=src/openarm_ros2 \
 #       packages/openral_hal_openarm/patches/0002-openarm-hardware-hold-present-pose-on-activate.patch
-#   colcon build --packages-up-to openarm_bringup
+#   colcon build   # everything: openarm_hardware is a plugin that openarm_bringup does not declare
 repositories:
   openarm_description:
     type: git

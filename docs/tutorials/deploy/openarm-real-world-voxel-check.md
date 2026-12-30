@@ -41,7 +41,8 @@ checkout) or **[human, rig]** (a person at the cell).
 - Two people. One holds the **hardware E-stop** for the whole session; for
   bringup, a second person stands on the stop.
 - The arms are parked **near zero** before any bringup, because bringup can
-  snap them to zero. Nothing is inside the arms' reach except what a step places there.
+  snap them to zero. **Both arms rest on supports at every bringup:** one that
+  fails can leave one arm limp while the other still holds. Nothing is inside the arms' reach except what a step places there.
 - The motion gates are exported by the person at the cell, only for step 4 and
   only in that terminal: `OPENRAL_OPENARM_ALLOW_MOTION=1` and
   `OPENRAL_OPENARM_ATTENDED=1`. They are the gates

@@ -156,7 +156,8 @@ PY
   refuse "scene ${scene} is not an OpenArm world-voxel scene (see above)."
 [[ -t 0 ]] || refuse "not an interactive terminal; a person at the cell launches this."
 
-echo "Bringup enables all 16 motors and may step them to zero UNRAMPED. Arms parked near zero, cell clear,"
+echo "Bringup enables all 16 motors and may step them to zero UNRAMPED. A start that fails can leave"
+echo "one arm limp while the other still holds. BOTH arms on supports and near zero, cell clear,"
 echo "hardware E-stop in your hand, second person on the stop?"
 read -r -p "Type ESTOP IN HAND to launch: " answer
 [[ "${answer}" == "ESTOP IN HAND" ]] || refuse "not confirmed."

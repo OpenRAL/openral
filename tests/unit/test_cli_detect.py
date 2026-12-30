@@ -209,12 +209,13 @@ class TestBhDetect:
         assert "Calibration required" not in result.output
 
     def test_reminds_to_fit_collision_geometry_but_not_a_camera_with_none(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """SO-101 has an MJCF/URDF to fit collision geometry against, but its one
         camera (``wrist``) is RGB-only: no extrinsic to declare, so no second nudge.
 
         The command is one line however long the path is, so it can be copied."""
+        monkeypatch.setenv("COLUMNS", "80")
         out = tmp_path / ("long_directory_name_" * 5) / "robot.yaml"
         out.parent.mkdir()
         result = runner.invoke(

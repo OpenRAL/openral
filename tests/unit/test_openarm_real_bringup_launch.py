@@ -23,6 +23,7 @@ import types
 from pathlib import Path
 
 import pytest
+from openral_core.exceptions import ROSConfigError
 
 _LAUNCH_PATH = (
     Path(__file__).resolve().parents[2]
@@ -140,7 +141,7 @@ def test_refuses_a_plugin_that_moves_the_arms_on_activation(
         for gate in gates:
             gate.execute(LaunchContext())
     else:
-        with pytest.raises(RuntimeError, match="0002-openarm-hardware-hold-present-pose"):
+        with pytest.raises(ROSConfigError, match="0002-openarm-hardware-hold-present-pose"):
             for gate in gates:
                 gate.execute(LaunchContext())
 
