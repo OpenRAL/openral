@@ -653,6 +653,8 @@ class ROSActionRskill(rSkillBase):
         # instead raise ``ROSEStopRequested`` for a safety stop, which reaches the runner
         # typed (after the same cancel), not as a deadline message.
         self.stop_check: Callable[[], str | None] | None = None
+        # Set by the runner: do not wait for a plan past the manifest's result deadline.
+        self.keep_result_deadline = False
         # Set by the runner: called on every poll of a wrapped wait, also one that cannot be
         # stopped (the goal's acceptance, its cancel). It shows that this goal is waited for.
         self.while_waiting: Callable[[], None] | None = None
@@ -1381,9 +1383,9 @@ class ROSActionRskill(rSkillBase):
         return float(allowed) if math.isfinite(float(allowed)) else 0.0
 
     def _result_wait_s(self) -> float:
-        """The result deadline, never shorter than the planning time the goal itself allows."""
+        """The result deadline, or longer for the goal's plan unless ``keep_result_deadline``."""
         planning_s = self._planning_time_s()
-        if not planning_s > 0.0:
+        if self.keep_result_deadline or not planning_s > 0.0:
             return self._result_deadline_s
         return max(self._result_deadline_s, planning_s + _PLANNING_OVERHEAD_S)
 

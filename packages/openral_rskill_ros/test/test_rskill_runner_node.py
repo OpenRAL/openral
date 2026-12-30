@@ -3933,6 +3933,93 @@ def test_a_plan_after_an_abandoned_one_starts_from_the_state_of_then(
     assert announced[0].wall_bound_s == mod._WAIT_FOR_SERVER_TIMEOUT_S + 10.0
 
 
+def test_a_wait_before_the_starting_pose_makes_no_grasp_allowance_longer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The grasp declaration is extended after the starting pose, from that moment on.
+
+    A wait for an abandoned plan before that move is taken out again: a 1 s budget gives 11 s,
+    not 11 s and the wait. The move's own plan keeps its old limit while the declaration is armed.
+    """
+    from types import SimpleNamespace
+
+    from openral_core import GraspDeclaration, RSkillManifest
+    from openral_core.exceptions import ROSRskillGoalSatisfied
+    from openral_msgs.msg import ObjectQuery
+    from openral_rskill import ros_action_rskill as mod
+
+    manifest = RSkillManifest.from_yaml(
+        str(_REPO / "rskills" / "rskill-moveit" / "rskill.yaml")
+    ).model_copy(update={"embodiment_tags": ["so100_follower"]})
+    waited_s = 6.0  # past half the 10 s margin, or nothing is extended
+    ends_at: list[float] = []
+    plan_limits: list[tuple[float, float]] = []
+
+    class _Plans(mod.ROSActionRskill):
+        def _configure_impl(self) -> None:
+            self._goal_dict = {"request": {"allowed_planning_time": 5.0}}
+
+        def step(self, world_state: Any) -> Any:  # type: ignore[misc]  # reason: no move_group here
+            plan_limits.append((self._result_wait_s(), self._result_deadline_s))
+            raise ROSRskillGoalSatisfied("there")
+
+    def resolve(*, rskill_id: str = "", ros_node: Any = None, **_k: Any) -> Any:
+        if "approach" not in rskill_id:
+            return _make_starting_pose_skill()
+        skill = _Plans(
+            manifest=manifest,
+            ros_node=ros_node,
+            robot_description=None,
+            prompt="",
+            prompt_metadata_json="",
+        )
+        skill.configure()
+        skill.activate()
+        return skill
+
+    def done() -> bool:
+        ends_at[:] = ends_at or [time.monotonic() + waited_s]
+        return time.monotonic() >= ends_at[0]
+
+    with _compose_harness(
+        resolver=resolve, runner_parameters={"approach_skill_id": "openral/test-approach"}
+    ) as (executor, runtime, _s, _observed):
+        runner = runtime.skill_runner_node
+        # No move_group moved the arm: its arrival and the gripper ramp are not what is tested.
+        monkeypatch.setattr(runner, "_wait_for_starting_pose", lambda *_a, **_k: True)
+        monkeypatch.setattr(runner, "_interpolate_starting_pose", lambda *_a, **_k: None)
+        allowed: list[float] = []
+        publish = runner._publish_grasp_declaration
+
+        def heard(declaration: Any) -> bool:
+            if declaration.active:
+                allowed.append(declaration.timeout_s)
+            return bool(publish(declaration))
+
+        monkeypatch.setattr(runner, "_publish_grasp_declaration", heard)
+        plan = mod._AbandonedPlan(
+            runner, object(), SimpleNamespace(done=done), time.monotonic() + 60.0
+        )
+        monkeypatch.setattr(mod, "_ABANDONED_PLANS", [plan])
+        goal = _nav2_goal(1.0)
+        goal.rskill_id, goal.goal_params_json = "openral/test-constant-skill", ""
+        goal.grasp_declaration_valid = True
+        GraspDeclaration(
+            target_id="obj:box",
+            contact_links=["gripper"],
+            stamp_ns=runner.get_clock().now().nanoseconds,
+            timeout_s=10.0,
+        ).fill_idl(goal.grasp_declaration, query_factory=ObjectQuery)
+        rig = _EstopRig(executor, runtime)
+        try:
+            rig.result(rig.send(goal), 25.0)
+        finally:
+            rig.close()
+    assert ends_at and time.monotonic() >= ends_at[0], "the move waited for the abandoned plan"
+    assert allowed == [pytest.approx(11.0)]
+    assert plan_limits == [(10.0, 10.0)]
+
+
 def test_a_nav2_goal_longer_than_the_first_chunk_window_is_not_braked() -> None:
     """The runner announces a result-only goal; the deadman bounds it by that, not 0.8 s.
 

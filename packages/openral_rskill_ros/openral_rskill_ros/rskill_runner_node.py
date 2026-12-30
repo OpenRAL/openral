@@ -1125,6 +1125,8 @@ if _ROS2_AVAILABLE:
             # workspace from this producer echo, so the goal's first motion waits for it.
             self._declaration_echo: tuple[int, bool] = (0, False)
             self._attachment_sub: Any = None
+            # This goal's wait (s) for abandoned MoveIt plans before its starting pose.
+            self._abandoned_plan_wait_s = 0.0
             # Actions the newest MoveIt approach replay sent (0: it never moved).
             self._approach_actions_sent = 0
             # Issue #635, per goal: the judge of its declared SuccessCondition (None:
@@ -2475,6 +2477,7 @@ if _ROS2_AVAILABLE:
                     is not False
                 )
                 starting_pose_wall_ns = time.time_ns()
+                self._abandoned_plan_wait_s = 0.0
                 self._hal.begin_goal()
                 if self._apply_starting_pose_or_abort(
                     skill,
@@ -2493,9 +2496,10 @@ if _ROS2_AVAILABLE:
                 # resolved success flag.
                 # A goal-built declaration's lifetime floor is its budget, which starts now,
                 # after every pre-execution wait (a scene / approach one keeps its own). A wait
-                # for an abandoned MoveIt plan, below, makes no contact allowance last longer.
+                # for an abandoned MoveIt plan, above or below, makes no contact allowance last
+                # longer: the one of the starting pose is taken out again here.
                 if goal_grasp:
-                    self._extend_grasp_declaration(deadline_s)
+                    self._extend_grasp_declaration(deadline_s - self._abandoned_plan_wait_s)
                 episode_task = req.prompt or rskill_id
                 self._publish_episode_start(task_string=episode_task)
                 try:
@@ -3675,6 +3679,8 @@ if _ROS2_AVAILABLE:
                 # The planning step blocks for as long as MoveIt searches: what ends the goal
                 # ends the search instead of waiting for it.
                 approach.stop_check = _approach_ended
+                # A plan that may take longer would make a contact allowance end later.
+                approach.keep_result_deadline = self._active_grasp_declaration is not None
             # The first step plans (MoveIt) and publishes nothing until the plan returns: the
             # deadman bounds that step by the plan's own deadline, not the 8 s stream
             # deadline (openral-pro#109: planning past 8 s on a loaded host e-stopped it).
@@ -3700,7 +3706,11 @@ if _ROS2_AVAILABLE:
                     if _approach_ended() is not None:
                         return False
                     if isinstance(approach, ROSActionRskill):
+                        # On the clock that times the grasp declaration.
+                        began_ns = self.get_clock().now().nanoseconds
                         approach.let_abandoned_plans_end()
+                        waited_ns = self.get_clock().now().nanoseconds - began_ns
+                        self._abandoned_plan_wait_s += max(0, waited_ns) / 1e9
                     snapshot = self._aggregator.snapshot()
                     step_result = approach.step(snapshot)
                     # Again: the step may have planned for seconds since the check above.
