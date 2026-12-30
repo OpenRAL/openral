@@ -20,13 +20,16 @@ import email
 import email.message
 import os
 import xml.etree.ElementTree as ET
-from collections.abc import Collection, Iterator, Mapping, MutableMapping
+from collections.abc import Collection, Iterator, Mapping, MutableMapping, Sequence
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 import structlog
 
 from openral_core.exceptions import ROSConfigError
+
+if TYPE_CHECKING:
+    from openral_core.schemas import RobotDescription
 
 __all__ = [
     "DEFAULT_ENCLAVE",
@@ -37,6 +40,7 @@ __all__ = [
     "OPENRAL_ENCLAVES",
     "OPERATOR_ENCLAVE",
     "ROBOT_HAL_ENV",
+    "base_command_topics",
     "default_operator_enclave",
     "keystore_in_use",
     "missing_keys_hint",
@@ -44,6 +48,7 @@ __all__ = [
     "require_secure_ros_graph",
     "ros_security_enabled",
     "running_robot_security",
+    "unprotected_command_topics",
 ]
 
 #: rcl reads it before ``--enclave``, so it pins one process's enclave.
@@ -245,6 +250,34 @@ def require_secure_ros_graph(env: Mapping[str, str]) -> Path:
             f"domain: `ROS_DOMAIN_ID={domain} openral security init <robot_id> --force`."
         )
     return keystore
+
+
+def unprotected_command_topics(env: Mapping[str, str], topics: Sequence[str]) -> list[str]:
+    """Which of ``topics`` the keystore in ``env`` lets a participant other than the HAL publish.
+
+    A keystore keeps the rules of the OpenRAL version that made it. ``topics`` is
+    ``base_command_topics`` of the robot. Empty when SROS2 is off: there is no rule then.
+
+    Raises:
+        ROSConfigError: A signed permissions document cannot be read.
+
+    Example:
+        >>> unprotected_command_topics({}, ["/base/cmd_vel"])
+        []
+    """
+    if not ros_security_enabled(env) or not topics:
+        return []
+    enclaves = Path(env.get("ROS_SECURITY_KEYSTORE", "")).expanduser() / "enclaves"
+    open_topics: set[str] = set()
+    for enclave in set(OPENRAL_ENCLAVES) - {KERNEL_ENCLAVE, HAL_ENCLAVE}:
+        signed = enclaves / enclave.lstrip("/") / "permissions.p7s"
+        try:
+            rules = _signed_xml(signed).iterfind(".//deny_rule/publish/topics/topic")
+            denied = {rule.text for rule in rules}
+        except (OSError, ET.ParseError, ValueError) as exc:
+            raise ROSConfigError(f"cannot read {signed}: {exc}") from exc
+        open_topics.update(topic for topic in topics if f"rt{topic}" not in denied)
+    return sorted(open_topics)
 
 
 def default_operator_enclave(env: MutableMapping[str, str]) -> None:
@@ -496,7 +529,29 @@ def _manifest_topics(onboard_compute: Mapping[str, object], keys: tuple[str, ...
     ]
 
 
-def render_sros2_policy(onboard_compute: Mapping[str, object]) -> str:
+def base_command_topics(description: RobotDescription) -> list[str]:
+    """The topics on which the HAL sends a platform the base twist the kernel checked.
+
+    Each is the ``cmd_vel_topic`` of ``hal.parameters`` or of a part in it
+    (``PlatformBaseHAL``). One that only a scene sets is not in the manifest and not here.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> base_command_topics(RobotDescription.from_yaml("robots/openamrobot_v2/robot.yaml"))
+        []
+    """
+    parameters = description.hal.parameters
+    defaults = parameters.defaults if parameters is not None else {}
+    parts = defaults.get("parts")
+    items = parts if isinstance(parts, list) else []
+    params = [defaults, *(part.get("params") for part in items if isinstance(part, dict))]
+    topics = [p.get("cmd_vel_topic") for p in params if isinstance(p, dict)]
+    return [f"/{topic.lstrip('/')}" for topic in topics if isinstance(topic, str) and topic]
+
+
+def render_sros2_policy(
+    onboard_compute: Mapping[str, object], *, base_topics: Sequence[str] = ()
+) -> str:
     """Render the sros2 policy (0.2.0) for one robot: the ADR-0130 enclave table.
 
     Each enclave denies the protected surfaces it does not need, as a client and,
@@ -508,6 +563,7 @@ def render_sros2_policy(onboard_compute: Mapping[str, object]) -> str:
         onboard_compute: The robot's ``RobotDescription.onboard_compute``; its
             ``command_topic`` / ``gripper_command_topic`` join the command topics
             and ``joint_state_topic`` the state topics.
+        base_topics: ``base_command_topics`` of the robot; they join the command topics.
 
     Returns:
         The policy XML, for ``ros2 security generate_artifacts -p``.
@@ -517,7 +573,11 @@ def render_sros2_policy(onboard_compute: Mapping[str, object]) -> str:
         >>> "<topic>/arm/joint_target</topic>" in xml
         True
     """
-    commands = [*_COMMAND_TOPICS, *_manifest_topics(onboard_compute, _MANIFEST_COMMAND_KEYS)]
+    commands = [
+        *_COMMAND_TOPICS,
+        *_manifest_topics(onboard_compute, _MANIFEST_COMMAND_KEYS),
+        *base_topics,
+    ]
     states = [*_STATE_TOPICS, *_manifest_topics(onboard_compute, _MANIFEST_STATE_KEYS)]
     node_services = [f"/{node}/{srv}" for node in _PROTECTED_NODES for srv in _NODE_SERVICES]
     # The G1 operator blends the S0 policy in with `ros2 param set /safety_controller

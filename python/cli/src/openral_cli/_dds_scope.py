@@ -35,6 +35,7 @@ Signature: a `/joint_states` publisher — every robot has exactly one.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -42,8 +43,10 @@ import subprocess
 import sys
 import time
 from collections.abc import Mapping, MutableMapping
+from concurrent.futures import ThreadPoolExecutor
 from typing import Final
 
+from openral_core.dds_loopback import bind_host_only_graph, unbind_host_only_graph
 from openral_core.exceptions import ROSConfigError
 from openral_core.ros_graph_scope import (
     ALLOW_NETWORK_ROS_ENV,
@@ -140,7 +143,7 @@ _HARDWARE_SIGNATURES: Final[tuple[str, ...]] = (
 )
 
 
-def confine_sim_scope(env: dict[str, str]) -> None:
+def confine_sim_scope(env: MutableMapping[str, str]) -> None:
     """Pin a simulation to its own host and its own DDS domain, in place.
 
     An operator's own choice wins, so a shared graph stays possible by saying so
@@ -150,10 +153,15 @@ def confine_sim_scope(env: dict[str, str]) -> None:
     sourced shell, so it is confined like an unset range unless
     ``OPENRAL_ALLOW_NETWORK_ROS=1`` says the LAN is wanted
     (``openral_core.ros_graph_scope.discovery_range_is_ros_default``). An empty
-    value is unset to ROS: SUBNET, domain 0.
+    value is unset to ROS: SUBNET, domain 0. A scope that stays on this host is
+    bound to loopback (``openral_core.dds_loopback.bind_host_only_graph``).
 
     Args:
         env: The launch environment, mutated in place.
+
+    Raises:
+        ROSConfigError: The operator's own DDS configuration conflicts with the
+            loopback binding.
     """
     # Not setdefault: an exported-but-empty value is unset to ROS (SUBNET, domain 0),
     # and an exported SUBNET is what setup.bash leaves in every sourced shell.
@@ -161,6 +169,7 @@ def confine_sim_scope(env: dict[str, str]) -> None:
         env["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
     if not env.get("ROS_DOMAIN_ID", "").strip():
         env["ROS_DOMAIN_ID"] = SIM_DOMAIN_ID
+    bind_host_only_graph(env)
 
 
 def real_domain_id(robot_id: str) -> str:
@@ -204,6 +213,9 @@ def confine_real_scope(env: MutableMapping[str, str], *, robot_id: str) -> None:
     than ``LOCALHOST`` / ``OFF``) is refused unless
     ``OPENRAL_ALLOW_NETWORK_ROS=1`` is set. An opted-in networked scope is not
     logged here: ``deploy_e2e.launch.py``'s gate prints it once per deploy.
+    A scope that stays on this host is bound to loopback
+    (``openral_core.dds_loopback.bind_host_only_graph``): the range alone does not
+    keep another host out.
 
     Args:
         env: The launch environment, mutated in place. The opt-in is read from
@@ -211,8 +223,9 @@ def confine_real_scope(env: MutableMapping[str, str], *, robot_id: str) -> None:
         robot_id: Seeds the default domain.
 
     Raises:
-        ROSConfigError: A networked scope without the opt-in and SROS2, or a
-            secured graph whose keystore does not fit (``require_host_confined_ros_scope``).
+        ROSConfigError: A networked scope without the opt-in and SROS2, a
+            secured graph whose keystore does not fit (``require_host_confined_ros_scope``),
+            or an operator DDS configuration that conflicts with the loopback binding.
 
     Example:
         >>> env: dict[str, str] = {}
@@ -235,9 +248,11 @@ def confine_real_scope(env: MutableMapping[str, str], *, robot_id: str) -> None:
     # No warning here: the env reaches deploy_e2e.launch.py, whose gate logs the
     # hazard once per deploy; this runs twice per deploy (orphan reap + launch env, #558).
     require_host_confined_ros_scope(scoped)
+    bind_host_only_graph(scoped)  # raises before `env` is touched
     if defaulted:
         env["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
     env["ROS_DOMAIN_ID"] = domain
+    bind_host_only_graph(env)
 
 
 def _probe_source() -> str:
@@ -335,6 +350,28 @@ def _scan_graph(env: dict[str, str]) -> dict[str, list[object]] | str | None:
     return parsed
 
 
+def _scan_graph_bound_and_not(env: dict[str, str]) -> dict[str, list[object]] | str | None:
+    """``_scan_graph`` as the launch will see the graph, and as an unbound process would.
+
+    On Cyclone DDS a launch bound to loopback does not see a same-host graph that is not
+    (a vendor driver started by hand). It still drives the same robot, so it still
+    counts. An unreadable graph on either side is unreadable.
+    """
+    unbound = dict(env)
+    if not unbind_host_only_graph(unbound):
+        return _scan_graph(env)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        views = list(pool.map(_scan_graph, (env, unbound)))
+    merged: dict[str, list[object]] = {}
+    for view in views:
+        if not isinstance(view, dict):
+            return view
+        for key, found in view.items():
+            known = merged.setdefault(key, [])
+            known.extend(item for item in found if item not in known)
+    return merged
+
+
 def _looks_like_hardware(nodes: list[str]) -> bool:
     """Whether the occupying graph carries a ros2_control signature."""
     return any(sig in node for node in nodes for sig in _HARDWARE_SIGNATURES)
@@ -361,7 +398,7 @@ def assert_graph_unoccupied(env: dict[str, str], *, hal_mode: str) -> None:
         f"ROS_AUTOMATIC_DISCOVERY_RANGE="
         f"{env.get('ROS_AUTOMATIC_DISCOVERY_RANGE', 'SUBNET (unset)')}"
     )
-    found = _scan_graph(env)
+    found = _scan_graph_bound_and_not(env)
     if isinstance(found, str):
         # _NO_ROS — see _scan_graph. `isinstance` rather than `== _NO_ROS` so
         # the str arm is narrowed out of the union for the dict access below.
@@ -453,8 +490,10 @@ def join_robot_scope(env: MutableMapping[str, str], *, robot_id: str | None) -> 
     two robots of one model, and the deploy started with it is on it too. When
     it differs from the robot's derived domain the returned line says so; the
     commands then act only if the robot's HAL is on that graph
-    (``require_robot_on_graph``). Without ``robot_id`` ``env`` is left as it is
-    (the dashboard runs ``openral prompt`` inside the deploy's environment).
+    (``require_robot_on_graph``). Without ``robot_id`` this is the graph of
+    ``openral deploy sim`` (``confine_sim_scope``), as for ``openral estop``: what one
+    command stopped, the other releases. Whatever is exported wins (the dashboard runs
+    ``openral prompt`` inside the deploy's environment).
     A robot that runs under SROS2 on this host is joined with its own keystore
     (``openral_core.ros_security.running_robot_security``), unless a non-empty
     ``ROS_SECURITY_ENABLE`` is exported: that is the operator's choice.
@@ -462,16 +501,17 @@ def join_robot_scope(env: MutableMapping[str, str], *, robot_id: str | None) -> 
     Args:
         env: The command's environment (``os.environ``), mutated in place
             before ``rclpy.init()``.
-        robot_id: The deploy's ``--robot``; ``None`` keeps the shell's scope.
+        robot_id: The deploy's ``--robot``; ``None`` is the simulation's graph.
 
     Returns:
         One line naming the domain and range used and where the domain came from.
 
     Raises:
-        ROSConfigError: A networked scope without the opt-in
-            (``confine_real_scope``), which the deploy refuses as well, or a secured
-            robot whose keystore is not on this file system (it runs in a container).
-            Leaves ``env`` untouched.
+        ROSConfigError: A networked scope without the opt-in, or an operator DDS
+            configuration that conflicts with the loopback binding
+            (``confine_real_scope``), both of which the deploy refuses as well, or a
+            secured robot whose keystore is not on this file system (it runs in a
+            container). Leaves ``env`` untouched.
 
     Example:
         >>> env = {"ROS_AUTOMATIC_DISCOVERY_RANGE": "SUBNET"}
@@ -485,19 +525,22 @@ def join_robot_scope(env: MutableMapping[str, str], *, robot_id: str | None) -> 
     found: dict[str, str] = {}
     if not env.get("ROS_SECURITY_ENABLE", "").strip():  # docker-compose.yaml exports it empty
         found = running_robot_security(
-            exported or (real_domain_id(robot_id) if robot_id else "0"),
+            exported or (real_domain_id(robot_id) if robot_id else SIM_DOMAIN_ID),
             robot_hal=hal_node_name(robot_id) if robot_id else None,
         )
     before = {name: env[name] for name in found if name in env}
     env.update(found)
-    if robot_id:
-        try:
+    try:
+        if robot_id:
             confine_real_scope(env, robot_id=robot_id)
-        except ROSConfigError:
-            for name in found:
-                del env[name]
-            env.update(before)
-            raise
+        else:
+            confine_sim_scope(env)
+    except ROSConfigError:
+        for name in found:
+            del env[name]
+        env.update(before)
+        raise
+    if robot_id:
         derived = real_domain_id(robot_id)
         if not exported:
             origin = f"robot {robot_id!r}"
@@ -509,7 +552,7 @@ def join_robot_scope(env: MutableMapping[str, str], *, robot_id: str | None) -> 
                 f"without this export is on {derived}"
             )
     else:
-        origin = "exported" if exported else "unset; pass --robot <id> to reach a real deploy"
+        origin = "exported" if exported else "simulation; pass --robot <id> to reach a real deploy"
     domain = env.get("ROS_DOMAIN_ID", "").strip() or "0"
     if env.get("ROS_LOCALHOST_ONLY", "").strip() == "1":
         reach = "ROS_LOCALHOST_ONLY=1"
@@ -540,11 +583,13 @@ def join_robot_scope_or_exit(command: str, *, robot_id: str | None) -> None:
     import typer  # noqa: PLC0415  # reason: only the CLI commands need it
 
     try:
-        typer.echo(f"{command}: {join_robot_scope(os.environ, robot_id=robot_id)}", err=True)
+        scope = join_robot_scope(os.environ, robot_id=robot_id)
     except ROSConfigError as exc:
         graph = f"robot {robot_id!r}'s ROS graph" if robot_id else "the ROS graph"
         typer.echo(f"{command}: refusing to join {graph}: {exc}", err=True)
         raise typer.Exit(code=2) from exc
+    with contextlib.suppress(OSError):  # `openral estop` still stops when the terminal is full
+        typer.echo(f"{command}: {scope}", err=True)
 
 
 def require_robot_on_graph(
@@ -558,7 +603,7 @@ def require_robot_on_graph(
     on another robot's graph. A deploy runs the HAL as ``openral_hal_<robot_id>``
     (``hal_node_name``), and the occupancy guard keeps one robot per graph, so
     that node being present is the check that the graph is the named robot's.
-    Without ``robot_id`` nothing is checked (the shell's scope was chosen by hand).
+    Without ``robot_id`` nothing is checked (the simulation's graph, or an exported one).
 
     Args:
         command: The command's name, prefixed to what it prints.
@@ -589,7 +634,10 @@ def require_robot_on_graph(
         f"{command}: {wanted} is not on ROS_DOMAIN_ID="
         f"{os.environ.get('ROS_DOMAIN_ID', '').strip() or '0'} after {timeout_s:.1f} s "
         f"(HAL nodes there: {', '.join(hals) or 'none'}) — this is not robot "
-        f"{robot_id!r}'s graph, or its deploy is not up. Nothing sent."
+        f"{robot_id!r}'s graph, or its deploy is not up. Nothing sent. A deploy that is up "
+        f"runs the OpenRAL version and RMW_IMPLEMENTATION of the terminal that started it; "
+        f"use the same here (this one: "
+        f"{os.environ.get('RMW_IMPLEMENTATION', '').strip() or 'ROS default'})."
         f"{missing_keys_hint(os.environ, robot_hal=wanted)}",
         err=True,
     )

@@ -106,7 +106,11 @@ bridge's `AMENT_PREFIX_PATH`. A package found neither way shows as
 ```bash
 # 1. Start whatever publishes the topics (a deploy-sim session, or a
 #    robot_state_publisher for just the robot model + joints + TF).
-# 2. Launch the bridge:
+# 2. Join the robot's ROS graph, once per terminal and again after a reboot. Without
+#    --robot: the graph of `openral deploy sim`. A deploy binds DDS to this computer, and
+#    a terminal without this line finds nothing on Cyclone DDS.
+eval "$(openral deploy env --robot <robot_id>)"
+# 3. Launch the bridge:
 ros2 launch openral_foxglove_bringup foxglove.launch.py
 #    against a sim that publishes /clock:
 ros2 launch openral_foxglove_bringup foxglove.launch.py use_sim_time:=true

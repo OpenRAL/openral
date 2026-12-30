@@ -64,13 +64,16 @@ def test_an_exported_domain_equal_to_the_robots_is_not_flagged() -> None:
 
 
 @pytest.mark.parametrize("robot_id", [None, ""])
-def test_without_a_robot_the_shell_scope_is_left_and_named(robot_id: str | None) -> None:
+def test_without_a_robot_it_is_the_graph_a_simulation_runs_on(robot_id: str | None) -> None:
+    """`openral estop` stops there, so its reset, a prompt and a jog must look there too."""
     env = {"ROS_AUTOMATIC_DISCOVERY_RANGE": "SUBNET"}
+    simulation = dict(env)
+    _dds_scope.confine_sim_scope(simulation)
     line = _dds_scope.join_robot_scope(env, robot_id=robot_id)
-    assert env == {"ROS_AUTOMATIC_DISCOVERY_RANGE": "SUBNET"}
+    assert env == simulation
     assert line == (
-        "ros scope: ROS_DOMAIN_ID=0 (unset; pass --robot <id> to reach a real deploy) "
-        "ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET"
+        "ros scope: ROS_DOMAIN_ID=77 (simulation; pass --robot <id> to reach a real deploy) "
+        "ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST"
     )
 
 
@@ -146,7 +149,9 @@ class TestDeployHint:
     ) -> None:
         env = {"ROS_AUTOMATIC_DISCOVERY_RANGE": "SUBNET"}
         _dds_scope.confine_real_scope(env, robot_id="openarm")
-        assert "pass them --robot openarm" in self._printed(env, "real", capsys)
+        out = self._printed(env, "real", capsys)
+        assert "pass them --robot openarm" in out
+        assert "to stop the robot from a terminal: openral estop --robot openarm\n" in out
 
     def test_another_terminal_is_told_the_middleware(
         self, capsys: pytest.CaptureFixture[str]
@@ -166,10 +171,16 @@ class TestDeployHint:
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
         exported = {"ROS_DOMAIN_ID": "31", "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"}
-        assert "--robot" not in self._printed(exported, "real", capsys)
+        out = self._printed(exported, "real", capsys)
+        assert "pass them --robot" not in out
+        # Plain `ros2` needs the DDS binding, on the domain this deploy really runs on.
+        assert 'eval "$(ROS_DOMAIN_ID=31 openral deploy env --robot openarm)"' in out
+        assert ": ROS_DOMAIN_ID=31 openral estop --robot openarm\n" in out
         sim = {"ROS_AUTOMATIC_DISCOVERY_RANGE": "SUBNET"}
         _dds_scope.confine_sim_scope(sim)
-        assert "--robot" not in self._printed(sim, "sim", capsys)
+        out = self._printed(sim, "sim", capsys)
+        assert "--robot" not in out
+        assert "to stop the robot from a terminal: openral estop\n" in out
 
 
 @pytest.fixture

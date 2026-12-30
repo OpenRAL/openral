@@ -16,10 +16,10 @@ import pytest
 from openral_cli.deploy_sim import (
     DDS_TRANSPORT_READY_MARKER,
     FASTDDS_LARGE_DATA_PROFILE,
-    FASTDDS_PROFILES_ENV,
     FASTDDS_SHM_CLEAN_ENV,
     _apply_rmw_default,
 )
+from openral_core.dds_loopback import FASTDDS_PROFILES_ENV
 
 _NS = {"f": "http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles"}
 #: An Isaac 512x384 depth camera's base-frame cloud, the largest sample measured lost.

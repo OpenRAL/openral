@@ -82,6 +82,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 try:
+    from openral_core.dds_loopback import bind_launch_graph, require_closed_launch_graph
     from openral_core.exceptions import ROSConfigError
     from openral_core.ros_graph_scope import require_host_confined_real_bringup
     from openral_core.ros_security import ENCLAVE_OVERRIDE_ENV as _ENCLAVE_OVERRIDE
@@ -157,6 +158,8 @@ def _launch_setup(context: LaunchContext) -> list[Any]:
     require_host_confined_real_bringup(
         _PACKAGE, os.environ, included_by_deploy="hal_mode" in context.launch_configurations
     )
+    bind_launch_graph(os.environ, launch=_PACKAGE)
+    require_closed_launch_graph(os.environ)  # ros2_control opens the motors itself
     robot_model, policy_name = resolve_model_and_policy(
         context.perform_substitution(_config("robot_model")),
         context.perform_substitution(_config("policy")),

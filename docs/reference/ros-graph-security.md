@@ -45,6 +45,7 @@ anyone on the same network as the robot host can:
   its E-STOP answers "NOT CONFIRMED" until the safety kernel reports
   the stop and `openral_hal_<robot_id>` is on its graph, and it refuses reset, prompt, jog and skills
   while that HAL is absent (checked at every action, not only at start).
+- DDS is bound to loopback ([below](#the-loopback-binding)).
 - Before starting, the deploy refuses a graph that is already occupied
   (`assert_graph_unoccupied`; no env var overrides that). The separate refusal
   for a graph that cannot be *read* (`rclpy` fails to import) can be bypassed
@@ -97,7 +98,10 @@ seconds only: press it again until it is confirmed.
   [Middleware on a real robot](real-robot-middleware.md) to it. The `dds_transport_ready:` line
   says whose config is used (`cyclonedds_uri=openral` or `operator`).
 - The same variable raises Cyclone's limit from 32 to 99 programs per computer.
-- A hand-run `ros2 launch ... deploy_e2e.launch.py` does not set it: export the line from that page.
+- Whatever binds itself to loopback ([below](#the-loopback-binding)) sets it too: this repo's
+  launch files when run by hand, the HAL and the stop sources. Any other program, and every one on
+  a graph that you opened to the network, needs `eval "$(openral deploy env --robot <robot_id>)"`
+  first, or it may not start beside 32 others.
 - Under SROS2 Enforce it works the same: 20 of 20 stops pressed 1 s after a cut were heard within
   0.6 s. Without the setting 11 of 12 came up to 4 s late.
 - Cost, measured on a 2.1 GHz Xeon: 32 idle nodes on one host used 6.7 % of one CPU core instead of
@@ -123,7 +127,8 @@ and refuses with `ROSConfigError` when the graph would reach other hosts —
 including when `ROS_AUTOMATIC_DISCOVERY_RANGE` is unset, which ROS reads as
 `SUBNET`, and when it is the `SUBNET` that `setup.bash` exports. The launch
 checks rather than defaults: its own ROS node and every node it starts inherit
-the environment `ros2 launch` was started with. Export `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` and a non-zero,
+the environment `ros2 launch` was started with. It does add the
+[loopback binding](#the-loopback-binding) and prints the line other terminals need. Export `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` and a non-zero,
 non-reserved `ROS_DOMAIN_ID` first, or set `OPENRAL_ALLOW_NETWORK_ROS=1`.
 `ROS_LOCALHOST_ONLY=1` (deprecated) also counts as host-confined, since rcl lets
 it override both variables. The shared decision is
@@ -165,9 +170,79 @@ without SROS2, host confinement is the only control on who that is, and a
 networked graph cannot start without SROS2. Controller details are in
 `packages/openral_hal_unitree/README.md`.
 
-Host confinement limits *discovery*; it is not a firewall. Combine it with a
-host firewall that drops inbound DDS ports (UDP 7400+) on interfaces the robot
-does not need.
+### The loopback binding
+
+`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` and `ROS_LOCALHOST_ONLY=1` only limit
+whom a participant announces itself to. They do not keep out another computer that
+addresses this one directly. So a graph that stays on this host is also bound to
+loopback, in one place, `openral_core.dds_loopback.bind_host_only_graph`:
+
+- **Cyclone DDS:** `CYCLONEDDS_URI` gets 127.0.0.1 as the only interface, and a
+  discovery tag derived from the host's boot id; a participant without it is ignored.
+- **Fast DDS:** `FASTRTPS_DEFAULT_PROFILES_FILE` names `fastdds_host_only.xml`, the
+  large-data profile with an `interfaceWhiteList` of 127.0.0.1, and
+  `SKIP_DEFAULT_XML_FILE=1` leaves out a `DEFAULT_FASTRTPS_PROFILES.xml` in the working
+  directory, which is named on stderr.
+
+**`SUBNET` alone is nobody's choice.** `setup.bash` exports it into every sourced terminal, so
+without `OPENRAL_ALLOW_NETWORK_ROS=1` everything below that binds itself reads it as "this host
+only". With SROS2 on it refuses to guess and names both exports.
+
+**A real robot's HAL checks the result** before it opens the motors, however it was started: a
+graph that reaches other hosts needs the opt-in and SROS2, and on a host-only graph its own DDS
+sockets must be on loopback (`require_loopback_sockets`). A HAL counts as real unless its class
+says `simulated = True`, whatever `hal_mode` says. A simulated HAL checks its sockets too, and
+warns when its graph is open to the network without encryption. A HAL whose vendor SDK holds
+network sockets too is judged by a throwaway node in the same environment. Where the vendor's
+`ros2_control` opens the motors itself, the launch makes the same socket check with one
+throwaway node before it starts anything (`require_closed_launch_graph`), and not again when a
+deploy starts the vendor's driver: that happens once nothing stops the robot, and at once. On Cyclone DDS only
+the address it sends from can be checked, not the discovery tag.
+
+**To stop a robot from a terminal, run `openral estop --robot <robot_id>`** (`openral estop`
+for a sim). It binds itself, sends the stop until the safety kernel confirms it, and says
+so when it is not confirmed. A terminal that is frozen (Ctrl+S) does not hold it back. Without `--robot` it says which ROS domain it stopped, and
+names every real robot of this user on this computer that it did not stop. Do not type a `ros2` command for this: a process without the
+binding cannot reach a bound robot on Cyclone DDS, and `ros2 topic pub` then only waits.
+
+These set it themselves: `openral deploy sim|run`, `dashboard`, `estop`, `estop reset`,
+`jog`, `prompt`, this repo's launch files when run by hand (except
+`octomap_voxel_bridge.launch.py`), and the watchdog, pendant, human E-stop, compliance
+and HAL nodes started with `ros2 run`. `record` and `calibrate camera` do with
+`--robot`; `detect` does not. A stop source that hears no safety kernel for 6 s logs
+`safety.no_kernel_heard` and repeats it until it does. The stop source's terminal needs the
+robot's own `OPENRAL_ALLOW_NETWORK_ROS`: 1 for a robot you opened to the network, unset for one
+on this host only. **After an update, start every stop source that you start by hand once, press
+it, and look for `safety.stop_confirmed` in its log.** A plain `ros2` command does not, and
+neither does `ros2 run` of any other node (the safety kernel, a perception or map node,
+`foxglove_bridge`) or a vendor's own launch file. Before the first one in a terminal, and
+again after a reboot:
+
+```bash
+eval "$(openral deploy env --robot <robot_id>)"      # `openral deploy env` for a sim
+ros2 topic echo --once /openral/safety_status
+```
+
+The deploy prints the exact line for its own scope, and so does a hand-run launch. The line also
+removes the binding of an earlier one that no longer fits, and carries the opt-in of a graph over
+the network.
+Restart a `ros2` daemon that was started without the binding: `ros2 daemon stop`. In a container, run the line inside it: the
+Fast DDS path is that container's own. A container must share the host's network
+(`network_mode: host`) to reach a robot on the host at all.
+
+**Your own DDS configuration is kept.** A `CYCLONEDDS_URI` that selects no interface is
+extended. One that selects a network interface, and a Fast DDS profile whose default
+participant is not proven to use only 127.0.0.1 (at least one UDPv4 transport, every entry of its
+`interfaceWhiteList` on loopback), are refused with the lines to change. A graph
+that may leave the host (`OPENRAL_ALLOW_NETWORK_ROS=1`) is not bound. Without
+`RMW_IMPLEMENTATION` both vendors are bound; other RMWs are refused, since they cannot be.
+
+The vendor SDKs with a DDS of their own keep reaching the robot over its network
+interface: Unitree's gets the interface named in code, and Flexiv's builds its own
+transports (read from RDK 1.9; neither was tried on hardware with the binding).
+
+The binding does not separate users of this host: any local process can join. SROS2
+does ([below](#sros2-enclaves-adr-0130)).
 
 ## Setups that must opt in
 
@@ -188,15 +263,13 @@ Run `openral security init <robot_id>` on the robot host and copy the keystore
 export ROS_DOMAIN_ID=23                     # same value everywhere; 1-49, not 42
 export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET # or LOCALHOST + ROS_STATIC_PEERS=<ip>
 export ROS_SECURITY_ENABLE=true ROS_SECURITY_STRATEGY=Enforce ROS_SECURITY_KEYSTORE=<keystore>
-export OPENRAL_ALLOW_NETWORK_ROS=1          # on the host running `openral deploy run`
-                                            # (without it, deploy run/sim replace SUBNET
-                                            # with LOCALHOST: setup.bash exports SUBNET)
+export OPENRAL_ALLOW_NETWORK_ROS=1          # on every host: without it OpenRAL reads SUBNET
+                                            # as setup.bash's own export and stays on this host
 ```
 
 A same-host driver started by hand in another terminal (not from the scene's
 `drivers:` block) must use the same scope: read the `ros scope:` line the deploy
-printed, or export `ROS_DOMAIN_ID` and `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`
-in both terminals. Under SROS2 it must also run in the HAL enclave
+printed and run `eval "$(openral deploy env --robot <robot_id>)"` in that terminal. Under SROS2 it must also run in the HAL enclave
 (`export ROS_SECURITY_ENCLAVE_OVERRIDE=/openral/hal`): a driver in the default
 enclave is refused publishing joint states and controller commands.
 
@@ -249,7 +322,7 @@ install both); it names the package when one is missing. It also works where ROS
 `cryptography` than Ubuntu's (a conda ROS, or a venv on `PYTHONPATH`), which plain
 `ros2 security` does not.
 
-**Operator commands find the keys of a robot running here.** `openral estop reset`,
+**Operator commands find the keys of a robot running here.** `openral estop`, `estop reset`,
 `openral jog`, `openral prompt` and `openral dashboard` take the keystore from the running
 safety kernel (`openral_core.ros_security.running_robot_security`), so a fresh terminal of
 the user who runs the deploy, on the same host or in the same container, needs no
@@ -278,7 +351,7 @@ needs: a laptop running `rviz2` needs the default enclave (`enclaves/` files plu
 | `/openral/safety_kernel` | the C++ kernel | nothing |
 | `/openral/hal` | the HAL, the vendor `ros2_control` bringup, scene `drivers:` | publishing `safe_action` / `estop_cleared` / `jog_step`; calling `estop_reset` / `jog_start` / `jog_stop`; lifecycle and parameter writes on protected nodes |
 | `/openral/launch` | `ros2 launch` and `tools/lifecycle_autostart.py` | publishing command and state topics; the trajectory action |
-| `/openral/operator` | the dashboard, `openral estop reset`, `openral jog`, `openral prompt` | publishing `safe_action`, controller commands and state topics; the trajectory action; `/controller_manager/*`; lifecycle and parameter writes on protected nodes except `/safety_controller` parameters (the G1 blend-in) |
+| `/openral/operator` | the dashboard, `openral estop`, `openral estop reset`, `openral jog`, `openral prompt` | publishing `safe_action`, controller commands and state topics; the trajectory action; `/controller_manager/*`; lifecycle and parameter writes on protected nodes except `/safety_controller` parameters (the G1 blend-in) |
 | `/` (default) | everything else, including any peer given the default key | all of the above |
 
 - **Command topics:** `/openral/safe_action`, `/openral/estop_cleared`, `/openral/jog_step`.
@@ -350,9 +423,13 @@ under encryption vs 26.6 Hz without, with 18 % more subscriber CPU.
 - **Same-user key access.** Keys are files: a process running as the deploy user can
   read any enclave's key. Keep the keystore on the robot, owner-only, and give
   remote hosts only the default enclave.
-- **Unlisted topics.** `/openral/prompt*`, perception topics and `/cmd_vel` stay
-  writable by every enclave. On a real robot OpenRAL reads `/cmd_vel` only through
-  the relay, so what is written there passes the safety kernel's speed bound.
+- **Unlisted topics.** `/openral/prompt*`, perception topics, `/openral/result_only_goal`,
+  `/openral/result_only_goal_watched` and `/cmd_vel` stay writable by every enclave. On a real
+  robot OpenRAL reads `/cmd_vel` only through the relay, so what is written there passes the
+  safety kernel's speed bound. The topic on which the HAL sends a platform its checked twist
+  does not stay writable: a base part's `cmd_vel_topic` joins the command topics. Set it, then
+  re-run `openral security init --force`; the deploy warns at start-up while the keystore is
+  older than that rule.
 - **Vendor topics outside the conventions.** Declare a HAL's controller topic under
   `onboard_compute` (`command_topic`, `gripper_command_topic`, `joint_state_topic`)
   so the policy names it, then re-run `openral security init --force`.

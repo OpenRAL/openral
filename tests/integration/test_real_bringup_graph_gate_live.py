@@ -31,7 +31,7 @@ from typing import Any
 import pytest
 import structlog
 import yaml
-from openral_core import ros_graph_scope
+from openral_core import dds_loopback, ros_graph_scope
 from openral_core.exceptions import ROSConfigError
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -102,7 +102,7 @@ def _walk_past_the_gate(
 ) -> None:
     """Walk ``launch`` (by hand, or as ``deploy_e2e`` includes it) through its scope gate.
 
-    The gate must run once and return, and anything raised later must be
+    The gate must run once and return, then the loopback binding, and anything raised later must be
     :data:`_PAST_THE_GATE`, never from the gate. The launch is loaded fresh, so the module
     binds the counting wrapper whether it imports the gate at load or at launch time.
     """
@@ -112,7 +112,18 @@ def _walk_past_the_gate(
         calls.append(name)
         _GATE(name, env, included_by_deploy=included_by_deploy)
 
+    bound: list[str] = []
     monkeypatch.setattr(ros_graph_scope, "require_host_confined_real_bringup", gate)
+
+    def bind(env: Mapping[str, str], *, launch: str) -> None:
+        """The binding, undone after the test. The launch then checks its sockets."""
+        bound.append(launch)
+        scoped = dict(env)
+        dds_loopback.bind_host_only_graph(scoped)
+        for name in scoped.keys() - env.keys():
+            monkeypatch.setenv(name, scoped[name])
+
+    monkeypatch.setattr(dds_loopback, "bind_launch_graph", bind)
     description = (
         _included(launch)
         if included
@@ -125,6 +136,7 @@ def _walk_past_the_gate(
         assert not any(f.endswith("ros_graph_scope.py") for f in frames), exc
         assert _PAST_THE_GATE.search(str(exc)), exc
     assert len(calls) == 1, f"the scope gate ran {len(calls)} times, not once"
+    assert bound == calls, "its nodes would keep DDS sockets on the network"
 
 
 def _included(launch: Path) -> Any:  # reason: LaunchDescription

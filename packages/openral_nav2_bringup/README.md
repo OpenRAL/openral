@@ -24,6 +24,10 @@ ros2 launch openral_nav2_bringup nav2.launch.py slam_backend:=lidar    # /scan
 ros2 launch openral_nav2_bringup nav2.launch.py slam_backend:=visual   # /map
 ```
 
+Beside a running deploy, first run `eval "$(openral deploy env --robot <robot_id>)"` in that
+terminal (`openral deploy env` for a sim). The launch needs the OpenRAL venv's python:
+`.venv/bin/python "$(command -v ros2)" launch …`.
+
 Requires `ros-${ROS_DISTRO}-navigation2` / `nav2_bringup` (in the deploy images)
 and a map source from `openral_slam_bringup`: slam_toolbox `/map` for lidar, or
 cuVSLAM + nvblox `/map` for visual.

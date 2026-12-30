@@ -674,6 +674,28 @@ async def test_every_action_but_estop_waits_for_the_named_robot(
     assert "Nothing sent" not in again.text
 
 
+@pytest.mark.asyncio
+async def test_a_dashboard_without_ros_offers_and_sends_nothing(
+    ros2: Callable[[str], Path],
+) -> None:
+    """``openral dashboard`` on a DDS configuration it must not join (``ros_off``)."""
+    log = ros2("reset_ok")
+    app = create_app(TelemetryStore())
+    app.state.ros_off = "CYCLONEDDS_URI selects a network interface"
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
+        await c.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
+        served = (await c.get("/api/manifest")).json()["actions"]
+        assert {a["kind"] for a in served} <= {"estop"}
+        for action in ("estop", "estop_reset", "jog_start", "prompt"):
+            resp = await c.post(f"/api/actions/{action}", json={"args": {"text": "go"}})
+            assert resp.status_code == 503, resp.text
+            assert "CYCLONEDDS_URI selects" in resp.json()["error"]
+        await _drain_background()
+    assert not log.exists() or not log.read_text()
+    assert not app.state.store.snapshot()["topics"]["safety"]["estopped"]
+
+
 # ── reset, prompt, skills ─────────────────────────────────────────────────────
 
 

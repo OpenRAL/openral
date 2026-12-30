@@ -30,7 +30,7 @@ from __future__ import annotations
 import time
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from openral_core import BODY_TWIST_DIM, RobotDescription
 from openral_core.exceptions import ROSConfigError
@@ -134,6 +134,10 @@ class PandaMobileHAL:
             to 0.05 s (20 Hz). The Nav2 controller's default
             ``cmd_vel`` rate.
     """
+
+    #: No motors behind it. A HAL without this is treated as hardware wherever that is
+    #: stricter (``HALLifecycleNodeBase``: no start on an unencrypted networked graph).
+    simulated: ClassVar[bool] = True
 
     def __init__(
         self,

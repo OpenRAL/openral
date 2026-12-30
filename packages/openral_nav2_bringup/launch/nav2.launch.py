@@ -43,6 +43,7 @@ from launch.actions import (
 )
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
+from openral_core.dds_loopback import bind_launch_graph
 
 if TYPE_CHECKING:
     from openral_core import RobotDescription
@@ -92,6 +93,7 @@ def _upstream_navigation_launch() -> str:
 
 def generate_launch_description() -> LaunchDescription:
     """Stand-alone bring-up for the upstream Nav2 navigation stack."""
+    bind_launch_graph(os.environ, launch="nav2")
     args = [
         DeclareLaunchArgument(
             "params_file",

@@ -25,6 +25,8 @@ ws://localhost:8765 → import ``config/openral_layout.json``.
 
 from __future__ import annotations
 
+import os
+
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition, UnlessCondition
@@ -32,6 +34,7 @@ from launch.launch_context import LaunchContext
 from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+from openral_core.dds_loopback import bind_launch_graph
 from openral_foxglove_bringup.topics import (
     ASSET_URI_ALLOWLIST,
     BUCKET1_TOPIC_WHITELIST,
@@ -41,6 +44,7 @@ from openral_foxglove_bringup.topics import (
 
 def generate_launch_description() -> LaunchDescription:
     """Read-only ``foxglove_bridge`` bring-up for the Bucket-1 topics."""
+    bind_launch_graph(os.environ, launch="foxglove")
     args = [
         DeclareLaunchArgument(
             "address",

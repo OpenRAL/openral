@@ -94,7 +94,10 @@ def probe_dds(
         domain_id = 0
 
     if not topics and warnings is not None:
-        warnings.append("dds: no topics discovered (ros2 not sourced or no nodes running).")
+        warnings.append(
+            "dds: no topics discovered (ros2 not sourced, no nodes running, or only an OpenRAL "
+            'deploy, which other processes see after `eval "$(openral deploy env --robot <id>)"`).'
+        )
 
     return Ros2TopologyResult(
         topics=topic_records,

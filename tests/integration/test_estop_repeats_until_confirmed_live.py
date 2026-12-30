@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from openral_core.dds_loopback import bind_host_only_graph
 
 from tests.integration._ros_pkg import ros_pkg_available
 
@@ -143,7 +144,9 @@ def _source_command(source: str, before_main: str = "", set_up: str | None = Non
 
 def _env(rmw: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ROS_SECURITY_", "ROS_STATIC"))}
-    return {**env, "RMW_IMPLEMENTATION": rmw}
+    env["RMW_IMPLEMENTATION"] = rmw
+    bind_host_only_graph(env)  # as a deploy does
+    return env
 
 
 #: Drives one case and prints what it saw as JSON.

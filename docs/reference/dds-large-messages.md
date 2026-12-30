@@ -120,7 +120,11 @@ non-blocking `publish()` on every live-ROS run.
 - Only the publisher's segment matters, so the profile must reach the **publishing**
   process. Everything the deploy launch spawns inherits it, scene `drivers:`
   included; a driver started in another shell, or a bare `ros2 launch` of
-  `deploy_e2e.launch.py`, needs `FASTRTPS_DEFAULT_PROFILES_FILE` exported by hand.
+  `deploy_e2e.launch.py` on a networked graph, needs `FASTRTPS_DEFAULT_PROFILES_FILE`
+  exported by hand. On a graph that stays on this host,
+  `eval "$(openral deploy env --robot <robot_id>)"` sets it, bound to loopback
+  (`fastdds_host_only.xml`, the same profile plus an `interfaceWhiteList`;
+  [ROS graph security](ros-graph-security.md#the-loopback-binding)).
 - Shared memory is same-host only. Across hosts the fragments ride UDP, whose
   receive buffer the profile cannot raise past `net.core.rmem_max` (212992 on Spark)
   without sudo. Not measured here; keep large best-effort producers on the host of

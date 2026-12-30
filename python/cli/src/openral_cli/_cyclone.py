@@ -9,7 +9,7 @@ Cyclone's own defaults do not fit a robot (``docs/reference/real-robot-middlewar
 * It asks for a receive buffer of 1 MiB, also where ``net.core.rmem_max`` allows more. Large depth
   clouds overflow it.
 
-No heavy imports here: every command applies this before it does anything else.
+The loopback binding adds the same settings (``openral_core.dds_loopback.CYCLONE_CONFIG``).
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 from typing import Final
 
+from openral_core.dds_loopback import CYCLONE_CONFIG, CYCLONEDDS_URI_ENV, own_cyclone_uri
+
 __all__ = [
     "CYCLONEDDS_URI_ENV",
     "CYCLONE_CONFIG",
@@ -26,20 +28,6 @@ __all__ = [
     "missing_cyclone_settings",
 ]
 
-#: The env var Cyclone DDS reads its configuration from: inline XML or file paths.
-CYCLONEDDS_URI_ENV: Final[str] = "CYCLONEDDS_URI"
-#: 99 programs, each announcing itself once a second. Why 99: Cyclone's ports are
-#: ``7410 + 250 * domain + 2 * index``, so 119 is the last index that stays inside its own domain,
-#: and every announcement goes to every possible index, so a higher limit costs CPU all the time.
-#: The largest deploy we ship has about 35 programs, and more while it starts.
-CYCLONE_CONFIG: Final[str] = (
-    "<CycloneDDS><Domain><Discovery>"
-    "<MaxAutoParticipantIndex>99</MaxAutoParticipantIndex><SPDPInterval>1s</SPDPInterval>"
-    "</Discovery>"
-    # ``max`` alone: a computer that allows less gives what it has, and the program still starts.
-    '<Internal><SocketReceiveBufferSize max="4MB"/></Internal>'
-    "</Domain></CycloneDDS>"
-)
 _NEEDED: Final[tuple[str, ...]] = ("MaxAutoParticipantIndex", "SPDPInterval")
 
 
@@ -48,6 +36,7 @@ def apply_cyclone_config(env: MutableMapping[str, str]) -> str:
 
     Does nothing on another middleware. An operator's own (non-empty) ``CYCLONEDDS_URI`` is left
     as it is; a real deploy warns when it lacks one of the settings (``missing_cyclone_settings``).
+    The loopback binding (``openral_core.dds_loopback``) is no such configuration, and is kept.
 
     A program without the settings and one with them hear each other, also above index 32.
 
@@ -69,8 +58,13 @@ def apply_cyclone_config(env: MutableMapping[str, str]) -> str:
     """
     if "cyclonedds" not in env.get("RMW_IMPLEMENTATION", ""):
         return "n/a"
-    if env.get(CYCLONEDDS_URI_ENV, "").strip() not in ("", CYCLONE_CONFIG):
-        return "operator"
+    value = env.get(CYCLONEDDS_URI_ENV, "").strip()
+    if value not in ("", CYCLONE_CONFIG):
+        own = own_cyclone_uri(value)
+        if own:
+            return "openral" if own == CYCLONE_CONFIG else "operator"
+        env[CYCLONEDDS_URI_ENV] = f"{CYCLONE_CONFIG},{value}"  # bound, without the settings
+        return "openral"
     env[CYCLONEDDS_URI_ENV] = CYCLONE_CONFIG
     return "openral"
 

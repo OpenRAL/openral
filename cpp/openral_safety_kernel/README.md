@@ -224,8 +224,9 @@ On an envelope or collision violation:
 4. Publish the latched `SafetyStatus` (`latched=true`, the same kind).
 5. Set `fault_latch=true`. All further candidates drop with `estop_latched`.
 
-An external `/openral/estop` runs only steps 4–5 (`DROP_EXTERNAL_ESTOP`). Recovery is manual:
-`ros2 service call /openral/estop_reset std_srvs/srv/Trigger`. The service refuses until
+An external `/openral/estop` (from a terminal: `openral estop`) runs only steps 4–5
+(`DROP_EXTERNAL_ESTOP`). Recovery is manual: `openral estop reset`, which calls the
+`/openral/estop_reset` service. The service refuses until
 `estop_reset_cooldown_s` has passed since the last estop received (a repeated stop while latched restarts it; the kernel's own latch publication does not).
 
 **A restart does not clear a stop.** Inside one process the latch survives

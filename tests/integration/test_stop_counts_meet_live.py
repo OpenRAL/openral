@@ -17,6 +17,7 @@ import subprocess
 import sys
 
 import pytest
+from openral_core.dds_loopback import bind_host_only_graph
 
 from tests.integration._ros_pkg import ros_pkg_available
 
@@ -165,6 +166,7 @@ def test_one_reset_frees_kernel_hal_and_runner(
     env.update(
         RMW_IMPLEMENTATION=rmw,
     )
+    bind_host_only_graph(env)  # as a deploy does
     done = subprocess.run(
         [sys.executable, "-c", _DRIVER, case, _SOURCES[case], f"{tmp_path}/kernel.log"],
         env=env, capture_output=True, text=True, timeout=400, check=False,

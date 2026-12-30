@@ -27,6 +27,12 @@ rclpy.shutdown()  # as Ctrl+C does
 os.environ["ROS_LOG_DIR"] = sys.argv[1]
 _relatch(node, 3.0, "jog")
 """
+#: No robot is found on this domain, so it reports "not confirmed" to a full terminal.
+_ESTOP = """
+import sys
+from openral_cli.main import app
+app(["estop"])
+"""
 #: A vendor driver whose device went away: "state unknown", which logs before it stops.
 _PENDANT = """
 import sys
@@ -43,6 +49,7 @@ _WATCHDOG = "openral_safety_watchdog."
 #: name -> (code, node to bring up, its parameters, what makes it stop)
 _SOURCES: dict[str, tuple[str, str, dict[str, str], str]] = {
     "jog start, interrupted": (_RELATCH, "", {}, ""),
+    "openral estop": (_ESTOP, "", {}, ""),
     "deadman watchdog": (
         _MAIN.format(module=_WATCHDOG + "deadman_watchdog_node"),
         "openral_deadman_watchdog",
@@ -76,7 +83,7 @@ def test_a_stop_goes_out_without_a_log_folder_or_a_terminal(source: str, tmp_pat
     (tmp_path / "blocked").touch()
     folder = str(tmp_path / "blocked" / "log")  # below a file: no one, root included, can make it
     env = {**os.environ}
-    if name:
+    if code != _RELATCH:  # it blocks the folder itself, once its first node is up
         env["ROS_LOG_DIR"] = folder
     args = [folder]
     if params:

@@ -10,7 +10,8 @@
 # is bolted to the robot, not the workcell — this scene only declares posture.
 # The mount published is robots/openarm/robot.yaml's calibrated one.
 #
-# Bring up the camera driver on the SAME ROS_DOMAIN_ID first, then:
+# Bring up the camera driver on the sim's ROS graph first, then the deploy:
+#     eval "$(openral deploy env)"
 #     ros2 launch zed_wrapper zed_camera.launch.py camera_model:=zedm \
 #         publish_tf:=false publish_map_tf:=false enable_ipc:=false
 #     openral deploy sim --config scenes/deploy/openarm_zed_octomap.yaml \

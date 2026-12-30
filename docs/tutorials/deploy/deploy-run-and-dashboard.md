@@ -65,7 +65,9 @@ list that are missing (permissive licences only). Opt out with
 
 **The graph stays on this host.** `deploy run` confines the ROS graph to the
 deploy host (`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`) on a per-robot
-`ROS_DOMAIN_ID` and prints the result as `ros scope:`. A graph that must reach
+`ROS_DOMAIN_ID`, binds DDS to loopback, and prints the result as `ros scope:`. Plain
+`ros2` commands reach it only after `eval "$(uv run openral deploy env --robot <robot_id>)"`
+in their terminal. A graph that must reach
 another computer needs `OPENRAL_ALLOW_NETWORK_ROS=1`, SROS2 in Enforce mode
 (`uv run openral security init <robot_id>`) and the same domain on every host;
 otherwise the deploy refuses. A stop device on that other computer is an addition, never the only
@@ -329,6 +331,17 @@ cold-booted graph discovery can take longer; `--discovery-wait-s 15` covers that
 5 s).
 
 **From the dashboard**, with its `prompt` action, which posts to the same path.
+
+**To stop the robot from a terminal**, when the hardware E-stop is out of reach:
+
+```bash
+uv run openral estop --robot so101_follower      # a sim: openral estop
+```
+
+It sends the stop until the safety kernel confirms it. `STOP NOT CONFIRMED` (exit 3) or
+`STOP NOT SENT` (exit 2) means the robot may still move: use the hardware E-stop. The deploy
+prints the exact command for its own scope when it starts. Do not use `ros2 topic pub` for
+this: it waits without an error when it reaches nobody.
 
 ### After an e-stop
 

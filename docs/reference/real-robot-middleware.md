@@ -27,8 +27,10 @@ one ends with `error creating node: error not set`, whichever it is. The setting
 - A receive buffer of up to 4 MB instead of 1 MB (`SocketReceiveBufferSize`). The computer must
   allow it, see step 3.
 
-Every `openral` command sets them, also for the deploy it starts. A program you start by hand needs
-step 4. The cost is a little CPU: 50 idle nodes used 13 % of one core of a 2.1 GHz Xeon.
+Every `openral` command sets them, also for the deploy it starts. So do, on a graph that stays on
+this computer, OpenRAL's watchdog, pendant, human E-stop, compliance and HAL nodes and its launch
+files. Any other program you start by hand needs step 4, and so do those on a graph over the
+network: without it **the program may not start beside a large deploy**. The cost is a little CPU: 50 idle nodes used 13 % of one core of a 2.1 GHz Xeon.
 
 ## Switch to Cyclone DDS
 
@@ -62,21 +64,22 @@ step 4. The cost is a little CPU: 50 idle nodes used 13 % of one core of a 2.1 G
    `ros2 topic` for example:
 
     ```bash
-    export CYCLONEDDS_URI='<CycloneDDS><Domain><Discovery><MaxAutoParticipantIndex>99</MaxAutoParticipantIndex><SPDPInterval>1s</SPDPInterval></Discovery><Internal><SocketReceiveBufferSize max="4MB"/></Internal></Domain></CycloneDDS>'
+    eval "$(openral deploy env --robot <robot_id>)"      # a sim: openral deploy env
     ```
 
-    Without it the program may not start beside a large deploy. The program must also be on the
-    robot's own ROS domain, or it starts without an error and **a stop pressed on it does nothing**.
-    Export what the deploy prints after `other terminals`, for example:
+    Without it the program starts without an error and **a stop pressed on it does nothing**: it
+    is not on the robot's ROS domain, or not bound to this computer as the robot is
+    ([the loopback binding](ros-graph-security.md#the-loopback-binding)). The line also holds the
+    settings above. Run it again after a reboot. Then press the stop once and see that the robot reports it, before you rely on it.
 
-    ```bash
-    export ROS_DOMAIN_ID=43 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+    If you have a `CYCLONEDDS_URI` of your own, OpenRAL adds only the binding to it: add these
+    settings yourself, or the 33rd program does not start:
+
+    ```xml
+    <CycloneDDS><Domain><Discovery><MaxAutoParticipantIndex>99</MaxAutoParticipantIndex><SPDPInterval>1s</SPDPInterval></Discovery><Internal><SocketReceiveBufferSize max="4MB"/></Internal></Domain></CycloneDDS>
     ```
 
-    Then press the stop once and see that the robot reports it, before you rely on it.
-
-    If you have a `CYCLONEDDS_URI` of your own, OpenRAL leaves it as it is: add these settings to
-    it. `openral deploy run` warns when one of the first two is missing. It does not check the
+    `openral deploy run` warns when one of the first two is missing. It does not check the
     values.
 
 Then start the deploy again. The line `dds_transport_ready: rmw=rmw_cyclonedds_cpp` confirms it.

@@ -244,16 +244,16 @@ _Runs a batch of `deploy sim` episodes on one Isaac sidecar (`--mode persistent`
 - `GradeSettle.feed(grade, sim_time_s) -> None` (L162) — One grade change from `grade_events`.
 - `GradeSettle.due(now_sim_s) -> bool` (L166) — Whether `complete` has held `settle_s` by sim time `now_sim_s`.
 - `episode_scene(scene, *, seed, keep_alive, port) -> dict` (L61) — The scene dict one episode launches (seed, sidecar port, keep-alive).
-- `sidecar_pids(port) -> list[int]` (L270) — Pids of this user's sidecars serving `port`.
-- `sidecar_call(port, endpoint, timeout_ms=4000) -> dict | None` (L286) — One request to the sidecar, after a ping that says its `instance`; the reply without its `identity`, `None` when it does not answer.
-- `graph_leaks(domain) -> list[str]` (L328) — Deploy-graph processes of this user still alive on the ROS domain.
-- `domain_nodes(env) -> list[str]` (L344) — ROS node names on the domain (`ros2 node list --no-daemon`).
-- `batch_env(environ) -> tuple[dict[str, str], str]` (L415) — The episodes' environment and ROS domain, the domain (default `"0"`) written into it so `graph_leaks`, which matches `ROS_DOMAIN_ID=<d>` in each child's environ, sees the children (#421 review). It also carries the deploy graph's Fast DDS profile (`apply_fastdds_large_data_profile`), so `--record`'s recorder and parameter dump see the graph as its own nodes do.
-- `run_batch(args) -> int` (L437) — The episode loop; refuses (exit 2) a port a sidecar already serves before its cleanup scope, so the refusal never ends that foreign sidecar.
-- `compare(a, b) -> int` (L591) — Side-by-side per-episode report of two batches; an episode with no `ground_truth.json` (it never booted) prints `n/a`.
-- `main(argv=None) -> int` (L621) — `run` (default) or `compare A B`.
-- `restore_sigint() -> bool` (L641) — Catches SIGINT again when the harness inherited it ignored (a background job of a non-interactive shell), so every child, the launch and `ros2 bag record`, gets its SIGINT back and `_stop_group` finalizes rather than SIGKILLs it.
-- `parser() -> argparse.ArgumentParser` (L656) — The `run` command line (`--expect-preload` / `--no-expect-preload`, `--record`).
+- `sidecar_pids(port) -> list[int]` (L281) — Pids of this user's sidecars serving `port`.
+- `sidecar_call(port, endpoint, timeout_ms=4000) -> dict | None` (L297) — One request to the sidecar, after a ping that says its `instance`; the reply without its `identity`, `None` when it does not answer.
+- `graph_leaks(domain) -> list[str]` (L339) — Deploy-graph processes of this user still alive on the ROS domain.
+- `domain_nodes(env) -> list[str]` (L355) — ROS node names on the domain (`ros2 node list --no-daemon`).
+- `batch_env(environ) -> tuple[dict[str, str], str]` (L426) — The episodes' environment and ROS domain, the domain (default `"0"`) written into it so `graph_leaks`, which matches `ROS_DOMAIN_ID=<d>` in each child's environ, sees the children (#421 review). It also carries the deploy graph's Fast DDS profile (`apply_fastdds_large_data_profile`), so `--record`'s recorder and parameter dump see the graph as its own nodes do.
+- `run_batch(args) -> int` (L453) — The episode loop; refuses (exit 2) a port a sidecar already serves before its cleanup scope, so the refusal never ends that foreign sidecar.
+- `compare(a, b) -> int` (L607) — Side-by-side per-episode report of two batches; an episode with no `ground_truth.json` (it never booted) prints `n/a`.
+- `main(argv=None) -> int` (L637) — `run` (default) or `compare A B`.
+- `restore_sigint() -> bool` (L657) — Catches SIGINT again when the harness inherited it ignored (a background job of a non-interactive shell), so every child, the launch and `ros2 bag record`, gets its SIGINT back and `_stop_group` finalizes rather than SIGKILLs it.
+- `parser() -> argparse.ArgumentParser` (L672) — The `run` command line (`--expect-preload` / `--no-expect-preload`, `--record`).
 - `const READY_MARKERS = ('HAL activated at',)` (L57) — Log lines that mean the HAL is up.
 - `const PRELOAD_MARKER = 'rskill_runner.preload_done'` (L58) — Added to the ready markers when the scene preloads a skill.
 - `const REPO` (L56) — Repo root (the checkout the script runs from).

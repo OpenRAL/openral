@@ -39,6 +39,10 @@ ros2 launch openral_slam_bringup cuvslam.launch.py
 ros2 launch openral_slam_bringup nvblox.launch.py robot_yaml:=/abs/path/to/robots/<id>/robot.yaml
 ```
 
+Beside a running deploy, first run `eval "$(openral deploy env --robot <robot_id>)"` in that
+terminal (`openral deploy env` for a sim). The launch needs the OpenRAL venv's python:
+`.venv/bin/python "$(command -v ros2)" launch …`.
+
 Every collision volume the manifest declares must be placeable relative to
 `base_frame` — through the `joints` chain, through `fixed_attachments`, or
 through the `assets.urdf.root_frame` + `base_to_root_xyz_rpy` bridge that

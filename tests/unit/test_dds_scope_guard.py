@@ -139,7 +139,8 @@ class TestConfineRealScope:
     def test_an_explicit_host_confined_scope_wins(self) -> None:
         env = {"ROS_DOMAIN_ID": "42", "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"}
         _dds_scope.confine_real_scope(env, robot_id="openarm")
-        assert env == {"ROS_DOMAIN_ID": "42", "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"}
+        assert env["ROS_DOMAIN_ID"] == "42"
+        assert env["ROS_AUTOMATIC_DISCOVERY_RANGE"] == "LOCALHOST"
 
     @pytest.mark.parametrize("subnet", ["SUBNET", "subnet", " SUBNET "])
     def test_a_sourced_shells_subnet_is_confined_not_refused(self, subnet: str) -> None:
@@ -317,10 +318,8 @@ class TestConfineRealScope:
         """The sim keeps its fixed domain; only real robots hash."""
         env: dict[str, str] = {}
         _dds_scope.confine_sim_scope(env)
-        assert env == {
-            "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST",
-            "ROS_DOMAIN_ID": _dds_scope.SIM_DOMAIN_ID,
-        }
+        assert env["ROS_AUTOMATIC_DISCOVERY_RANGE"] == "LOCALHOST"
+        assert env["ROS_DOMAIN_ID"] == _dds_scope.SIM_DOMAIN_ID
 
 
 class TestDeployRunAppliesTheRealScope:
@@ -349,6 +348,19 @@ class TestDeployRunAppliesTheRealScope:
         out = capsys.readouterr().out
         assert "SUBNET" not in out
         assert "export ROS_DOMAIN_ID=43 ROS_LOCALHOST_ONLY=1 ROS_STATIC_PEERS=10.0.0.2" in out
+
+    def test_the_exports_for_a_networked_graph_carry_the_opt_in(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Without it an `openral` command in that terminal confines itself to loopback."""
+        from openral_cli import deploy_sim
+
+        env = {"ROS_AUTOMATIC_DISCOVERY_RANGE": "SUBNET", "ROS_DOMAIN_ID": "77"}
+        deploy_sim._print_ros_scope({**env, "OPENRAL_ALLOW_NETWORK_ROS": "1"})
+        (line,) = (x for x in capsys.readouterr().out.splitlines() if "other terminals" in x)
+        assert "OPENRAL_ALLOW_NETWORK_ROS=1" in line
+        deploy_sim._print_ros_scope({**env, "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"})
+        assert "OPENRAL_ALLOW_NETWORK_ROS" not in capsys.readouterr().out
 
     def test_the_printed_scope_carries_the_sros2_variables(
         self, capsys: pytest.CaptureFixture[str]

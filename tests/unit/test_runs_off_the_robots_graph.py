@@ -55,7 +55,8 @@ def test_the_environment_of_this_run() -> None:
     assert os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] == "LOCALHOST"
     assert networked_ros_scope(os.environ) is None
     for name in _LAB_SHELL.keys() - {"ROS_DOMAIN_ID", "ROS_AUTOMATIC_DISCOVERY_RANGE"}:
-        assert name not in os.environ or name == "RMW_IMPLEMENTATION"
+        # Where there is ROS, the run's own loopback binding is in the two DDS variables.
+        assert os.environ.get(name) != _LAB_SHELL[name] or name == "RMW_IMPLEMENTATION"
 
 
 def test_no_test_picks_a_domain_of_the_shell() -> None:
@@ -110,6 +111,22 @@ def test_the_hardware_tests_keep_the_shells_graph() -> None:
     """A read-only one, so this is safe on a lab host too."""
     run = _pytest("--hil", _READ_ONLY_HIL)
     assert "ROS graph: this shell's own (--hil)" in run.stdout, run.stdout + run.stderr
+
+
+@pytest.mark.parametrize("args", [(_THIS,), ("--hil", _READ_ONLY_HIL)])
+def test_where_there_is_ros_the_run_is_bound_as_a_robot_is(
+    args: tuple[str, ...], tmp_path: Path
+) -> None:
+    """Also under ``--hil``: a robot is bound, and on Cyclone DDS an unbound test cannot stop it."""
+    (tmp_path / "rclpy.py").write_text("")  # what matters is that ROS can be imported
+    (tmp_path / "say_binding.py").write_text(
+        "import os\ndef pytest_report_header(): return 'URI ' + os.getenv('CYCLONEDDS_URI', '')\n"
+    )
+    shell = dict.fromkeys(_LAB_SHELL, "")
+    path = os.pathsep.join([str(tmp_path), os.environ.get("PYTHONPATH", "")])
+    run = _pytest("-p", "say_binding", *args, **shell, PYTHONPATH=path, OPENRAL_TEST_ROS_LIVE="")
+    assert "INTERNALERROR" not in run.stdout + run.stderr
+    assert re.search(r"^URI .*127\.0\.0\.1", run.stdout, re.MULTILINE), run.stdout + run.stderr
 
 
 def test_the_hardware_option_takes_a_path_through_a_link(tmp_path: Path) -> None:

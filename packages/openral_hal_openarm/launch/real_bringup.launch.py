@@ -72,6 +72,7 @@ _HOLDS_ITS_POSE = "activated, holding its present pose"
 def _require_host_confined_graph(context: LaunchContext) -> list[Any]:
     """Refuse a networked ROS graph before the vendor bringup is included (issue #556)."""
     try:
+        from openral_core.dds_loopback import bind_launch_graph, require_closed_launch_graph
         from openral_core.ros_graph_scope import require_host_confined_real_bringup
     except ImportError as exc:
         # Fail closed: without openral_core the graph's scope cannot be checked.
@@ -87,6 +88,8 @@ def _require_host_confined_graph(context: LaunchContext) -> list[Any]:
         os.environ,
         included_by_deploy="hal_mode" in context.launch_configurations,
     )
+    bind_launch_graph(os.environ, launch="openral_hal_openarm")
+    require_closed_launch_graph(os.environ)  # ros2_control opens the motors itself
     return []
 
 

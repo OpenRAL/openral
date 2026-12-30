@@ -118,4 +118,4 @@ def test_the_page_it_names_exists() -> None:
 
 def test_the_line_on_the_page_is_the_setting_of_a_deploy() -> None:
     page = (_ROBOTS.parent / "docs" / "reference" / "real-robot-middleware.md").read_text()
-    assert f"export CYCLONEDDS_URI='{CYCLONE_CONFIG}'" in page
+    assert CYCLONE_CONFIG in page

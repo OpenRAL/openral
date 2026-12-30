@@ -26,17 +26,20 @@ prefixes.
 
 from __future__ import annotations
 
+import os
 import time
 
 from launch import Condition, LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess
 from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
+from openral_core.dds_loopback import bind_launch_graph
 from openral_foxglove_bringup.topics import BUCKET1_TOPIC_WHITELIST
 
 
 def generate_launch_description() -> LaunchDescription:
     """Opt-in MCAP recorder for the Bucket-1 allowlist."""
+    bind_launch_graph(os.environ, launch="record")
     args = [
         DeclareLaunchArgument(
             "output_dir",

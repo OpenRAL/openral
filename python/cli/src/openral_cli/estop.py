@@ -1,12 +1,16 @@
-"""``openral estop reset`` — clear every e-stop latch, kernel first.
+"""``openral estop`` stops the robot; ``openral estop reset`` clears every e-stop latch.
+
+The stop goes out on ``/openral/estop`` until the safety kernel confirms it, on the robot's own
+ROS scope and DDS binding: the way to stop a robot from a terminal, unlike a hand-typed
+``ros2 topic pub``, which waits without an error when it reaches nobody.
 
 An e-stop latches in three places: the safety kernel (cleared only by its
 ``/openral/estop_reset`` ``std_srvs/Trigger`` service, which enforces the
-post-estop cooldown) and, independently, every HAL and the rSkill runner. The
+post-estop cooldown) and, independently, every HAL and the rSkill runner. On a reset the
 kernel releases those itself when it accepts the reset: it publishes
 ``openral_msgs/EstopCleared`` on ``/openral/estop_cleared`` naming the newest stop
-it covers, and a HAL or runner holding a newer stop stays latched (ADR-0140). This
-command is the dashboard's ``estop_reset`` action (``POST /api/actions/estop_reset``)
+it covers, and a HAL or runner holding a newer stop stays latched (ADR-0140). ``reset``
+is the dashboard's ``estop_reset`` action (``POST /api/actions/estop_reset``)
 from a terminal: it calls ``/openral/estop_reset`` and reports the answer.
 
 ``rclpy`` is imported lazily inside the command so ``openral --help`` stays
@@ -18,13 +22,22 @@ from __future__ import annotations
 import contextlib
 import os
 import time
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import typer
+from openral_core.dds_loopback import scope_prefix
+from openral_core.exceptions import ROSConfigError
+from openral_core.ros_graph_scope import ALLOW_NETWORK_ROS_ENV
+from openral_core.ros_log_dir import writable_ros_log_dir
+from openral_core.unread_output import never_block_on_output
 
 from openral_cli._dds_scope import (
     KERNEL_NODE,
     ROBOT_OPTION_HELP,
+    hal_node_name,
+    join_robot_scope,
     join_robot_scope_or_exit,
     require_robot_on_graph,
     subscribers_of,
@@ -38,7 +51,11 @@ __all__ = [
     "RESET_SERVICE",
     "announce_operator_action",
     "estop_app",
+    "estop_command",
 ]
+
+#: The highest domain whose DDS ports exist (RTPS: 7400 + 250 * domain).
+_MAX_DOMAIN = 232
 
 RESET_SERVICE = "/openral/estop_reset"
 OPERATOR_ACTION_TOPIC = "/openral/operator_action"
@@ -46,9 +63,163 @@ CLEARED_TOPIC = "/openral/estop_cleared"
 
 estop_app = typer.Typer(
     name="estop",
-    help="Safety e-stop operator commands. Requires a sourced ROS 2 install.",
-    no_args_is_help=True,
+    help="Stop the robot (no subcommand), or reset the stop. Requires a sourced ROS 2 install.",
+    invoke_without_command=True,
 )
+
+
+@estop_app.callback()
+def estop_command(
+    ctx: typer.Context,
+    robot: str | None = typer.Option(
+        None,
+        "--robot",
+        help="The robot id the deploy runs (`openral deploy run --robot ID`). Without it, the "
+        "graph of `openral deploy sim`. An exported ROS_DOMAIN_ID wins either way.",
+    ),
+    wait_s: float = typer.Option(
+        5.0, min=3.0, help="Seconds to go on sending the stop when the kernel does not confirm it."
+    ),
+) -> None:
+    """Stop the robot now: publish `/openral/estop` until the safety kernel confirms it.
+
+    Nothing holds the stop back: a robot that is not seen on the graph is still sent one.
+    Exit codes: 0 the kernel reports the stop; 2 not sent (ROS not sourced or not able to
+    start, or a refused ROS scope); 3 NOT confirmed: use the hardware E-stop. Without
+    ``--robot`` it stops the simulation's graph, says so, and names every real robot on this
+    computer that it did not stop.
+
+    Example::
+
+        openral estop --robot openarm
+    """
+    if ctx.invoked_subcommand is not None:
+        if robot is not None:
+            raise typer.BadParameter(
+                f"put it after the subcommand: openral estop {ctx.invoked_subcommand} "
+                f"--robot {robot}",
+                param_hint="--robot",
+            )
+        return
+    cmd = "openral estop"
+    never_block_on_output()  # before the first line: a frozen terminal must not hold the stop
+    try:
+        _join_scope(cmd, robot)  # before rclpy.init() (#557)
+        import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
+        from openral_core.ros_security import (  # noqa: PLC0415  # reason: lazy CLI import
+            default_operator_enclave,
+            missing_keys_hint,
+        )
+        from rclpy.signals import (  # noqa: PLC0415  # reason: heavy ROS dep deferred
+            SignalHandlerOptions,
+        )
+
+        default_operator_enclave(os.environ)
+        os.environ.update(writable_ros_log_dir())  # a full disk must not keep the stop away
+    except (Exception, KeyboardInterrupt) as exc:  # reason: the operator needs the line below
+        why = "" if isinstance(exc, typer.Exit) else f" ({exc!s})"
+        if isinstance(exc, ImportError):
+            why += "; source ROS first"
+        _not_sent(cmd, why, exc)
+
+    try:
+        # Python's own Ctrl+C: rclpy's shuts the context down under the stop.
+        rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+        node = rclpy.create_node("openral_cli_estop")
+    except (Exception, KeyboardInterrupt) as exc:  # reason: a bad domain, keystore or DDS setup
+        _not_sent(cmd, f" (ROS does not start: {_one_line(exc)})", exc)
+    try:
+        # Held until the end: Cyclone waits about 5 s to drop a publisher for a kernel that hangs.
+        _used, why = _stop_until_confirmed(node, wait_s)
+        why = why or _another_robots_graph(node, robot)
+    except KeyboardInterrupt:
+        why = "interrupted before the kernel confirmed it"
+    except Exception as exc:  # reason: an unconfirmed stop must read as one, not as a traceback
+        why = f"it failed on the way: {_one_line(exc)}"
+    finally:
+        with contextlib.suppress(Exception):  # reason: must not hide the outcome
+            rclpy.try_shutdown()
+    domain = os.environ.get("ROS_DOMAIN_ID", "").strip() or "0"
+    for other, its_domain in _real_robots_here() if robot is None else ():
+        if its_domain != domain:
+            _say(
+                f"{cmd}: WARNING: the real robot {other} runs on this computer on "
+                f"ROS_DOMAIN_ID={its_domain} and was NOT stopped. "
+                f"Stop it: ROS_DOMAIN_ID={its_domain} openral estop --robot {other}"
+            )
+    if why:
+        _say(
+            f"{cmd}: STOP NOT CONFIRMED on ROS_DOMAIN_ID={domain}: {why}. Use the hardware E-stop. "
+            f"The robot and this terminal need the same {ALLOW_NETWORK_ROS_ENV}: 1 for a robot you "
+            f"opened to the network, unset for one on this host only."
+            f"{missing_keys_hint(os.environ, robot_hal=hal_node_name(robot) if robot else None)}"
+        )
+        raise typer.Exit(code=3)
+    _say(
+        f"{cmd}: stopped {robot or 'what runs'} on ROS_DOMAIN_ID={domain}; the kernel reports the "
+        f"stop. Release: {scope_prefix(os.environ)}openral estop reset"
+        f"{f' --robot {robot}' if robot else ''}",
+        err=False,
+    )
+
+
+def _join_scope(cmd: str, robot: str | None) -> None:
+    """Put this process on the graph to stop, and say which one it is."""
+    exported = os.environ.get("ROS_DOMAIN_ID", "").strip()
+    if exported and not (exported.isdigit() and int(exported) <= _MAX_DOMAIN):
+        # Fast DDS ends the whole process on one that is too high, before anything can be said.
+        raise ROSConfigError(f"ROS_DOMAIN_ID={exported} is not a number from 0 to {_MAX_DOMAIN}")
+    if robot is not None:
+        join_robot_scope_or_exit(cmd, robot_id=robot)
+        return
+    join_robot_scope(os.environ, robot_id=None)
+    what = "exported" if exported else "the domain of `openral deploy sim`"
+    _say(
+        f"{cmd}: no --robot, so this stops what runs on ROS_DOMAIN_ID="
+        f"{os.environ['ROS_DOMAIN_ID']} ({what}). A real robot: openral estop --robot <id>."
+    )
+
+
+def _not_sent(cmd: str, why: str, exc: BaseException) -> NoReturn:
+    """Say that no stop went out, and exit 2."""
+    _say(f"{cmd}: STOP NOT SENT{why}. Use the hardware E-stop.")
+    raise typer.Exit(code=2) from exc
+
+
+def _one_line(exc: BaseException) -> str:
+    return " ".join(str(exc).split()) or type(exc).__name__
+
+
+def _real_robots_here() -> list[tuple[str, str]]:
+    """``(robot id, ROS_DOMAIN_ID)`` of every real deploy this user can see on this computer.
+
+    Read from the running deploy launches (``deploy_e2e.launch.py hal_mode:=real``). Another
+    user's robot, or one in a container, is not seen.
+    """
+    robots = set()
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            argv = os.fsdecode((proc / "cmdline").read_bytes()).split("\0")
+            if "deploy_e2e.launch.py" not in argv or "hal_mode:=real" not in argv:
+                continue
+            raw = os.fsdecode((proc / "environ").read_bytes()).split("\0")
+        except OSError:  # it ended, or is another user's
+            continue
+        hal = next((a for a in argv if a.startswith("hal_node_name:=")), "")
+        domain = next((v for v in raw if v.startswith("ROS_DOMAIN_ID=")), "")
+        robots.add(
+            (
+                hal.removeprefix("hal_node_name:=").removeprefix(hal_node_name("")) or "<id>",
+                domain.removeprefix("ROS_DOMAIN_ID=").strip() or "0",
+            )
+        )
+    return sorted(robots)
+
+
+def _say(text: str, *, err: bool = True) -> None:
+    """Print, or not: a terminal or log that takes no output must not change the exit code."""
+    with contextlib.suppress(OSError):
+        typer.echo(text, err=err)
 
 
 @estop_app.command("reset")
@@ -293,21 +464,72 @@ class _KernelWatch:
         return f"the kernel was stopped by {label}: {status.detail!r}."
 
 
+def _another_robots_graph(node: object, robot_id: str | None) -> str:
+    """Why a confirmed stop may be another robot's: ``robot_id``'s HAL is not on this graph.
+
+    Two robot ids can derive the same ROS_DOMAIN_ID. Empty when the HAL is there.
+    """
+    if not robot_id:
+        return ""
+    from openral_core.stop_epoch import START_GATE_NODE  # noqa: PLC0415  # reason: lazy CLI import
+
+    wanted = hal_node_name(robot_id)
+    deadline = time.monotonic() + 2.0
+    while wanted not in node.get_node_names():  # type: ignore[attr-defined]  # reason: node is object
+        if time.monotonic() >= deadline:
+            held = START_GATE_NODE in node.get_node_names()  # type: ignore[attr-defined]  # reason: node is object
+            return f"a kernel here reports a stop, but {wanted} is not on its graph" + (
+                " (a deploy here has not started its robot's driver yet)" if held else ""
+            )
+        time.sleep(0.05)
+    return ""
+
+
 def _relatch(node: object, wait_s: float, cmd: str) -> object:
     """Stop again: a jog start that may have opened a session nobody holds (#847 review).
 
     No answer in time, or an interrupted start: ``/openral/estop`` latches the kernel again
     so every layer agrees the robot is stopped, rather than leave a session open until the
-    idle timeout. Published at once and then until the kernel acknowledges it on
-    ``/openral/safety_status`` (``StopAcknowledgement``, the dashboard's rule), for ``wait_s``
-    but at least 3 s and at most 5 s. A HAL or a bag recorder that heard it does not latch the
-    kernel, and neither does a hung kernel that is subscribed. Without that it never claims the
-    robot stays stopped.
+    idle timeout. ``_stop_until_confirmed`` for ``wait_s``, but at least 3 s and at most 5 s.
+    Unless the kernel confirms it, this never claims the robot stays stopped.
     Run it with ``stop_through_signals``: a signal may still be closing ``node``'s context.
 
     Returns:
         The ROS objects it used. Drop them only where signals end the process again: Cyclone then
         waits about 5 s for a subscriber that hangs, such as the kernel.
+    """
+    bounded_s = min(_RELATCH_MAX_WAIT_S, max(_RELATCH_MIN_WAIT_S, wait_s))  # nan: the minimum
+
+    def sent() -> None:
+        _say(
+            f"{cmd}: stopping the robot again, for up to {bounded_s:.0f} s; Ctrl+C is ignored "
+            "until then."
+        )
+
+    used, why = _stop_until_confirmed(node, bounded_s, sent)
+    typer.echo(
+        f"{cmd}: published {_ESTOP_TOPIC}, but {why}: stopping the robot again is NOT "
+        "confirmed, press the independent E-STOP."
+        if why
+        else f"{cmd}: published {_ESTOP_TOPIC} and the kernel reports the stop: "
+        "the robot stays stopped.",
+        err=True,
+    )
+    return used
+
+
+def _stop_until_confirmed(
+    node: object, wait_s: float, on_sent: Callable[[], None] = lambda: None
+) -> tuple[object, str]:
+    """Publish ``/openral/estop`` until the kernel confirms it; else say why it did not.
+
+    Published at once and then until the kernel acknowledges it on ``/openral/safety_status``
+    (``StopAcknowledgement``, the dashboard's rule), at most ``wait_s``: a HAL or a bag
+    recorder that heard it does not latch the kernel, and neither does a hung kernel that is
+    subscribed. ``on_sent`` is called after the first one.
+
+    Returns:
+        The ROS objects it used (see ``_relatch``), and an empty string once confirmed.
     """
     import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
     from openral_core.stop_epoch import (  # noqa: PLC0415  # reason: lazy CLI import
@@ -342,55 +564,49 @@ def _relatch(node: object, wait_s: float, cmd: str) -> object:
     )
     pub.publish(Empty())  # before anything that listens for the answer
     used = (context, node, executor, pub)
-    bounded_s = min(_RELATCH_MAX_WAIT_S, max(_RELATCH_MIN_WAIT_S, wait_s))  # nan: the minimum
-    with contextlib.suppress(OSError):  # a closed terminal must not end the stop
-        typer.echo(
-            f"{cmd}: stopping the robot again, for up to {bounded_s:.0f} s; Ctrl+C is ignored "
-            "until then.",
-            err=True,
-        )
-    from openral_msgs.msg import SafetyStatus  # noqa: PLC0415  # reason: after the stop
-
+    on_sent()
     status = KernelStatus(0, False, 0)
     ack = StopAcknowledgement(status)
 
-    def on_status(msg: SafetyStatus) -> None:
+    def on_status(msg: Any) -> None:  # noqa: ANN401  # reason: a ROS message, imported below
         nonlocal status
         status = KernelStatus(status.received + 1, bool(msg.latched), int(msg.stop_epoch))
 
-    node.create_subscription(  # type: ignore[attr-defined]  # reason: node is object
-        SafetyStatus,
-        _STATUS_TOPIC,
-        on_status,
-        QoSProfile(
-            reliability=QoSReliabilityPolicy.RELIABLE,
-            durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
-            depth=10,
-        ),
-    )
-    deadline = time.monotonic() + bounded_s
+    deaf = ""
+    try:
+        from openral_msgs.msg import SafetyStatus  # noqa: PLC0415  # reason: after the stop
+
+        node.create_subscription(  # type: ignore[attr-defined]  # reason: node is object
+            SafetyStatus,
+            _STATUS_TOPIC,
+            on_status,
+            QoSProfile(
+                reliability=QoSReliabilityPolicy.RELIABLE,
+                durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                depth=10,
+            ),
+        )
+    except Exception as exc:  # reason: a terminal that cannot hear the kernel still stops it
+        deaf = (
+            f"sent for {wait_s:g} s, but this terminal cannot hear "
+            f"the kernel's answer "
+            f"({_one_line(exc)}); source the OpenRAL workspace (install/setup.bash) too"
+        )
+    deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
         pub.publish(Empty())  # idempotent: a latch
         executor.spin_once(timeout_sec=0.05)
         if ack.by(status):
-            typer.echo(
-                f"{cmd}: published {_ESTOP_TOPIC} and the kernel reports the stop: "
-                "the robot stays stopped.",
-                err=True,
-            )
-            return used
+            return used, ""
+    if deaf:
+        return used, deaf
     receivers = subscribers_of(node, _ESTOP_TOPIC)
     why = (
         f"{KERNEL_NODE} is subscribed but did not report the stop"
         if KERNEL_NODE in receivers
         else f"{KERNEL_NODE} is not among its subscribers ({', '.join(receivers) or 'none'})"
     )
-    typer.echo(
-        f"{cmd}: published {_ESTOP_TOPIC}, but {why}: stopping the robot again is NOT "
-        "confirmed, press the independent E-STOP.",
-        err=True,
-    )
-    return used
+    return used, why
 
 
 def _announce_reset(node: object, operator: str, discovery_wait_s: float) -> None:
