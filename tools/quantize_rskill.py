@@ -43,7 +43,6 @@ from typing import Any
 
 import torch
 from huggingface_hub import HfApi, get_token, snapshot_download
-from huggingface_hub.errors import HfHubHTTPError
 from openral_cli._hf_publish import (
     commit_on_head,
     left_out_note,
@@ -623,10 +622,10 @@ def _upload(out_dir: Path, target_repo: str, *, token: str, scheme: str) -> None
                     commit_message=f"add {scheme}-quantized weights (OpenRAL rSkill)",
                     parent_commit=parent,
                 )
-        except HfHubHTTPError:
+        except BaseException:  # Ctrl+C too: the pack stays, and must stay as it was
             for name, content in before.items():
                 if content is None:
-                    (out_dir / name).unlink()
+                    (out_dir / name).unlink(missing_ok=True)
                 else:
                     (out_dir / name).write_bytes(content)
             raise

@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 import sys
+import time
 import types
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -542,6 +543,16 @@ def test_a_real_token_after_a_placeholder_is_found(tmp_path: Path) -> None:
     (tmp_path / "notes.md").write_text(f"hf_{'x' * 34} xhf_{'y' * 34} {token}")
     with pytest.raises(ROSConfigError, match="a Hugging Face token"):
         publishable_files(tmp_path)
+
+
+def test_a_file_full_of_beginnings_is_searched_in_seconds(tmp_path: Path) -> None:
+    """Every beginning was followed to the end of the file: 2 s for 40 KB, minutes for this."""
+    token = _SECRET_TEXTS["a Hugging Face token"].removeprefix("token: ")
+    (tmp_path / "log.txt").write_text("xghp_" * 60_000 + " " + token)
+    start = time.perf_counter()
+    with pytest.raises(ROSConfigError, match="a Hugging Face token"):
+        publishable_files(tmp_path)
+    assert time.perf_counter() - start < 20.0
 
 
 def test_a_file_that_disappears_after_the_check_is_an_error(tmp_path: Path) -> None:
@@ -1143,6 +1154,29 @@ def test_a_quantized_pack_keeps_the_notice_someone_else_pushed_meanwhile(
     ours = _REPO_ROOT / "python" / "cli" / "src" / "openral_cli" / "licenses" / "Notice.txt"
     theirs = own or newer["Notice.txt"]
     assert hub.files["Notice.txt"] == theirs + b"\n\n" + ours.read_bytes()  # once
+
+
+def test_a_quantized_pack_is_as_it_was_after_any_failed_upload(
+    tmp_path: Path, on_hub: OnHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Our notice stayed in the kept pack, and a later upload took it for the author's."""
+    monkeypatch.syspath_prepend(str(_REPO_ROOT))
+    from tools import quantize_rskill
+
+    (tmp_path / "README.md").write_text("---\nlicense: gemma\n---\n")
+    (tmp_path / "config.json").write_text("{}")
+
+    def check_then_lose_a_file(folder: Path) -> object:
+        found = publishable_files(folder)
+        (folder / "config.json").unlink()
+        return found
+
+    monkeypatch.setattr(quantize_rskill, "publishable_files", check_then_lose_a_file)
+    hub = on_hub(_FIXTURE_NAME, PublishHub())
+    with pytest.raises(ROSConfigError, match="Nothing was uploaded"):
+        quantize_rskill._upload(tmp_path, _FIXTURE_NAME, token="hf_test", scheme="nf4")
+    assert hub.commits == []
+    assert [path.name for path in tmp_path.iterdir()] == ["README.md"]
 
 
 def test_a_repo_that_changes_during_every_attempt_is_not_overwritten(on_hub: OnHub) -> None:

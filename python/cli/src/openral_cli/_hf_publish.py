@@ -110,6 +110,7 @@ _CAMEL_CASE: Final = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]
 
 # Secrets that a file with an ordinary name can hold: the kind, how it starts (one of these is in
 # the text, or the slower pattern is not tried), and its form. The groups hold the random part.
+# Its length is bounded, so a file full of beginnings is not read to the end from each of them.
 _SECRET_TEXT: Final[tuple[tuple[str, tuple[bytes, ...], re.Pattern[bytes]], ...]] = (
     (
         "a private key",
@@ -121,8 +122,8 @@ _SECRET_TEXT: Final[tuple[tuple[str, tuple[bytes, ...], re.Pattern[bytes]], ...]
         "a Hugging Face token",
         (b"hf_", b"api_org_"),
         re.compile(
-            rb"(?:hf|api_org)_(?:(?:oauth|jwt)_([\w.-]{30,})"
-            rb"|(?!(?:[0-9a-f]{40}|[0-9a-f]{64})(?![A-Za-z0-9]))([A-Za-z0-9]{30,}))"
+            rb"(?:hf|api_org)_(?:(?:oauth|jwt)_([\w.-]{30,200})"
+            rb"|(?!(?:[0-9a-f]{40}|[0-9a-f]{64})(?![A-Za-z0-9]))([A-Za-z0-9]{30,200}))"
         ),
     ),
     (
@@ -133,14 +134,14 @@ _SECRET_TEXT: Final[tuple[tuple[str, tuple[bytes, ...], re.Pattern[bytes]], ...]
     (
         "a GitHub token",
         (b"ghp_", b"gho_", b"ghu_", b"ghs_", b"ghr_", b"github_pat_"),
-        re.compile(rb"(?:gh[pousr]|github_pat)_(\w{36,})"),
+        re.compile(rb"(?:gh[pousr]|github_pat)_(\w{36,200})"),
     ),
     # Anthropic, OpenRouter, OpenAI (new and old form)
     (
         "an API key",
         (b"sk-",),
         re.compile(
-            rb"sk-(?:(?:ant|or|proj|svcacct|admin)-(?:[a-z]*\d+-)?+([\w-]{30,})"
+            rb"sk-(?:(?:ant|or|proj|svcacct|admin)-(?:[a-z]*\d+-)?+([\w-]{30,200})"
             rb"|([A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}))"
         ),
     ),
@@ -148,7 +149,7 @@ _SECRET_TEXT: Final[tuple[tuple[str, tuple[bytes, ...], re.Pattern[bytes]], ...]
     (
         "an API key",
         (b"nvapi-", b"glpat-", b"AIza"),
-        re.compile(rb"nvapi-([\w-]{30,})|glpat-([\w-]{20,})|AIza([\w-]{35})"),
+        re.compile(rb"nvapi-([\w-]{30,200})|glpat-([\w-]{20,200})|AIza([\w-]{35})"),
     ),
 )
 # What stands before a token: the start, anything but a letter or digit, or an escape that ends
