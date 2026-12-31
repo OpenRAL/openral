@@ -94,7 +94,10 @@ def run_joints(args: argparse.Namespace) -> None:
     print(json.dumps({"role": "joints", "matched": matched}), flush=True)
     while True:
         joints.header.stamp = node.get_clock().now().to_msg()
+        _a = time.monotonic()
         pub.publish(joints)
+        if time.monotonic() - _a > 0.02:
+            open("/tmp/slow.txt", "a").write("DIAG SLOW joints %.0f ms ended %.3f\n" % ((time.monotonic() - _a) * 1e3, time.time()))
         time.sleep(0.01)
 
 
@@ -114,12 +117,18 @@ def run_pub(args: argparse.Namespace) -> dict[str, Any]:
     calls_ms: list[float] = []
     cpu_wait_ms: list[float] = []
     next_t = time.monotonic()
+    import mmap, struct, sys
+    _m = mmap.mmap(open("/tmp/pubstate", "r+b").fileno(), 8)
     for _ in range(args.count):
         stamp = node.get_clock().now()
         msg.header.stamp = stamp.to_msg()
         t0 = time.monotonic()
         waited = _cpu_wait_s()
+        _m[:8] = struct.pack("d", time.monotonic())
         pub.publish(msg)
+        _m[:8] = struct.pack("d", 0.0)
+        if time.monotonic() - t0 > 0.02:
+            open("/tmp/slow.txt", "a").write("DIAG SLOW cloud %d %.0f ms began %.3f\n" % (_, (time.monotonic() - t0) * 1e3, time.time() - (time.monotonic() - t0)))
         waited = _cpu_wait_s() - waited
         calls_ms.append((time.monotonic() - t0 - waited) * 1e3)
         cpu_wait_ms.append(waited * 1e3)

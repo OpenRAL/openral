@@ -6,16 +6,15 @@ permissions:
 jobs:
   diag:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    container:
-      image: ros:jazzy-ros-base
-      options: --shm-size=1g --cap-add=SYS_PTRACE
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - run: |
-          uname -r; nproc
-          apt-get update -qq && apt-get install -y -qq strace > /dev/null
-      - shell: bash
-        run: |
-          source /opt/ros/jazzy/setup.bash
-          python3 -u tools/_diag/annc.py
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker pull -q ghcr.io/openral/openral:x86; docker network create diag
+          for c in 1 2; do
+            echo "DIAG container $c"
+            docker run --rm --network diag --entrypoint /entrypoint.sh --shm-size=1g --privileged \
+              -v "$PWD/tests:/workspace/tests:ro" -v "$PWD/tools:/workspace/tools:ro" -v "$PWD/conftest.py:/workspace/conftest.py:ro" \
+              ghcr.io/openral/openral:x86 bash tools/_diag/run.sh
+          done
