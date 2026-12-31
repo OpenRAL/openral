@@ -248,7 +248,8 @@ def estop_reset_command(
     """Reset the safety kernel, which then releases the HAL and runner itself (ADR-0140).
 
     Exit codes: 0 the kernel accepted the reset and published the release; 1 the kernel
-    refused it (e.g. inside its cooldown — retry); 2 ``rclpy`` not importable, or a networked
+    refused it (e.g. inside its cooldown — retry), or a new stop came while this command looked
+    for a start that waits; 2 ``rclpy`` not importable, or a networked
     ROS scope without the opt-in; 3 the kernel's reset service never answered, or
     ``--robot``'s HAL node is not on the graph. Prints the ROS domain and range it used first,
     then why the kernel is stopped, before it resets and again with the result.
@@ -410,7 +411,11 @@ class _KernelWatch:
         #: How many came, and the newest one's latch, count and reason.
         self.status = KernelStatus(0, False, 0)
 
+        self._first_epoch = 0
+
         def on_status(msg: SafetyStatus) -> None:
+            if self._newest is None:
+                self._first_epoch = int(msg.stop_epoch)
             self._newest = msg
             self.status = KernelStatus(
                 self.status.received + 1,
@@ -435,6 +440,10 @@ class _KernelWatch:
 
         Its node can be found seconds after the kernel. Only a kernel that has been stopped since
         its start is waited for: the reset of a robot that already runs stays quick.
+
+        Raises:
+            typer.Exit: Code 1 when the kernel's stop count changed since its first status here:
+                nobody has seen that stop, and the kernel still gives its old reason for it.
         """
         import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
         from openral_core.stop_epoch import (  # noqa: PLC0415  # reason: lazy CLI import
@@ -446,9 +455,17 @@ class _KernelWatch:
             self._newest is not None
             and self._newest.latched
             and self._newest.detail.startswith("latched at start")
-            and START_GATE_NODE not in self._node.get_node_names()  # type: ignore[attr-defined]  # reason: node is object
-            and time.monotonic() < deadline
         ):
+            if self.status.stop_epoch != self._first_epoch:
+                typer.echo(
+                    "openral estop reset: the robot was stopped again, or its kernel restarted, "
+                    "just now. Nothing was reset. Look at the robot, then run this again.",
+                    err=True,
+                )
+                raise typer.Exit(code=1)
+            found = START_GATE_NODE in self._node.get_node_names()  # type: ignore[attr-defined]  # reason: node is object
+            if found or time.monotonic() >= deadline:
+                return
             rclpy.spin_once(self._node, timeout_sec=0.05)
 
     def released_without_an_answer(self, asked: KernelStatus) -> bool | None:
