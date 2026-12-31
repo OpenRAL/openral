@@ -31,6 +31,7 @@ from openral_core import (
     RSkillManifest,
     build_robot_manifest,
 )
+from openral_core.stop_epoch import KernelStatus
 from openral_observability import semconv
 from openral_observability.dashboard import TelemetryStore, create_app
 from openral_observability.dashboard import app as dashboard_app
@@ -104,7 +105,8 @@ def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Pat
     ``rejected``, ``slow`` (no answer for 5 s), ``reset_ok``, ``slow_ok`` (``reset_ok`` after
     1 s), ``reset_nothing`` (accepted, but nothing was stopped), any mode of ``_REFUSALS``
     (refused, with the kernel's reason), ``no_robot`` (``/openral/estop`` has subscribers, but
-    neither the kernel nor a HAL among them) or ``hal_only`` (a HAL, no kernel). Each call is
+    neither the kernel nor a HAL among them), ``hal_only`` (a HAL, no kernel) or ``slow_info``
+    (``topic info`` takes 4 s). Each call is
     logged before it answers, so a test can wait for one to be pending.
     """
 
@@ -131,6 +133,8 @@ def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Pat
             "elif sys.argv[1:3] == ['node', 'list']:\n"
             "    print('/openral_safety_kernel\\n/openral_hal_so101_follower')\n"
             "elif sys.argv[1:3] == ['topic', 'info']:\n"
+            "    if mode == 'slow_info':\n"
+            "        time.sleep(4)\n"
             "    subs = ['openral_dashboard_safety_status', 'rosbag2_recorder']\n"
             "    if mode != 'no_robot':\n"
             "        subs.append('openral_hal_so101_follower')\n"
@@ -278,6 +282,7 @@ class _FakeStopNode:
 
     available = True
     prompts = False
+    started_at = 0.0  # long ago
 
     def __init__(
         self,
@@ -420,6 +425,135 @@ async def test_an_estop_is_sent_until_the_kernel_is_among_its_receivers() -> Non
     assert resp.json()["receivers"] == ["openral_hal_openarm", "openral_safety_kernel"]
     assert node.heard >= 1, "published after the kernel appeared, not only before"
     assert safety["estopped"] is True
+
+
+@pytest.mark.asyncio
+async def test_an_estop_pressed_as_the_dashboard_starts_is_sent_until_discovery_is_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fast DDS shows a new node the kernel after up to 3.2 s: a stop sent for less is lost.
+
+    The operator is told "not confirmed" no later than before; the stop goes on after that.
+    """
+    monkeypatch.setattr(dashboard_app, "_ESTOP_CONFIRM_S", 0.2)
+    node = _FakeStopNode(["openral_safety_kernel"], appears_after=8)
+    resp, _ = await _press_estop(node, TelemetryStore())
+    assert (resp.status_code, node.heard) == (503, 0), "an old node knows its graph"
+
+    node = _FakeStopNode(["openral_safety_kernel"], appears_after=8)
+    node.started_at = time.monotonic()
+    app = create_app(TelemetryStore())
+    app.state.robot_hal, app.state.estop = None, node
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
+        resp = await c.post("/api/actions/estop")
+        assert (resp.status_code, node.heard) == (503, 0), "the warning does not wait"
+        await _drain_background()
+    assert node.heard >= 1, "the kernel heard the stop once it was discovered"
+    assert node.published < 20, "and it ended there: a later reset must hold"
+
+
+@pytest.mark.asyncio
+async def test_a_stop_the_kernel_has_is_not_sent_on_for_a_missing_hal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A HAL that waits for the first reset is not subscribed yet: that reset must hold."""
+    monkeypatch.setattr(dashboard_app, "_ESTOP_CONFIRM_S", 0.2)
+    store = TelemetryStore()
+    node = _KernelStopNode(store, ["openral_safety_kernel"])
+    node.started_at = time.monotonic()
+    resp, _ = await _press_estop(node, store, "openral_hal_openarm")
+    assert resp.status_code == 503, resp.text
+    assert node.published < 10
+
+
+@pytest.mark.asyncio
+async def test_the_shell_outs_warning_does_not_wait_for_a_slow_look(
+    ros2: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dashboard_app, "_ESTOP_SHELL_CONFIRM_S", 1.0)
+    ros2("slow_info")
+    pressed = time.monotonic()
+    resp, _ = await _press_estop(_FakeStopNode([], fails=True), TelemetryStore())
+    assert resp.status_code == 503, resp.text
+    assert time.monotonic() - pressed < 2.5, "the look takes 4 s here"
+
+
+@pytest.mark.asyncio
+async def test_a_reset_ends_the_repeats_of_a_stop_whose_latch_was_not_seen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The kernel counted the stop, and a person released it before its status was read."""
+    monkeypatch.setattr(dashboard_app, "_ESTOP_CONFIRM_S", 0.0)
+    store = TelemetryStore()
+    node = _KernelStopNode(store, [], deaf=True, every=1000)
+    node.started_at = time.monotonic()
+    app = create_app(store)
+    app.state.robot_hal, app.state.estop = None, node
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
+        resp = await c.post("/api/actions/estop")
+        assert resp.status_code == 503, resp.text
+        answered = node.published
+        while node.published < answered + 3:
+            assert time.monotonic() < node.started_at + 5.0, "the stop goes on after the answer"
+            await asyncio.sleep(0.02)
+        node.epoch += 1  # counted, and released by a person
+        node._report()
+        await _drain_background()
+    assert node.published <= answered + 4, "8 s of repeats would undo the reset"
+
+
+def test_a_kernel_that_restarts_between_two_looks_does_not_end_a_stop() -> None:
+    """Its count starts at its own clock: higher than before, without having this stop."""
+    before = KernelStatus(1, False, 100)
+    restarted = KernelStatus(2, False, 2_000_100)
+
+    looks = iter([before, before, *[restarted] * 9])
+
+    class Store(TelemetryStore):
+        @property
+        def kernel_status(self) -> KernelStatus:
+            return next(looks)
+
+    store = Store()
+    store.safety_status_feed = True
+    ack = dashboard_app._EstopAck(store)
+    assert not any(ack.over() for _ in range(4))
+
+
+@pytest.mark.asyncio
+async def test_the_shell_out_answers_as_soon_as_the_kernel_acknowledges(
+    ros2: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ros2("slow_info")
+    store = TelemetryStore()
+    node = _KernelStopNode(store, [])
+    node.fails = True
+    pressed = time.monotonic()
+
+    def acknowledged() -> None:
+        node.epoch += 1
+        node._report()
+
+    asyncio.get_running_loop().call_later(0.5, acknowledged)
+    node.latched = True
+    resp, _ = await _press_estop(node, store)
+    assert resp.status_code == 200, resp.text
+    assert time.monotonic() - pressed < 2.5, "not after the look, which takes 4 s here"
+
+
+@pytest.mark.asyncio
+async def test_the_shell_out_also_looks_for_longer_than_one_announcement_period(
+    ros2: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fast DDS announces a program every 3 s: only shorter looks can all miss the kernel."""
+    monkeypatch.setattr(dashboard_app, "_ESTOP_SHELL_CONFIRM_S", 6.5)
+    log = ros2("no_robot")
+    resp, _ = await _press_estop(_FakeStopNode([], fails=True), TelemetryStore())
+    assert resp.status_code == 503, resp.text
+    looks = [c[c.index("--spin-time") + 1] for c in _calls(log) if c[:2] == ["topic", "info"]]
+    assert looks[:2] == ["2", "5"]
 
 
 @pytest.mark.asyncio
