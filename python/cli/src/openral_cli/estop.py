@@ -299,6 +299,7 @@ def estop_reset_command(
             )
             raise typer.Exit(code=3)
         kernel.stop_reason()
+        kernel.wait_for_a_start_that_waits()
         # Last before the call: the recorder names an operator only for 2 s after this.
         _announce_reset(node, operator, discovery_wait_s)
         why = kernel.stop_reason(wait_s=0.0)  # that took up to 2 s: a newer stop has its own
@@ -380,6 +381,11 @@ _RELATCH_MAX_WAIT_S = 5.0
 _STOP_REASON_WAIT_S = 2.0
 
 
+#: How long it waits for a held-back start's node; on an idle computer that took up to 2.3 s
+#: after the kernel's first status.
+_START_GATE_WAIT_S = 4.0
+
+
 class _KernelWatch:
     """What the kernel says on ``/openral/safety_status``: why it is stopped, and its stop count.
 
@@ -423,6 +429,27 @@ class _KernelWatch:
                 depth=1,
             ),
         )
+
+    def wait_for_a_start_that_waits(self) -> None:
+        """Give a deploy that holds its robot's driver back time to be discovered.
+
+        Its node can be found seconds after the kernel. Only a kernel that has been stopped since
+        its start is waited for: the reset of a robot that already runs stays quick.
+        """
+        import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
+        from openral_core.stop_epoch import (  # noqa: PLC0415  # reason: lazy CLI import
+            START_GATE_NODE,
+        )
+
+        deadline = time.monotonic() + _START_GATE_WAIT_S
+        while (
+            self._newest is not None
+            and self._newest.latched
+            and self._newest.detail.startswith("latched at start")
+            and START_GATE_NODE not in self._node.get_node_names()  # type: ignore[attr-defined]  # reason: node is object
+            and time.monotonic() < deadline
+        ):
+            rclpy.spin_once(self._node, timeout_sec=0.05)
 
     def released_without_an_answer(self, asked: KernelStatus) -> bool | None:
         """What the reset did, by the statuses from here on (``UnansweredReset``)."""
