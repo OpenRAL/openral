@@ -15,6 +15,6 @@ jobs:
           for c in 1 2; do
             echo "DIAG container $c"
             docker run --rm --network diag --entrypoint /entrypoint.sh --shm-size=1g --privileged \
-              -v "$PWD/tests:/workspace/tests:ro" -v "$PWD/tools:/workspace/tools:ro" -v "$PWD/conftest.py:/workspace/conftest.py:ro" \
+              -v "$PWD/tests:/workspace/tests:ro" -v "$PWD/python:/workspace/python:ro" -v "$PWD/packages:/workspace/packages:ro" -v "$PWD/robots:/workspace/robots:ro" -v "$PWD/tools:/workspace/tools:ro" -v "$PWD/conftest.py:/workspace/conftest.py:ro" \
               ghcr.io/openral/openral:x86 bash tools/_diag/run.sh
           done
