@@ -374,6 +374,113 @@ def test_a_stop_during_the_announcement_is_the_one_the_operator_reads() -> None:
         rclpy.try_shutdown()
 
 
+def test_a_start_that_waits_is_named_although_it_is_found_after_the_kernel() -> None:
+    """Discovery finds one node before another, and the node that waits can be seconds later."""
+    rclpy = pytest.importorskip("rclpy")
+    from openral_core.stop_epoch import START_GATE_NODE
+    from openral_msgs.msg import OperatorAction, SafetyStatus
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.qos import DurabilityPolicy, QoSProfile
+    from std_srvs.srv import Trigger
+
+    def reset(_request: object, response: Any) -> Any:
+        response.success = True
+        return response
+
+    rclpy.init()
+    kernel = rclpy.create_node("openral_estop_reset_early_kernel")
+    status = kernel.create_publisher(
+        SafetyStatus,
+        "/openral/safety_status",
+        QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+    )
+    status.publish(SafetyStatus(latched=True, stop_epoch=1, detail="latched at start: x"))
+    # A recorder, so the announcement does not wait for one.
+    kernel.create_subscription(OperatorAction, "/openral/operator_action", lambda _msg: None, 10)
+    kernel.create_service(Trigger, "/openral/estop_reset", reset)
+    executor = SingleThreadedExecutor()
+    executor.add_node(kernel)
+    spinner = threading.Thread(target=executor.spin, daemon=True)
+    spinner.start()
+    gate: list[Any] = []
+    topic = "/openral/safety_status"
+
+    def appear() -> None:
+        if _wait_until(lambda: kernel.count_subscribers(topic) > 0, timeout_s=60.0):
+            time.sleep(1.5)
+            gate.append(rclpy.create_node(START_GATE_NODE))
+
+    late = threading.Thread(target=appear, daemon=True)
+    late.start()
+    try:
+        done = _openral_estop_reset()
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "driver was held back for this reset: it starts now" in done.stdout, done.stdout
+    finally:
+        late.join(timeout=65.0)
+        executor.shutdown()
+        spinner.join(timeout=5.0)
+        for node in (kernel, *gate):
+            node.destroy_node()
+        rclpy.try_shutdown()
+
+
+def test_a_stop_pressed_while_it_looks_for_the_start_is_not_released() -> None:
+    """The kernel counts it but keeps its old reason, so the operator could not read about it."""
+    rclpy = pytest.importorskip("rclpy")
+    from openral_msgs.msg import OperatorAction, SafetyStatus
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.qos import DurabilityPolicy, QoSProfile
+    from std_srvs.srv import Trigger
+
+    resets: list[object] = []
+
+    def reset(request: object, response: Any) -> Any:
+        resets.append(request)
+        response.success = True
+        return response
+
+    rclpy.init()
+    kernel = rclpy.create_node("openral_estop_reset_pressed_kernel")
+    status = kernel.create_publisher(
+        SafetyStatus,
+        "/openral/safety_status",
+        QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+    )
+
+    def stopped(epoch: int) -> None:
+        status.publish(SafetyStatus(latched=True, stop_epoch=epoch, detail="latched at start: x"))
+
+    since: list[float] = []
+
+    def press() -> None:
+        if status.get_subscription_count():
+            since.append(time.monotonic())
+            if since[-1] - since[0] > 1.5:
+                stopped(2)
+                pressed.cancel()
+
+    kernel.create_subscription(OperatorAction, "/openral/operator_action", lambda _msg: None, 10)
+    kernel.create_service(Trigger, "/openral/estop_reset", reset)
+    stopped(1)
+    pressed = kernel.create_timer(0.05, press)
+    executor = SingleThreadedExecutor()
+    executor.add_node(kernel)
+    spinner = threading.Thread(target=executor.spin, daemon=True)
+    spinner.start()
+    try:
+        done = _openral_estop_reset()
+        assert pressed.is_canceled()
+        assert done.returncode == 1, done.stdout + done.stderr
+        assert "Nothing was reset" in done.stderr, done.stderr
+        assert not resets
+    finally:
+        executor.shutdown()
+        spinner.join(timeout=5.0)
+        kernel.destroy_node()
+        rclpy.try_shutdown()
+
+
 @pytest.mark.parametrize("restarted", [False, True], ids=["held-up", "restarted"])
 def test_a_kernel_that_has_not_seen_the_reset_yet_is_not_taken_at_its_first_word(
     restarted: bool, tmp_path: Path
