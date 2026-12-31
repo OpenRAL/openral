@@ -938,9 +938,18 @@ async def _jog_step_response(  # noqa: PLR0911  # reason: one return per outcome
 #: was seen to list dead nodes and miss a kernel that had just started.
 _NO_DAEMON = ("--no-daemon", "--spin-time", "2")
 
+#: How long each ``ros2`` look for an E-STOP's receivers listens, the last one for every later
+#: look. Fast DDS announces a new program for about half a second and then every 3 s: a 2 s look
+#: missed a running kernel 8 times in 36, one longer than that period never did.
+_ESTOP_LOOKS_S = (2, 5, 2)
+
 #: How long an E-STOP is repeated for the safety kernel before it answers "not confirmed".
 #: A kernel that was latched already answers with its 1 Hz status, so well over a second.
 _ESTOP_CONFIRM_S = 2.5
+#: An E-STOP no kernel is known to have heard is sent until the dashboard's own stop node is this
+#: old, also after the answer: Fast DDS took up to 3.2 s to show a new node a running kernel. Two
+#: of its 3 s announcements, and some.
+_ESTOP_NEW_NODE_S = 8.0
 _ESTOP_CONFIRM_POLL_S = 0.1
 _ESTOP_ACK_LOOKS = 10
 #: The same for the ``ros2`` shell-out, whose publisher and graph query each start cold.
@@ -1034,6 +1043,15 @@ class _EstopAck:
             return False
         return self._ack.by(self._store.kernel_status)
 
+    def over(self) -> bool:
+        """``received``, or a status shows it counted and released since: a repeat undoes that."""
+        if self.received():
+            return True
+        if self._store is None or self._ack is None:
+            return False
+        status = self._store.kernel_status
+        return not status.latched and self._ack.by_release(status.stop_epoch, "estop_reset")
+
 
 def _estop_confirmed(receivers: list[str], ack: _EstopAck) -> JSONResponse:
     """200: the kernel acknowledged the stop, or received it and nothing here hears its answer."""
@@ -1063,9 +1081,9 @@ async def _send_estop(  # noqa: PLR0912  # reason: one stop, sent and then waite
 
     The publish comes first and is never held back by the check. The topic is VOLATILE and a
     receiver may be discovered late, so the stop is published again until it is confirmed (it
-    is a latch: repeats are harmless). Not within ``_ESTOP_CONFIRM_S``: ``_estop_unconfirmed``,
-    which names who did receive it. A publisher that is missing or raises falls back to the
-    shell-out.
+    is a latch: repeats are harmless). Not within ``_ESTOP_CONFIRM_S``:
+    ``_estop_unconfirmed``, which names who did receive it; ``_repeat_while_new`` goes on sending.
+    A publisher that is missing or raises falls back to the shell-out.
     """
     ack = _EstopAck(store)  # a lock-free read
     sent = False
@@ -1106,31 +1124,63 @@ async def _send_estop(  # noqa: PLR0912  # reason: one stop, sent and then waite
         with contextlib.suppress(Exception):
             _logger.error("dashboard.estop_confirm_failed", error=str(exc))
         return await _estop_trigger_response(robot_hal, ack)
+    if not acked and (ack.expected or KERNEL_NODE in missing):
+        _in_background(_repeat_while_new(estop, ack))
     return _estop_unconfirmed(receivers, missing, robot_hal)
 
 
-async def _estop_receivers_from_cli(ros2: str) -> list[str]:
+async def _repeat_while_new(estop: Any, ack: _EstopAck) -> None:
+    """Go on sending an unconfirmed E-STOP until the kernel has it or can be known to be absent.
+
+    The operator has their "not confirmed" by now: they never wait for this. Ends with the
+    kernel's acknowledgement or its release (without a feed: once it is subscribed), so a reset
+    holds.
+    """
+    try:
+        while time.monotonic() < estop.started_at + _ESTOP_NEW_NODE_S and not ack.over():
+            subscribed = KERNEL_NODE in estop.stop_receivers()
+            estop.trigger()
+            if subscribed and not ack.expected:
+                return
+            await asyncio.sleep(_ESTOP_CONFIRM_POLL_S)
+    except Exception as exc:  # reason: rclpy raises untyped RCLErrors; the answer is out
+        _logger.error("dashboard.estop_repeat_failed", error=str(exc))
+
+
+async def _estop_receivers_from_cli(
+    ros2: str, listen_s: int, enough: Callable[[], bool]
+) -> list[str]:
     """The kernel / HAL nodes ``ros2 topic info --verbose`` lists on ``/openral/estop``.
 
-    One query of about 3 s: the caller asks again until the kernel is there.
+    One query, of ``listen_s`` and about a second: the caller asks again until the kernel is there.
+    Ends early, and empty, when ``enough()``: nothing it could still find would matter.
     """
     proc = await asyncio.create_subprocess_exec(
         ros2,
         "topic",
         "info",
         "--verbose",
-        *_NO_DAEMON,
+        "--no-daemon",
+        "--spin-time",
+        str(listen_s),
         "/openral/estop",
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
         env={**os.environ, **writable_ros_log_dir()},
     )
+    answer = asyncio.ensure_future(proc.communicate())
+    deadline = time.monotonic() + listen_s + 3.0
     try:
-        stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
-    except TimeoutError:
-        proc.kill()
-        await proc.wait()
-        return []
+        while not answer.done():
+            if enough() or time.monotonic() >= deadline:
+                return []
+            await asyncio.wait({answer}, timeout=_ESTOP_CONFIRM_POLL_S)
+        stdout_b, _ = answer.result()
+    finally:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+        answer.cancel()
     # Publishers are listed first, and the kernel and HAL publish the topic too.
     _, _, subscribers = stdout_b.decode("utf-8", errors="replace").partition("Subscription count:")
     return stop_receivers(re.findall(r"^Node name: (\S+)", subscribers, re.MULTILINE))
@@ -1255,11 +1305,26 @@ async def _estop_trigger_response(  # noqa: PLR0912  # reason: one branch per ou
             os.close(output)
         return _error(503, f"E-STOP NOT SENT: use the robot's hardware E-stop. {exc}")
     receivers: list[str] = []
+    looks = iter(_ESTOP_LOOKS_S)
+    starting_s = 0.0  # what `ros2` itself takes for a look
     going_away = False
+
+    def settled() -> bool:  # stopped, failed or out of time: say so now, not after the look
+        if pub.poll() or time.monotonic() >= deadline:
+            return True
+        return ack.received() and not _estop_missing([KERNEL_NODE, *receivers], robot_hal)
+
     try:
         while True:
             # One short look can miss a node an earlier one found: all of this press count.
-            receivers = sorted({*receivers, *await _estop_receivers_from_cli(ros2)})
+            listen_s = next(looks, _ESTOP_LOOKS_S[-1])
+            # A long look that ends after the deadline finds nothing: a slow computer looks shorter.
+            listen_s = max(2, min(listen_s, int(deadline - time.monotonic() - starting_s)))
+            looked = time.monotonic()
+            receivers = sorted(
+                {*receivers, *await _estop_receivers_from_cli(ros2, listen_s, settled)}
+            )
+            starting_s = max(0.0, time.monotonic() - looked - listen_s)
             acked = ack.received()
             if acked:
                 receivers = sorted({*receivers, KERNEL_NODE})

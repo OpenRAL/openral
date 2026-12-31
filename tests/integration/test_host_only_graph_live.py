@@ -436,13 +436,14 @@ def test_a_stop_source_with_an_old_binding_stops_a_robot_opened_to_the_network(r
 
 
 _OBSERVER = """
-import json, os, signal, subprocess, sys, time, rclpy
+import faulthandler, json, os, signal, subprocess, sys, time, rclpy
 env_u, mains, others = json.loads(sys.argv[1])
 deploy = []
 for number in range(others):  # processes: Cyclone counts those, not nodes
     deploy.append(os.fork())
     if not deploy[-1]:
         rclpy.init(); one = rclpy.create_node(f"other_{number}"); time.sleep(100); os._exit(0)
+faulthandler.dump_traceback_later(100, exit=True)  # it hung once in CI, after SEEN: say where
 rclpy.init(); node = rclpy.create_node("robot_side")
 end = time.monotonic() + 30.0
 while time.monotonic() < end and len(set(node.get_node_names())) <= others:
@@ -486,6 +487,7 @@ def test_every_stop_node_run_by_hand_joins_the_bound_robot(rmw: str, others: int
     )  # fmt: skip
     seen = json.loads(done.stdout.partition("SEEN ")[2] or "[]")
     assert set(mains.values()) <= set(seen), (seen, done.stderr[-2000:])
+    assert done.returncode == 0, done.stderr[-4000:]
 
 
 _CLOCK = """

@@ -20,6 +20,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
@@ -434,10 +435,17 @@ def test_a_dashboard_from_a_fresh_terminal_stops_a_secured_robot(graph: _Graph) 
             f"http://127.0.0.1:{port}/api/actions/estop", data=b"{}", method="POST",
             headers={"Content-Type": "application/json"},
         )  # fmt: skip
+        # Pressed as it starts, before it need have found the kernel: it may say "not confirmed",
+        # but the stop arrives. Once it knows the graph, a press is acknowledged.
+        try:
+            urllib.request.urlopen(press, timeout=30).close()
+        except urllib.error.HTTPError as refused:
+            said = json.loads(refused.read())
+            assert refused.code == 503 and "NOT CONFIRMED" in said["error"], said
+        assert graph.ask(f"stopped {before} 10")[0]
         with urllib.request.urlopen(press, timeout=30) as answer:
             said = json.loads(answer.read())
         assert said["acknowledged"] is True, said
-        assert graph.ask(f"stopped {before} 5")[0]
     finally:
         dashboard.send_signal(signal.SIGINT)
         try:

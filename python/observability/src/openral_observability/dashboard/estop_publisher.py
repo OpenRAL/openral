@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from collections.abc import Iterable
 from typing import Any
 
@@ -93,6 +94,8 @@ class EstopPublisher:
 
     def __init__(self) -> None:
         """Create the node + publishers now (at launch) so discovery happens early."""
+        #: When the node joined the graph (``time.monotonic``): a new one may not see it all yet.
+        self.started_at = time.monotonic()
         self._node: Any = None
         self._estop_pub: Any = None
         self._prompt_pub: Any = None
@@ -125,6 +128,7 @@ class EstopPublisher:
             self._owns_rclpy = True
         self._empty_cls = Empty
         self._node = Node("openral_dashboard_estop")
+        self.started_at = time.monotonic()
         # Match the HAL/kernel/runner estop subscriptions (RELIABLE, VOLATILE,
         # depth 10) so the publisher discovers + connects to them.
         qos = QoSProfile(

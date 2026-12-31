@@ -191,6 +191,7 @@ def test_no_arm_is_powered_before_the_reset_and_one_reset_frees_the_robot(tmp_pa
         assert wait_until(spin, lambda: hal_is() != "", 60.0), log.read_text()[-6000:]
         spin(8.0)
         assert statuses[-1].latched
+        assert statuses[-1].detail.startswith("latched at start")  # `openral estop reset` reads it
         assert hal_is() == "unconfigured"
         assert not re.search(r"ros2_control_node|spawner", log.read_text()), "the arms have power"
         assert deploy.poll() is None
