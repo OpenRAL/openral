@@ -92,7 +92,8 @@ offline:
   `Rosbag2Sink` mcap into a LeRobotDataset v3 (`--repo-id` / `--license` /
   `--fps` optional). PR4.
 - `openral dataset push DS [--repo-id ID] [--yes] [--dry-run]` — consent-gated
-  upload of a local dataset root to the HF Hub. PR5.
+  upload of a local dataset root to the HF Hub. Secret files such as `.env`, virtual
+  environments and caches are left out and listed; a file that may hold a secret stops the push. PR5.
 
 **Deploy path** — `openral deploy sim|run --dataset-out PATH` attaches a
 `DatasetRecorderBridge` to the live graph (`compose_runtime`), writing the same

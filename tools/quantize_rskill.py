@@ -43,14 +43,17 @@ from typing import Any
 
 import torch
 from huggingface_hub import HfApi, get_token, snapshot_download
-from huggingface_hub.errors import HfHubHTTPError
 from openral_cli._hf_publish import (
     commit_on_head,
+    left_out_note,
     license_files,
+    only_these_files,
+    publishable_files,
     published_file,
     refuse_device_bound_artifacts,
 )
 from openral_cli._rskill_readme import _parse_frontmatter
+from openral_core.exceptions import ROSConfigError
 from safetensors.torch import save_file
 
 
@@ -498,6 +501,13 @@ def _copy_source_config(source_repo: str, out_dir: Path, *, loader: str) -> None
             shutil.copy(src, out_dir / src.name)
 
 
+def _check_source_files(source: str, *, loader: str) -> None:
+    """Refuse now what ``_upload`` would refuse after hours of work: a doubtful source file."""
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_source_config(source, Path(tmp), loader=loader)
+        publishable_files(Path(tmp))
+
+
 def _add_license_files(
     out_dir: Path, published: Callable[[str], bytes | None] = lambda name: None
 ) -> dict[str, bytes | None]:
@@ -592,6 +602,9 @@ def _upload(out_dir: Path, target_repo: str, *, token: str, scheme: str) -> None
     on the Hub by then and are not sent twice.
     """
     refuse_device_bound_artifacts(out_dir)
+    uploaded, left_out, unsearched = publishable_files(out_dir)
+    if note := left_out_note(left_out, unsearched):
+        print(f"[quantize] {note}", flush=True)
     api = HfApi(token=token)
     print(f"[quantize] ensuring HF repo {target_repo} exists...", flush=True)
     api.create_repo(repo_id=target_repo, repo_type="model", exist_ok=True, private=False)
@@ -601,17 +614,18 @@ def _upload(out_dir: Path, target_repo: str, *, token: str, scheme: str) -> None
             out_dir, lambda name: published_file(api, target_repo, name, parent)
         )
         try:
-            api.upload_folder(
-                folder_path=str(out_dir),
-                repo_id=target_repo,
-                repo_type="model",
-                commit_message=f"add {scheme}-quantized weights (OpenRAL rSkill)",
-                parent_commit=parent,
-            )
-        except HfHubHTTPError:
+            with only_these_files(out_dir, {*uploaded, *before}) as links:
+                api.upload_folder(
+                    folder_path=str(links),
+                    repo_id=target_repo,
+                    repo_type="model",
+                    commit_message=f"add {scheme}-quantized weights (OpenRAL rSkill)",
+                    parent_commit=parent,
+                )
+        except BaseException:  # Ctrl+C too: the pack stays, and must stay as it was
             for name, content in before.items():
                 if content is None:
-                    (out_dir / name).unlink()
+                    (out_dir / name).unlink(missing_ok=True)
                 else:
                     (out_dir / name).write_bytes(content)
             raise
@@ -620,6 +634,63 @@ def _upload(out_dir: Path, target_repo: str, *, token: str, scheme: str) -> None
     t0 = time.perf_counter()
     commit_on_head(api, target_repo, commit)
     print(f"[quantize] upload: {(time.perf_counter() - t0) / 60:.1f} min", flush=True)
+
+
+def _save_and_upload(
+    policy: torch.nn.Module, revision: str, args: argparse.Namespace, *, token: str | None
+) -> int:
+    """Write the quantized ``policy`` as a pack and publish it, unless ``args.skip_upload``.
+
+    The pack stays on disk when the upload fails: quantizing again can take hours.
+    """
+    out_dir = Path(tempfile.mkdtemp(prefix="openral-rskill-quant-"))
+    keep = args.keep_temp or args.skip_upload
+    try:
+        # The lerobot loader pins the dotted policy class so the runtime
+        # adapter knows how to rebuild the graph; the transformers loader has
+        # no such class, so record the loader sentinel instead.
+        policy_class_dotted = (
+            args.policy_class
+            if args.loader == "lerobot"
+            else f"transformers:{args.transformers_auto_class}"
+        )
+        _save_state(
+            policy,
+            out_dir,
+            source_repo=args.source,
+            revision=revision,
+            policy_class_dotted=policy_class_dotted,
+            scheme=args.scheme,
+            min_params=args.min_params,
+            metadata_source_repo=args.metadata_source_repo,
+            metadata_source_revision=args.metadata_source_revision,
+        )
+        _copy_source_config(args.source, out_dir, loader=args.loader)
+        # Stamp the bnb quantization_config so the Hub auto-tags the mirror
+        # (bitsandbytes / nf4 / 4-bit). Must run AFTER _copy_source_config,
+        # which brings the source's bf16 config.json into the staging dir.
+        # Gated to the transformers loader inside the function (lerobot configs
+        # reject the field — see _stamp_quantization_config).
+        _stamp_quantization_config(out_dir, scheme=args.scheme, loader=args.loader)
+        # Fail before publishing a repo whose auto_map references a
+        # trust_remote_code module that did not make it into the bundle (the
+        # molmoact2-libero-nf4 image/video_processing.py regression).
+        _verify_auto_map_complete(out_dir)
+        if args.skip_upload:
+            _add_license_files(out_dir)
+            print(f"[quantize] --skip-upload; bundle left at {out_dir}", flush=True)
+            return 0
+        assert token  # narrowed above
+        keep = True  # an upload that fails must not cost the quantized weights
+        _upload(out_dir, args.target, token=token, scheme=args.scheme)
+        keep = args.keep_temp
+        print(f"[quantize] done. Repo: https://huggingface.co/{args.target}")
+        return 0
+    finally:
+        if keep:
+            print(f"[quantize] staging dir kept: {out_dir}", flush=True)
+        else:
+            shutil.rmtree(out_dir, ignore_errors=True)
 
 
 def main() -> int:
@@ -768,6 +839,13 @@ def main() -> int:
             )
             return 1
 
+    if not args.skip_upload:
+        try:
+            _check_source_files(args.source, loader=args.loader)
+        except (ROSConfigError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+
     policy, revision = _build_policy_and_quantize(
         args.source,
         device=args.device,
@@ -779,51 +857,7 @@ def main() -> int:
         min_params=args.min_params,
     )
 
-    out_dir = Path(tempfile.mkdtemp(prefix="openral-rskill-quant-"))
-    try:
-        # The lerobot loader pins the dotted policy class so the runtime
-        # adapter knows how to rebuild the graph; the transformers loader has
-        # no such class, so record the loader sentinel instead.
-        policy_class_dotted = (
-            args.policy_class
-            if args.loader == "lerobot"
-            else f"transformers:{args.transformers_auto_class}"
-        )
-        _save_state(
-            policy,
-            out_dir,
-            source_repo=args.source,
-            revision=revision,
-            policy_class_dotted=policy_class_dotted,
-            scheme=args.scheme,
-            min_params=args.min_params,
-            metadata_source_repo=args.metadata_source_repo,
-            metadata_source_revision=args.metadata_source_revision,
-        )
-        _copy_source_config(args.source, out_dir, loader=args.loader)
-        # Stamp the bnb quantization_config so the Hub auto-tags the mirror
-        # (bitsandbytes / nf4 / 4-bit). Must run AFTER _copy_source_config,
-        # which brings the source's bf16 config.json into the staging dir.
-        # Gated to the transformers loader inside the function (lerobot configs
-        # reject the field — see _stamp_quantization_config).
-        _stamp_quantization_config(out_dir, scheme=args.scheme, loader=args.loader)
-        # Fail before publishing a repo whose auto_map references a
-        # trust_remote_code module that did not make it into the bundle (the
-        # molmoact2-libero-nf4 image/video_processing.py regression).
-        _verify_auto_map_complete(out_dir)
-        if args.skip_upload:
-            _add_license_files(out_dir)
-            print(f"[quantize] --skip-upload; bundle left at {out_dir}", flush=True)
-            return 0
-        assert token  # narrowed above
-        _upload(out_dir, args.target, token=token, scheme=args.scheme)
-        print(f"[quantize] done. Repo: https://huggingface.co/{args.target}")
-        return 0
-    finally:
-        if not args.keep_temp and not args.skip_upload:
-            shutil.rmtree(out_dir, ignore_errors=True)
-        else:
-            print(f"[quantize] staging dir kept: {out_dir}", flush=True)
+    return _save_and_upload(policy, revision, args, token=token)
 
 
 if __name__ == "__main__":  # pragma: no cover

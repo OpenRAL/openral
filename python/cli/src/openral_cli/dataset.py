@@ -18,7 +18,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Final
+from typing import Final, NoReturn
 
 import structlog
 import typer
@@ -27,7 +27,14 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 
-from openral_cli._hf_publish import IGNORE_PATTERNS, ensure_private, resolve_token
+from openral_cli._hf_publish import (
+    ensure_private,
+    is_private,
+    left_out_note,
+    only_these_files,
+    publishable_files,
+    resolve_token,
+)
 
 __all__ = ["dataset_app"]
 
@@ -200,7 +207,7 @@ def _refuse_links_and_special_files(root: Path) -> None:
             directory that cannot be listed (its files would be silently skipped).
     """
 
-    def _unreadable(exc: OSError) -> None:
+    def _unreadable(exc: OSError) -> NoReturn:
         raise ROSConfigError(
             f"cannot scan {exc.filename}: {exc.strerror}; `openral dataset push` would "
             "skip it and publish an incomplete dataset."
@@ -208,13 +215,35 @@ def _refuse_links_and_special_files(root: Path) -> None:
 
     # never follows directory links
     for dirpath, dirnames, filenames in os.walk(root, onerror=_unreadable):
+        # What is left out anyway may hold links, as a virtual environment does.
+        dirnames[:] = [name for name in dirnames if not is_private(Path(dirpath) / name)]
         for name in (*dirnames, *filenames):
             path = Path(dirpath) / name
-            if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            if is_private(path):
+                continue
+            try:
+                plain = not path.is_symlink() and (path.is_dir() or path.is_file())
+            except OSError as exc:
+                _unreadable(exc)
+            if not plain:
                 raise ROSConfigError(
                     f"{path} is a symlink or special file; `openral dataset push` uploads "
                     "regular files only. Copy the real file into the dataset instead."
                 )
+
+
+def _checked_files(root: Path, *, told: str = "") -> tuple[list[str], str]:
+    """What goes to the Hub (``publishable_files``), after refusing a tree with links.
+
+    Returns the files and the note about the others, which is printed unless it is ``told``,
+    the one that the user has seen.
+    """
+    _refuse_links_and_special_files(root)
+    uploaded, left_out, unsearched = publishable_files(root)
+    note = left_out_note(left_out, unsearched)
+    if note and note != told:
+        _console.print(note, markup=False, soft_wrap=True)
+    return uploaded, note
 
 
 def _read_info_json(root: Path) -> dict[str, object]:
@@ -394,7 +423,7 @@ def push_command(
     """
     try:
         info = _read_info_json(root)
-        _refuse_links_and_special_files(root)
+        _, told = _checked_files(root)
         resolved_repo_id = _resolve_repo_id(root, info, repo_id)
         _confirm_consent(resolved_repo_id, root, info, yes=yes)
     except ROSError as exc:
@@ -455,18 +484,18 @@ def push_command(
         f"{info.get('total_frames', '?')} frames)"
     )
     try:
-        _refuse_links_and_special_files(root)
+        uploaded, _ = _checked_files(root, told=told)
     except ROSError as exc:
         _console.print(f"[red]config error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
     try:
-        api.upload_folder(
-            folder_path=str(root),
-            repo_id=resolved_repo_id,
-            repo_type="dataset",
-            ignore_patterns=IGNORE_PATTERNS,
-            commit_message=message,
-        )
+        with only_these_files(root, uploaded) as links:
+            api.upload_folder(
+                folder_path=str(links),
+                repo_id=resolved_repo_id,
+                repo_type="dataset",
+                commit_message=message,
+            )
     except Exception as exc:
         _console.print(f"[red]upload failed:[/red] {exc}")
         raise typer.Exit(code=1) from exc
