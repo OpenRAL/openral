@@ -1,0 +1,21 @@
+name: tmp-diag
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: ros:jazzy-ros-base
+      options: --shm-size=1g --cap-add=SYS_PTRACE
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - run: |
+          uname -r; nproc
+          apt-get update -qq && apt-get install -y -qq strace > /dev/null
+      - shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          python3 -u tools/_diag/annc.py
