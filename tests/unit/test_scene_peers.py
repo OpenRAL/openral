@@ -190,7 +190,7 @@ def test_no_peers_no_check() -> None:
     require_peer_domains([], None)
 
 
-@pytest.mark.parametrize("own", [None, "", "34"])
+@pytest.mark.parametrize("own", [None, "", "  ", "34", "+34"])
 def test_bad_own_domain(own: str | None) -> None:
     with pytest.raises(ROSConfigError, match="ROS_DOMAIN_ID"):
         require_peer_domains(P, own)

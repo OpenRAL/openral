@@ -144,25 +144,37 @@ import sys, rclpy
 from openral_hal.lifecycle import ManifestHALLifecycleNode
 from rclpy.parameter import Parameter
 rclpy.init()
-robot, kind = sys.argv[1:]
+robot, kind, port = sys.argv[1:]
 if kind == "factory":  # `make_lifecycle_main`: the node has no `hal_mode`
     from openral_core import RobotDescription
     from openral_hal.lifecycle import _FactoryHALLifecycleNode
     from openral_hal.resolver import build_hal
     description = RobotDescription.from_yaml(f"robots/{robot}/robot.yaml")
     node = _FactoryHALLifecycleNode(
-        "openral_hal_" + robot, lambda: build_hal(description, mode="real"))
+        "openral_hal_" + robot,
+        lambda: build_hal(description, mode="real", transport={"port": port}))
 else:
     node = ManifestHALLifecycleNode("openral_hal_" + robot, parameter_overrides=[
         Parameter("robot_yaml", value=f"robots/{robot}/robot.yaml"),
-        Parameter("hal_mode", value=kind)])
+        Parameter("hal_mode", value=kind),
+        Parameter("port", value=port)])
 print("CONFIGURED", node.trigger_configure())
 """
 
 
-def _configure_hal(env: dict[str, str], robot: str, kind: str) -> str:
+def _no_arm(tmp_path: Path) -> str:
+    """A serial port that does not exist.
+
+    The manifest's own is ``/dev/ttyUSB0``: with an arm there, a HAL that passes the graph checks
+    would open it and can power its servos.
+    """
+    return str(tmp_path / "no-arm")
+
+
+def _configure_hal(env: dict[str, str], robot: str, kind: str, port: str = "") -> str:
+    assert port or kind == "sim", "a real HAL without a port here opens the manifest's"
     done = subprocess.run(
-        [sys.executable, "-c", _HAL, robot, kind],
+        [sys.executable, "-c", _HAL, robot, kind, port],
         env=env, cwd=_REPO, capture_output=True, text=True, timeout=90, check=False,
     )  # fmt: skip
     assert "CONFIGURED" in done.stdout, done.stdout + done.stderr
@@ -171,22 +183,28 @@ def _configure_hal(env: dict[str, str], robot: str, kind: str) -> str:
 
 @pytest.mark.parametrize("kind", ["real", "factory"])
 @pytest.mark.parametrize("rmw", _RMWS)
-def test_a_real_hal_checks_its_own_graph_before_it_opens_the_motors(rmw: str, kind: str) -> None:
+def test_a_real_hal_checks_its_own_graph_before_it_opens_the_motors(
+    rmw: str, kind: str, tmp_path: Path
+) -> None:
     """However the binding was lost, the robot does not start: not even as ROS sets a shell up."""
-    robot = "so101_follower"
-    assert "reaches other hosts" in _configure_hal(_terminal(rmw, discovery="SUBNET"), robot, kind)
+    robot, port = "so101_follower", _no_arm(tmp_path)
+    networked = _configure_hal(_terminal(rmw, discovery="SUBNET"), robot, kind, port)
+    assert "reaches other hosts" in networked and port not in networked
     env = _terminal(rmw)
-    assert "its DDS is open to the network" in _configure_hal(env, robot, kind)
+    unbound = _configure_hal(env, robot, kind, port)
+    assert "its DDS is open to the network" in unbound and port not in unbound
     bind_host_only_graph(env)
-    said = _configure_hal(env, robot, kind)  # it goes on to the (absent) motors
+    said = _configure_hal(env, robot, kind, port)
     assert "reaches other hosts" not in said and "open to the network" not in said
+    assert port in said, said  # it went on to the (absent) motors
 
 
-def test_a_vendor_link_on_loopback_does_not_hide_an_open_hal() -> None:
+def test_a_vendor_link_on_loopback_does_not_hide_an_open_hal(tmp_path: Path) -> None:
     """Both are in the HAL's process: its Cyclone DDS, and an SDK that talks to a local bridge."""
     link = "import socket; s = socket.socket(2, 2); s.bind(('127.0.0.1', 0))\n"
     env = _terminal("rmw_cyclonedds_cpp")
-    code = [sys.executable, "-c", link + _HAL, "so101_follower", "real"]
+    port = _no_arm(tmp_path)
+    code = [sys.executable, "-c", link + _HAL, "so101_follower", "real", port]
     for closed in (False, True):
         if closed:
             bind_host_only_graph(env)
@@ -196,6 +214,7 @@ def test_a_vendor_link_on_loopback_does_not_hide_an_open_hal() -> None:
         said = done.stdout + done.stderr
         assert "CONFIGURED" in said, said
         assert ("its DDS is open to the network" in said) is not closed, said
+        assert (port in said) is closed, said
 
 
 @pytest.mark.parametrize("rmw", _RMWS)
@@ -209,7 +228,7 @@ def test_a_simulated_hal_is_closed_too_unless_the_operator_opened_the_graph(rmw:
 _HAND_RUN_HAL = """
 import os, sys, rclpy, openral_hal.lifecycle as hal
 sys.argv = ["hal", "--ros-args", "-p", "robot_yaml:=robots/so101_follower/robot.yaml",
-            "-p", "hal_mode:=real"]
+            "-p", "hal_mode:=real", "-p", "port:=" + sys.argv[1]]
 hal.spin_until_shutdown = lambda node, ended: print(
     "RANGE", os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"], node.trigger_configure())
 hal.make_lifecycle_main_from_manifest("openral_hal_so101_follower")()
@@ -217,15 +236,17 @@ hal.make_lifecycle_main_from_manifest("openral_hal_so101_follower")()
 
 
 @pytest.mark.parametrize("rmw", _RMWS)
-def test_a_real_hal_run_by_hand_in_a_sourced_terminal_is_bound(rmw: str) -> None:
+def test_a_real_hal_run_by_hand_in_a_sourced_terminal_is_bound(rmw: str, tmp_path: Path) -> None:
     """Through its real entry point; only the endless spin is one configure here."""
+    port = _no_arm(tmp_path)
     done = subprocess.run(
-        [sys.executable, "-c", _HAND_RUN_HAL], env=_terminal(rmw, discovery="SUBNET"),
+        [sys.executable, "-c", _HAND_RUN_HAL, port], env=_terminal(rmw, discovery="SUBNET"),
         cwd=_REPO, capture_output=True, text=True, timeout=90, check=False,
     )  # fmt: skip
     said = done.stdout + done.stderr
     assert "RANGE LOCALHOST" in said, said
     assert "reaches other hosts" not in said and "open to the network" not in said
+    assert port in said, said
 
 
 @pytest.mark.parametrize("rmw", _RMWS)

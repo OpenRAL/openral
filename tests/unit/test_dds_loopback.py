@@ -395,6 +395,18 @@ def test_the_shipped_large_data_profile_is_replaced_by_its_bound_twin() -> None:
     assert env["FASTRTPS_DEFAULT_PROFILES_FILE"] == str(FASTDDS_HOST_ONLY_PROFILE)
 
 
+def test_an_operators_bound_profile_with_a_name_of_ours_is_kept(tmp_path: Path) -> None:
+    own = tmp_path / FASTDDS_HOST_ONLY_PROFILE.name
+    own.write_text(FASTDDS_HOST_ONLY_PROFILE.read_text() + "<!-- this site -->\n")
+    env = _host_only(_FAST, FASTRTPS_DEFAULT_PROFILES_FILE=str(own))
+    bind_host_only_graph(env)
+    assert env["FASTRTPS_DEFAULT_PROFILES_FILE"] == str(own)
+    assert f"FASTRTPS_DEFAULT_PROFILES_FILE={own} " in scope_prefix(env)
+    ours = _host_only(_FAST)
+    bind_host_only_graph(ours)
+    assert "FASTRTPS_DEFAULT_PROFILES_FILE" not in scope_prefix(ours)
+
+
 def test_the_bound_profile_is_the_large_data_profile_plus_the_white_list() -> None:
     def canonical(path: Path, *, drop: str = "") -> str:
         root = ET.parse(path).getroot()
@@ -509,6 +521,26 @@ def test_a_printed_command_carries_the_operators_own_cyclone_config() -> None:
     ours = _host_only(_CYCLONE)
     bind_host_only_graph(ours)
     assert "CYCLONEDDS_URI" not in scope_prefix(ours)
+
+
+def test_a_printed_command_carries_the_discovery_server_and_the_operators_profile() -> None:
+    """Without the server the command would bind itself to this host and miss the robot."""
+    env = _host_only(
+        _FAST, ROS_DISCOVERY_SERVER="10.0.0.2:11811", FASTRTPS_DEFAULT_PROFILES_FILE="/etc/site.xml"
+    )
+    printed = f"export {scope_prefix(env)}"
+    assert _in_a_shell(printed, "ROS_DISCOVERY_SERVER") == "10.0.0.2:11811"
+    assert _in_a_shell(printed, "FASTRTPS_DEFAULT_PROFILES_FILE") == "/etc/site.xml"
+    assert _in_a_shell(printed, "OPENRAL_ALLOW_NETWORK_ROS") == "1"
+
+
+def test_a_refused_scope_leaves_the_environment_as_it_was() -> None:
+    env = {"RMW_IMPLEMENTATION": "rmw_connextdds", "ROS_SECURITY_ENABLE": "false"}
+    before = dict(env)
+    for robot in (None, "openarm"):
+        with pytest.raises(ROSConfigError):
+            join_robot_scope(env, robot_id=robot)
+        assert env == before
 
 
 def test_a_hand_run_launch_binds_and_says_what_other_terminals_need(

@@ -451,7 +451,8 @@ def _spawn_child(
         msg = f"`openral dashboard --inprocess`: command not found: {cmd[0]!r}"
         raise FileNotFoundError(msg)
     env = dict(os.environ if env is None else env)
-    for name in credential_variables():  # a token is for the collector that was set, not this one
+    # A token is for the collector that was set, not this one.
+    for name in credential_variables(env):
         env.pop(name, None)
     child_host = "127.0.0.1" if host in {"0.0.0.0", "::", ""} else host
     env["OTEL_EXPORTER_OTLP_ENDPOINT"] = f"http://{child_host}:{port}"

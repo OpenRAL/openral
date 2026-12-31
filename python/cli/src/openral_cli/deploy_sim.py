@@ -72,7 +72,7 @@ from openral_core.code_refs import import_code_ref
 from openral_core.dds_loopback import (
     FASTDDS_PROFILES_ENV,
     FASTDDS_SKIP_DEFAULT_ENV,
-    own_cyclone_uri,
+    own_dds_configuration,
 )
 from openral_core.exceptions import (
     ROSCapabilityMismatch,
@@ -91,7 +91,6 @@ from rich.console import Console
 from rich.markup import escape
 
 from openral_cli._cyclone import (
-    CYCLONE_CONFIG,
     CYCLONEDDS_URI_ENV,
     apply_cyclone_config,
     missing_cyclone_settings,
@@ -2848,8 +2847,7 @@ def _print_ros_scope(env: Mapping[str, str], *, hal_mode: str = "sim", robot_id:
     from openral_cli._dds_scope import SIM_DOMAIN_ID, real_domain_id  # reason: deferred
 
     scope = {k: env[k].strip() for k in ROS_SCOPE_VARS if env.get(k, "").strip()}
-    if (own := own_cyclone_uri(env.get(CYCLONEDDS_URI_ENV, ""))) not in ("", CYCLONE_CONFIG):
-        scope[CYCLONEDDS_URI_ENV] = own  # OpenRAL's own is set by every ``openral`` command
+    scope |= own_dds_configuration(env)
     shown = {"ROS_DOMAIN_ID": "0 (unset)", **scope}
     if scope.get("ROS_LOCALHOST_ONLY") != "1":  # it overrides the range, as in rcl
         shown.setdefault("ROS_AUTOMATIC_DISCOVERY_RANGE", "SUBNET (unset)")

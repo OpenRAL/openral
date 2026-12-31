@@ -60,6 +60,7 @@ __all__ = [
     "bind_launch_graph",
     "bind_robot_graph",
     "own_cyclone_uri",
+    "own_dds_configuration",
     "require_closed_launch_graph",
     "require_loopback_sockets",
     "scope_prefix",
@@ -363,7 +364,8 @@ def bind_launch_graph(env: MutableMapping[str, str], *, launch: str) -> None:
     ``openral deploy`` binds the environment it launches with, so there this does
     nothing. A hand run gets the binding here, before the launch composes a node,
     and prints what every other terminal needs: one without it cannot reach the
-    robot on Cyclone DDS, not even to stop it.
+    robot on Cyclone DDS, not even to stop it. A hand run needs the Python that has OpenRAL:
+    ``uv run python "$(which ros2)" launch <package> <file>``; plain ``ros2`` uses the system's.
 
     Args:
         env: The launch's own ``os.environ``; its nodes inherit it.
@@ -400,6 +402,29 @@ def bind_launch_graph(env: MutableMapping[str, str], *, launch: str) -> None:
         )
 
 
+def own_dds_configuration(env: Mapping[str, str]) -> dict[str, str]:
+    """The DDS configuration in ``env`` that is the operator's, not OpenRAL's.
+
+    Its ``<Tag>`` or peers decide who hears a command, so a printed command has to carry it.
+    OpenRAL's own is set by every ``openral`` command.
+
+    Example:
+        >>> own_dds_configuration({"FASTRTPS_DEFAULT_PROFILES_FILE": "/etc/site.xml"})
+        {'FASTRTPS_DEFAULT_PROFILES_FILE': '/etc/site.xml'}
+        >>> own_dds_configuration({"CYCLONEDDS_URI": CYCLONE_CONFIG})
+        {}
+    """
+    own: dict[str, str] = {}
+    if (uri := own_cyclone_uri(env.get(CYCLONEDDS_URI_ENV, ""))) not in ("", CYCLONE_CONFIG):
+        own[CYCLONEDDS_URI_ENV] = uri
+    profile = env.get(FASTDDS_PROFILES_ENV, "").strip()
+    # One of our names is ours too, unless it is a bound file elsewhere: that one stays in use.
+    kept = Path(profile) != FASTDDS_HOST_ONLY_PROFILE and not _fastdds_leaves_host(Path(profile))
+    if profile and (kept or Path(profile).name not in _OUR_FASTDDS_PROFILES):
+        own[FASTDDS_PROFILES_ENV] = profile
+    return own
+
+
 def scope_prefix(env: Mapping[str, str]) -> str:
     """What picks ``env``'s ROS graph, as an assignment prefix for an ``openral`` command.
 
@@ -414,8 +439,7 @@ def scope_prefix(env: Mapping[str, str]) -> str:
         del scope["ROS_AUTOMATIC_DISCOVERY_RANGE"]
     if networked_ros_scope(env) is not None:
         scope[ALLOW_NETWORK_ROS_ENV] = "1"  # without it the command would confine itself
-    if (own := own_cyclone_uri(env.get(CYCLONEDDS_URI_ENV, ""))) not in ("", CYCLONE_CONFIG):
-        scope[CYCLONEDDS_URI_ENV] = own  # its <Tag> or peers decide who hears the command
+    scope |= own_dds_configuration(env)
     return "".join(f"{key}={shlex.quote(value)} " for key, value in scope.items())
 
 
@@ -556,9 +580,11 @@ def _cyclone_config_text(uri: str) -> str:
 def _bound_fastdds_profile(value: str) -> str:
     """The profile to load: the shipped one, or the operator's when it is bound already."""
     path = Path(value.strip())
-    if not value.strip() or path.name in _OUR_FASTDDS_PROFILES:
+    if not value.strip():
         return str(FASTDDS_HOST_ONLY_PROFILE)
     problem = _fastdds_leaves_host(path)
+    if problem is not None and path.name in _OUR_FASTDDS_PROFILES:
+        return str(FASTDDS_HOST_ONLY_PROFILE)
     if problem is not None:
         raise ROSConfigError(
             f"{FASTDDS_PROFILES_ENV}={value} would open this robot's DDS on the network "

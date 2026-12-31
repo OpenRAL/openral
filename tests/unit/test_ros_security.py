@@ -95,6 +95,10 @@ def test_a_base_topic_of_the_hal_itself_is_protected_too() -> None:
     ).model_dump(mode="json")
     raw["hal"]["parameters"]["defaults"] = {"cmd_vel_topic": "/base/twist"}
     assert base_command_topics(RobotDescription.model_validate(raw)) == ["/base/twist"]
+    for private in ("~/twist", "{node}/twist"):  # ROS puts the HAL's own name there
+        raw["hal"]["parameters"]["defaults"] = {"cmd_vel_topic": private}
+        with pytest.raises(ROSConfigError, match="depends on the name of the node"):
+            base_command_topics(RobotDescription.model_validate(raw))
 
 
 def test_a_keystore_older_than_the_twist_rule_is_named(
@@ -105,6 +109,7 @@ def test_a_keystore_older_than_the_twist_rule_is_named(
         "/platform/checked_twist"
     ]
     assert unprotected_command_topics(env, ["/openral/safe_action"]) == []
+    assert unprotected_command_topics(env, ["/base/commands"]) == []  # by the rule "rt/*/commands"
     assert unprotected_command_topics({**env, "ROS_SECURITY_ENABLE": "false"}, ["/x"]) == []
     env["ROS_SECURITY_KEYSTORE"] = "/nowhere"
     with pytest.raises(ROSConfigError, match="cannot read"):

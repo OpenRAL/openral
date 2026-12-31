@@ -14,6 +14,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -68,12 +69,22 @@ rclpy.spin(node)
 """
 
 
-def _until_says(peer: subprocess.Popen[str], word: str) -> None:
-    assert peer.stdout is not None
-    for line in peer.stdout:
-        if line.strip() == word:
-            return
-    pytest.fail(f"the kernel never reported {word}")
+def _until_says(peer: subprocess.Popen[str], word: str, within_s: float = 90.0) -> None:
+    """Fails at the deadline too; the caller then ends ``peer``, and with it the reader."""
+    output, said = peer.stdout, threading.Event()
+    assert output is not None
+
+    def read() -> None:
+        for line in output:
+            if line.strip() == word:
+                said.set()
+                return
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(within_s)
+    if not said.is_set():
+        pytest.fail(f"the kernel never reported {word} (within {within_s:g} s)")
 
 
 def test_openral_estop_stops_the_named_robot_or_says_it_did_not() -> None:

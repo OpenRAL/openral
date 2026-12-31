@@ -111,9 +111,9 @@ bridge's `AMENT_PREFIX_PATH`. A package found neither way shows as
 #    a terminal without this line finds nothing on Cyclone DDS.
 eval "$(openral deploy env --robot <robot_id>)"
 # 3. Launch the bridge:
-ros2 launch openral_foxglove_bringup foxglove.launch.py
+uv run python "$(which ros2)" launch openral_foxglove_bringup foxglove.launch.py
 #    against a sim that publishes /clock:
-ros2 launch openral_foxglove_bringup foxglove.launch.py use_sim_time:=true
+uv run python "$(which ros2)" launch openral_foxglove_bringup foxglove.launch.py use_sim_time:=true
 ```
 
 Then open **https://app.foxglove.dev** (or the desktop app) →
@@ -226,11 +226,11 @@ launched by the CLI, opt in to a `robot_state_publisher` here (turns
 `/joint_states` + URDF → `/tf` + `/robot_description`):
 
 ```bash
-ros2 launch openral_foxglove_bringup foxglove.launch.py \
+uv run python "$(which ros2)" launch openral_foxglove_bringup foxglove.launch.py \
   with_robot_state_publisher:=true \
   robot_description_urdf:=/path/to/robot.urdf
 # Standalone (no sim) — also synthesise /joint_states (zeros):
-ros2 launch openral_foxglove_bringup foxglove.launch.py \
+uv run python "$(which ros2)" launch openral_foxglove_bringup foxglove.launch.py \
   with_robot_state_publisher:=true with_joint_state_publisher:=true \
   robot_description_urdf:=/path/to/robot.urdf
 ```
@@ -251,7 +251,7 @@ natively in the Image panel). The `/compressed` topics are on the Bucket-1
 allowlist:
 
 ```bash
-ros2 launch openral_foxglove_bringup foxglove.launch.py \
+uv run python "$(which ros2)" launch openral_foxglove_bringup foxglove.launch.py \
   republish_compressed:=true \
   compressed_camera_topics:="/openral/cameras/base/image /openral/cameras/left_wrist/image"
 ```
@@ -298,7 +298,7 @@ so these topics are live on any deploy that has Foxglove on. Standalone
 (pairing with `foxglove.launch.py`, or against a graph you brought up yourself):
 
 ```bash
-ros2 launch openral_foxglove_bringup bucket2.launch.py
+uv run python "$(which ros2)" launch openral_foxglove_bringup bucket2.launch.py
 ```
 
 The conversion math lives in pure, unit-tested functions.
@@ -310,9 +310,9 @@ scoped by the same allowlist (the safety/e-stop/action topics are **not**
 recorded):
 
 ```bash
-ros2 launch openral_foxglove_bringup record.launch.py output_dir:=my_session
+uv run python "$(which ros2)" launch openral_foxglove_bringup record.launch.py output_dir:=my_session
 # under a sim that publishes /clock:
-ros2 launch openral_foxglove_bringup record.launch.py use_sim_time:=true
+uv run python "$(which ros2)" launch openral_foxglove_bringup record.launch.py use_sim_time:=true
 # (nothing is recorded until the first /clock)
 ```
 
@@ -322,7 +322,7 @@ Without `output_dir` the bag goes to `openral_foxglove_mcap_<start time>/`. An
 ## Escape hatch (debug only)
 
 ```bash
-ros2 launch openral_foxglove_bringup foxglove.launch.py expose_all_topics:=true
+uv run python "$(which ros2)" launch openral_foxglove_bringup foxglove.launch.py expose_all_topics:=true
 ```
 
 Drops the Bucket-1 allowlist and exposes every topic **read-only**. It does

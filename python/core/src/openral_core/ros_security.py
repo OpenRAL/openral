@@ -21,6 +21,7 @@ import email.message
 import os
 import xml.etree.ElementTree as ET
 from collections.abc import Collection, Iterator, Mapping, MutableMapping, Sequence
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -275,10 +276,12 @@ def unprotected_command_topics(env: Mapping[str, str], topics: Sequence[str]) ->
         signed = enclaves / enclave.lstrip("/") / "permissions.p7s"
         try:
             rules = _signed_xml(signed).iterfind(".//deny_rule/publish/topics/topic")
-            denied = {rule.text for rule in rules}
+            denied = {rule.text or "" for rule in rules}  # patterns, as DDS matches them
         except (OSError, ET.ParseError, ValueError) as exc:
             raise ROSConfigError(f"cannot read {signed}: {exc}") from exc
-        open_topics.update(topic for topic in topics if f"rt{topic}" not in denied)
+        open_topics.update(
+            topic for topic in topics if not any(fnmatchcase(f"rt{topic}", d) for d in denied)
+        )
     return sorted(open_topics)
 
 
@@ -540,6 +543,10 @@ def base_command_topics(description: RobotDescription) -> list[str]:
     Each is the ``cmd_vel_topic`` of ``hal.parameters`` or of a part in it
     (``PlatformBaseHAL``). One that only a scene sets is not in the manifest and not here.
 
+    Raises:
+        ROSConfigError: A topic is named after the HAL's node (``~/cmd_vel``, ``{node}/cmd_vel``).
+            A rule for the name as written would protect another topic than the base listens to.
+
     Example:
         >>> from openral_core import RobotDescription
         >>> base_command_topics(RobotDescription.from_yaml("robots/openamrobot_v2/robot.yaml"))
@@ -551,7 +558,13 @@ def base_command_topics(description: RobotDescription) -> list[str]:
     items = parts if isinstance(parts, list) else []
     params = [defaults, *(part.get("params") for part in items if isinstance(part, dict))]
     topics = [p.get("cmd_vel_topic") for p in params if isinstance(p, dict)]
-    return [f"/{topic.lstrip('/')}" for topic in topics if isinstance(topic, str) and topic]
+    names = [topic for topic in topics if isinstance(topic, str) and topic]
+    if private := [name for name in names if "~" in name or "{" in name]:
+        raise ROSConfigError(
+            f"cmd_vel_topic {private[0]!r} depends on the name of the node that uses it, so SROS2 "
+            "cannot protect it. Write the whole topic name, such as /base/cmd_vel."
+        )
+    return [f"/{name.lstrip('/')}" for name in names]
 
 
 def render_sros2_policy(

@@ -573,9 +573,18 @@ def _stop_until_confirmed(
         nonlocal status
         status = KernelStatus(status.received + 1, bool(msg.latched), int(msg.stop_epoch))
 
+    released = False
+
+    def on_cleared(msg: Any) -> None:  # noqa: ANN401  # reason: a ROS message, imported below
+        nonlocal released
+        released = released or ack.by_release(int(msg.stop_epoch), str(msg.reason))
+
     deaf = ""
     try:
-        from openral_msgs.msg import SafetyStatus  # noqa: PLC0415  # reason: after the stop
+        from openral_msgs.msg import (  # noqa: PLC0415  # reason: after the stop
+            EstopCleared,
+            SafetyStatus,
+        )
 
         node.create_subscription(  # type: ignore[attr-defined]  # reason: node is object
             SafetyStatus,
@@ -587,6 +596,9 @@ def _stop_until_confirmed(
                 depth=10,
             ),
         )
+        node.create_subscription(  # type: ignore[attr-defined]  # reason: node is object
+            EstopCleared, CLEARED_TOPIC, on_cleared, qos
+        )
     except Exception as exc:  # reason: a terminal that cannot hear the kernel still stops it
         deaf = (
             f"sent for {wait_s:g} s, but this terminal cannot hear "
@@ -595,10 +607,17 @@ def _stop_until_confirmed(
         )
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
-        pub.publish(Empty())  # idempotent: a latch
-        executor.spin_once(timeout_sec=0.05)
-        if ack.by(status):
+        # All that has arrived is read before the next repeat: after a pause of this process, one
+        # more stop would undo the reset of a person who was quicker.
+        confirmed = False
+        for timeout_s in (0.05, *[0.0] * 20):
+            executor.spin_once(timeout_sec=timeout_s)
+            confirmed = confirmed or ack.by(status)
+        if released:
+            return used, "the kernel took a stop, but a reset has released it since: it can move"
+        if confirmed:
             return used, ""
+        pub.publish(Empty())  # idempotent: a latch
     if deaf:
         return used, deaf
     receivers = subscribers_of(node, _ESTOP_TOPIC)

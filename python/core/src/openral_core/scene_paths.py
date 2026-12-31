@@ -116,7 +116,7 @@ def require_peer_domains(peers: list[ScenePeer], own_domain: str | None) -> None
     """
     if not peers:
         return
-    if not own_domain:
+    if not own_domain or not own_domain.strip():
         raise ROSConfigError(
             f"{SCENE_PEERS_ENV} lists peers, so this robot needs its own exported "
             "ROS_DOMAIN_ID (a hashed default would not be distinct from theirs)."

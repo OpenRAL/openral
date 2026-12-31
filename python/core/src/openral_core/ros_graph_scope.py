@@ -65,6 +65,7 @@ ROS_SCOPE_VARS: Final[tuple[str, ...]] = (
     "ROS_LOCALHOST_ONLY",
     "ROS_AUTOMATIC_DISCOVERY_RANGE",
     "ROS_STATIC_PEERS",
+    "ROS_DISCOVERY_SERVER",
     "ROS_SECURITY_ENABLE",
     "ROS_SECURITY_STRATEGY",
     "ROS_SECURITY_KEYSTORE",
@@ -145,13 +146,14 @@ def ros_domain(env: Mapping[str, str]) -> str:
     for a domain (rcl reads the ``4`` of ``4_3``, and ``08`` as 0).
 
     Example:
-        >>> [ros_domain({"ROS_DOMAIN_ID": text}) for text in ("", "31", "0156", "0x9c", "4_3")]
+        >>> [ros_domain({"ROS_DOMAIN_ID": text}) for text in ("", "+31", "0156", "0x9c", "4_3")]
         ['0', '31', '110', '156', '4_3']
     """
     text = (env.get("ROS_DOMAIN_ID") or "").strip() or "0"
-    if not re.fullmatch(r"0[0-7]*|[1-9][0-9]*|0[xX][0-9a-fA-F]+", text):
+    digits = text.removeprefix("+")
+    if not re.fullmatch(r"0[0-7]*|[1-9][0-9]*|0[xX][0-9a-fA-F]+", digits):
         return text
-    return str(int(text, 8 if text.isdigit() and text[0] == "0" else 0))
+    return str(int(digits, 8 if digits.isdigit() and digits[0] == "0" else 0))
 
 
 def discovery_range_is_ros_default(env: Mapping[str, str]) -> bool:

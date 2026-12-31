@@ -20,8 +20,8 @@ declares a lidar (`has_lidar`) **or** vision SLAM (`has_vision_slam`); the deplo
 forwards the resolved `slam_backend`. Standalone:
 
 ```bash
-ros2 launch openral_nav2_bringup nav2.launch.py slam_backend:=lidar    # /scan
-ros2 launch openral_nav2_bringup nav2.launch.py slam_backend:=visual   # /map
+uv run python "$(which ros2)" launch openral_nav2_bringup nav2.launch.py slam_backend:=lidar    # /scan
+uv run python "$(which ros2)" launch openral_nav2_bringup nav2.launch.py slam_backend:=visual   # /map
 ```
 
 Beside a running deploy, first run `eval "$(openral deploy env --robot <robot_id>)"` in that

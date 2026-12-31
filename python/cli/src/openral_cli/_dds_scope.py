@@ -531,7 +531,7 @@ def join_robot_scope(env: MutableMapping[str, str], *, robot_id: str | None) -> 
             exported or (real_domain_id(robot_id) if robot_id else SIM_DOMAIN_ID),
             robot_hal=hal_node_name(robot_id) if robot_id else None,
         )
-    before = {name: env[name] for name in found if name in env}
+    before = dict(env)
     env.update(found)
     try:
         if robot_id:
@@ -539,7 +539,7 @@ def join_robot_scope(env: MutableMapping[str, str], *, robot_id: str | None) -> 
         else:
             confine_sim_scope(env)
     except ROSConfigError:
-        for name in found:
+        for name in set(env) - set(before):
             del env[name]
         env.update(before)
         raise

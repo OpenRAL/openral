@@ -27,16 +27,16 @@ Normally started by the deploy graph when the robot declares a lidar
 
 ```bash
 # lidar backend — needs ros-${ROS_DISTRO}-slam-toolbox + a /scan
-ros2 launch openral_slam_bringup slam_toolbox.launch.py
+uv run python "$(which ros2)" launch openral_slam_bringup slam_toolbox.launch.py
 
 # visual backend — needs the operator's NVIDIA Isaac ROS install
 # (isaac_ros_visual_slam) + rectified camera streams
-ros2 launch openral_slam_bringup cuvslam.launch.py
+uv run python "$(which ros2)" launch openral_slam_bringup cuvslam.launch.py
 
 # occupancy for Nav2 (visual) — needs nvblox_ros + a depth stream.
 # Pass robot_yaml so the prefilter derives the floor-excluded body-height
 # band from the robot's footprint/collision/link measurements + live TF.
-ros2 launch openral_slam_bringup nvblox.launch.py robot_yaml:=/abs/path/to/robots/<id>/robot.yaml
+uv run python "$(which ros2)" launch openral_slam_bringup nvblox.launch.py robot_yaml:=/abs/path/to/robots/<id>/robot.yaml
 ```
 
 Beside a running deploy, first run `eval "$(openral deploy env --robot <robot_id>)"` in that
@@ -102,7 +102,7 @@ path and no raw-image undistortion — for those, use `cuvslam.launch.py`.
 #   https://github.com/nvidia-isaac/cuVSLAM/releases  (v16.0.0+)
 uv pip install ./cuvslam-16.0.0+cu13-cp312-abi3-manylinux_2_39_x86_64.whl
 
-ros2 launch openral_slam_bringup pycuvslam.launch.py
+uv run python "$(which ros2)" launch openral_slam_bringup pycuvslam.launch.py
 ```
 
 > If the host also has the apt Isaac ROS stack installed, make sure the

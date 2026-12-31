@@ -145,6 +145,15 @@ class TestDeployHint:
         deploy_sim._print_ros_scope(env, hal_mode=hal_mode, robot_id="openarm")
         return capsys.readouterr().out
 
+    def test_the_stop_command_names_the_discovery_server(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        env = {"ROS_DOMAIN_ID": "43", "ROS_DISCOVERY_SERVER": "10.0.0.2:11811"}
+        lines = self._printed(env, "real", capsys).splitlines()
+        (stop,) = (line for line in lines if "to stop the robot" in line)
+        assert "ROS_DISCOVERY_SERVER=10.0.0.2:11811" in stop
+        assert "OPENRAL_ALLOW_NETWORK_ROS=1" in stop
+
     def test_a_real_robot_on_its_derived_domain_gets_the_hint(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:

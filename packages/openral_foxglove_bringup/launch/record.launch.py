@@ -7,9 +7,9 @@ recorded session can be replayed offline in Foxglove (File > Open Local File
 
 Usage::
 
-    ros2 launch openral_foxglove_bringup record.launch.py
-    ros2 launch openral_foxglove_bringup record.launch.py output_dir:=my_session
-    ros2 launch openral_foxglove_bringup record.launch.py use_sim_time:=true
+    uv run python "$(which ros2)" launch openral_foxglove_bringup record.launch.py
+    ... record.launch.py output_dir:=my_session
+    ... record.launch.py use_sim_time:=true
 
 Read-only — publishes/commands nothing. Scope mirrors the Bucket-1 allowlist:
 safety/e-stop/action topics (``/openral/estop``, ``/openral/safe_action``,

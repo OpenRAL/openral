@@ -18,7 +18,7 @@ Safety choices vs the upstream ``foxglove_bridge_launch.xml`` defaults
 invisible. Feasibility spike; graduating past prototype needs safety-WG
 sign-off.
 
-Run: ``ros2 launch openral_foxglove_bringup foxglove.launch.py``, then open
+Run: ``uv run python "$(which ros2)" launch openral_foxglove_bringup foxglove.launch.py``, then open
 https://app.foxglove.dev → Open connection → Foxglove WebSocket →
 ws://localhost:8765 → import ``config/openral_layout.json``.
 """

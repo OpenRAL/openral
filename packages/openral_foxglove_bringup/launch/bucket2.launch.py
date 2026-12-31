@@ -13,7 +13,7 @@ compose them with ``IncludeLaunchDescription`` or run them together
 with ``ros2 launch`` as separate processes.
 
 Run:
-    ros2 launch openral_foxglove_bringup bucket2.launch.py
+    uv run python "$(which ros2)" launch openral_foxglove_bringup bucket2.launch.py
 """
 
 from __future__ import annotations

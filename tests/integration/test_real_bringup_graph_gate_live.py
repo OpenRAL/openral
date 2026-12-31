@@ -23,7 +23,7 @@ import re
 import sys
 import traceback
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -36,8 +36,9 @@ from openral_core.exceptions import ROSConfigError
 
 _REPO = Path(__file__).resolve().parents[2]
 _SCOPE_MODULE = "openral_core.ros_graph_scope"
-#: The gate itself, captured before any test wraps it.
+#: The gate and the binding themselves, captured before any test wraps them.
 _GATE = ros_graph_scope.require_host_confined_real_bringup
+_BIND = dds_loopback.bind_launch_graph
 #: What a walk past the gate may stop on: a vendor package this host lacks, the G1's
 #: S0 LEAPP bundle, which is built on the robot's own host
 #: (``openral_hal.unitree_s0_policy.resolve_leapp_config``), or the Unitree launch's
@@ -102,27 +103,21 @@ def _walk_past_the_gate(
 ) -> None:
     """Walk ``launch`` (by hand, or as ``deploy_e2e`` includes it) through its scope gate.
 
-    The gate must run once and return, then the loopback binding, and anything raised later must be
-    :data:`_PAST_THE_GATE`, never from the gate. The launch is loaded fresh, so the module
-    binds the counting wrapper whether it imports the gate at load or at launch time.
+    The gate must run once and return, then the loopback binding, then any process, and anything
+    raised later must be :data:`_PAST_THE_GATE`, never from the gate. The launch is loaded fresh,
+    so the module binds the recording wrappers whether it imports them at load or at launch time.
     """
-    calls: list[str] = []
+    events: list[Any] = []  # what returned, and the processes reached, in one order
 
     def gate(name: str, env: Mapping[str, str], *, included_by_deploy: bool) -> None:
-        calls.append(name)
         _GATE(name, env, included_by_deploy=included_by_deploy)
+        events.append(("gate", name))
 
-    bound: list[str] = []
+    def bind(env: MutableMapping[str, str], *, launch: str) -> None:
+        _BIND(env, launch=launch)
+        events.append(("bind", launch))
+
     monkeypatch.setattr(ros_graph_scope, "require_host_confined_real_bringup", gate)
-
-    def bind(env: Mapping[str, str], *, launch: str) -> None:
-        """The binding, undone after the test. The launch then checks its sockets."""
-        bound.append(launch)
-        scoped = dict(env)
-        dds_loopback.bind_host_only_graph(scoped)
-        for name in scoped.keys() - env.keys():
-            monkeypatch.setenv(name, scoped[name])
-
     monkeypatch.setattr(dds_loopback, "bind_launch_graph", bind)
     description = (
         _included(launch)
@@ -130,13 +125,14 @@ def _walk_past_the_gate(
         else _helpers().import_launch_module(launch).generate_launch_description()
     )
     try:
-        _walk(description, [])
+        _walk(description, events)
     except Exception as exc:  # reason: package lookup raises launch/ament-specific types
         frames = [f.filename for f in traceback.extract_tb(exc.__traceback__)]
         assert not any(f.endswith("ros_graph_scope.py") for f in frames), exc
         assert _PAST_THE_GATE.search(str(exc)), exc
-    assert len(calls) == 1, f"the scope gate ran {len(calls)} times, not once"
-    assert bound == calls, "its nodes would keep DDS sockets on the network"
+    package = launch.parent.parent.name
+    assert events[:2] == [("gate", package), ("bind", package)], events
+    assert not any(isinstance(event, tuple) for event in events[2:]), "gated or bound twice"
 
 
 def _included(launch: Path) -> Any:  # reason: LaunchDescription
