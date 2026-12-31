@@ -257,7 +257,7 @@ def test_a_robot_whose_keystore_is_in_a_container_is_refused_with_the_way_out(
 ) -> None:
     """Root on the host reads a container's processes, but its keystore path is not the host's."""
     if subprocess.run(["unshare", "-rm", "true"], capture_output=True, check=False).returncode:
-        pytest.skip("this host allows no user and mount namespace")
+        pytest.skip("lacks the Linux rights for a user and mount namespace")
     domain = _dds_scope.real_domain_id("openarm")
     keys = tmp_path / "keys"  # inside the namespace: a mount of its own, as in a container
     keys.mkdir()

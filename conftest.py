@@ -34,6 +34,7 @@ import pathlib
 import re
 import signal
 import socket
+import subprocess
 import sys
 import warnings
 from collections.abc import Iterator, Sequence
@@ -200,6 +201,20 @@ def _release_ros_nodes() -> list[str]:
         with contextlib.suppress(AttributeError, RuntimeError, ValueError):
             waitable.destroy()
     return running
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _no_dead_program_keeps_shared_memory() -> Iterator[None]:
+    """Free what killed Fast DDS programs left in ``/dev/shm``, where docker-build asks for it.
+
+    That is 17 MB each with OpenRAL's profile: the files of one shard left 1.3 GB in its 1 GB,
+    and the next program failed with "Failed to create segment: No such file or directory"
+    (no space left, in Boost's words). Fast DDS's cleaner takes only what nobody has locked.
+    Off elsewhere: a program that starts at that moment has made its lock file but not locked it.
+    """
+    yield
+    if os.environ.get("OPENRAL_TEST_CLEAN_SHM") == "1":
+        subprocess.run(["fastdds", "shm", "clean"], check=True, stdout=subprocess.DEVNULL)
 
 
 @pytest.fixture(autouse=True, scope="module")
