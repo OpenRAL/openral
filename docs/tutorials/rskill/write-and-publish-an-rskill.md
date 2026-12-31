@@ -227,6 +227,24 @@ stamped into the model card.
   publishes a premium rSkill: a public repo whose files sit behind Hugging Face
   manual access approval, set and verified before any upload. Other flags:
   `--fix-name`, `--token`.
+- **Secrets and clutter stay off the Hub.** The publisher leaves out virtual environments, `.git`,
+  caches and files that are secrets by name for certain, such as `.env`, `prod.env`, `*.key`,
+  `*.der`, `id_rsa`, `credentials.json` and their backups. It lists them, in the dry run too. If
+  one was published before, it is still on the Hub: replace the secret it holds.
+- **What may be a secret stops the publish.** Nothing goes up while the package has one of these,
+  and the error names the file:
+    - a link that leads out of the package or to a left-out file;
+    - a text-like file (`.txt`, `.json`, `.yaml`, `.csv`, `.log` and the like, or no extension)
+      with a word such as `secret`, `credentials`, `password`, `api_key` or `token` in its name,
+      or in a folder such as `secrets/`. Tokenizer files are fine. Rename a file that is harmless;
+    - a file up to 1 MiB that holds a private key or a token of Hugging Face, AWS, GitHub, GitLab,
+      Anthropic, OpenAI, OpenRouter, NVIDIA or Google.
+- **What the publisher can't see.** It does not search files over 1 MiB. It names them, except
+  weights, meshes, images, sound and video. It does not know other passwords or keys in a file with
+  an ordinary name, or what a `.zip`, `.tar` or other compressed file holds, or that a file is a
+  hard link to a file elsewhere. Check those yourself.
+- **A republish does not remove files.** A file you deleted locally stays in the Hub repo until
+  you delete it there, and in the repo's history after that.
 - **`license: gemma` packages carry the Gemma terms.** The publisher adds
   `LICENSE_GEMMA.txt` and `Notice.txt`, which the Gemma Terms of Use require with every
   distribution. Your own files of the same name win, and so do the ones the Hub repo already

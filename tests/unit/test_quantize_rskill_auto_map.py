@@ -16,6 +16,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import torch
+from huggingface_hub import close_session
+from huggingface_hub.errors import HfHubHTTPError
+
+from tests.unit.fakes.fake_hub import use_hub
+from tests.unit.fakes.fake_publish_hub import PublishHub, fake_publish_hub
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -212,3 +218,44 @@ def test_a_quantized_openvla_model_is_llama2_whatever_its_card_says(
     quantize_rskill._add_license_files(tmp_path)
     assert [e["license"] for e in events] == ["llama2"]
     assert ("WARNING" in capsys.readouterr().out) is (license_id == "mit")
+
+
+def test_a_doubtful_source_stops_it_early_and_a_failed_upload_keeps_the_pack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Both cost hours of work: the refusal came after it, and the pack was deleted."""
+    source, repo = tmp_path / "source", "test/pack"
+    source.mkdir()
+    _write(source, "config.json", {})
+    _write(source, "api_key.json", {})
+    built = []
+
+    def build(*args: object, **kwargs: object) -> tuple[torch.nn.Module, str]:
+        built.append(args)
+        return torch.nn.Linear(2, 2), "main"
+
+    # Quantizing itself needs OpenRAL Pro and a GPU; everything after it is real.
+    monkeypatch.setattr("openral_rskill.quantization_gate.require_pro_for_dtype", lambda *a, **k: 0)
+    monkeypatch.setattr(quantize_rskill, "_build_policy_and_quantize", build)
+    monkeypatch.setattr(quantize_rskill, "_resolve_policy_class", lambda name: torch.nn.Linear)
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    monkeypatch.setenv("HF_TOKEN", "hf_test")
+    argv = ["quantize_rskill", "--source", str(source), "--target", repo, "--device", "cpu"]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert quantize_rskill.main() == 1
+    assert "'api_key.json'" in capsys.readouterr().err
+    assert built == []
+
+    (source / "api_key.json").unlink()
+    with fake_publish_hub(repo, PublishHub(private=False, refused_file="config.json")) as hub:
+        use_hub(hub.url, tmp_path / "hub", monkeypatch)
+        with pytest.raises(HfHubHTTPError):
+            quantize_rskill.main()
+        (pack,) = tmp_path.glob("openral-rskill-quant-*")
+        assert (pack / "model.safetensors").is_file()
+        assert f"staging dir kept: {pack}" in capsys.readouterr().out
+        hub.refused_file = ""
+        assert quantize_rskill.main() == 0
+        assert "model.safetensors" in hub.commits[0]
+    close_session()
+    assert list(tmp_path.glob("openral-rskill-quant-*")) == [pack]

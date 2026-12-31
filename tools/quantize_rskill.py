@@ -46,11 +46,15 @@ from huggingface_hub import HfApi, get_token, snapshot_download
 from huggingface_hub.errors import HfHubHTTPError
 from openral_cli._hf_publish import (
     commit_on_head,
+    left_out_note,
     license_files,
+    only_these_files,
+    publishable_files,
     published_file,
     refuse_device_bound_artifacts,
 )
 from openral_cli._rskill_readme import _parse_frontmatter
+from openral_core.exceptions import ROSConfigError
 from safetensors.torch import save_file
 
 
@@ -498,6 +502,13 @@ def _copy_source_config(source_repo: str, out_dir: Path, *, loader: str) -> None
             shutil.copy(src, out_dir / src.name)
 
 
+def _check_source_files(source: str, *, loader: str) -> None:
+    """Refuse now what ``_upload`` would refuse after hours of work: a doubtful source file."""
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_source_config(source, Path(tmp), loader=loader)
+        publishable_files(Path(tmp))
+
+
 def _add_license_files(
     out_dir: Path, published: Callable[[str], bytes | None] = lambda name: None
 ) -> dict[str, bytes | None]:
@@ -592,6 +603,9 @@ def _upload(out_dir: Path, target_repo: str, *, token: str, scheme: str) -> None
     on the Hub by then and are not sent twice.
     """
     refuse_device_bound_artifacts(out_dir)
+    uploaded, left_out, unsearched = publishable_files(out_dir)
+    if note := left_out_note(left_out, unsearched):
+        print(f"[quantize] {note}", flush=True)
     api = HfApi(token=token)
     print(f"[quantize] ensuring HF repo {target_repo} exists...", flush=True)
     api.create_repo(repo_id=target_repo, repo_type="model", exist_ok=True, private=False)
@@ -601,13 +615,14 @@ def _upload(out_dir: Path, target_repo: str, *, token: str, scheme: str) -> None
             out_dir, lambda name: published_file(api, target_repo, name, parent)
         )
         try:
-            api.upload_folder(
-                folder_path=str(out_dir),
-                repo_id=target_repo,
-                repo_type="model",
-                commit_message=f"add {scheme}-quantized weights (OpenRAL rSkill)",
-                parent_commit=parent,
-            )
+            with only_these_files(out_dir, {*uploaded, *before}) as links:
+                api.upload_folder(
+                    folder_path=str(links),
+                    repo_id=target_repo,
+                    repo_type="model",
+                    commit_message=f"add {scheme}-quantized weights (OpenRAL rSkill)",
+                    parent_commit=parent,
+                )
         except HfHubHTTPError:
             for name, content in before.items():
                 if content is None:
@@ -768,6 +783,13 @@ def main() -> int:
             )
             return 1
 
+    if not args.skip_upload:
+        try:
+            _check_source_files(args.source, loader=args.loader)
+        except (ROSConfigError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+
     policy, revision = _build_policy_and_quantize(
         args.source,
         device=args.device,
@@ -780,6 +802,7 @@ def main() -> int:
     )
 
     out_dir = Path(tempfile.mkdtemp(prefix="openral-rskill-quant-"))
+    keep = args.keep_temp or args.skip_upload
     try:
         # The lerobot loader pins the dotted policy class so the runtime
         # adapter knows how to rebuild the graph; the transformers loader has
@@ -816,14 +839,16 @@ def main() -> int:
             print(f"[quantize] --skip-upload; bundle left at {out_dir}", flush=True)
             return 0
         assert token  # narrowed above
+        keep = True  # an upload that fails must not cost the quantized weights
         _upload(out_dir, args.target, token=token, scheme=args.scheme)
+        keep = args.keep_temp
         print(f"[quantize] done. Repo: https://huggingface.co/{args.target}")
         return 0
     finally:
-        if not args.keep_temp and not args.skip_upload:
-            shutil.rmtree(out_dir, ignore_errors=True)
-        else:
+        if keep:
             print(f"[quantize] staging dir kept: {out_dir}", flush=True)
+        else:
+            shutil.rmtree(out_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":  # pragma: no cover

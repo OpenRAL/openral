@@ -199,9 +199,8 @@ OPENRAL_TRUSTED_REMOTE_CODE_ORGS=nvidia \
   --keep-temp
 ```
 
-Publish via the private-only `tools/rskill_publisher.py` path (or an equivalent
-`HfApi.create_repo(..., private=True)` plus `upload_folder`), not the quantizer's
-generic upload helper: this rSkill must remain private in the OpenRAL
+Publish with `tools/rskill_publisher.py`, which is private unless told otherwise and
+keeps secrets off the Hub, not with the quantizer's generic upload helper: this rSkill must remain private in the OpenRAL
 organization.
 
 ## License

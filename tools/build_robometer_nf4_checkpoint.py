@@ -15,7 +15,9 @@ Run with Robometer build dependencies installed:
   .venv/bin/python \
       tools/build_robometer_nf4_checkpoint.py --out /tmp/robometer-nf4-ckpt
 
-Then upload the directory to ``OpenRAL/rskill-robometer_4b-any-general`` (see README).
+Then put the files in the rSkill package ``rskills/robometer-4b`` and publish it to
+``OpenRAL/rskill-robometer_4b-any-general`` with ``tools/rskill_publisher.py``, which keeps
+secrets off the Hub (see README).
 """
 
 from __future__ import annotations

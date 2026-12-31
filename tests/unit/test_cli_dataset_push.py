@@ -1,8 +1,8 @@
 """Unit tests for ``openral dataset push``.
 
 Per CLAUDE.md §1.11 — no mocks of openral_* types. The HF Hub API is the
-network boundary; the upload path is exercised via ``--dry-run`` (never
-reaches the network), so consent-gate tests need no fake ``HfApi``.
+network boundary; the consent-gate tests use ``--dry-run`` (never reaches the
+network), the upload test a loopback Hub (``fakes/fake_publish_hub.py``).
 ``test_actual_upload`` lives in a follow-up HIL job behind
 ``[needs-hf-token]``.
 
@@ -17,11 +17,19 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import tempfile
 from pathlib import Path
 
 import pytest
+from huggingface_hub import close_session
+from openral_cli._hf_publish import publishable_files
+from openral_cli.dataset import _checked_files
 from openral_cli.main import app
+from openral_core.exceptions import ROSConfigError
 from typer.testing import CliRunner
+
+from tests.unit.fakes.fake_publish_hub import PublishHub, fake_publish_hub
 
 
 def _write_info_json(
@@ -266,18 +274,73 @@ def test_push_refuses_symlinks_in_the_tree(tmp_path: Path, kind: str) -> None:
     assert "symlink or special file" in " ".join(result.output.split())
 
 
-def test_push_refuses_a_directory_it_cannot_scan(tmp_path: Path) -> None:
-    """os.walk skips unreadable dirs silently; the push would publish a partial dataset."""
-    if os.geteuid() == 0:
-        pytest.skip("root reads a mode-000 directory anyway")
+def test_push_leaves_secrets_at_any_depth_out_of_the_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``upload_folder`` matches case: ``data/.Env`` and near names went to the Hub."""
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "127.0.0.1")
     root = tmp_path / "ds"
     _write_info_json(root)
-    locked = root / "data" / "chunk-000"
-    locked.mkdir(parents=True)
-    locked.chmod(0)
-    try:
-        result = CliRunner().invoke(app, ["dataset", "push", str(root), "--dry-run", "--yes"])
-    finally:
-        locked.chmod(0o755)
-    assert result.exit_code == 1, result.output
-    assert "cannot scan" in " ".join(result.output.split())
+    kept = ["data/chunk-000/file[0].parquet", "meta/tokenizer.json"]
+    secret = [
+        *(".env", "data/.Env", "data/chunk-000/.env-local", ".Venv/bin/python", "meta/Token"),
+        *("prod.env", "id_rsa.bak"),
+    ]
+    for name in (*kept, *secret):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("{}")
+    # As in every virtual environment, and in a folder that is left out: no reason to refuse.
+    (root / ".Venv" / "bin" / "python3").symlink_to(sys.executable)
+    (root / ".netrc").symlink_to(tmp_path / "gone")
+
+    shown: list[Path] = []
+    late = root / "data" / "late.json"
+
+    def scan_then_a_new_file(folder: Path) -> object:
+        found = publishable_files(folder)
+        if shown:  # the second check, right before the upload
+            late.write_text("{}")
+        shown.append(folder)
+        return found
+
+    # The upload lists the folder again: a file that came after the check went up unchecked.
+    monkeypatch.setattr("openral_cli.dataset.publishable_files", scan_then_a_new_file)
+    with fake_publish_hub("openral/dataset-test", PublishHub(kind="datasets")) as hub:
+        monkeypatch.setattr("huggingface_hub.constants.ENDPOINT", hub.url)
+        close_session()
+        push = ["dataset", "push", str(root), "--yes", "--token", "fake-token"]
+        result = CliRunner().invoke(app, push)
+        close_session()
+    assert result.exit_code == 0, result.output
+    assert [sorted(commit) for commit in hub.commits] == [sorted((*kept, "meta/info.json"))]
+    assert late.exists()
+    for name in (".env", "data/.Env", ".Venv/", ".netrc", "meta/Token"):
+        assert repr(name) in result.output
+
+
+@pytest.mark.parametrize("mode", [0, 0o400], ids=["closed", "names-only"])
+def test_push_refuses_a_directory_it_cannot_scan(mode: int) -> None:
+    """os.walk skips unreadable dirs silently; the push would publish a partial dataset."""
+    root_user = os.geteuid() == 0  # reads everything, so the check runs as ``nobody`` then
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
+        root = Path(tmp) / "ds"
+        _write_info_json(root)
+        locked = root / "data" / "chunk-000"
+        locked.mkdir(parents=True)
+        (locked / "x.parquet").write_text("x")
+        locked.chmod(mode)
+        if root_user:
+            for path in (Path(tmp), root, *root.rglob("*")):
+                os.chown(path, 65534, 65534)
+            os.seteuid(65534)
+        try:
+            with pytest.raises(ROSConfigError, match="cannot scan"):
+                _checked_files(root)
+            with pytest.raises(ROSConfigError, match=r"cannot list|cannot be read"):
+                publishable_files(root)
+        finally:
+            if root_user:
+                os.seteuid(0)
+            locked.chmod(0o755)
