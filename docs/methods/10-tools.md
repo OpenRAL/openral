@@ -550,10 +550,10 @@ _Package and publish a local rSkill directory to the HF Hub._
 
 ### `tools/cloud_transport_probe.py`
 
-- `run_pub(args) -> dict[str, Any]` (L101) — publisher role: `--count` xyz-float32 `PointCloud2` of `--points` at `--hz` under the sim bridge's depth-cloud QoS (BEST_EFFORT, KEEP_LAST 5; `--reliable` flips it); reports `publish()` call cost, the RMW and the Fast DDS profile.
-- `run_joints(args) -> None` (L84) — joints role: streams the `--joint` names at ~100 Hz until ended, for a chain node such as `robot_self_filter`; prints one `matched` line. In its own process, because the thread that publishes a megabyte cloud can be held up and the self-filter refuses a cloud with a gap in the joint samples.
-- `run_sub(args) -> dict[str, Any]` (L144) — subscriber role: counts distinct clouds by capture stamp (`--depth` KEEP_LAST), prints a `matched` line once a publisher is found (what is sent before is lost), then reports delivery ratio and publish→receive latency.
-- `main() -> None` (L185) — CLI: `python tools/cloud_transport_probe.py pub|sub|joints [...]`, one JSON line each; run the roles as separate processes. Needs a sourced ROS 2 overlay.
+- `run_pub(args) -> dict[str, Any]` (L128) — publisher role: after `--warmup-s` of uncounted clouds (one point fewer; their slowest `publish()` is reported apart), `--count` xyz-float32 `PointCloud2` of `--points` at `--hz` under the sim bridge's depth-cloud QoS (BEST_EFFORT, KEEP_LAST 5; `--reliable` flips it); reports `publish()` call cost, the RMW and the Fast DDS profile.
+- `run_joints(args) -> None` (L90) — joints role: streams the `--joint` names at ~100 Hz until ended, for a chain node such as `robot_self_filter`; prints one `matched` line. In its own process, because the thread that publishes a megabyte cloud can be held up and the self-filter refuses a cloud with a gap in the joint samples.
+- `run_sub(args) -> dict[str, Any]` (L161) — subscriber role: counts distinct clouds by capture stamp, of `--points` points only when given (`--depth` KEEP_LAST), prints a `matched` line once a publisher is found (what is sent before is lost), then reports delivery ratio and publish→receive latency.
+- `main() -> None` (L204) — CLI: `python tools/cloud_transport_probe.py pub|sub|joints [...]`, one JSON line each; run the roles as separate processes. Needs a sourced ROS 2 overlay.
 
 Measures whether megabyte best-effort clouds arrive; the evidence behind the deploy's Fast DDS large-data profile ([`docs/reference/dds-large-messages.md`](../reference/dds-large-messages.md)). `tests/integration/test_large_cloud_transport_live.py` drives it through the real self-filter.
 

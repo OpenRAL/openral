@@ -16,6 +16,12 @@ between processes; Fast DDS reads its XML profile once per process)::
     # terminal 2
     python tools/cloud_transport_probe.py pub --topic /probe/cloud --count 60 --hz 4
 
+``pub --warmup-s 6`` first sends uncounted clouds for 6 s and reports their slowest ``publish()``
+on its own (``warmup_publish_ms_max``). Fast DDS can hold every send of a process for 333 ms the
+first time it opens another process's shared-memory port, whatever the message's size
+(``docs/reference/dds-large-messages.md``, "First contact"). A warm-up cloud has one point fewer,
+so ``sub --points`` leaves it out.
+
 ``pub`` and ``sub`` print one JSON line each. ``pub`` reports the ``publish()`` call cost (a
 producer must never block on a cloud), without the time its thread waited for a CPU; ``sub``
 reports how many distinct clouds arrived and their publish-to-receive latency. Put a node
@@ -94,15 +100,33 @@ def run_joints(args: argparse.Namespace) -> None:
     print(json.dumps({"role": "joints", "matched": matched}), flush=True)
     while True:
         joints.header.stamp = node.get_clock().now().to_msg()
-        _a = time.monotonic()
         pub.publish(joints)
-        if time.monotonic() - _a > 0.02:
-            open("/tmp/slow.txt", "a").write("DIAG SLOW joints %.0f ms ended %.3f\n" % ((time.monotonic() - _a) * 1e3, time.time()))
         time.sleep(0.01)
 
 
+def _publish_clouds(
+    node: Node, pub: Any, msg: PointCloud2, count: int, hz: float
+) -> tuple[list[float], list[float]]:
+    """Publish ``msg`` ``count`` times at ``hz``: each call's own ms, and its ms without a CPU."""
+    period = 1.0 / hz
+    calls_ms: list[float] = []
+    cpu_wait_ms: list[float] = []
+    next_t = time.monotonic()
+    for _ in range(count):
+        msg.header.stamp = node.get_clock().now().to_msg()
+        t0 = time.monotonic()
+        waited = _cpu_wait_s()
+        pub.publish(msg)
+        waited = _cpu_wait_s() - waited
+        calls_ms.append((time.monotonic() - t0 - waited) * 1e3)
+        cpu_wait_ms.append(waited * 1e3)
+        next_t += period
+        time.sleep(max(0.0, next_t - time.monotonic()))
+    return calls_ms, cpu_wait_ms
+
+
 def run_pub(args: argparse.Namespace) -> dict[str, Any]:
-    """Publish ``count`` clouds at ``hz``."""
+    """Publish ``count`` clouds at ``hz``, after ``warmup_s`` of uncounted ones."""
     node = Node("cloud_transport_probe_pub")
     reliability = (
         QoSReliabilityPolicy.RELIABLE if args.reliable else QoSReliabilityPolicy.BEST_EFFORT
@@ -113,27 +137,10 @@ def run_pub(args: argparse.Namespace) -> dict[str, Any]:
     msg = _cloud(args.points, args.frame)
     _wait_matched(node, pub, args.discovery_s)
     time.sleep(0.2)
-    period = 1.0 / args.hz
-    calls_ms: list[float] = []
-    cpu_wait_ms: list[float] = []
-    next_t = time.monotonic()
-    import mmap, struct, sys
-    _m = mmap.mmap(open("/tmp/pubstate", "r+b").fileno(), 8)
-    for _ in range(args.count):
-        stamp = node.get_clock().now()
-        msg.header.stamp = stamp.to_msg()
-        t0 = time.monotonic()
-        waited = _cpu_wait_s()
-        _m[:8] = struct.pack("d", time.monotonic())
-        pub.publish(msg)
-        _m[:8] = struct.pack("d", 0.0)
-        if time.monotonic() - t0 > 0.02:
-            open("/tmp/slow.txt", "a").write("DIAG SLOW cloud %d %.0f ms began %.3f\n" % (_, (time.monotonic() - t0) * 1e3, time.time() - (time.monotonic() - t0)))
-        waited = _cpu_wait_s() - waited
-        calls_ms.append((time.monotonic() - t0 - waited) * 1e3)
-        cpu_wait_ms.append(waited * 1e3)
-        next_t += period
-        time.sleep(max(0.0, next_t - time.monotonic()))
+    warmup_ms, _ = _publish_clouds(
+        node, pub, _cloud(args.points - 1, args.frame), round(args.warmup_s * args.hz), args.hz
+    )
+    calls_ms, cpu_wait_ms = _publish_clouds(node, pub, msg, args.count, args.hz)
     time.sleep(1.0)  # let a chain node finish its last cloud
     node.destroy_node()
     return {
@@ -143,6 +150,7 @@ def run_pub(args: argparse.Namespace) -> dict[str, Any]:
         "sent": args.count,
         "bytes": len(msg.data),
         "hz": args.hz,
+        "warmup_publish_ms_max": max(warmup_ms, default=0.0),
         "publish_ms_p50": _percentile(calls_ms, 50),
         "publish_ms_p99": _percentile(calls_ms, 99),
         "publish_ms_max": max(calls_ms),
@@ -164,6 +172,8 @@ def run_sub(args: argparse.Namespace) -> dict[str, Any]:
     sizes: list[int] = []
 
     def on_cloud(msg: PointCloud2) -> None:
+        if args.points is not None and msg.width != args.points:
+            return  # a warm-up cloud
         stamp_ns = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
         stamps.add(stamp_ns)
         latency_ms.append((node.get_clock().now().nanoseconds - stamp_ns) / 1e6)
@@ -198,7 +208,10 @@ def main() -> None:
     parser.add_argument("--topic", default="/probe/cloud")
     parser.add_argument("--count", type=int, default=60)
     parser.add_argument("--reliable", action="store_true", help="RELIABLE instead of BEST_EFFORT")
-    parser.add_argument("--points", type=int, default=233_000, help="pub: ~2.8 MB of xyz")
+    parser.add_argument(
+        "--points", type=int, help="pub: default 233000, ~2.8 MB of xyz; sub: count only this size"
+    )
+    parser.add_argument("--warmup-s", type=float, default=0.0, help="pub: uncounted clouds first")
     parser.add_argument("--hz", type=float, default=4.0, help="pub: cloud rate")
     parser.add_argument("--frame", default="base_link", help="pub: the cloud's frame_id")
     parser.add_argument("--joint", nargs="*", default=[], help="joints: the names to stream")
@@ -207,6 +220,8 @@ def main() -> None:
     parser.add_argument("--depth", type=int, default=1, help="sub: KEEP_LAST depth")
     parser.add_argument("--timeout-s", type=float, default=60.0, help="sub: give up after")
     args = parser.parse_args()
+    if args.role == "pub" and args.points is None:
+        args.points = 233_000
     rclpy.init()
     try:
         if args.role == "joints":
