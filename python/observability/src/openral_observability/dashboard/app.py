@@ -1045,11 +1045,11 @@ class _EstopAck:
 
     def over(self) -> bool:
         """``received``, or a status shows it counted and released since: a repeat undoes that."""
-        if self.received():
-            return True
         if self._store is None or self._ack is None:
             return False
-        status = self._store.kernel_status
+        status = self._store.kernel_status  # once: `by` must see a restart before `by_release`
+        if self._ack.by(status):
+            return True
         return not status.latched and self._ack.by_release(status.stop_epoch, "estop_reset")
 
 

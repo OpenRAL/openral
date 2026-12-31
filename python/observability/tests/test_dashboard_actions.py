@@ -31,6 +31,7 @@ from openral_core import (
     RSkillManifest,
     build_robot_manifest,
 )
+from openral_core.stop_epoch import KernelStatus
 from openral_observability import semconv
 from openral_observability.dashboard import TelemetryStore, create_app
 from openral_observability.dashboard import app as dashboard_app
@@ -487,15 +488,38 @@ async def test_a_reset_ends_the_repeats_of_a_stop_whose_latch_was_not_seen(
     store = TelemetryStore()
     node = _KernelStopNode(store, [], deaf=True, every=1000)
     node.started_at = time.monotonic()
-
-    def released() -> None:
-        node.epoch += 1
+    app = create_app(store)
+    app.state.robot_hal, app.state.estop = None, node
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
+        resp = await c.post("/api/actions/estop")
+        assert resp.status_code == 503, resp.text
+        answered = node.published
+        while node.published < answered + 3:
+            assert time.monotonic() < node.started_at + 5.0, "the stop goes on after the answer"
+            await asyncio.sleep(0.02)
+        node.epoch += 1  # counted, and released by a person
         node._report()
+        await _drain_background()
+    assert node.published <= answered + 4, "8 s of repeats would undo the reset"
 
-    asyncio.get_running_loop().call_later(0.5, released)
-    resp, _ = await _press_estop(node, store)
-    assert resp.status_code == 503, resp.text
-    assert node.published < 20, "8 s of repeats would undo the reset"
+
+def test_a_kernel_that_restarts_between_two_looks_does_not_end_a_stop() -> None:
+    """Its count starts at its own clock: higher than before, without having this stop."""
+    before = KernelStatus(1, False, 100)
+    restarted = KernelStatus(2, False, 2_000_100)
+
+    looks = iter([before, before, *[restarted] * 9])
+
+    class Store(TelemetryStore):
+        @property
+        def kernel_status(self) -> KernelStatus:
+            return next(looks)
+
+    store = Store()
+    store.safety_status_feed = True
+    ack = dashboard_app._EstopAck(store)
+    assert not any(ack.over() for _ in range(4))
 
 
 @pytest.mark.asyncio
