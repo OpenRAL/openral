@@ -146,25 +146,31 @@ def _estop(rmw: str, *args: str, **env: str) -> subprocess.CompletedProcess[str]
     )  # fmt: skip
 
 
-@pytest.mark.parametrize("rmw", _RMWS)
+_BROKEN = {
+    "domain-text": {"ROS_DOMAIN_ID": "abc"},
+    "domain-400": {"ROS_DOMAIN_ID": "400"},
+    "no-keystore": {
+        "ROS_SECURITY_ENABLE": "true",
+        "ROS_SECURITY_STRATEGY": "Enforce",
+        "ROS_SECURITY_KEYSTORE": "/nowhere",
+    },
+}
+_BAD_CYCLONE_CONFIG = {"CYCLONEDDS_URI": "<CycloneDDS><Bogus/></CycloneDDS>"}
+
+
 @pytest.mark.parametrize(
-    "broken",
+    ("broken", "rmw"),
     [
-        {"ROS_DOMAIN_ID": "abc"},
-        {"ROS_DOMAIN_ID": "400"},
-        {
-            "ROS_SECURITY_ENABLE": "true",
-            "ROS_SECURITY_STRATEGY": "Enforce",
-            "ROS_SECURITY_KEYSTORE": "/nowhere",
-        },
-        {"CYCLONEDDS_URI": "<CycloneDDS><Bogus/></CycloneDDS>"},
+        *(
+            pytest.param(broken, rmw, id=f"{name}-{rmw}")
+            for name, broken in _BROKEN.items()
+            for rmw in _RMWS
+        ),
+        pytest.param(_BAD_CYCLONE_CONFIG, "rmw_cyclonedds_cpp", id="bad-cyclone-config"),
     ],
-    ids=["domain-text", "domain-400", "no-keystore", "bad-cyclone-config"],
 )
 def test_a_stop_that_cannot_go_out_says_so(broken: dict[str, str], rmw: str) -> None:
     """Never a traceback and exit 1, which reads as a crash and not as "still moving"."""
-    if "CYCLONEDDS_URI" in broken and rmw != "rmw_cyclonedds_cpp":
-        pytest.skip("Cyclone DDS reads it")
     done = _estop(rmw, "--wait-s", "3", **broken)
     said = done.stdout + done.stderr
     assert done.returncode == 2, said
@@ -293,18 +299,21 @@ def _run_release(said: str) -> subprocess.CompletedProcess[str]:
 _OWN_TAG = "<CycloneDDS><Domain><Discovery><Tag>robot a</Tag></Discovery></Domain></CycloneDDS>"
 
 
+_OWN_DOMAIN = str(50 + (os.getpid() + 31) % 27)
+
+
 @pytest.mark.parametrize(
-    ("domain", "own"),
-    [(None, ""), (str(50 + (os.getpid() + 31) % 27), ""), (None, _OWN_TAG)],
-    ids=["simulation", "own-domain", "own-tag"],
+    ("rmw", "domain", "own"),
+    [
+        *(pytest.param(rmw, None, "", id=f"simulation-{rmw}") for rmw in _RMWS),
+        *(pytest.param(rmw, _OWN_DOMAIN, "", id=f"own-domain-{rmw}") for rmw in _RMWS),
+        pytest.param("rmw_cyclonedds_cpp", None, _OWN_TAG, id="own-tag"),
+    ],
 )
-@pytest.mark.parametrize("rmw", _RMWS)
 def test_the_printed_release_clears_what_the_stop_latched(
     rmw: str, domain: str | None, own: str
 ) -> None:
     """From another freshly sourced terminal, for a simulation on its own or a chosen domain."""
-    if own and rmw != "rmw_cyclonedds_cpp":
-        pytest.skip("Cyclone DDS reads it")
     if rmw != "rmw_cyclonedds_cpp" and not ros_pkg_available(rmw):
         pytest.skip(f"{rmw} is not installed")
     on = domain or SIM_DOMAIN_ID
