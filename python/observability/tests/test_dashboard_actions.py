@@ -507,9 +507,12 @@ async def test_the_shell_out_answers_as_soon_as_the_kernel_acknowledges(
     node = _KernelStopNode(store, [])
     node.fails = True
     pressed = time.monotonic()
-    asyncio.get_running_loop().call_later(
-        0.5, lambda: (setattr(node, "epoch", 101), node._report())
-    )
+
+    def acknowledged() -> None:
+        node.epoch += 1
+        node._report()
+
+    asyncio.get_running_loop().call_later(0.5, acknowledged)
     node.latched = True
     resp, _ = await _press_estop(node, store)
     assert resp.status_code == 200, resp.text
