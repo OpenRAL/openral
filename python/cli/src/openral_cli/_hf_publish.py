@@ -97,13 +97,14 @@ _DOUBTFUL_SUFFIXES: Final[frozenset[str]] = frozenset(
 _SECRET_WORD: Final = re.compile(
     r"passw(or)?d|(api|access|secret|private)_?keys?(?![a-z])"
     r"|(?<![a-z])(secret|credential)s?(?![a-z])"
+    r"|(?<![a-z])(auth|oauth|access|refresh|bearer|session|api|hf)_tokens?(?![a-z])"
 )
 _TOKEN_WORD: Final = re.compile(r"(?<![a-z])tokens?(?![a-z])|(^|\.)env\.txt$")
 # A tokenizer's own tables, and a model's data.
 _TOKEN_TABLE: Final = re.compile(
-    r"(?<![a-z])((special|added|extra|stop|vocab|image|video|action|mask|pad|bos|eos|unk|num|max)"
+    r"(?<![a-z])((bpe|special|added|extra|stop|vocab|image|video|action|mask|pad|bos|eos|unk|num|max)"
     r"_tokens?|tokens?_?(to|2)_?ids?|ids?_?(to|2)_?tokens?|tokens?_(ids?|map|list|types?|counts?)"
-    r"|tokens(?=\.(txt|json)$))(?![a-z])"
+    r"|^tokens(?=\.(txt|json)$))(?![a-z])"
 )
 _CAMEL_CASE: Final = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
@@ -450,8 +451,9 @@ def publishable_files(folder: Path) -> tuple[list[str], list[str], list[str]]:
                 binary = name.lower().endswith(_BINARY_SUFFIXES)
                 if not small and (not binary or _is_text(path)):
                     unsearched.append(relative)
-            except OSError as exc:
-                raise ROSConfigError(f"{path}: cannot be read ({exc.strerror}).") from exc
+            except (OSError, RuntimeError) as exc:  # RuntimeError: a link that leads to itself
+                why = exc.strerror if isinstance(exc, OSError) else exc
+                raise ROSConfigError(f"{path}: cannot be read ({why}).") from exc
             if kind is not None:
                 raise ROSConfigError(
                     f"{folder}: {relative!r} holds what looks like {kind}, and an upload "

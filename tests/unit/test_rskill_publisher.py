@@ -580,6 +580,8 @@ def test_a_nul_byte_does_not_end_the_search(tmp_path: Path, kind: str, encoding:
         *("client_secret_1.json", "clientSecret.json", "myApiKey.cfg", "HFToken.ini", "APIKey"),
         *("accessKeys.csv", "private-key.log", "passwd", "token - Copy.txt"),
         *("passwords/a.txt", "api_keys/b/a", "my_secrets/a.json", "credentials/default.toml"),
+        *("auth_tokens.json", "access_tokens.json", "oauth_refresh_tokens.json", "authTokens.json"),
+        *("hf_tokens.json", "github_tokens.txt", "access_token_list.json", "accessTokens/a.json"),
         *("clientSecrets/prod.json", "dbCredentials/a.yaml", "eval/myApiKeys/b/a.txt"),
     ],
 )
@@ -597,6 +599,7 @@ def test_a_doubtful_name_stops_the_upload_and_is_named(tmp_path: Path, name: str
     "name",
     [
         *("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "tokens.txt"),
+        *("tokens.json", "bpe_tokens.txt", "stop_tokens.txt", "token_list.json"),
         *("added_tokens.json", "token2id.json", "token_to_id.json", "id2token.json"),
         *("image_token/a.json", "mask_token.safetensors", "token_embedding.npy"),
         *("secretary.json", "env.yaml", "credentials.py", "api_key.py", "password_free.md"),
@@ -615,6 +618,12 @@ def test_a_packages_own_files_are_published(tmp_path: Path, name: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("x")
     assert publishable_files(tmp_path) == ([name], [], [])
+
+
+def test_a_link_that_leads_to_itself_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "loop").symlink_to("loop")
+    with pytest.raises(ROSConfigError, match="loop"):
+        publishable_files(tmp_path)
 
 
 def test_the_user_is_told_which_files_were_too_large_to_search(

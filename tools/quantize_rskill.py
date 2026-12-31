@@ -637,6 +637,63 @@ def _upload(out_dir: Path, target_repo: str, *, token: str, scheme: str) -> None
     print(f"[quantize] upload: {(time.perf_counter() - t0) / 60:.1f} min", flush=True)
 
 
+def _save_and_upload(
+    policy: torch.nn.Module, revision: str, args: argparse.Namespace, *, token: str | None
+) -> int:
+    """Write the quantized ``policy`` as a pack and publish it, unless ``args.skip_upload``.
+
+    The pack stays on disk when the upload fails: quantizing again can take hours.
+    """
+    out_dir = Path(tempfile.mkdtemp(prefix="openral-rskill-quant-"))
+    keep = args.keep_temp or args.skip_upload
+    try:
+        # The lerobot loader pins the dotted policy class so the runtime
+        # adapter knows how to rebuild the graph; the transformers loader has
+        # no such class, so record the loader sentinel instead.
+        policy_class_dotted = (
+            args.policy_class
+            if args.loader == "lerobot"
+            else f"transformers:{args.transformers_auto_class}"
+        )
+        _save_state(
+            policy,
+            out_dir,
+            source_repo=args.source,
+            revision=revision,
+            policy_class_dotted=policy_class_dotted,
+            scheme=args.scheme,
+            min_params=args.min_params,
+            metadata_source_repo=args.metadata_source_repo,
+            metadata_source_revision=args.metadata_source_revision,
+        )
+        _copy_source_config(args.source, out_dir, loader=args.loader)
+        # Stamp the bnb quantization_config so the Hub auto-tags the mirror
+        # (bitsandbytes / nf4 / 4-bit). Must run AFTER _copy_source_config,
+        # which brings the source's bf16 config.json into the staging dir.
+        # Gated to the transformers loader inside the function (lerobot configs
+        # reject the field — see _stamp_quantization_config).
+        _stamp_quantization_config(out_dir, scheme=args.scheme, loader=args.loader)
+        # Fail before publishing a repo whose auto_map references a
+        # trust_remote_code module that did not make it into the bundle (the
+        # molmoact2-libero-nf4 image/video_processing.py regression).
+        _verify_auto_map_complete(out_dir)
+        if args.skip_upload:
+            _add_license_files(out_dir)
+            print(f"[quantize] --skip-upload; bundle left at {out_dir}", flush=True)
+            return 0
+        assert token  # narrowed above
+        keep = True  # an upload that fails must not cost the quantized weights
+        _upload(out_dir, args.target, token=token, scheme=args.scheme)
+        keep = args.keep_temp
+        print(f"[quantize] done. Repo: https://huggingface.co/{args.target}")
+        return 0
+    finally:
+        if keep:
+            print(f"[quantize] staging dir kept: {out_dir}", flush=True)
+        else:
+            shutil.rmtree(out_dir, ignore_errors=True)
+
+
 def main() -> int:
     """CLI entry point. See module docstring for usage."""
     parser = argparse.ArgumentParser(
@@ -801,54 +858,7 @@ def main() -> int:
         min_params=args.min_params,
     )
 
-    out_dir = Path(tempfile.mkdtemp(prefix="openral-rskill-quant-"))
-    keep = args.keep_temp or args.skip_upload
-    try:
-        # The lerobot loader pins the dotted policy class so the runtime
-        # adapter knows how to rebuild the graph; the transformers loader has
-        # no such class, so record the loader sentinel instead.
-        policy_class_dotted = (
-            args.policy_class
-            if args.loader == "lerobot"
-            else f"transformers:{args.transformers_auto_class}"
-        )
-        _save_state(
-            policy,
-            out_dir,
-            source_repo=args.source,
-            revision=revision,
-            policy_class_dotted=policy_class_dotted,
-            scheme=args.scheme,
-            min_params=args.min_params,
-            metadata_source_repo=args.metadata_source_repo,
-            metadata_source_revision=args.metadata_source_revision,
-        )
-        _copy_source_config(args.source, out_dir, loader=args.loader)
-        # Stamp the bnb quantization_config so the Hub auto-tags the mirror
-        # (bitsandbytes / nf4 / 4-bit). Must run AFTER _copy_source_config,
-        # which brings the source's bf16 config.json into the staging dir.
-        # Gated to the transformers loader inside the function (lerobot configs
-        # reject the field — see _stamp_quantization_config).
-        _stamp_quantization_config(out_dir, scheme=args.scheme, loader=args.loader)
-        # Fail before publishing a repo whose auto_map references a
-        # trust_remote_code module that did not make it into the bundle (the
-        # molmoact2-libero-nf4 image/video_processing.py regression).
-        _verify_auto_map_complete(out_dir)
-        if args.skip_upload:
-            _add_license_files(out_dir)
-            print(f"[quantize] --skip-upload; bundle left at {out_dir}", flush=True)
-            return 0
-        assert token  # narrowed above
-        keep = True  # an upload that fails must not cost the quantized weights
-        _upload(out_dir, args.target, token=token, scheme=args.scheme)
-        keep = args.keep_temp
-        print(f"[quantize] done. Repo: https://huggingface.co/{args.target}")
-        return 0
-    finally:
-        if keep:
-            print(f"[quantize] staging dir kept: {out_dir}", flush=True)
-        else:
-            shutil.rmtree(out_dir, ignore_errors=True)
+    return _save_and_upload(policy, revision, args, token=token)
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -302,6 +302,8 @@ def test_push_leaves_secrets_at_any_depth_out_of_the_upload(
         found = publishable_files(folder)
         if shown:  # the second check, right before the upload
             late.write_text("{}")
+        else:  # while the user reads the question
+            (root / "came-later.env").write_text("x")
         shown.append(folder)
         return found
 
@@ -316,7 +318,7 @@ def test_push_leaves_secrets_at_any_depth_out_of_the_upload(
     assert result.exit_code == 0, result.output
     assert [sorted(commit) for commit in hub.commits] == [sorted((*kept, "meta/info.json"))]
     assert late.exists()
-    for name in (".env", "data/.Env", ".Venv/", ".netrc", "meta/Token"):
+    for name in (".env", "data/.Env", ".Venv/", ".netrc", "meta/Token", "came-later.env"):
         assert repr(name) in result.output
 
 

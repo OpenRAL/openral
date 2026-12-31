@@ -232,13 +232,18 @@ def _refuse_links_and_special_files(root: Path) -> None:
                 )
 
 
-def _checked_files(root: Path, *, show: bool = False) -> list[str]:
-    """What goes to the Hub (``publishable_files``), after refusing a tree with links."""
+def _checked_files(root: Path, *, told: str = "") -> tuple[list[str], str]:
+    """What goes to the Hub (``publishable_files``), after refusing a tree with links.
+
+    Returns the files and the note about the others, which is printed unless it is ``told``,
+    the one that the user has seen.
+    """
     _refuse_links_and_special_files(root)
     uploaded, left_out, unsearched = publishable_files(root)
-    if show and (note := left_out_note(left_out, unsearched)):
+    note = left_out_note(left_out, unsearched)
+    if note and note != told:
         _console.print(note, markup=False, soft_wrap=True)
-    return uploaded
+    return uploaded, note
 
 
 def _read_info_json(root: Path) -> dict[str, object]:
@@ -418,7 +423,7 @@ def push_command(
     """
     try:
         info = _read_info_json(root)
-        _checked_files(root, show=True)
+        _, told = _checked_files(root)
         resolved_repo_id = _resolve_repo_id(root, info, repo_id)
         _confirm_consent(resolved_repo_id, root, info, yes=yes)
     except ROSError as exc:
@@ -479,7 +484,7 @@ def push_command(
         f"{info.get('total_frames', '?')} frames)"
     )
     try:
-        uploaded = _checked_files(root)
+        uploaded, _ = _checked_files(root, told=told)
     except ROSError as exc:
         _console.print(f"[red]config error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
