@@ -28,11 +28,13 @@ from openral_core.ros_security import (
     LAUNCH_ENCLAVE,
     OPENRAL_ENCLAVES,
     OPERATOR_ENCLAVE,
+    base_command_topics,
     default_operator_enclave,
     keystore_in_use,
     render_sros2_policy,
     require_secure_ros_graph,
     running_robot_security,
+    unprotected_command_topics,
 )
 
 from tests.unit.conftest import skip_without_sros2, visible
@@ -70,6 +72,48 @@ def test_the_manifest_command_and_state_topics_join_the_denials() -> None:
         "/joint_states_host",
     } <= denied
     assert "/arm_joint_target_position" not in _denied(policy, KERNEL_ENCLAVE, "topics", "publish")
+
+
+def test_only_the_hal_may_publish_a_bases_checked_twist() -> None:
+    """A base part's ``cmd_vel_topic`` drives the platform after the kernel; nothing checks it."""
+    raw = RobotDescription.from_yaml(
+        str(_REPO / "robots" / "openamrobot_v2" / "robot.yaml")
+    ).model_dump(mode="json")
+    (base,) = [p for p in raw["hal"]["parameters"]["defaults"]["parts"] if "Base" in p["entry"]]
+    base["params"]["cmd_vel_topic"] = "platform/checked_twist"
+    robot = RobotDescription.model_validate(raw)
+    policy = render_sros2_policy(robot.onboard_compute, base_topics=base_command_topics(robot))
+    for enclave in OPENRAL_ENCLAVES:
+        may_publish = "/platform/checked_twist" not in _denied(policy, enclave, "topics", "publish")
+        assert may_publish == (enclave in (HAL_ENCLAVE, KERNEL_ENCLAVE)), enclave
+
+
+def test_a_base_topic_of_the_hal_itself_is_protected_too() -> None:
+    """A HAL that is one base takes the parameter without a ``parts`` list."""
+    raw = RobotDescription.from_yaml(
+        str(_REPO / "robots" / "openamrobot_v2" / "robot.yaml")
+    ).model_dump(mode="json")
+    raw["hal"]["parameters"]["defaults"] = {"cmd_vel_topic": "/base/twist"}
+    assert base_command_topics(RobotDescription.model_validate(raw)) == ["/base/twist"]
+    for private in ("~/twist", "{node}/twist"):  # ROS puts the HAL's own name there
+        raw["hal"]["parameters"]["defaults"] = {"cmd_vel_topic": private}
+        with pytest.raises(ROSConfigError, match="depends on the name of the node"):
+            base_command_topics(RobotDescription.model_validate(raw))
+
+
+def test_a_keystore_older_than_the_twist_rule_is_named(
+    sros2_env: Callable[[str], dict[str, str]],
+) -> None:
+    env = sros2_env("23")  # its policy knows no base topic
+    assert unprotected_command_topics(env, ["/platform/checked_twist"]) == [
+        "/platform/checked_twist"
+    ]
+    assert unprotected_command_topics(env, ["/openral/safe_action"]) == []
+    assert unprotected_command_topics(env, ["/base/commands"]) == []  # by the rule "rt/*/commands"
+    assert unprotected_command_topics({**env, "ROS_SECURITY_ENABLE": "false"}, ["/x"]) == []
+    env["ROS_SECURITY_KEYSTORE"] = "/nowhere"
+    with pytest.raises(ROSConfigError, match="cannot read"):
+        unprotected_command_topics(env, ["/x"])
 
 
 def test_only_the_kernel_may_serve_the_estop_reset() -> None:

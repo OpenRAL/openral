@@ -234,6 +234,7 @@ def security_init_command(
     from openral_core import RobotDescription
     from openral_core.exceptions import ROSConfigError
     from openral_core.ros_security import (
+        base_command_topics,
         keystore_in_use,
         render_sros2_policy,
         require_secure_ros_graph,
@@ -270,7 +271,10 @@ def security_init_command(
     staging = path.with_name(f".{path.name}.new")
     shutil.rmtree(staging, ignore_errors=True)
     try:
-        generate_keystore(render_sros2_policy(description.onboard_compute), staging, domain=domain)
+        policy = render_sros2_policy(
+            description.onboard_compute, base_topics=base_command_topics(description)
+        )
+        generate_keystore(policy, staging, domain=domain)
     except ROSConfigError as exc:
         typer.echo(f"openral security init: {exc}", err=True)
         raise typer.Exit(code=1) from exc

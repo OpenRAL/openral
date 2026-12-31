@@ -61,6 +61,7 @@ import contextlib
 import copy
 import logging
 import math
+import os
 import signal
 import sys
 import threading
@@ -71,6 +72,9 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 from openral_core import check_urdf_curve, curve_slope, curve_value
+from openral_core.dds_loopback import bind_robot_graph, require_loopback_sockets
+from openral_core.ros_graph_scope import networked_ros_scope, require_host_confined_ros_scope
+from openral_core.ros_security import ros_security_enabled
 
 from openral_hal.mobile_base_bridge import describes_mobile_base, platform_owns_navigation
 
@@ -721,6 +725,7 @@ def _run_hal_node(build_node: Callable[[], Any]) -> None:
     with one_interrupt_per_burst(note_signal):
         # Not rclpy's own handlers: they close the ROS context at once, and a HAL that stops
         # its robot over ROS (``PlatformBaseHAL``) could not send that stop any more.
+        bind_robot_graph(os.environ)
         rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
         signal.signal(signal.SIGALRM, signal.SIG_DFL)
         try:
@@ -1345,7 +1350,13 @@ if _ROS2_AVAILABLE:
             from openral_observability import DiagnosticsHeartbeat
 
             try:
-                self._hal = self._create_hal()
+                hal_mode = self.has_parameter("hal_mode") and self.get_parameter("hal_mode").value
+                if hal_mode and hal_mode != "sim":  # before construction, which may open a bus
+                    self._require_closed_graph()
+                hal = self._create_hal()
+                # What the HAL is decides, not what `hal_mode` calls it.
+                self._require_closed_graph(simulated=getattr(hal, "simulated", False) is True)
+                self._hal = hal
                 # A HAL that needs this node for its own topics (a ComposedHAL's
                 # ROS base part) declares `attach_ros_node`; it must have the node
                 # before connect, which is where it checks for it.
@@ -1373,6 +1384,27 @@ if _ROS2_AVAILABLE:
             self.get_logger().info("HAL connected.")
             self._begin_self_filter_period_handoff()
             return self.on_configure_post_hal()
+
+        def _require_closed_graph(self, *, simulated: bool = False) -> None:
+            """Refuse to drive motors on a ROS graph that other hosts can reach.
+
+            ``openral deploy`` and the launches ask before they start a node; this covers a
+            HAL node started by itself. Nothing switches it off.
+
+            Raises:
+                ROSConfigError: Whatever ``require_loopback_sockets`` or, for a real robot,
+                    ``require_host_confined_ros_scope`` refuses.
+            """
+            if not simulated:
+                scope = require_host_confined_ros_scope(os.environ)
+                if scope is not None:
+                    self.get_logger().warning(f"real robot on a networked ROS graph: {scope}")
+            elif networked_ros_scope(os.environ) and not ros_security_enabled(os.environ):
+                self.get_logger().warning(
+                    "this simulation's ROS graph is open to the network without encryption: "
+                    "every host on it can drive the simulated robot"
+                )
+            require_loopback_sockets(os.environ, rmw=rclpy.get_rmw_implementation_identifier())
 
         def _open_urdf_joint_state_pub(self, msg_type: Any, qos: Any) -> None:  # noqa: ANN401  # reason: rclpy message/QoS types are untyped
             """Open ``~/urdf_joint_states`` when ``urdf_joint_names`` is set.

@@ -11,6 +11,8 @@ under.
 from __future__ import annotations
 
 import os
+import re
+from collections.abc import MutableMapping
 from pathlib import Path
 from types import ModuleType
 
@@ -156,7 +158,8 @@ _SCOPE_VARS = (
 def scope_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     """No inherited variable that widens or narrows the ROS scope."""
     for name in _SCOPE_VARS:
-        monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv(name, "")  # so what the launch binds is undone after the test
+        monkeypatch.delenv(name)
     return monkeypatch
 
 
@@ -204,10 +207,21 @@ def test_the_same_launch_host_confined_starts_the_graph(
 ) -> None:
     """Control for the tests above: confined, the same walk reaches the HAL."""
     pytest.importorskip("mujoco")
+    from openral_core import dds_loopback
+
+    bound: list[str] = []
+    bind = dds_loopback.bind_launch_graph
+
+    def record(env: MutableMapping[str, str], *, launch: str) -> None:
+        bind(env, launch=launch)
+        bound.extend(re.findall(r'address="([^"]+)"', env["CYCLONEDDS_URI"]))
+
+    scope_env.setattr(dds_loopback, "bind_launch_graph", record)
     scope_env.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
     started: list[object] = []
     _walk_real_deploy(launch_module, started, robot_yaml=_UR5E, hal_params=tmp_path / "hal.yaml")
     assert _HAL_NODE in {str(getattr(entity, "_Node__node_name", "")) for entity in started}
+    assert bound == ["127.0.0.1"], "its nodes would keep DDS sockets on the network"
 
 
 def test_an_opted_in_networked_graph_is_logged_once(
@@ -333,3 +347,37 @@ def test_a_secured_launch_outside_the_launch_enclave_is_refused(
     monkeypatch.delenv("ROS_SECURITY_ENCLAVE_OVERRIDE", raising=False)
     with pytest.raises(ROSConfigError, match="/openral/launch enclave"):
         launch_module._hand_off_enclaves(LaunchContext())
+
+
+def test_a_keystore_older_than_the_base_twist_rule_is_named_at_start(
+    launch_module: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Updating OpenRAL does not change a keystore that exists: only a new one has the rule."""
+    security = pytest.importorskip("openral_cli.security")
+    from openral_core import RobotDescription
+    from openral_core.ros_security import base_command_topics, render_sros2_policy
+
+    if security.shutil.which("ros2") is None:
+        pytest.skip("SROS2 keystore needs `ros2` on PATH")
+    # The shipped manifest leaves its base's command topic open; an operator adds it.
+    shipped = (_REPO_ROOT / "robots" / "openamrobot_v2" / "robot.yaml").read_text()
+    joints = 'joints: ["base_x", "base_y", "base_yaw"]'
+    before, _, after = shipped.partition(joints)
+    params = after.replace("params:", "params:\n            cmd_vel_topic: /platform/twist", 1)
+    robot = tmp_path / "openamrobot_v2" / "robot.yaml"
+    robot.parent.mkdir()
+    (tmp_path / "openarm").symlink_to(_REPO_ROOT / "robots" / "openarm")  # its arms' manifest
+    robot.write_text(before + joints + params)
+    topics = base_command_topics(RobotDescription.from_yaml(str(robot)))
+    assert topics == ["/platform/twist"]
+    for name, policy in {
+        "old": render_sros2_policy({}),
+        "new": render_sros2_policy({}, base_topics=topics),
+    }.items():
+        security.generate_keystore(policy, tmp_path / name, domain="77")
+        env = {"ROS_SECURITY_ENABLE": "true", "ROS_SECURITY_KEYSTORE": str(tmp_path / name)}
+        launch_module._warn_open_base_twist(str(robot), env)
+        said = capsys.readouterr().out
+        assert ("openral security init openamrobot_v2 --force" in said) == (name == "old")
+    launch_module._warn_open_base_twist(str(robot), {})
+    assert capsys.readouterr().out == ""

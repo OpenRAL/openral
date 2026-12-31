@@ -20,6 +20,7 @@ from openral_cli._cyclone import (
 )
 from openral_cli.deploy_sim import _apply_rmw_default
 from openral_cli.main import app
+from openral_core.dds_loopback import bind_host_only_graph, own_cyclone_uri
 from openral_core.ros_graph_scope import networked_ros_scope
 from typer.testing import CliRunner
 
@@ -41,6 +42,24 @@ def test_an_operator_config_wins_and_is_named(capsys: pytest.CaptureFixture[str]
     _apply_rmw_default(env)
     assert env[CYCLONEDDS_URI_ENV] == "file:///etc/openral/site_cyclone.xml"
     assert "cyclonedds_uri=operator" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("own", ["", CYCLONE_CONFIG, "file://{site}"])
+def test_the_settings_and_the_loopback_binding_share_the_variable(own: str, tmp_path: Path) -> None:
+    """The binding is not an operator's config, so it must not cost a bound robot the settings."""
+    site = tmp_path / "site.xml"
+    site.write_text("<CycloneDDS><Domain><Discovery/></Domain></CycloneDDS>")
+    own = own.format(site=site)
+    env = {**_CYCLONE, "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST", CYCLONEDDS_URI_ENV: own}
+    bind_host_only_graph(env)
+    assert "127.0.0.1" in env[CYCLONEDDS_URI_ENV]
+    whose = "operator" if own.startswith("file:") else "openral"
+    for _ in range(2):
+        assert apply_cyclone_config(env) == whose
+        assert "127.0.0.1" in env[CYCLONEDDS_URI_ENV]
+        assert own_cyclone_uri(env[CYCLONEDDS_URI_ENV]) == (own or CYCLONE_CONFIG)
+    bound = env[CYCLONEDDS_URI_ENV]
+    assert not bind_host_only_graph(env) and env[CYCLONEDDS_URI_ENV] == bound
 
 
 @pytest.mark.parametrize("rmw", ["", "rmw_fastrtps_cpp", "rmw_zenoh_cpp"])
@@ -93,3 +112,30 @@ def test_a_setting_in_a_comment_does_not_count() -> None:
         "MaxAutoParticipantIndex",
         "SPDPInterval",
     ]
+
+
+@pytest.mark.parametrize(
+    ("value", "networked"),
+    [
+        ("{own},{peer}", True),
+        ("{own}{peer}", True),
+        ("{peer},{own}", True),
+        ("<Domain><Discovery/></Domain>,{peer}", True),
+        ("<CycloneDDS/>,{peer}", True),
+        ("<!-- ours -->{own},{peer}", True),
+        ("{own},/not/there.xml", True),
+        ("{own},{own}", False),
+    ],
+)
+def test_peers_are_found_in_every_part_of_a_mixed_config(
+    value: str, networked: bool, tmp_path: Path
+) -> None:
+    """Cyclone reads inline XML and files side by side; some of the files went unread here."""
+    site = tmp_path / "site.xml"
+    site.write_text(
+        "<CycloneDDS><Domain><Discovery><Peers><Peer address='192.0.2.7'/></Peers>"
+        "</Discovery></Domain></CycloneDDS>"
+    )
+    env = {**_CYCLONE, "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"}
+    env[CYCLONEDDS_URI_ENV] = value.format(own=CYCLONE_CONFIG, peer=f"file://{site}")
+    assert (networked_ros_scope(env) is not None) is networked

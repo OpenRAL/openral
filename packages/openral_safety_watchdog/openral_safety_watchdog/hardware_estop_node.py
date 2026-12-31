@@ -47,6 +47,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
 from openral_safety_watchdog._param_guard import install_parameter_guard
+from openral_safety_watchdog.graph_binding import join_robot_graph
 from openral_safety_watchdog.stop_repeater import LastPress, StopRepeater, finish_stop
 from openral_safety_watchdog.transition_guard import refuse_unavailable_transitions
 
@@ -346,6 +347,7 @@ def main(args: list[str] | None = None) -> int:
     never_block_on_output()  # nor may a log line that nobody reads hold up its stop
     hangup_as_terminate()  # a closed terminal: finish the stop, as after SIGTERM
     node: HardwareEstopNode | None = None
+    join_robot_graph()
     # A signal must not cut off the callback that sends a stop, nor a second one the finisher.
     with let_callbacks_finish(
         lambda: node is not None and node.read_hangs()

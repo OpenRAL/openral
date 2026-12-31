@@ -47,6 +47,7 @@ from pathlib import Path
 
 import pytest
 from openral_core import DeployRuntime, RobotDescription, build_robot_manifest
+from openral_core.dds_loopback import bind_host_only_graph
 
 _LIVE_ROS = bool(os.getenv("OPENRAL_TEST_ROS_LIVE"))
 pytestmark = pytest.mark.skipif(
@@ -73,6 +74,15 @@ def _wait_until(predicate: Callable[[], object], *, timeout_s: float = 10.0) -> 
     return bool(predicate())
 
 
+def _bind_as_a_deploy_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bind this process's host-only graph to loopback, as ``confine_real_scope`` does."""
+    env = dict(os.environ)
+    bind_host_only_graph(env)
+    for name, value in env.items():
+        if os.environ.get(name) != value:
+            monkeypatch.setenv(name, value)
+
+
 def _terminal_env(domain: str | None) -> dict[str, str]:
     """Another terminal on the robot host: ROS sourced, nothing exported for the deploy.
 
@@ -86,6 +96,9 @@ def _terminal_env(domain: str | None) -> dict[str, str]:
         "ROS_STATIC_PEERS",
         "ROS_DISCOVERY_SERVER",
         "OPENRAL_ALLOW_NETWORK_ROS",
+        "CYCLONEDDS_URI",
+        "FASTRTPS_DEFAULT_PROFILES_FILE",
+        "SKIP_DEFAULT_XML_FILE",
     ):
         env.pop(name, None)
     env["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "SUBNET"
@@ -149,6 +162,7 @@ def test_prompt_and_estop_reset_join_the_robots_derived_domain(
     monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
     for name in ("ROS_LOCALHOST_ONLY", "ROS_STATIC_PEERS", "ROS_DISCOVERY_SERVER"):
         monkeypatch.delenv(name, raising=False)
+    _bind_as_a_deploy_does(monkeypatch)
     # A real ur5e deploy or a concurrent run of this test on this host would be
     # reset by the CLI below; never act on a graph this test did not build.
     for probed in (domain, _OTHER_DOMAIN):
@@ -274,6 +288,7 @@ def test_a_bag_recorder_never_stands_for_the_node_a_command_is_for(
     monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
     for name in ("ROS_LOCALHOST_ONLY", "ROS_STATIC_PEERS", "ROS_DISCOVERY_SERVER"):
         monkeypatch.delenv(name, raising=False)
+    _bind_as_a_deploy_does(monkeypatch)
     if occupants := _nodes_on(_OTHER_DOMAIN):
         pytest.skip(f"ROS_DOMAIN_ID={_OTHER_DOMAIN} is in use on this host: {occupants}")
     rclpy.init()
@@ -339,6 +354,7 @@ def test_a_named_robots_dashboard_never_acts_on_the_robot_that_shares_its_domain
     monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
     for name in ("ROS_LOCALHOST_ONLY", "ROS_STATIC_PEERS", "ROS_DISCOVERY_SERVER"):
         monkeypatch.delenv(name, raising=False)
+    _bind_as_a_deploy_does(monkeypatch)
     if occupants := _nodes_on(_OTHER_DOMAIN):
         pytest.skip(f"ROS_DOMAIN_ID={_OTHER_DOMAIN} is in use on this host: {occupants}")
     manifest = tmp_path / "manifest.json"

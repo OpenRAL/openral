@@ -43,7 +43,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, cast
 
 import numpy as np
 import structlog
@@ -526,6 +526,9 @@ class SimAttachedHAL:
             action space genuinely isn't introspectable.
     """
 
+    #: No motors behind it. A HAL without this is treated as hardware wherever that is
+    #: stricter (``HALLifecycleNodeBase``: no start on an unencrypted networked graph).
+    simulated: ClassVar[bool] = True
     description: RobotDescription
     # Frames on demand (``set_frame_period_s``): sim period between rendered steps and
     # the sim time of the last one; ``None`` = render every step. Immutable defaults.

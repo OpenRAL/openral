@@ -34,6 +34,7 @@ from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import ComposableNodeContainer, Node
 from launch_ros.descriptions import ComposableNode
+from openral_core.dds_loopback import bind_launch_graph
 
 _NVBLOX_NODE_NAME = "openral_nvblox"
 _NVBLOX_CONTAINER_NAME = "openral_nvblox_container"
@@ -54,6 +55,7 @@ def _default_params_path() -> str:
 
 def generate_launch_description() -> LaunchDescription:
     """Stand-alone bring-up for the upstream nvblox composable node."""
+    bind_launch_graph(os.environ, launch="nvblox")
     args = [
         DeclareLaunchArgument(
             "params_file",

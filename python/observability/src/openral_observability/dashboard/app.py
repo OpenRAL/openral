@@ -1611,19 +1611,22 @@ def _error(status: int, message: str, headers: dict[str, str] | None = None) -> 
     return JSONResponse({"ok": False, "error": message}, status_code=status, headers=headers)
 
 
-def _served_manifest(manifest: RobotManifest, principal: Principal) -> dict[str, Any]:
+def _served_manifest(
+    manifest: RobotManifest, principal: Principal, *, ros_off: bool = False
+) -> dict[str, Any]:
     """The manifest as this dashboard enforces it right now.
 
     The emitter read the write-controls / remote-control flags from its own env; this
     dashboard's flags are the ones that decide, so skills drop out with write controls
-    off, ``remote`` follows the remote-control flag, and a LAN client sees only E-STOP.
+    off, ``remote`` follows the remote-control flag, and a LAN client sees only E-STOP. So
+    does everyone on a dashboard without ROS (``ros_off``), whose E-STOP says that it is off.
     """
     remote_control = _remote_control_enabled()
     actions = [
         a.model_copy(update={"remote": a.kind == "estop" or remote_control})
         for a in manifest.actions
         if (a.kind != "skill" or _write_controls_enabled())
-        and (principal.mode != "lan" or a.kind == "estop")
+        and ((principal.mode != "lan" and not ros_off) or a.kind == "estop")
     ]
     served = manifest.model_copy(update={"actions": actions})
     return served.model_dump(mode="json", by_alias=True)
@@ -1833,6 +1836,13 @@ async def _run_action(  # noqa: PLR0911, PLR0912  # reason: one branch per actio
     app_state = request.app.state
     principal: Principal = request.state.principal
     client_ip = request.client.host if request.client else ""
+    if app_state.ros_off is not None:  # not a stop, so never counted or shown as one
+        what = (
+            "E-STOP NOT AVAILABLE on this dashboard, nothing sent: use the robot's hardware E-stop."
+            if action.kind == "estop"
+            else "Nothing sent: this dashboard shows telemetry only."
+        )
+        return _error(503, f"{what} {app_state.ros_off}")
     if action.kind == "estop":
         # Counted before it is sent: a release awaited across this press is refused.
         app_state.store.note_stop()
@@ -2327,6 +2337,9 @@ def create_app(  # noqa: PLR0915  # reason: flat FastAPI route-registration tabl
     # The HAL node of the robot this dashboard was started for (``--robot``), set by
     # run_dashboard; None: whatever robot is on the graph.
     app.state.robot_hal = None
+    # Why this dashboard is on no ROS graph (set by run_dashboard); None: it is on one. No
+    # action, E-STOP included, may then fall back to a shell-out, which would join one.
+    app.state.ros_off = None
     # Latched /openral/safety_status subscriber (set by run_dashboard, ADR-0096).
     # None without ROS; the Safety Status panel then renders "waiting" rather
     # than claiming the robot is clear.
@@ -2507,6 +2520,8 @@ def create_app(  # noqa: PLR0915  # reason: flat FastAPI route-registration tabl
                 "org": verifier_.enrolment.org if verifier_ is not None else "",
                 "write_controls": _write_controls_enabled(),
                 "remote_control": _remote_control_enabled(),
+                # Why E-STOP and every other action is unavailable here; null: they work.
+                "ros_off": request.app.state.ros_off,
                 "jaeger_ui_url": os.environ.get("OPENRAL_JAEGER_UI_URL", "").rstrip("/"),
             }
         )
@@ -2516,7 +2531,8 @@ def create_app(  # noqa: PLR0915  # reason: flat FastAPI route-registration tabl
         manifest: RobotManifest | None = request.app.state.store.manifest()
         if manifest is None:
             return _error(404, "the runtime has not sent a robot manifest yet")
-        return JSONResponse(_served_manifest(manifest, request.state.principal))
+        off = request.app.state.ros_off is not None
+        return JSONResponse(_served_manifest(manifest, request.state.principal, ros_off=off))
 
     @app.post("/api/actions/{action_id:path}")
     async def post_action(  # pyright: ignore[reportUnusedFunction]

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -292,13 +293,26 @@ def test_the_kernel_says_which_robot_it_belongs_to() -> None:
     assert kernel["OPENRAL_ROBOT_HAL"] == "openral_hal_test"  # hal_node_name
 
 
+def _dashboard_env(module: ModuleType) -> dict[str, str]:
+    """What the launch adds to the environment of ``openral dashboard``."""
+    from launch.actions import ExecuteProcess
+    from launch.utilities import perform_substitutions
+
+    ctx = _make_launch_context(enable_dashboard=True)
+    return next(
+        {perform_substitutions(ctx, k): perform_substitutions(ctx, v) for k, v in e.additional_env}
+        for e in module.compose_runtime_graph(ctx)
+        if isinstance(e, ExecuteProcess)
+        and e.additional_env
+        and "dashboard" in [perform_substitutions(ctx, part) for part in e.cmd]
+    )
+
+
 @pytest.mark.parametrize("secured", [False, True])
 def test_the_dashboard_of_an_unsecured_deploy_takes_no_other_robots_keys(
     monkeypatch: pytest.MonkeyPatch, secured: bool
 ) -> None:
     """Without a value ``openral dashboard`` looks for a secured robot on its domain."""
-    from launch.actions import ExecuteProcess
-    from launch.utilities import perform_substitutions
     from openral_core.ros_security import ENCLAVE_OVERRIDE_ENV, OPERATOR_ENCLAVE
 
     monkeypatch.delenv("ROS_SECURITY_ENABLE", raising=False)
@@ -307,14 +321,20 @@ def test_the_dashboard_of_an_unsecured_deploy_takes_no_other_robots_keys(
         monkeypatch.setattr(
             module, "_hand_off_enclaves", lambda _ctx: lambda e: {ENCLAVE_OVERRIDE_ENV: e}
         )
-    ctx = _make_launch_context(enable_dashboard=True)
-    env = next(
-        {perform_substitutions(ctx, k): perform_substitutions(ctx, v) for k, v in e.additional_env}
-        for e in module.compose_runtime_graph(ctx)
-        if isinstance(e, ExecuteProcess)
-        and e.additional_env
-        and "dashboard" in [perform_substitutions(ctx, part) for part in e.cmd]
-    )
+    env = _dashboard_env(module)
+    del env["ROS_DOMAIN_ID"]
     assert env == (
         {ENCLAVE_OVERRIDE_ENV: OPERATOR_ENCLAVE} if secured else {"ROS_SECURITY_ENABLE": "false"}
     )
+
+
+@pytest.mark.parametrize(("exported", "domain"), [(None, "0"), ("", "0"), ("31", "31")])
+def test_the_dashboard_is_on_the_domain_of_the_robot_it_shows(
+    exported: str | None, domain: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a domain the nodes run on 0 and an ``openral`` command on 77: its E-STOP misses."""
+    monkeypatch.setenv("ROS_DOMAIN_ID", exported or "")
+    if exported is None:
+        monkeypatch.delenv("ROS_DOMAIN_ID")
+    env = _dashboard_env(_import_launch_module(_LAUNCH_FILE))
+    assert env["ROS_DOMAIN_ID"] == domain

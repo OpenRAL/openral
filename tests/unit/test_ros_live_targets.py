@@ -37,6 +37,9 @@ _ROS_GATE = re.compile(
 
 #: ROS-gated files docker-build cannot run, and why. Not a place for a red test: fix it.
 NOT_IN_THE_LIVE_SUITE = {
+    "tests/unit/test_runs_off_the_robots_graph.py": (
+        "needs no ROS, the unit jobs run it; it only switches the gate off for a child run"
+    ),
     "packages/openral_hal_node/test/test_panda_mobile_sensor_bridge_regression.py": "robosuite",
     "packages/openral_rskill_ros/test/test_franka_scene_attach.launch.py": (
         "its process died mid-test in the image; passes on a dev host"

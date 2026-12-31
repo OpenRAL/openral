@@ -624,7 +624,8 @@ def test_a_public_collector_without_a_scheme_is_reached_with_tls(
 def test_a_child_of_the_dashboard_gets_no_token(tmp_path: Path) -> None:
     out = tmp_path / "env.json"
     script = f"import json, os; json.dump(dict(os.environ), open({str(out)!r}, 'w'))"
-    child = _spawn_child([sys.executable, "-c", script], host="0.0.0.0", port=4318)
+    given = {**os.environ, "OTEL_EXPORTER_OTLP_TRACES_HEADERS": "authorization=only-in-the-mapping"}
+    child = _spawn_child([sys.executable, "-c", script], host="0.0.0.0", port=4318, env=given)
     assert child.wait(timeout=30) == 0
     env = json.loads(out.read_text())
     assert env["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://127.0.0.1:4318"

@@ -45,7 +45,10 @@ def set_ros_scope(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> None:
     on this host (root ``conftest.py``).
     """
     for var in ROS_SCOPE_VARS:
-        monkeypatch.delenv(var, raising=False)
+        # Set first: a launch adds its DDS binding, which an unset variable's delenv
+        # would not undo after the test.
+        monkeypatch.setenv(var, "")
+        monkeypatch.delenv(var)
     for var, value in env.items():
         monkeypatch.setenv(var, value)
 

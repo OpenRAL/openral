@@ -16,7 +16,7 @@ You should see `OpenRAL dashboard: http://localhost:4318/ ...`.
 
 `openral deploy sim|run` starts it for you (opt out with `--no-dashboard`), plus the read-only `foxglove_bridge` for the 3D view (opt out with `--no-foxglove`).
 
-**Started on its own beside a deploy, it must join the robot's ROS graph**, or its E-STOP, reset and prompts reach nothing: a deploy runs on a per-robot `ROS_DOMAIN_ID`, while telemetry arrives over HTTP on any domain, so the page looks live either way. Pass the deploy's robot id (for `deploy sim`, export `ROS_DOMAIN_ID=77` instead) and check the `ros scope:` line it prints:
+**Started on its own beside a deploy, it must join the robot's ROS graph**, or its E-STOP, reset and prompts reach nothing: a deploy runs on a per-robot `ROS_DOMAIN_ID`, while telemetry arrives over HTTP on any domain, so the page looks live either way. Pass the deploy's robot id (for `deploy sim`, export `ROS_DOMAIN_ID=77 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` instead) and check the `ros scope:` line it prints:
 
 ```bash
 uv run openral dashboard --robot so101_follower
@@ -32,7 +32,9 @@ OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
   uv run openral sim run --config scenes/sim/libero_spatial.yaml --rskill smolvla-libero
 ```
 
-Or let one side spawn the other: `openral dashboard --inprocess "openral sim run ..."`, or pass `--dashboard` to `sim run`, `deploy run` and `benchmark run` (the child dashboard exits with the workload).
+Or let one side spawn the other: `openral dashboard --inprocess "openral sim run ..."`, or pass `--dashboard` to `sim run`, `deploy run` and `benchmark run` (the child dashboard exits with the workload). For a real robot name it on both sides, or the command refuses: `openral dashboard --robot <id> --inprocess "openral deploy run ..."`. Without it the dashboard is on the simulation's domain and its E-STOP does not reach the robot; for a script that starts the robot it can only warn. The spawned command gets this terminal's environment, not the dashboard's ROS domain: give an `openral prompt` or `openral estop` there its own `--robot <id>`.
+
+**Telemetry only.** With a DDS configuration of your own that OpenRAL must not use on this computer (for example a `CYCLONEDDS_URI` that names a network interface), a dashboard without `--robot` still shows telemetry, but joins no ROS graph. It warns at start, `/api/config` says why (`ros_off`), and every action answers 503; E-STOP answers "E-STOP NOT AVAILABLE ... use the robot's hardware E-stop" and is never shown as pressed. With `--robot` the command refuses to start.
 
 ## The page
 

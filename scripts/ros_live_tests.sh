@@ -138,6 +138,10 @@ TARGETS=(
     tests/integration/test_start_waits_for_reset_live.py
     # A stop goes out when ROS has no log folder and the disk is full.
     tests/integration/test_stop_without_a_log_folder_live.py
+    # A host-only robot is bound to loopback: closed to the network, open to every stop.
+    tests/integration/test_host_only_graph_live.py
+    # ... and to the other robots of its scene on this computer (needs the octomap bridge).
+    tests/integration/test_scene_peers_bound_live.py
     tests/integration/test_safety_status_latched_topic.py
     tests/integration/test_perception_overlay_live_topic.py
     # ADR-0097 place-witness attachment barrier. A bumped revision on an
@@ -196,6 +200,7 @@ TARGETS=(
     tests/integration/test_segment_in_view_service.py
     # `openral estop reset` clears the kernel, then the runner; a latched
     # goal rejection logs a WARNING naming the recovery.
+    tests/integration/test_estop_cli_stop_live.py
     tests/integration/test_estop_reset_cli_live.py
     # A node that nobody woke ends with its ROS context.
     tests/integration/test_first_signal_ends_a_node_live.py

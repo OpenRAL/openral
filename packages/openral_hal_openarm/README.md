@@ -132,6 +132,9 @@ export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 .venv/bin/python "$(command -v ros2)" launch openral_hal_openarm real_bringup.launch.py
 ```
 
+The launch binds DDS to loopback and prints the `eval "$(... openral deploy env)"` line
+that the terminal for the `ros2` checks below needs first.
+
 Verify before trusting `/joint_states`. CAN traffic and controller "active"
 state are each necessary but not sufficient: `OpenArmHW::read()` returns `OK`
 even when no motor replied.

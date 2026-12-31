@@ -38,6 +38,7 @@ if _LIVE:
 
 from openral_cli._cyclone import CYCLONE_CONFIG, CYCLONEDDS_URI_ENV  # noqa: E402
 from openral_cli.deploy_sim import _apply_rmw_default  # noqa: E402
+from openral_core.dds_loopback import bind_host_only_graph  # noqa: E402
 
 from tests.integration._ros_pkg import ros_pkg_available  # noqa: E402
 from tests.sim.safety._kernel_subprocess import isolated_domain_id  # noqa: E402
@@ -185,6 +186,7 @@ def _forty_nodes_fit(env: dict[str, str]) -> None:
             timeout=60,
         )
         assert (shown.returncode, shown.stdout) == (0, "up\n"), shown.stderr
+    bind_host_only_graph(env)  # as a deploy does: the two share CYCLONEDDS_URI
     _apply_rmw_default(env)
     with _nodes(env, 40) as with_setting:
         assert with_setting == 40
@@ -213,5 +215,6 @@ def test_a_deploy_node_takes_the_receive_buffer_the_computer_allows() -> None:
 def test_a_deploy_node_on_cyclone_announces_itself_every_second() -> None:
     env = _cyclone_env()
     assert _announcements(env) <= 2, "Cyclone announces itself often without the setting too"
+    bind_host_only_graph(env)  # as a deploy does
     _apply_rmw_default(env)
     assert _announcements(env) >= 4

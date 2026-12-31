@@ -53,14 +53,17 @@ operator while it does not. Without the second, a missed status could undo a per
 ```python
 """One operator stop. A real adapter creates its node at start-up, not at the press."""
 
+import os
 import time
 
 import rclpy
+from openral_core.dds_loopback import bind_robot_graph
 from openral_core.stop_epoch import KernelStatus, StopAcknowledgement
 from openral_msgs.msg import EstopCleared, SafetyStatus
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Empty
 
+bind_robot_graph(os.environ)  # as the robot's nodes do; without it Cyclone DDS reaches none of them
 rclpy.init()
 node = rclpy.create_node("my_stop_adapter")
 status = KernelStatus(received=0, latched=False, stop_epoch=0)
@@ -93,6 +96,10 @@ print("The safety kernel has stopped the robot.", flush=True)
 
 Every message stops the robot. Messages at most 1 s apart are one press and get one
 `FailureTrigger`; after a release by the kernel, or a longer pause, the next one is a new press.
+
+The adapter needs the robot's `ROS_DOMAIN_ID`: start it in a terminal where you first ran
+`eval "$(openral deploy env --robot <robot_id>)"`. **An adapter made before OpenRAL bound its graph to
+this computer needs that line or the `bind_robot_graph` call too**, or its stop reaches nobody.
 
 An adapter without ROS can call the dashboard's `POST /api/actions/estop` instead. It repeats in the
 same way and answers whether the kernel has confirmed the stop.

@@ -15,6 +15,7 @@ import signal
 import socket
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -26,6 +27,7 @@ from openral_observability.otlp import credential_variables
 
 if TYPE_CHECKING:
     import uvicorn
+    from fastapi import FastAPI
 
     from openral_observability.dashboard.store import TelemetryStore
 
@@ -106,6 +108,8 @@ def run_dashboard(  # noqa: PLR0915, PLR0912  # reason: linear bootstrap (app + 
     log_level: str = "warning",
     world_pose: tuple[float, float, float] | None = None,
     robot_hal: str | None = None,
+    inprocess_env: Mapping[str, str] | None = None,
+    ros_off: str | None = None,
 ) -> None:
     """Start the dashboard's listeners and block until SIGINT.
 
@@ -140,6 +144,9 @@ def run_dashboard(  # noqa: PLR0915, PLR0912  # reason: linear bootstrap (app + 
             (``openral_hal_<robot id>``). While it is not on the ROS graph, every action but
             E-STOP is refused, and an E-STOP is sent but not reported as confirmed. ``None``
             acts on whatever robot is on the graph.
+        inprocess_env: The environment for ``inprocess_cmd``; ``None``: this process's.
+        ros_off: Why this process must not join a ROS graph. It then serves telemetry only:
+            every action, E-STOP included, is refused with this reason, and nothing is sent.
 
     Raises:
         ValueError: ``remote_port`` was given but the robot is not linked, or the
@@ -202,6 +209,7 @@ def run_dashboard(  # noqa: PLR0915, PLR0912  # reason: linear bootstrap (app + 
     )
     app = create_app(store, verifier=verifier, bridge_url=f"ws://127.0.0.1:{bridge_port}")
     app.state.robot_hal = robot_hal
+    app.state.ros_off = ros_off
     if host.strip():  # browsing http://<bind address>:<port>/ from this machine is local
         app.state.local_hosts.add(host.strip().strip("[]").lower())
     if manifest_path is not None:
@@ -223,72 +231,8 @@ def run_dashboard(  # noqa: PLR0915, PLR0912  # reason: linear bootstrap (app + 
     except Exception as exc:  # never gate the dashboard (or its E-STOP) on the UI download
         _LOG.warning("dashboard.ui_assets_start_failed error=%s", exc)
 
-    # Persistent e-stop publisher: created ONCE here so DDS discovery of the
-    # HAL/kernel/runner subscribers happens at launch, and every later E-STOP
-    # press publishes instantly (no per-press shell-out / discovery race — a
-    # racing shell-out once lost the message and the robot never stopped). Inert
-    # + graceful when rclpy/ROS is absent; the endpoints then fall back.
-    try:
-        from openral_observability.dashboard.estop_publisher import EstopPublisher
-
-        app.state.estop = EstopPublisher()
-        if app.state.estop.available:
-            _LOG.info("dashboard.estop_publisher ready (instant e-stop)")
-        else:
-            _LOG.warning("dashboard.estop_publisher inert (no ROS) — estop falls back to shell-out")
-    except Exception as exc:  # never gate the dashboard on the e-stop publisher
-        _LOG.warning("dashboard.estop_publisher_start_failed error=%s", exc)
-
-    # ADR-0096 — the latched /openral/safety_status subscriber. Read-only: it
-    # feeds the Safety Status card with the graph's authoritative current
-    # safety state, which the span-inferred latch cannot supply once a latched
-    # kernel stops the chunk flow the inference rides on. Created here so the
-    # TRANSIENT_LOCAL sample lands at launch. Inert + harmless without ROS.
-    try:
-        from openral_observability.dashboard.safety_status_subscriber import (
-            SAFETY_FAILURE_TOPIC,
-            SafetyStatusSubscriber,
-        )
-
-        app.state.safety_status = SafetyStatusSubscriber(app.state.store)
-        if app.state.safety_status.available:
-            _LOG.info(
-                "dashboard.safety_status_subscriber ready (latched safety state + %s)",
-                SAFETY_FAILURE_TOPIC,
-            )
-        else:
-            _LOG.warning(
-                "dashboard.safety_status_subscriber inert (no ROS) — "
-                "the Safety Status card stays 'waiting'"
-            )
-    except Exception as exc:  # never gate the dashboard on the safety subscriber
-        _LOG.warning("dashboard.safety_status_subscriber_start_failed error=%s", exc)
-
-    # Camera perception overlays — detector boxes drawn over the camera tiles.
-    # Read-only and advisory: it only decides what an operator SEES, never what
-    # the robot does. Created here for the same reason as the two above, so DDS
-    # discovery happens at launch rather than on first frame. Inert + harmless
-    # without ROS; the camera tiles then render exactly as they did before.
-    try:
-        from openral_observability.dashboard.perception_overlay_subscriber import (
-            PerceptionOverlaySubscriber,
-        )
-
-        app.state.perception_overlay = PerceptionOverlaySubscriber(app.state.store)
-        if app.state.perception_overlay.available:
-            legs = (
-                "detector boxes + segmenter masks"
-                if app.state.perception_overlay.masks_available
-                else "detector boxes only (openral_msgs/SegmentMasks not in the overlay)"
-            )
-            _LOG.info("dashboard.perception_overlay_subscriber ready (%s)", legs)
-        else:
-            _LOG.warning(
-                "dashboard.perception_overlay_subscriber inert (no ROS) — "
-                "camera tiles render without perception overlays"
-            )
-    except Exception as exc:  # never gate the dashboard on the overlay subscriber
-        _LOG.warning("dashboard.perception_overlay_subscriber_start_failed error=%s", exc)
+    if ros_off is None:
+        _start_ros_nodes(app)
 
     discovery = None
     try:
@@ -302,7 +246,7 @@ def run_dashboard(  # noqa: PLR0915, PLR0912  # reason: linear bootstrap (app + 
 
     child: subprocess.Popen[bytes] | None = None
     if inprocess_cmd:
-        child = _spawn_child(inprocess_cmd, host=host, port=port)
+        child = _spawn_child(inprocess_cmd, host=host, port=port, env=inprocess_env)
 
     # proxy_headers off on both listeners: the client address decides local vs LAN,
     # and a forwarded-for header must never turn a LAN client into loopback.
@@ -414,6 +358,76 @@ def run_dashboard(  # noqa: PLR0915, PLR0912  # reason: linear bootstrap (app + 
                 child.kill()
 
 
+def _start_ros_nodes(app: FastAPI) -> None:
+    """Put the dashboard on the ROS graph: its E-STOP publisher and what it listens to."""
+    # Persistent e-stop publisher: created ONCE here so DDS discovery of the
+    # HAL/kernel/runner subscribers happens at launch, and every later E-STOP
+    # press publishes instantly (no per-press shell-out / discovery race — a
+    # racing shell-out once lost the message and the robot never stopped). Inert
+    # + graceful when rclpy/ROS is absent; the endpoints then fall back.
+    try:
+        from openral_observability.dashboard.estop_publisher import EstopPublisher
+
+        app.state.estop = EstopPublisher()
+        if app.state.estop.available:
+            _LOG.info("dashboard.estop_publisher ready (instant e-stop)")
+        else:
+            _LOG.warning("dashboard.estop_publisher inert (no ROS) — estop falls back to shell-out")
+    except Exception as exc:  # never gate the dashboard on the e-stop publisher
+        _LOG.warning("dashboard.estop_publisher_start_failed error=%s", exc)
+
+    # ADR-0096 — the latched /openral/safety_status subscriber. Read-only: it
+    # feeds the Safety Status card with the graph's authoritative current
+    # safety state, which the span-inferred latch cannot supply once a latched
+    # kernel stops the chunk flow the inference rides on. Created here so the
+    # TRANSIENT_LOCAL sample lands at launch. Inert + harmless without ROS.
+    try:
+        from openral_observability.dashboard.safety_status_subscriber import (
+            SAFETY_FAILURE_TOPIC,
+            SafetyStatusSubscriber,
+        )
+
+        app.state.safety_status = SafetyStatusSubscriber(app.state.store)
+        if app.state.safety_status.available:
+            _LOG.info(
+                "dashboard.safety_status_subscriber ready (latched safety state + %s)",
+                SAFETY_FAILURE_TOPIC,
+            )
+        else:
+            _LOG.warning(
+                "dashboard.safety_status_subscriber inert (no ROS) — "
+                "the Safety Status card stays 'waiting'"
+            )
+    except Exception as exc:  # never gate the dashboard on the safety subscriber
+        _LOG.warning("dashboard.safety_status_subscriber_start_failed error=%s", exc)
+
+    # Camera perception overlays — detector boxes drawn over the camera tiles.
+    # Read-only and advisory: it only decides what an operator SEES, never what
+    # the robot does. Created here for the same reason as the two above, so DDS
+    # discovery happens at launch rather than on first frame. Inert + harmless
+    # without ROS; the camera tiles then render exactly as they did before.
+    try:
+        from openral_observability.dashboard.perception_overlay_subscriber import (
+            PerceptionOverlaySubscriber,
+        )
+
+        app.state.perception_overlay = PerceptionOverlaySubscriber(app.state.store)
+        if app.state.perception_overlay.available:
+            legs = (
+                "detector boxes + segmenter masks"
+                if app.state.perception_overlay.masks_available
+                else "detector boxes only (openral_msgs/SegmentMasks not in the overlay)"
+            )
+            _LOG.info("dashboard.perception_overlay_subscriber ready (%s)", legs)
+        else:
+            _LOG.warning(
+                "dashboard.perception_overlay_subscriber inert (no ROS) — "
+                "camera tiles render without perception overlays"
+            )
+    except Exception as exc:  # never gate the dashboard on the overlay subscriber
+        _LOG.warning("dashboard.perception_overlay_subscriber_start_failed error=%s", exc)
+
+
 async def _serve(servers: list[uvicorn.Server]) -> None:
     """Run every listener; when one stops (signal or bind failure), stop them all."""
     tasks = [asyncio.create_task(server.serve()) for server in servers]
@@ -423,8 +437,10 @@ async def _serve(servers: list[uvicorn.Server]) -> None:
     await asyncio.gather(*tasks)
 
 
-def _spawn_child(cmd: list[str], *, host: str, port: int) -> subprocess.Popen[bytes]:
-    """Spawn ``cmd`` with OTLP env pointing at the dashboard.
+def _spawn_child(
+    cmd: list[str], *, host: str, port: int, env: Mapping[str, str] | None = None
+) -> subprocess.Popen[bytes]:
+    """Spawn ``cmd`` with ``env`` (default: this process's) and OTLP pointing at the dashboard.
 
     ``host`` is the dashboard bind address; the child uses ``127.0.0.1``
     when the dashboard is bound to a wildcard or ``0.0.0.0`` so it
@@ -434,9 +450,10 @@ def _spawn_child(cmd: list[str], *, host: str, port: int) -> subprocess.Popen[by
     if exe is None:
         msg = f"`openral dashboard --inprocess`: command not found: {cmd[0]!r}"
         raise FileNotFoundError(msg)
-    env = os.environ.copy()
-    for name in credential_variables():  # a token is for the collector that was set, not this one
-        del env[name]
+    env = dict(os.environ if env is None else env)
+    # A token is for the collector that was set, not this one.
+    for name in credential_variables(env):
+        env.pop(name, None)
     child_host = "127.0.0.1" if host in {"0.0.0.0", "::", ""} else host
     env["OTEL_EXPORTER_OTLP_ENDPOINT"] = f"http://{child_host}:{port}"
     env["OTEL_EXPORTER_OTLP_PROTOCOL"] = "http/protobuf"

@@ -33,7 +33,7 @@ uv run openral deploy sim --help
 | `openral robot convert` | Update an old robot.yaml, deploy scene or rskill.yaml; shows the changes, writes only with `--write` ([robots/README.md](https://github.com/openral/openral/blob/master/robots/README.md)). |
 | `openral robot vendor-urdf` | Expand an upstream description into a flat, committed URDF. |
 | `openral sensor list` / `show` | Browse the sensor catalog ([Sensor catalog](sensors_landscape.md)). |
-| `openral calibrate camera` | Calibrate a camera with ROS 2 `camera_calibration`. |
+| `openral calibrate camera [--robot ID]` | Calibrate a camera with ROS 2 `camera_calibration`. `--robot`: a camera of that running deploy; without it, this terminal's own graph. |
 
 ## rSkills
 
@@ -66,11 +66,13 @@ Guides: [First sim rollout](../tutorials/sim/first-rollout.md), [Run a benchmark
 | Command | What it does |
 |---|---|
 | `openral deploy list` | List deploy scenes under `scenes/deploy/`. |
+| `openral deploy env [--robot ID]` | Print the exports plain `ros2` commands need to reach a deploy on this host: `eval "$(openral deploy env --robot ID)"`. |
 | `openral deploy validate` | Readiness check for `deploy run`; no hardware, no ROS launch. |
 | `openral deploy sim` | Boot the full ROS graph against a digital-twin HAL from a DeployScene YAML. |
 | `openral deploy run` | Run an rSkill on real hardware through the production ROS graph. |
 | `openral prompt` | Send a one-shot operator prompt to the prompt router (needs a sourced ROS 2). |
-| `openral estop reset` | Say why the safety kernel is stopped, then reset it; the kernel then releases the HAL and runner on `/openral/estop_cleared`. A deploy that started stopped starts the robot's driver then, and the command says so. If the arm still does not move, the HAL may have missed the release, and a second reset frees it. That one also clears a stop pressed in between, and the arm can move at once if a task is still running: first look at the robot, find out whether anybody has pressed a stop, and make sure that no task is running. |
+| `openral estop [--robot ID]` | Stop the robot: sends the stop until the safety kernel confirms it. Exit 2 means not sent, 3 not confirmed: use the hardware E-stop. Without `--robot`: the graph of `deploy sim`; it names a real robot here that it did not stop. |
+| `openral estop reset [--robot ID]` | Same graph as `openral estop`. Say why the safety kernel is stopped, then reset it; the kernel then releases the HAL and runner on `/openral/estop_cleared`. A deploy that started stopped starts the robot's driver then, and the command says so. If the arm still does not move, the HAL may have missed the release, and a second reset frees it. That one also clears a stop pressed in between, and the arm can move at once if a task is still running: first look at the robot, find out whether anybody has pressed a stop, and make sure that no task is running. |
 | `openral security init` | Generate the robot's SROS2 keystore ([ROS graph security](ros-graph-security.md)). |
 | `openral robot link` | Link this robot to openral.com and install its tunnel ([Dashboard](../quickstart/dashboard.md)). |
 
@@ -81,7 +83,7 @@ Guide: [Deploy on a robot](../tutorials/deploy/deploy-run-and-dashboard.md).
 | Command | What it does |
 |---|---|
 | `openral dashboard` | Serve the robot dashboard, its API and an OTLP/HTTP receiver ([Dashboard](../quickstart/dashboard.md)). |
-| `openral record` | Run `ros2 bag record` for the OpenRAL graph with a slim or full profile. |
+| `openral record [--robot ID]` | Run `ros2 bag record` for that robot's deploy (without `--robot`: `deploy sim`'s) with a slim or full profile. |
 | `openral replay` | Join a rosbag2/MCAP file with OTel spans into a JSON timeline. |
 | `openral profile session` | Start, stop or view an LTTng session for the realtime hot path (needs `OPENRAL_ROS2_TRACING=1` on the traced process). |
 | `openral dataset from-bag` | Convert a recorded MCAP bag into a LeRobotDataset v3. |
