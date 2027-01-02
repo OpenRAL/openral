@@ -5,7 +5,8 @@ real hardware, give the robot a task and watch it in the dashboard.
 
 `openral deploy run` is the real-hardware sibling of `openral sim run`. It boots
 the production ROS graph (HAL lifecycle node, C++ safety kernel, reasoner, world
-state, plus SLAM/Nav2 when the robot declares a lidar) and ticks an rSkill
+state; on a mobile base the robot's own platform navigates, and OpenRAL's SLAM/Nav2
+run only in `deploy sim`) and ticks an rSkill
 against your robot, driven by a `DeployScene` YAML.
 
 ## Prerequisites

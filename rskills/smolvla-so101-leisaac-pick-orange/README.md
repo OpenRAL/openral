@@ -179,7 +179,7 @@ the HAL steps and the kernel measures at 60 Hz.
 | `embodiment_tags` | `so101_follower` |
 | `runtime` / `quantization.dtype` | `pytorch` / `bf16` |
 | `weights_uri` | `hf://edge-inference/smolvla-so101-pick-orange@71cf4a9` |
-| `chunk_size` / `n_action_steps` | 50 / 50 (no prefetch, no RTC) |
+| `chunk_size` / `n_action_steps` | 50 / 50 (no RTC; no prefetch in `sim run` and `benchmark run`, but a deploy turns prefetch on) |
 | `action_contract` | 6-D `joint_positions`, `joint_calibration` (LeIsaac motor units), `control_freq_hz: 60` |
 | `default_prompt` | `Grab orange and place into plate` |
 | `latency_budget.per_chunk_ms` | 400 |
@@ -189,7 +189,8 @@ Full schema: [`openral_core.schemas.RSkillManifest`](../../python/core/src/openr
 
 ## Evaluation
 
-No eval JSON shipped yet: no OpenRAL rollout of this checkpoint has completed.
+No eval JSON shipped yet. One recorded OpenRAL episode succeeded (see [Preview](#preview));
+that is not a success rate.
 Reference point (LeIsaac's own harness on Isaac Sim 5.1, not OpenRAL): about 12–16 %
 success with LeIsaac's front-camera randomization, which random-walks the camera
 across resets; with the front camera held at its nominal mount, 3/4. The OpenRAL

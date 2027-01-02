@@ -73,7 +73,7 @@ adapter as the v2 model via a `--variant v1` switch:
 - boot helper `tools/lingbot_vla2_sidecar.py --variant v1` clones
   `github.com/robbyant/lingbot-vla @ 4eb34b7` + builds the V1 venv on first use;
 - server `tools/_lingbot_vla2_server.py --variant v1` (`_LingBotV1Policy`) loads the
-  upstream `LingbotVLAServer`, NF4-quantizes the Qwen2.5-VL backbone in place
+  upstream `LingbotVLAServer`, with OpenRAL Pro NF4-quantizes the Qwen2.5-VL backbone in place
   (keeping `o_proj` bf16 — see note), and answers `ping`/`reset`/`get_action`/`close`.
 
 Three server-side patches make the flash-free (eager) path correct: (1) inject the
@@ -140,17 +140,17 @@ cameras are aligned positionally onto the model's `cam_high` / `cam_left_wrist` 
 |---|---|
 | `model_family` | `lingbot_vla` |
 | `embodiment_tags` | `aloha_agilex` |
-| `quantization` | `int4` (bitsandbytes NF4, backbone; `o_proj`/expert bf16) |
-| `min_vram_gb` | fp32 16.8 / bf16 8.4 / **int4 4.5** |
+| `quantization` | `bf16`; variant `int4` (OpenRAL Pro, `pro_default`): bitsandbytes NF4 backbone, `o_proj`/expert bf16 |
+| `min_vram_gb` | fp32 16.8 / **bf16 8.4** / int4 4.5 |
 | `chunk_size` / `n_action_steps` | 50 / 25 |
 | `latency_budget.per_chunk_ms` | 1000 (measured ~570 ms steady) |
-| `weights_uri` | `hf://robbyant/lingbot-vla-4b-posttrain-robotwin` (fp32 upstream post-train; NF4 packed at load) |
+| `weights_uri` | `hf://robbyant/lingbot-vla-4b-posttrain-robotwin` (fp32 upstream post-train; the `int4` variant packs NF4 at load) |
 
 ## Quick start
 
 ```bash
 # The RoboTwin scene sidecar (SAPIEN) + the LingBot V1 policy sidecar co-reside on
-# one 8 GB GPU. Point the escape-hatch envs at a provisioned checkout/venv/ckpt, or
+# one 8 GB GPU with the Pro `int4` variant. Point the escape-hatch envs at a provisioned checkout/venv/ckpt, or
 # let the boot helper provision them on first use.
 openral benchmark scene \
   --config scenes/benchmark/robotwin_lift_pot.yaml \
@@ -162,9 +162,8 @@ openral benchmark scene \
 
 `eval/scene_robotwin.json` (`reproduced_locally: true`, 10 episodes, max 300
 steps) was produced by `openral benchmark scene` with this rSkill on the
-`lift_pot` task; its recorded `reproduction_cli` points at a since-deleted
-scratch copy of the scene YAML, so reproduce with the command above
-(`scenes/benchmark/robotwin_lift_pot.yaml` has the same 300-step budget;
+`lift_pot` task; its recorded `reproduction_cli` is the command above without
+the output flags (`scenes/benchmark/robotwin_lift_pot.yaml` has the same 300-step budget;
 `--n-episodes 10` overrides its 100-episode protocol). Open-loop numbers come from
 the GT-vs-prediction probe described under *Verified performance*.
 

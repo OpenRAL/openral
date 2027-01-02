@@ -247,7 +247,8 @@ tracks were measured at by more than 1 cm or 0.01 rad (`STATION_MOTION_M` /
 base-frame record by the measured motion, once at the source. Held payloads ride the hand, and
 so does a track centred in the grasp declaration's base-frame `search_box`. The carry is
 odometry (base joints in `/joint_states`; a platform with only tf2 odom gets no carry). A
-track carried past 0.75 m and 0.8 rad since its last fit is dropped (`CARRY_MAX_M` /
+track is dropped once its travel and turn since its last fit use up one shared budget (0.75 m of
+travel alone, or 0.8 rad of turn alone, spends all of it; `CARRY_MAX_M` /
 `CARRY_MAX_RAD`). The session fails closed: a base pose that stops being measured, a sim reset
 or a non-planar motion drops every unheld track (`object_tracker.base_moved why=...`). While
 the base moves continuously perception re-arms every 2 cm, so a whole-body skill sees few

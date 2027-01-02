@@ -40,7 +40,7 @@ base_model_relation: quantized
 > **Runs open at bf16; the `int4` (NF4) variant needs OpenRAL Pro.** The default loads the pinned upstream checkpoint (`weights_uri`) at bf16. With the OpenRAL Pro quantization package installed, the `int4` variant (`pro_default`, ADR-0139) loads its pre-quantized NF4 pack from `quantization.variants.int4.weights_uri`. Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need OpenRAL Pro.
 
 > **OpenRAL rSkill** — Qwen3.5-4B natively-multimodal video-language model
-> packaged as an NF4 bitsandbytes `vlm` rSkill. Accepts RGB
+> packaged as a `vlm` rSkill (bf16; NF4 with OpenRAL Pro). Accepts RGB
 > image or video frames plus a natural-language query; returns a text answer.
 > **No actuators.** Apache-2.0.
 
@@ -142,7 +142,7 @@ It loads the upstream model once (serial materialization so the bf16 pass fits
 The `kind: vlm` runtime is implemented as a read-only reasoner tool,
 **not** an `ExecuteRskill` (a scene VLM produces text, not actions):
 
-- **Sidecar**: `tools/qwen_vlm_sidecar.py` boots the NF4 model in its own venv
+- **Sidecar**: `tools/qwen_vlm_sidecar.py` boots the model in its own venv
   and serves a ZMQ REQ/REP + msgpack protocol. Provision it separately and
   point at it with `OPENRAL_QWEN_VLM_SIDECAR_VENV` (or let the backend
   auto-spawn it on first query).

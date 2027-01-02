@@ -16,8 +16,8 @@ lives in one place: [`docs/reference/robots.md`](../docs/reference/robots.md).
 means no HAL and no physical rig. `hal.sim` being `null` does not mean no sim
 support: when the manifest has a `sim:` block, `openral_hal.build_hal` derives
 `MujocoArmHAL.from_description` from it. Some embodiments (`gr1`, `pusht_2d`,
-`sawyer`, `google_robot`) run only through a scene adapter's `fixed_robot=`
-binding, some in an out-of-process sidecar.
+`sawyer`) run only through a scene adapter's `fixed_robot=` binding, some in an
+out-of-process sidecar. `google_robot` has no working sim path today.
 
 ## Robot manifests name code — load them from trusted sources only
 

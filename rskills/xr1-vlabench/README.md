@@ -127,7 +127,7 @@ has completed.
 
 The `int4` variant's `weights_uri` is a pre-quantized NF4 pack, so the sidecar
 loads it as `prequantized_nf4`, without quantizing at load. It was exported from
-the pinned BF16 source (the default `weights_uri`) with:
+the pinned BF16 source (the default `weights_uri`) with (needs OpenRAL Pro):
 
 ```bash
 OPENRAL_ALLOW_REMOTE_CODE=1 uv run python tools/xr1_sidecar.py \

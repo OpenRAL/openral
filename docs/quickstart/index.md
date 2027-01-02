@@ -32,7 +32,7 @@ You should see a table like this (excerpt; a real run adds `ComputeSpec` rows an
 ```
 ┃ check              ┃ status  ┃ details                              ┃
 │ Python             │ ok      │ 3.12.3                               │
-│ openral-core       │ ok      │ 0.4.0                                │
+│ openral-core       │ ok      │ 0.5.1                                │
 │ ROS 2 distro       │ ok      │ jazzy                                │
 │ RMW                │ info    │ rmw_fastrtps_cpp (default)           │
 │ GPU 0              │ ok      │ NVIDIA RTX 4090 (24576 MiB, sm_89)   │
@@ -67,7 +67,7 @@ The `RMW` row shows the ROS default when `RMW_IMPLEMENTATION` is unset; the dev 
 | `ROS 2 distro` is `missing` | No `/opt/ros/*` exists. Run `openral install ros`. |
 | `openral-core` is `fail` | Run `just sync` from the repo root. |
 | `USB devices` is `none found` with a robot attached | Add yourself to `dialout`: `sudo usermod -aG dialout $USER`, log out and in; then `ls /dev/ttyUSB* /dev/ttyACM*`. |
-| `GPU 0` is `absent` on NVIDIA hardware | Install the NVIDIA driver and check `nvidia-smi`. |
+| `GPU` is `absent` on NVIDIA hardware | Install the NVIDIA driver and check `nvidia-smi`. |
 | `Reasoner LLM` is `absent` | Expected until you pick a planner; the reasoner has no hidden default. It matters only for `openral deploy`. The row is informational. |
 
 To pick a planner, set `OPENRAL_REASONER_MODEL` (for example `claude-opus-4-8`, `gpt-5.5` or `cosmos3-edge`) and, where the endpoint needs one, `OPENRAL_REASONER_API_KEY`. The model and endpoint matrix is in the [reasoner reference](../reference/reasoner.md).

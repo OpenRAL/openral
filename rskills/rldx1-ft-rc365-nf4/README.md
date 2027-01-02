@@ -84,7 +84,7 @@ openral sim run \
     --view
 ```
 
-Manual boot (debug / shared host): set `OPENRAL_RLDX_AUTO_SPAWN=0` and run `python tools/rldx_sidecar.py --model RLWRLD/RLDX-1-FT-RC365 --port 5555 --quantization nf4 --embodiment-tag GENERAL_EMBODIMENT` yourself.
+Manual boot (debug / shared host): set `OPENRAL_RLDX_AUTO_SPAWN=0` and run `python tools/rldx_sidecar.py --model RLWRLD/RLDX-1-FT-RC365 --port 5555 --quantization none --embodiment-tag GENERAL_EMBODIMENT` yourself (bf16, 18 GB; with OpenRAL Pro use `--quantization nf4`).
 
 ## Action / state contract
 
@@ -105,11 +105,11 @@ RLDX-1-FT-RC365 targets PandaMobile (the Franka Panda on a mobile base — RoboC
 | `end_effector_position` | 3 | delta |
 | `end_effector_rotation` | 3 | delta (axis-angle) |
 | `gripper_close` | 1 | absolute |
-| `base_motion` | 4 | delta (dx, dy, dyaw, dz) |
+| `base_motion` | 4 | 3 base velocities (forward, side, yaw) + 1 unused torso slot |
 | `control_mode` | 1 | absolute |
 | **total** | **12** | |
 
-The openral adapter concatenates these into a 12-D action vector. RoboCasa's PandaMobile BASIC composite consumes 11-D (`arm_osc(6) + gripper(1) + base(3) + torso(1)`); `openral_sim/backends/robocasa.py` already trims the trailing dim (the legacy "torso" slot the model treats as a control_mode flag).
+The openral adapter concatenates these into a 12-D action vector. RoboCasa's PandaMobile BASIC composite consumes 11-D (`arm_osc(6) + gripper(1) + base(3) + torso(1)`); `openral_sim/backends/robocasa.py` trims the last dim (`control_mode`), which the 11-D env does not take.
 
 ## State re-slicing
 

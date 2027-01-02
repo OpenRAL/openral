@@ -260,7 +260,7 @@ The arms' `gravity_compensation` feed-forward can be switched per skill while th
 
 ## Deploy scene fields
 
-Beyond `scene`, a `DeployScene` accepts `robot_id` or `robots`, `robot_unit`, `base_pose`, `hal`, `sensors`, `drivers`, `runtime`, `safety`, `composition`, `extra_allowed_collision_pairs`, `grasp_declaration`, `place_declaration`, `place_zones`, `nav_goals`, `success_conditions`, `object_catalog`, `memory_dir` and `seed`.
+Beyond `scene`, a `DeployScene` accepts `robot_id`, `robot_unit`, `base_pose`, `hal`, `sensors`, `drivers`, `runtime`, `safety`, `composition`, `extra_allowed_collision_pairs`, `grasp_declaration`, `place_declaration`, `place_zones`, `nav_goals`, `success_conditions`, `object_catalog`, `memory_dir`, `reasoner_notes` and `seed`.
 
 - **`success_conditions`** says what success means for a prompt (`SuccessCondition`): at least `min_count` objects labelled `object_label` rest, released, inside `region` for `settle_s`. The rSkill runner judges a matching goal over the object tracker's tracks and reports a `TaskOutcome` (`succeeded`, `failed` or `unknown`); `end_on_success: true` also ends the run. The region is a box in the robot base frame; with `object_tracking: off` every verdict is `unknown`. Advisory only. Example: `scenes/deploy/isaac_leisaac_pick_orange.yaml`.
 - **`place_zones`** declares named place zones on fixed furniture (`PlaceZone`), in the base frame (fixed-base manipulators only) or the map frame. The odom frame is refused. Under `object_tracking: tracking`, a goal whose prompt names a zone gets that box as its place region. Paste-in lists: `scenes/deploy/place_zones/`.

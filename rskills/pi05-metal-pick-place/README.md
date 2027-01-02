@@ -132,7 +132,7 @@ above 100 clamps to fully open. Normalisation is QUANTILES (state and action).
 
 | Robot | Embodiment tag | Status | Notes |
 | --- | --- | --- | --- |
-| MakerMods Metal (6 joints + parallel gripper) | `makermods_metal` | ⚡ experimental | Open-loop replay on the training data only; the robot's camera placements are fits of the dataset video, not measured mounts. No real HAL exists yet. |
+| MakerMods Metal (6 joints + parallel gripper) | `makermods_metal` | ⚡ experimental | Open-loop replay on the training data, and 0 of 9 closed-loop episodes in the MuJoCo twin; the robot's camera placements are fits of the dataset video, not measured mounts. No real HAL exists yet. |
 
 ## Sensors required
 

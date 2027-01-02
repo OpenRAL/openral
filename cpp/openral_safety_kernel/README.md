@@ -63,7 +63,8 @@ per tick, and `KEEP_LAST=1` would coalesce them (`chunk_qos()` in `lifecycle_ker
 
 ### `/openral/safety_status` — current state, not events (ADR-0096)
 
-The only latched topic. `/openral/estop` and `/openral/failure/safety` are volatile event
+Latched, so a late subscriber gets the current state (the kernel's only other latched topic is
+`/openral/attachment_state_applied`). `/openral/estop` and `/openral/failure/safety` are volatile event
 streams, so a late subscriber sees nothing. `SafetyStatus` carries the current state (`latched`,
 `drop_reason`, `detail`, `rskill_id`, `trace_id`, `header.stamp`), so a dashboard opened
 mid-mission or a runner reconnecting after a crash reads the truth immediately. Publication is
@@ -85,6 +86,7 @@ without a `tick_index`, or while a stop is latched or a jog session is open.
 | voxel / state unavailable or overflow | `false` | `DROP_VOXEL_UNAVAILABLE`, `DROP_STATE_UNAVAILABLE`, `DROP_VOXEL_OVERFLOW` |
 | attached payload unverifiable | `false` | `DROP_ATTACHED_UNAVAILABLE`, `DROP_ATTACHED_OVERFLOW` |
 | arrived place refused in the advisory band | `false` | `DROP_PLACE_ADVISORY` |
+| carried payload touches the world, with `payload_world_contact_refuses` (sim only) | `false` | `DROP_PAYLOAD_WORLD` |
 | workspace brake: refused command held for half the cap | `false` | `HOLD_WORKSPACE` |
 | workspace brake: refused command past the hold cap | `false` | `DROP_WORKSPACE_HOLD_EXHAUSTED` |
 | chunk accepted after a drop, or `/openral/estop_reset` succeeded | `false` | `DROP_NONE` |
@@ -105,8 +107,9 @@ old bags). Rules that make the durable value trustworthy:
    publisher is alive. Consumers treat a status older than their liveness window as *unknown,
    not safe*.
 
-Every non-latching drop also publishes a `FailureTrigger` (`SEVERITY_ABORT`). A drop because an
-input was too old or never arrived (`voxel_unavailable`, `voxel_stale`, `peer_voxel_*`,
+Every non-latching drop also publishes a `FailureTrigger` (`SEVERITY_ABORT`), except
+`DROP_ENVELOPE_UNCONFIGURED`, `DROP_JOG_ACTIVE` and `DROP_JOG_REFUSED`. A drop because an
+input was too old or never arrived (`voxel_unavailable`, `voxel_stale`, `voxel_from_future`, `peer_voxel_*`,
 `attached_unavailable`, `state_unavailable`) is `KIND_PERCEPTION` with `PerceptionStaleEvidence`
 (input topic, age, threshold crossed). An overflow, an unstamped grid or an unmapped slot is
 `KIND_CONTROLLER`.
@@ -160,6 +163,7 @@ lowered from the manifest by the launch and not listed):
 | `attached_max_objects`, `_max_primitives`, `_max_touch_links` | `8`, `16`, `32` | Payload capacity; over capacity fails closed |
 | `support_witness_max_patch_radius_m`, `_max_penetration_m` | `0.5`, `0.01` | Caps on what a support attestation may claim |
 | `place_advisory_max_consecutive` | `3` | Advisory refusals before the next latches; `0` disables the band |
+| `payload_world_contact_refuses` | `false` | Sim only (configure fails otherwise): a carried payload touching the world drops the chunk (`DROP_PAYLOAD_WORLD`) instead of latching |
 | `collision_scale_proximity_m`, `_k`, `_min` | `0.0`, `20.0`, `0.1` | Graded velocity scale; `0` proximity = off |
 | `collision_state_deadline_ms` | `200` | Max age of each measured joint position |
 | `collision_seed_dt_s`, `collision_predict_lambda`, `collision_predict_margin_growth_m`, `collision_predict_max_steps` | `0.0`, `0.05`, `0.01`, `0` | Velocity/Cartesian prediction (damped-least-squares integration) |
@@ -220,11 +224,11 @@ On an envelope or collision violation:
 2. Publish `FailureTrigger` on `/openral/failure/safety` (`KIND_FORCE | KIND_WORKSPACE |
    KIND_CONTROLLER | KIND_COLLISION`, `SEVERITY_ABORT`, Pydantic-deserialisable
    `evidence_json`, `rskill_id` and `trace_id` from the chunk).
-3. Publish `std_msgs/Empty` on `/openral/estop`.
-4. Publish the latched `SafetyStatus` (`latched=true`, the same kind).
+3. Publish the latched `SafetyStatus` (`latched=true`, the same kind).
+4. Publish `std_msgs/Empty` on `/openral/estop`.
 5. Set `fault_latch=true`. All further candidates drop with `estop_latched`.
 
-An external `/openral/estop` (from a terminal: `openral estop`) runs only steps 4–5
+An external `/openral/estop` (from a terminal: `openral estop`) runs only steps 3 and 5
 (`DROP_EXTERNAL_ESTOP`). Recovery is manual: `openral estop reset`, which calls the
 `/openral/estop_reset` service. The service refuses until
 `estop_reset_cooldown_s` has passed since the last estop received (a repeated stop while latched restarts it; the kernel's own latch publication does not).
@@ -497,8 +501,9 @@ body. A half-applied frame change blinds the kernel by the offset; the producer 
 source (hazard HZ-0095-1).
 
 `JOINT_TRAJECTORY` is collision-checked exactly like `JOINT_POSITION`. Velocity and Cartesian
-chunks are reconstructed from the measured state (reactive check, plus predictive integration
-when `collision_predict_max_steps` > 0). The kernel reads `/joint_states` and folds it by
+chunks are reconstructed from the measured state (reactive check, plus predictive integration:
+joint velocity when `collision_seed_dt_s` > 0, `CARTESIAN_DELTA` when `collision_ee_link_index` >= 0,
+where `collision_predict_max_steps` caps the intermediate steps checked and `0` checks all). The kernel reads `/joint_states` and folds it by
 `collision_joint_names`; the stream must spell joints the manifest's way, so `deploy_e2e` remaps
 the kernel's `/joint_states` to the topic the runner acts on.
 
@@ -567,7 +572,7 @@ An **accepted** chunk near an obstacle can be republished slower.
 `collision_scale_proximity_m` (`0.0` = off, reproducing the unscaled republish exactly),
 `collision_scale_k` (20), `collision_scale_min` (0.1). The scale is `exp(k·(slack − proximity))`
 clamped to `[collision_scale_min, 1]`, where `slack` is the smallest clearance above its own gate
-margin anywhere in the sweep. The band also widens the voxel broad-phase window (never the trip
+margin anywhere in the sweep, self-collision pairs excluded. The band also widens the voxel broad-phase window (never the trip
 margin).
 
 - **It never changes a verdict.** It is applied after acceptance and cannot turn an accept into a
@@ -620,7 +625,7 @@ contact against any surface the witness does not name still stops the robot.
   declared payload only, cells are gated at `margin − min(1.5 × resolution, 40 mm)` (an absolute
   cap, `kMaxPlaceApproachAllowanceM`). **This is a margin change, not an exemption**: a deeper cell
   still stops the robot and the reported distance is the true one (`place_allowance_active`
-  discloses it). A malformed region (non-finite, > 1.5 m a side, > 8 m³, wrong frame, older than
+  discloses it). A malformed region (non-finite, a half-extent > 1.5 m, > 8 m³, wrong frame, older than
   `place_region_max_age_s`) grants nothing. It dies with the declaration (retraction, timeout,
   detach, failed ingest, re-framed grid). With optional declared-target `geometry` (≤ 64
   primitives, `kMaxPlaceTargetPrimitives`) the pair is adjudicated against the declared body at
@@ -676,8 +681,9 @@ Bounds and fail-closed rules:
   (a fixed ring of `kGraspRetiredCapacity` 16, allocation-free).
 - Tracked objects (`TrackedObjectSet`, `kMaxTrackedObjects` 32): a malformed set (wrong frame, oversize box or hull, duplicate id, going-back revision, future stamp) is refused whole. A `tracked_object` attachment is "at the hand" only if it names a live, non-`provisional` track whose box meets the carrying links within one voxel at the measured configuration; otherwise it is still checked as a payload but arms no witness and is never a handover. Tracked geometry is a monotone union (never shrinks, <= 16 primitives), so staleness can cost a false stop, never a missed one.
 - **Release of a tracked payload.** The release *decision* belongs to the exemption provider.
-  Without one the open kernel never releases a payload; it rides the hand until the producer
-  detaches it. After a provider releases it, the kernel freezes it in the base frame and opens a
+  Without one the open kernel decides no release itself: the payload rides the hand until the
+  producer detaches it or declares the release (`released_by_link`). After a release by a provider
+  or a producer, the kernel freezes it in the base frame and opens a
   window in which only the release hand and touch links are exempt against it, closed by
   separation > `tracked_release_clear_m` (0.04, ≤ 0.1) or `tracked_release_timeout_s` (3.0, ≤ 10).
   That decision is not monotone (a payload still in the hand is carried unmodelled until the map
@@ -703,7 +709,8 @@ a packed tote touches neighbouring cartons with the hand only. After the grasp-t
 3. the **hand is slow**: `hand_speed_mps ≤ workspace_contact_max_speed_mps`, measured per candidate
    from FK at the measured state and `/joint_states` velocity (clamped to the joint's own
    Δposition/Δstamp), falling back to the (faster) commanded speed unless every FK dof has a fresh
-   measured velocity;
+   measured velocity. Rows after the first use the larger of the measured and the commanded
+   row-to-row speed;
 4. the **hand does not lead far**: `hand_lead_m ≤ workspace_contact_max_lead_m` (≤
    `kMaxWorkspaceContactLeadM` 0.10 m, a WG placeholder), jaw joints held at measured.
 
@@ -711,7 +718,9 @@ A carried payload's cells inside the workspace are exempt by the same predicate 
 link. **Fail-closed:** feature off; no live declaration or workspace; wrong frame, geometry or
 non-unit quaternion; over the caps; stale workspace or world-state stream; stale or incomplete
 measured state; any mode other than `JOINT_POSITION`; speed or lead above bound or non-finite.
-Arm links, cells outside the box, self-collision and the attached checks are untouched. Configure
+Arm links and cells outside the box are untouched. Two listed hand links that meet inside the box,
+or a carried payload and the other hand, are tolerated against each other under the same speed and
+lead bounds. Configure
 refuses enabling it without `grasp_allowance_enabled`, a non-finite or non-positive speed or
 period, a lead not in (0, 0.10], an empty link list or an unknown link.
 
@@ -789,8 +798,8 @@ open.
 - **Loading** happens once, at configure, after the collision model, and **never fails configure**.
   `exemption_provider` empty (default) = no provider. A provider is refused (ERROR
   `safety.exemption_provider refused`, `/diagnostics exemption_provider=refused: <why>`, kernel
-  unchanged) on: `hal_mode` other than `sim`; an empty or unknown `exemption_provider_links`
-  mask; a pluginlib load failure; `api_version()` other than `kExemptionProviderApiVersion` (7); a
+  unchanged) on: `hal_mode` other than `sim`; an unknown link in
+  `exemption_provider_links`, or an empty mask with `jog_enabled` off; a pluginlib load failure; `api_version()` other than `kExemptionProviderApiVersion` (7); a
   throwing or false `initialize`; or an unsound `workspace_contact_config()`.
 - **Fail closed.** Providers are consulted only after every open check and open exemption, only for
   a pair that would otherwise trip, only with **every robot link of the pair** in the mask (API v6:
@@ -854,8 +863,8 @@ and runs without traces.
 | --- | --- |
 | `safety.check_name` | `"envelope"` |
 | `safety.kernel` | `"cpp"` |
-| `safety.severity` | `"info"` (pass), `"warn"` (latched / unconfigured), `"violation"` |
-| `safety.drop_reason` | `estop_latched`, `envelope_unconfigured`, `force`, `workspace`, `controller`, `collision`, `collision_advisory`, or an input-unavailable reason (`state_unavailable`, `slot_joints_unmapped`, `voxel_unavailable`, `voxel_overflow`, `voxel_stale`, `peer_voxel_*`, `attached_unavailable`, `attached_overflow`) |
+| `safety.severity` | `"info"` (pass), `"warn"` (latched / unconfigured / jog), `"advisory"` (refused, no latch), `"violation"` |
+| `safety.drop_reason` | `estop_latched`, `envelope_unconfigured`, `force`, `workspace`, `controller`, `collision`, `collision_advisory`, `payload_world_contact`, `workspace_hold_exhausted`, `jog_active`, `jog_refused`, or an input-unavailable reason (`state_unavailable`, `slot_joints_unmapped`, `voxel_unavailable`, `voxel_overflow`, `voxel_stale`, `voxel_from_future`, `peer_voxel_*`, `attached_unavailable`, `attached_overflow`) |
 | `safety.violation_{reason,joint,value,limit}` | on `violation`; a collision's `value` is omitted when no distance was measured (contact-force gate) |
 | `safety.sweep_min_distance_m` | collision stops only, omitted when no distance was measured |
 | `rskill.id` | `ActionChunk.rskill_id` |

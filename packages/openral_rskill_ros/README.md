@@ -302,12 +302,12 @@ if none arrives. The robot is already stopped; only the Result is delayed.
 ### `task_outcome`
 
 `success` says the goal ended without a fault. `task_outcome` (`TASK_UNKNOWN` 0,
-`TASK_SUCCEEDED`, `TASK_PARTIAL`, `TASK_FAILED`) says whether the task was done; `task_outcome_json` is one
+`TASK_SUCCEEDED` 1, `TASK_FAILED` 2, `TASK_PARTIAL` 3) says whether the task was done; `task_outcome_json` is one
 `openral_core.TaskOutcome` (verdict, source, reason, the tracked objects read).
 
 | Source | When | Verdict |
 |---|---|---|
-| `scene` | deploy sim grades the goal's prompt (`placement_success`), published by the HAL node on `/openral/sim/placement_grade`; it wins over every source below | `succeeded` on the rubric's success grade (which also ends the goal, once the object is let go: at once with `require_released`, else when the tracker shows no `BOUND` track); `failed` on any other |
+| `scene` | deploy sim grades the goal's prompt (`placement_success`), published by the HAL node on `/openral/sim/placement_grade`; it wins over every source below | `succeeded` on the rubric's success grade (score 1.0); `partial` on a lower placement (score >= 0.5) that was let go; `failed` on anything else. A success or partial grade also ends the goal once the object is let go (at once with `require_released`, else when the tracker shows no `BOUND` track), unless the scene marks it `in_progress` |
 | `success_condition` | the goal carries a `SuccessCondition`, or the scene declares one for the goal's prompt (`DeployScene.success_conditions`); the goal's wins | `succeeded` once `min_count` objects of `object_label` rest released inside `region` for `settle_s`; `failed` when too few rest there and one is held or elsewhere; `unknown` otherwise |
 | `skill` | the skill raised `ROSRskillGoalSatisfied`, and no condition says `failed` | `succeeded` |
 | `checker` | a completion check ended the goal via `/openral/rskill/complete` | `succeeded` |

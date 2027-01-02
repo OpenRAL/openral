@@ -21,7 +21,7 @@ tags:
 inference: false
 openral:
   description: 'SmolVLA (~0.5 B) finetuned on VLABench (lerobot/vlabench_unified),
-    lerobot-native, runs in-process on lerobot 0.6.0 (bf16, fits 8 GB). VALIDATED
+    lerobot-native, runs in-process on lerobot 0.7.0 (bf16, fits 8 GB). VALIDATED
     INTEGRATION BASELINE, not a passing policy: 0/3 on six diverse primitives (identical
     to lerobot''s own lerobot-eval reference — the 0% is the policy, not the wiring).
     The only >50% VLABench policy (pi0-fast-ft 51.2% primitive avg) is openpi/JAX
@@ -38,7 +38,7 @@ openral:
 
 > **OpenRAL rSkill — VLABench integration baseline (NOT a passing policy).**
 > SmolVLA (~0.5 B) finetuned on [VLABench](https://github.com/OpenMOSS/VLABench)
-> (`lerobot/vlabench_unified`), lerobot-native, runs in-process on lerobot 0.6.0
+> (`lerobot/vlabench_unified`), lerobot-native, runs in-process on lerobot 0.7.0
 > (bf16, fits 8 GB). Wraps [`lerobot/smolvla_vlabench`](https://huggingface.co/lerobot/smolvla_vlabench).
 
 ## Preview

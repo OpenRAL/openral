@@ -57,11 +57,13 @@ For a direct `locate_in_view` call, a missing service, failed request or non-emp
 
 ## Completion check (`completion_check_node`)
 
-A VLA emits no success signal, and Robometer's success head alone is not a completion signal (it can peak mid-carry as often as at placement). With `runtime.enable_completion_check` (plus the reward monitor, the critic leg and the scene VLM) the head is a cheap trigger and a VLM the judge. On a success score of 0.6 or more, a `DETACH` grasp event or a newly released track (one check per 10 s), the node:
+A VLA emits no success signal, and Robometer's success head alone is not a completion signal (it can peak mid-carry as often as at placement). With `runtime.enable_completion_check` (plus the reward monitor, the critic leg and the scene VLM) the head is a cheap trigger and a VLM the judge. On a success score of 0.6 or more, a `DETACH` grasp event or a newly released track (at most one check per 3 s), the node:
 
 1. holds the runner's commands (`/openral/rskill/hold`: the policy keeps stepping, nothing is sent);
 2. asks `/openral/perception/query_scene` the reasoner's `COMPLETION_QUESTION` once per RGB camera;
 3. ends the goal as a success (`/openral/rskill/complete`) when every camera answers yes, and otherwise releases the hold.
+
+With `completion_check_judge=reasoner` the reasoner's own model answers once on the cameras tiled side by side, and the scene VLM is not needed.
 
 It only withholds or ends motion; every command still crosses the safety kernel. Each check logs `completion_check <reason>: done=<bool>`.
 
@@ -105,7 +107,7 @@ The env contract is:
   (`tick error: … Request timed out`), and `OPENRAL_REASONER_TIMEOUT_S` is the
   way past it. Before raising it, read `llm_s` / `prompt_tokens` on the tick
   (below) — a ceiling hit driven by a growing prompt wants context management,
-  not a longer timeout. The default is 10 s per call; a curated model can set its own (`ReasonerModel.timeout_s`: `glm-5.3-flash-cloud` and `glm-flash-latest-openrouter` 60 s, `qwen3.8-flash-openrouter` 30 s).
+  not a longer timeout. The default is 10 s per call for a cloud model, 60 s for a curated model on an operator-run server and 120 s for a managed local one; a curated model can set its own (`ReasonerModel.timeout_s`: `glm-5.3-flash-cloud` and `glm-flash-latest-openrouter` 60 s, `qwen3.8-flash-openrouter` 30 s).
 - `OPENRAL_REASONER_FIRST_CALL_TIMEOUT_S` — optional, openai dialect only. The
   read timeout of each request while the model may be loading. A cold local model
   loads on a request, and Ollama abandons the load when the client hangs up, so
@@ -178,7 +180,8 @@ For the uncurated escape hatch see "Uncurated local endpoint" below.
 
 `OPENRAL_REASONER_MAX_TOKENS` defaults to `16384` for the curated GPT-5.x
 entries so OpenRouter does not reserve their full output window and reject a
-low-balance request with HTTP 402. Anthropic keeps its client default. Managed
+low-balance request with HTTP 402. `claude-opus-4-8` keeps the Anthropic client default (1024); the Claude 5
+entries use 16000. Managed
 Cosmos gets a 120 s first-call timeout for kernel compilation.
 
 For `cosmos3-edge`, a down managed endpoint auto-starts
@@ -435,17 +438,17 @@ Each `ReasonerCore.tick` opens an OTel span named `reasoner.tick`
 |---|---|---|
 | `reasoner.tick.idx` | Always | Monotonic per-`ReasonerCore` tick counter. |
 | `reasoner.model` | When the client has a `model_id` | LLM model identifier (e.g. `claude-opus-4-8`). |
-| `reasoner.force` | Always | `True` when the tick was preempted by `FailureTrigger.severity ≥ FAIL` or a new operator prompt. |
+| `reasoner.force` | Always | `True` when an event forced the tick (see `reasoner.tick.trigger`), `False` for a timer beat. |
 | `reasoner.tool` | Successful + retry-cap suppressed ticks | The `tool` discriminator of the `ReasonerToolCall` variant the LLM picked (e.g. `execute_rskill`). |
 | `reasoner.rskill_id` | When the call carries a `rskill_id` (`execute_rskill`) | Skill id the LLM chose. |
 | `reasoner.suppressed_reason` | Suppressed ticks | `palette_empty`, `retry_cap`, `operator_hold` (an event refused after a stop until the operator prompts, or motion asked for while latched) or `stopped_in_flight` (a stop came during the LLM call). The `min_interval`, `safety_latched`, `llm_error_backoff`, `retry_cap_hold`, `mission_finished`, `wait_hold`, `backstop_not_due`, `heartbeat_idle`, `no_goal` and `llm_gave_up` gates fire BEFORE the span opens (so dashboards don't show noise). |
-| `reasoner.tick.trigger` | Always | What started the tick: the event of a forced tick (`prompt`, `tool_result:<source>`, `skill_result`, `skill_failure`, `failure:<source>`, `safety_latched`, `object_query`, `mission_advance`, `verdict`, `active_search`, `decompose`) or the gate that let a timer beat through (`context_changed`, `backstop`, `wait_timeout`, `llm_error_retry`). |
+| `reasoner.tick.trigger` | Always | What started the tick: the event of a forced tick (`prompt`, `tool_result:<source>`, `skill_result`, `skill_failure`, `failure:<source>`, `safety_latched`, `object_query`, `mission_advance`, `verdict`, `active_search`, `decompose`, `readmit_rskills`) or the gate that let a timer beat through (`context_changed`, `backstop`, `wait_timeout`, `llm_error_retry`). |
 | `reasoner.tick.coalesced_triggers` | When requests merged | Triggers that arrived while the previous tick was in flight and were folded into this one. |
 | `reasoner.tick.skipped_since_last` | Always | Timer beats suppressed since the previous LLM call. |
 | `reasoner.wait.until` / `reasoner.wait.timeout_s` | The model chose `wait` | What the wait is for and its bound. |
 | `reasoner.llm_s` | Ticks that reached the LLM | Wall-clock of the provider round-trip alone. `ReasonerTickResult.elapsed_s` is end-to-end, so `elapsed_s - llm_s` is the reasoner-side overhead. |
 | `reasoner.prompt_tokens` | When the client reports usage | Provider-reported prompt tokens, cache reads included. Latency that grows with this is a context-size problem: window or summarize the history rather than raising `OPENRAL_REASONER_TIMEOUT_S`. |
-| `reasoner.tier` | Always | Trigger tier that drove this call: `A` (safety), `B` (replan: hal/sensor/rskill/wam), `C` (critic), `D` (operator/perception), or `heartbeat`. |
+| `reasoner.tier` | Always | Trigger tier that drove this call: `A` (safety), `B` (replan: hal/sensor/rskill/wam/world_state), `C` (critic), `D` (operator/perception), or `heartbeat`. |
 | `reasoner.offered_skills` | When a skill-tool cap is set | Skill ids offered this tick (`ReasonerCore.offered_palette`). The ranking (every skill's score and the query) is on the `reasoner.skill_subset` log, emitted when the subset changes. |
 | `reasoner.mission_json` | When a mission is active | `MissionState.to_summary()` JSON — the ordered task queue (id/text/status/attempts/failures/verdict/rskill_id/depth/steps, with `max_attempts` and `max_dispatches`) the live dashboard renders as the Mission card checklist, plus `goal` (the operator goal the queue serves) and `splits` (each task `decompose_mission` subdivided, by id: its text and the steps it ran; its children's dot-path ids hang under it). A task's budget is `failures` of `max_attempts` and `attempts` of `max_dispatches`. Each entry of `steps` is one dispatch at the task: `rskill_id`, `prompt` and `outcome` — `running`, `ok`, `failed` (aborted, rejected, or counted as a failure by the ladder), `cancelled` (operator / e-stop) or `interrupted` (never reported back). Absent on bare-goal deploys. |
 | `reasoner.error_kind` | Provider failure | `ROSPlanningError` subclass name; an `exception` event is added to the span. |

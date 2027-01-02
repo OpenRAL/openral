@@ -86,7 +86,7 @@ One line per module; per-robot detail lives in `robots/<id>/README.md` and
 
 **Asset fetchers** (pinned revisions, fail closed, nothing vendored when upstream has no licence)
 
-`_pinned_files.py`, `ros_package_overlay.py`, `_openarm_v2_assets.py`, `_openarm_description_assets.py`, `_anvil_openarm_v2_assets.py`, `_unitree_h2_assets.py`, `_galaxea_a1_assets.py`, `_makermods_metal_assets.py`, `_openamrobot_v2_assets.py`, `_openamrobot_platform_assets.py`, `_behavior_r1pro_assets.py`, `_robotwin_aloha_agilex_assets.py`, `_robosuite_assets.py`. The git ones fetch through `openral_core.pinned_clone`. Each backs an `assets:` scheme in `robot.yaml` (`rd:`, `gym_aloha:`, `openarm:`, `makermods:`, `behavior:`, `robotwin:`, `unitree:`, `galaxea:`, `file:`).
+`_pinned_files.py`, `ros_package_overlay.py`, `_openarm_v2_assets.py`, `_openarm_description_assets.py`, `_anvil_openarm_v2_assets.py`, `_unitree_h2_assets.py`, `_galaxea_a1_assets.py`, `_makermods_metal_assets.py`, `_openamrobot_v2_assets.py`, `_openamrobot_platform_assets.py`, `_behavior_r1pro_assets.py`, `_robotwin_aloha_agilex_assets.py`, `_robosuite_assets.py`, `_simpler_assets.py`. The git ones fetch through `openral_core.pinned_clone`. Each backs an `assets:` scheme in `robot.yaml` (`rd:`, `gym_aloha:`, `openarm:`, `makermods:`, `behavior:`, `robotwin:`, `unitree:`, `galaxea:`, `robosuite:`, `simpler:`, `file:`).
 
 ## Supported robots
 
@@ -161,7 +161,7 @@ Python file is required**:
 
    ```python
    from openral_core import RobotDescription
-   from openral_hal import MujocoArmHAL
+   from openral_hal._mujoco_arm import MujocoArmHAL
    desc = RobotDescription.from_yaml("robots/<id>/robot.yaml")
    hal = MujocoArmHAL.from_description(desc, gravity_enabled=False)
    hal.connect()
@@ -183,7 +183,7 @@ passive follower-finger slots (OpenArm).
 | single-arm, no gripper | `ur5e`, `ur10e`, `rizon4` |
 | floating-base humanoid (`floating_base: true`) | `g1`, `h1` |
 | floating-base humanoid + `joint_qpos_addr` / `joint_qvel_addr` override (MJCF tree ≠ SDK order) | `h2` |
-| bimanual + two `PASSTHROUGH` grippers + `mirror_actuator_index` + `keyframe_index` | `aloha_bimanual` |
+| bimanual + two `affine_low_high` grippers + `mirror_actuator_index` + `keyframe_index` | `aloha_bimanual` |
 | bimanual + two `PASSTHROUGH` grippers + `joint_qpos_addr` override + `seed_ctrl_from_qpos` | `openarm` |
 
 ## Lifecycle e-stop: what `/openral/estop` does to the robot

@@ -47,12 +47,13 @@ base_model_relation: quantized
 > Molmo2-ER embodied-reasoning VLM backbone with a flow-matching
 > continuous-action expert) finetuned on the
 > [SO-100/SO-101](https://huggingface.co/allenai/MolmoAct2-SO100_101) teleop
-> mixture and NF4-quantized so the ~5.5 B-param model fits an 8 GB GPU.
+> mixture (~5.5 B params): bf16 by default (11 GB), or NF4 with OpenRAL Pro to
+> fit an 8 GB GPU.
 > Robots: SO-100 and SO-101 follower arms. **Apache-2.0 weights** — commercial
 > use permitted.
 
-This package wraps `hf://OpenRAL/rskill-molmoact2-multi-so101` (an
-NF4-quantized mirror of `allenai/MolmoAct2-SO100_101`) with a `rskill.yaml`
+This package wraps `hf://allenai/MolmoAct2-SO100_101` (bf16; the `int4` variant loads the
+NF4 pack at `hf://OpenRAL/rskill-molmoact2-multi-so101`) with a `rskill.yaml`
 manifest that adds capability checking, license surfacing, latency budgets,
 and local registry integration. It does **not** copy model weights; they
 live on the Hub.
@@ -95,7 +96,7 @@ onto the Molmo2-ER discrete-token VLM via per-layer KV-cache conditioning
 (arXiv:2605.02881). Upstream ships it as transformers **custom code**
 (`trust_remote_code`), not a lerobot policy. The OpenRAL `molmoact2` adapter
 (`python/sim/src/openral_sim/policies/molmoact2.py`) instead builds the graph from
-lerobot 0.6.0's vendored in-tree `MolmoAct2ForConditionalGeneration` and
+lerobot 0.7's vendored in-tree `MolmoAct2ForConditionalGeneration` and
 `MolmoAct2Processor` (config, processor and `norm_stats.json` from the
 manifest's `source_repo`), so no remote code executes and
 `OPENRAL_ALLOW_REMOTE_CODE` is not needed. Open, it loads the bf16 upstream; under
@@ -123,8 +124,9 @@ when the queue empties.
 The weights come from Ai2's `allenai/MolmoAct2-SO100_101`: the base
 `allenai/MolmoAct2` foundation model finetuned on the SO-100/SO-101 teleop
 mixture with absolute joint-pose control and annotated language instructions.
-This rSkill repackages an NF4-quantized mirror; it does **not** retrain or copy
-the full-precision weights.
+This rSkill loads
+those weights unchanged at bf16; its `int4` variant loads an NF4-quantized copy.
+It does **not** retrain them.
 
 | Field | Value |
 | --- | --- |
@@ -218,13 +220,13 @@ vla:
 ```bash
 just bootstrap && just sync
 
-# Closed-loop rollout against the SO-101 box scene (NF4 weights fit an 8 GB GPU):
+# Closed-loop rollout against the SO-101 box scene (bf16 needs a 12 GB GPU; the Pro NF4 variant fits 8 GB):
 openral sim run --config scenes/sim/so101_tube_insertion.yaml \
                 --rskill rskills/molmoact2-so101-nf4
 ```
 
-Producing / refreshing the NF4 weights on the Hub (one-shot, needs a CUDA
-host):
+Producing / refreshing the NF4 weights on the Hub (one-shot, needs OpenRAL Pro
+and a CUDA host):
 
 ```bash
 # allenai is not a trusted remote-code org, so --trust-remote-code needs the ack:
@@ -243,9 +245,9 @@ recorded `reproduction_cli` (`--suite so101_tabletop`) cannot run yet.
 ## License
 
 This rSkill package (`rskill.yaml`, `README.md`, `eval/so101.json`) is
-**Apache-2.0**. The wrapped weights at
-`hf://OpenRAL/rskill-molmoact2-multi-so101` (NF4 mirror of
-`allenai/MolmoAct2-SO100_101`) are also **Apache-2.0** (Ai2); commercial use
+**Apache-2.0**. The wrapped weights
+`hf://allenai/MolmoAct2-SO100_101`, and their NF4 copy at
+`hf://OpenRAL/rskill-molmoact2-multi-so101`, are also **Apache-2.0** (Ai2); commercial use
 is permitted. The Hugging Face repo states no license; the source is section 7 of
 the [upstream README](https://github.com/allenai/molmoact2) (read at commit
 `6070080`): "licensed under Apache 2.0", "intended for research and educational

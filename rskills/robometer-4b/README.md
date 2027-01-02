@@ -42,7 +42,7 @@ base_model_relation: quantized
 > **Runs open at bf16; the `int4` (NF4) variant needs OpenRAL Pro.** The default loads the pinned upstream checkpoint (`weights_uri`) at bf16. With the OpenRAL Pro quantization package installed, the `int4` variant (`pro_default`, ADR-0139) loads its pre-quantized NF4 pack from `quantization.variants.int4.weights_uri`. Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need OpenRAL Pro.
 
 > **OpenRAL rSkill** — Robometer-4B (Qwen3-VL-4B robotic **reward foundation
-> model**) packaged as an NF4 bitsandbytes `reward` rSkill. Given a
+> model**) packaged as a `reward` rSkill (bf16; NF4 with OpenRAL Pro). Given a
 > rollout's RGB frames plus the task instruction, it emits **per-frame
 > normalized progress (0–1)** and **per-frame success probability**, queried on
 > demand by the Reasoner. **No actuators. Advisory-only.** Apache-2.0.
@@ -67,7 +67,7 @@ bowl is grasped and placed:
 > cards render images but not HTML5 `<video>`; the full overlay is
 > **[`media/progress.mp4`](media/progress.mp4)** (20 frames, downloadable).
 >
-> Runs the lerobot 0.6.0 in-tree `RobometerRewardModel` (plain `transformers`,
+> Runs the lerobot 0.7 in-tree `RobometerRewardModel` (plain `transformers`,
 > no `robometer` git package, no `transformers==4.57.1` pin), lighter than the
 > original vendored-loader recipe.
 
@@ -118,8 +118,8 @@ Robometer-4B finetunes `Qwen/Qwen3-VL-4B-Instruct` (`model_type: qwen3_vl`)
 with three prediction heads — `progress_head`, `success_head`, `preference_head`
 — on top of a frame-pooled attention readout (`frame_pool_attn`). The on-disk
 HF `config.json` advertises `architectures: ["RFM"]`; OpenRAL loads it through
-lerobot's in-tree `lerobot.rewards.robometer.RobometerRewardModel` and the
-pre-quantized OpenRAL NF4 checkpoint, without executing the old upstream
+lerobot's in-tree `lerobot.rewards.robometer.RobometerRewardModel` from the
+upstream bf16 weights (or, with OpenRAL Pro, the pre-quantized NF4 checkpoint), without executing the old upstream
 `robometer` runtime package.
 
 ## Runtime
@@ -129,7 +129,7 @@ The `kind: reward` runtime is implemented as a read-only Reasoner tool
 scalars, not actions):
 
 - **Reward monitor node**: `openral_perception_ros.reward_monitor_node` boots the
-  NF4 model in-process, maintains a rolling time-indexed frame buffer
+  model in-process, maintains a rolling time-indexed frame buffer
   (`frame_window_s`), and answers windowed progress/success queries. It loads via
   lerobot's in-tree `RobometerRewardModel` with plain `transformers`.
 - **Frame source**: abstracted for **sim and real**. The reward monitor consumes the

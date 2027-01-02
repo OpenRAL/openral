@@ -31,12 +31,16 @@ uv run python "$(which ros2)" launch openral_slam_bringup slam_toolbox.launch.py
 
 # visual backend — needs the operator's NVIDIA Isaac ROS install
 # (isaac_ros_visual_slam) + rectified camera streams
-uv run python "$(which ros2)" launch openral_slam_bringup cuvslam.launch.py
+uv run python "$(which ros2)" launch openral_slam_bringup cuvslam.launch.py \
+  image_0_topic:=<left image> camera_info_0_topic:=<left info> \
+  image_1_topic:=<right image> camera_info_1_topic:=<right info>
 
 # occupancy for Nav2 (visual) — needs nvblox_ros + a depth stream.
 # Pass robot_yaml so the prefilter derives the floor-excluded body-height
 # band from the robot's footprint/collision/link measurements + live TF.
-uv run python "$(which ros2)" launch openral_slam_bringup nvblox.launch.py robot_yaml:=/abs/path/to/robots/<id>/robot.yaml
+uv run python "$(which ros2)" launch openral_slam_bringup nvblox.launch.py \
+  robot_yaml:=/abs/path/to/robots/<id>/robot.yaml \
+  depth_image_topic:=<depth image> depth_camera_info_topic:=<depth info>
 ```
 
 Beside a running deploy, first run `eval "$(openral deploy env --robot <robot_id>)"` in that
@@ -102,7 +106,9 @@ path and no raw-image undistortion — for those, use `cuvslam.launch.py`.
 #   https://github.com/nvidia-isaac/cuVSLAM/releases  (v16.0.0+)
 uv pip install ./cuvslam-16.0.0+cu13-cp312-abi3-manylinux_2_39_x86_64.whl
 
-uv run python "$(which ros2)" launch openral_slam_bringup pycuvslam.launch.py
+uv run python "$(which ros2)" launch openral_slam_bringup pycuvslam.launch.py \
+  left_image_topic:=<left image> left_camera_info_topic:=<left info> \
+  right_image_topic:=<right image> right_camera_info_topic:=<right info>
 ```
 
 > If the host also has the apt Isaac ROS stack installed, make sure the

@@ -268,8 +268,8 @@ nothing on the hot path and:
 
 `blend_ratio` stays writable: it is the operator's blend-in, and a process that can
 reach `/safety_controller`'s parameter services can still blend the policy in, at the
-same ≤ 1 /s ramp. Who can reach them is a graph-access question — host confinement today,
-SROS2 enclaves next (`docs/reference/ros-graph-security.md`).
+same ≤ 1 /s ramp. Who can reach them is a graph-access question: under SROS2 only the
+operator enclave may set it; without SROS2, host confinement is the only control (`docs/reference/ros-graph-security.md`).
 
 ### Stale-input watchdog (`GuardedInferenceController` + hold)
 

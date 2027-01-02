@@ -75,7 +75,7 @@ just sim-xvla-libero            # full run (LIBERO sim; needs GPU + MUJOCO_GL)
 The manifest declares the LIBERO contract the sibling LIBERO rSkills use — an
 8-D `libero_eef8d` task-space state, two cameras aliased `camera1 → image` /
 `camera2 → image2` with a 180° flip, and a 7-D `delta_ee_6d_plus_gripper`
-action — but no benchmark run has verified it yet, and the underlying paper is
+action. One recorded episode succeeded (see [Preview](#preview)), but no full suite has been run, and the underlying paper is
 TBD (`eval/libero.json::status: pending`; see
 `docs/reference/vla_compatibility.md` §3.1).
 

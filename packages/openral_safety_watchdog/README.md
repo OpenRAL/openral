@@ -140,7 +140,7 @@ Cyclone DDS and 20 s on Fast DDS, and 2 s more. The 2 s count from the first loo
 source, so a pause of the deadman itself stops nothing. It does not notice one that hangs. The parameter `stop_sources` names the nodes; a node
 that never appeared does not stop anything.
 
-The pendant is only started when `hardware_estop_device` is set. Without a device its configure
+The pendant node is only configured and activated when `hardware_estop_device` is set. Without a device its configure
 fails as expected, and that failure on every deploy would hide a real one.
 
 ## Deadman: the execution window
@@ -333,10 +333,11 @@ and take this E-stop source off the graph with no estop and no diagnostic.
 graph, with the reason logged at ERROR — when `device` is empty, when the
 declared path is absent on the host, or when a path is present but no driver
 (subclass override or injected `read_pressed_hook`) can read it. The deploy
-graph passes `hardware_estop_device` (default empty), so on a host with no
-pendant every deploy logs `safety.hardware_estop_unavailable` and the node stays
-unconfigured. That refusal cannot take the graph down and does not affect the
-other E-stop sources.
+graph passes `hardware_estop_device` (default empty). On a host with no pendant
+the process is spawned but never configured, so it stays unconfigured and logs
+nothing. A declared device that fails to configure logs
+`safety.hardware_estop_unavailable` and, as a required stop source, ends the
+deploy.
 
 ## Tests
 

@@ -40,7 +40,7 @@ A diagram (not a render) of the steps and branches in this playbook's `PLAYBOOK.
 
 Breaks a compound, multi-step instruction into an ordered list of subtasks, each
 with its own verifiable done-condition (an internal TODO list), then executes and
-verifies them in order. It decomposes the goal, records the subtasks to memory so
+verifies them in order. It decomposes the goal, records the subtasks in the mission ledger so
 the plan survives a tick, dispatches the matching skill for each, verifies the
 done-condition before advancing, and on a subtask failure replans **that subtask
 only** — escalating to a human if a subtask exhausts its replan budget. Concrete
@@ -100,10 +100,11 @@ print(m.playbook.trigger)
 
 ## Reproduction
 
-Packaging-only: `tests/unit/test_playbook_rskill_manifest.py` validates the
-manifest + SOP. No benchmark number to reproduce;
-`tests/unit/test_reasoner_playbooks.py` covers the reasoner's `## PLAYBOOKS`
-system-prompt injection.
+Packaging-only: `tests/unit/test_rskill_manifest_kinds.py` loads every in-tree
+manifest, this one included; the `kind: playbook` rules and the reasoner's
+playbook injection are tested against `rskills/find-object`
+(`tests/unit/test_playbook_rskill_manifest.py`,
+`tests/unit/test_reasoner_playbooks.py`). No benchmark number to reproduce.
 
 ## Evaluation
 

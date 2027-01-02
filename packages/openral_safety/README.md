@@ -91,7 +91,7 @@ through the exemption-provider seam
 (`cpp/openral_safety_kernel/include/openral_safety_kernel/exemption_provider.hpp`,
 ADR-0121): a pluginlib plugin named by the `exemption_provider` parameter that
 may only relax a verdict the kernel is about to reach, on links in the
-manifest's `exemption_provider_links` mask, in sim only, and fails closed (no
+kernel's `exemption_provider_links` mask (the launch derives it from the manifest's hand links), in sim only, and fails closed (no
 provider, a failed load or an API-version mismatch leaves the kernel exactly as
 with none). The only providers in this repository are test doubles; the real ones are
 OpenRAL Pro.
@@ -151,13 +151,13 @@ package is the **chunk-rate topic boundary** the `rskill_runner_node` and
 
 | Direction | Topic | Type | QoS |
 |---|---|---|---|
-| sub | `/openral/candidate_action` | `openral_msgs/ActionChunk` | RELIABLE · VOLATILE · KL=1 |
-| pub | `/openral/safe_action` | `openral_msgs/ActionChunk` | RELIABLE · VOLATILE · KL=1 |
+| sub | `/openral/candidate_action` | `openral_msgs/ActionChunk` | RELIABLE · VOLATILE · KL=50 (Python stand-in: 1) |
+| pub | `/openral/safe_action` | `openral_msgs/ActionChunk` | RELIABLE · VOLATILE · KL=50 (Python stand-in: 1) |
 | pub | `/openral/estop` | `std_msgs/Empty` | RELIABLE · VOLATILE · KL=10 |
 | sub | `/openral/stop_held` | `std_msgs/UInt64` (a stop count a HAL or runner holds; above its own it latches, ADR-0140) | RELIABLE · VOLATILE · KL=10 |
 | pub | `/openral/safety_status` | `openral_msgs/SafetyStatus` | RELIABLE · **TRANSIENT_LOCAL** · KL=1 |
 | pub | `/openral/failure/safety` | `openral_msgs/FailureTrigger` (C++ kernel; feeds the `FailureTrigger` bus) | RELIABLE · VOLATILE · KL=50 |
-| pub | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` (1 Hz) | RELIABLE · VOLATILE · KL=10 |
+| pub | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` (1 Hz) | RELIABLE · VOLATILE · KL=10 (C++ kernel: 1) |
 | srv | `/openral/estop_reset` | `std_srvs/Trigger` | — |
 
 `/openral/safety_status` (ADR-0096) is the only **latched** topic here:
@@ -231,8 +231,7 @@ CLAUDE.md operating principles forbid (§1.1 safety-first, §1.5 the hot path is
   be C++ to meet the real-time guarantees.
 
 The Python pass-through locked the topic contract end-to-end before the kernel
-landed. It remains for digital-twin runs and pre-hardware tests; the kernel runs
-in production.
+landed. It remains as a test stand-in; every deploy, sim or real, runs the kernel.
 
 ## Related
 

@@ -46,8 +46,8 @@ base_model_relation: quantized
 
 > **OpenRAL rSkill** — π0.5 (3 B PaliGemma backbone, flow-matching
 > action head) finetuned on the [LIBERO](https://libero-project.github.io/)
-> benchmark, loaded bf16 and **LLM.int8-quantized in place** so it runs on
-> an 8 GB consumer GPU. Weights are under the
+> benchmark, loaded at bf16 (8.1 GB), or **LLM.int8-quantized at load** with
+> OpenRAL Pro so it runs on an 8 GB consumer GPU. Weights are under the
 > **Gemma Terms of Use**: commercial use is allowed, with banned uses and
 > redistribution duties (see [License](#license)).
 
@@ -93,7 +93,8 @@ is a bigger hazard than the average.
 int8 buys **1.7 GB**, which is decisive on an 8 GB card: bf16 will not load,
 and 62% beats not running.
 
-**On any host with ≳9 GB of VRAM, use bf16.** For one run, set
+**On any host with ≳9 GB of VRAM, use bf16.** It is the open default. With
+OpenRAL Pro installed the default is int8; for one bf16 run, set
 `OPENRAL_QUANTIZATION_DTYPE=bf16` (the per-run override every family honours).
 To make it stick, add the override to this manifest (`openral sim run` passes
 `policy_extras` to the adapter, and `dtype` there beats `quantization.dtype`):
@@ -110,10 +111,9 @@ openral sim run --config scenes/sim/libero_spatial.yaml \
 ```
 
 There is no per-run CLI flag for it (`--vla-extra` went away with the old
-`--scene / --task / --vla` form). Since the dtype is part of the canonical name
-(`…-libero_spatial-int8`), a host that wants bf16 permanently is better served by
-a bf16-named sibling package: this package's `benchmarks:` block and
-`eval/*.json` describe the int8 numbers.
+`--scene / --task / --vla` form). The skill's name carries no dtype
+(ADR-0139); the int8 numbers are under `quantization.variants.int8.benchmarks` in
+the manifest.
 
 Faster still with TensorRT on NVIDIA hardware: an FP8 engine reaches **78.9 ms**
 per policy call against bf16 eager's 190 ms and scores **49/50, identical to
@@ -136,7 +136,7 @@ pkg = rSkill.from_yaml("rskills/pi05-libero-int8/rskill.yaml")
 # CLI (asks you to accept the Gemma terms unless --yes is passed):
 uv run openral rskill install OpenRAL/rskill-pi05-franka_panda-libero_spatial --yes
 
-# LIBERO closed-loop sim (int8 fits 8 GB):
+# LIBERO closed-loop sim (bf16 needs more than 8 GB; the Pro int8 variant fits 8 GB):
 PYTORCH_ALLOC_CONF=expandable_segments:True \
   openral benchmark scene --config scenes/benchmark/libero_spatial.yaml \
     --rskill rskills/pi05-libero-int8

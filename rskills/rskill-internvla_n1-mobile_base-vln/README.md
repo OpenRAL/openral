@@ -32,7 +32,7 @@ openral:
 
 # rskill-internvla_n1-mobile_base-vln
 
-> **Runs bf16 in open OpenRAL, NF4 with OpenRAL Pro.** Open OpenRAL loads it at `bf16` (~16.6 GB, a 24 GB card); under ADR-0123 sub-16-bit weights need the OpenRAL Pro quantization package. With Pro installed it switches to `int4 (NF4)` automatically (`quantization.extra.pro_dtype`), which fits an 8 GB card. `OPENRAL_QUANTIZATION_DTYPE` overrides either. The `-nf4` in the name predates the bf16 open default.
+> **Runs bf16 in open OpenRAL, NF4 with OpenRAL Pro.** Open OpenRAL loads it at `bf16` (~16.6 GB, a 24 GB card); under ADR-0123 sub-16-bit weights need the OpenRAL Pro quantization package. With Pro installed it switches to `int4 (NF4)` automatically (`quantization.pro_default`), which fits an 8 GB card. `OPENRAL_QUANTIZATION_DTYPE` overrides either.
 
 > **OpenRAL rSkill** — InternVLA-N1 / DualVLN vision-language **navigation**
 > foundation model on any mobile base; bf16 on open, NF4 with Pro to fit an 8 GB GPU.
@@ -152,7 +152,7 @@ observation carries RGB only today (WorldState ingests no depth images).
   InternNav and builds the venv (several minutes); the 8.3B checkpoint is
   cached under `~/.cache/huggingface`.
 - **VRAM:** bf16 (open, ~16.6 GB) needs ≥ 24 GB. NF4 (Pro) backbone
-  (~5 GB) + bf16 NavDP head (~0.6 GB) ≈ 7 GB peak; fits an 8 GB card alongside
+  (~5 GB) + bf16 NextDiT head (~0.6 GB) ≈ 7 GB peak; fits an 8 GB card alongside
   the sim render context.
 - `latency_budget.per_chunk_ms: 2500` (worst-case System-2 replan measured on
   NF4; bf16 is not yet re-measured).
@@ -221,6 +221,7 @@ an in-tree sim backend, so these are cited, not reproduced.
   of `openral/openral`.
 - **Upstream inference code** (InternNav): MIT.
 - **Weights** (`InternVLA-N1-DualVLN`): **CC-BY-NC-SA-4.0 — non-commercial.**
-  The loader fails closed unless `OPENRAL_ALLOW_NONCOMMERCIAL=1` is set. This is
+  In a commercial deployment (`OPENRAL_COMMERCIAL_DEPLOYMENT=1`) the loader refuses it
+  unless `OPENRAL_ALLOW_NONCOMMERCIAL=1` is set. This is
   weight-license compliance for a model OpenRAL does not own; it does not affect
   OpenRAL's Apache-2.0 code lineage.

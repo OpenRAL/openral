@@ -70,20 +70,24 @@ dtype your card cannot execute before any weights move.
 
 ## 3. Override the dtype at run time
 
-One variable overrides the dtype for every family:
+One variable overrides the dtype for every policy family, within what the manifest
+allows:
 
 ```bash
 OPENRAL_QUANTIZATION_DTYPE=bf16 uv run openral sim run --config … --rskill …
 ```
 
 Resolution order: `$OPENRAL_QUANTIZATION_DTYPE` → `VLASpec.quantization`
-(typed) → `spec.extra["dtype"]` → `quantization.dtype` → the adapter's default.
+(typed) → `spec.extra["dtype"]` → `quantization.dtype`
+(`quantization.pro_default` when OpenRAL Pro is installed) → the adapter's default.
 
 Each family then checks the result against what its load path supports and
 raises `ROSConfigError` (naming the family, the token, its source and the
-supported set) instead of loading something else. When the resolved dtype
-differs from the declared one, a WARNING names both: the package's `benchmarks:`
-numbers describe the declared dtype, not what you ran.
+supported set) instead of loading something else. A manifest
+that declares `quantization.variants` accepts only its default dtype and those
+variants. Without variants, a WARNING names both dtypes when the resolved one differs
+from the declared one: the package's `benchmarks:` numbers describe the declared dtype,
+not what you ran.
 
 | Family | Accepts |
 | --- | --- |
@@ -138,8 +142,9 @@ quantization:
   pro_default: "int4"
 ```
 
-Scope has no runtime override. `rskills/gr00t-n17-libero` is a complete manifest of
-this shape.
+Scope has no runtime override. `rskills/gr00t-n17-libero` is a complete manifest
+with an fp32 default and an `int4` variant; `rskills/gr00t-n17-b1k-turning-on-radio`
+is one that sets `quantize_scope: model`.
 
 ### On-line vs pre-quantized
 
@@ -197,7 +202,7 @@ settings differ from the recorded ones.
 
 | Symptom | Fix |
 | --- | --- |
-| `ROSConfigError` naming OpenRAL Pro | The dtype is ≤8-bit. Install Pro, or set `OPENRAL_QUANTIZATION_DTYPE=bf16` (or `fp16`/`fp32`) if the family accepts it. |
+| `ROSConfigError` naming OpenRAL Pro | The dtype is ≤8-bit. Install Pro, or set `OPENRAL_QUANTIZATION_DTYPE=bf16` (or `fp16`/`fp32`) if the family and the manifest's `variants` accept it. |
 | `ROSCapabilityMismatch` on dtype | The host's GPU does not support it; see section 2. |
 | `ROSConfigError` naming a family and token | The family's load path does not accept that dtype; see the table in section 3. |
 | `quantize_rskill.py` refuses to start | It needs OpenRAL Pro. |

@@ -123,7 +123,7 @@ Arena `sim.dt` 1/120 s × `decimation` 8.
 
 | Robot | Embodiment tag | Status | Notes |
 | --- | --- | --- | --- |
-| Franka Panda + Robotiq 2F-85 | `droid_franka_robotiq` | ⚡ experimental | Simulation only (`scenes/sim/isaac_arena_droid_banana_in_bowl.yaml`, `scenes/deploy/isaac_arena_droid_banana_in_bowl.yaml`). Not yet run: Spark (the Isaac 6.1 host) was down when this was packaged. |
+| Franka Panda + Robotiq 2F-85 | `droid_franka_robotiq` | ⚡ experimental | Simulation only (`scenes/sim/isaac_arena_droid_banana_in_bowl.yaml`, `scenes/deploy/isaac_arena_droid_banana_in_bowl.yaml`). One recorded OpenRAL run so far: success, seed 0 (see [Preview](#preview)). |
 
 ## Sensors required
 
@@ -165,7 +165,8 @@ Arena's per-reset placement and grades position-at-rest only (see the scene head
 
 ## Evaluation
 
-No local result yet; `eval/` is empty until the first Spark run.
+No eval JSON shipped yet. One recorded `openral sim run` episode succeeded (see
+[Preview](#preview)); that is not a success rate.
 
 ## License
 

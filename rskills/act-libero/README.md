@@ -74,8 +74,8 @@ Full clip: [isaac-pick_fail.mp4](https://huggingface.co/datasets/OpenRAL/website
 
 | Key | Modality | Resolution | Format |
 | --- | --- | --- | --- |
-| `observation.images.image`  | RGB | 256 × 256 | `float32` |
-| `observation.images.image2` | RGB | 256 × 256 | `float32` |
+| `observation.images.camera1` (checkpoint key `image`) | RGB | 256 × 256 | `float32` |
+| `observation.images.camera2` (checkpoint key `image2`) | RGB | 256 × 256 | `float32` |
 | `observation.state`         | proprioception | (8,) | `float32` (LIBERO Franka layout: `pos3 + axisangle3 + grip2`) |
 
 ## Manifest summary
