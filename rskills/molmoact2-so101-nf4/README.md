@@ -238,13 +238,12 @@ HF_TOKEN=<write-token> OPENRAL_ALLOW_REMOTE_CODE=1 uv run python tools/quantize_
 
 ## Evaluation
 
-`eval/so101.json::status` is **pending**: no locally-reproduced numbers yet,
-and no SO-101 benchmark suite is registered under `benchmarks/`, so its
-recorded `reproduction_cli` (`--suite so101_tabletop`) cannot run yet.
+No eval JSON shipped yet: no locally-reproduced numbers exist, and no SO-101
+benchmark suite is registered under `benchmarks/`.
 
 ## License
 
-This rSkill package (`rskill.yaml`, `README.md`, `eval/so101.json`) is
+This rSkill package (`rskill.yaml`, `README.md`) is
 **Apache-2.0**. The wrapped weights
 `hf://allenai/MolmoAct2-SO100_101`, and their NF4 copy at
 `hf://OpenRAL/rskill-molmoact2-multi-so101`, are also **Apache-2.0** (Ai2); commercial use

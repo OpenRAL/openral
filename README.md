@@ -85,7 +85,7 @@ uv run openral prompt --robot <robot_id> "put the pen back in the cup"
 
 ### Where real hardware stands
 
-OpenRAL is pre-1.0. OpenArm v2, Galaxea A1 and SO-101 have been driven on physical benches. Hardware adapters also ship for SO-100, UR5e/UR10e, ALOHA, dual Flexiv Rizon, Unitree G1/H2 and OpenAMRobot 2.0; most of them still need their first validated run on a physical robot. [Status per robot](docs/reference/robots.md) · [Roadmap](docs/roadmap/index.md)
+OpenRAL is pre-1.0. OpenArm v2, Galaxea A1 and SO-100/101 have been driven on physical benches. Hardware adapters also ship for UR5e/UR10e, ALOHA, dual Flexiv Rizon, Unitree G1/H2 and OpenAMRobot 2.0; most of them still need their first validated run on a physical robot. [Status per robot](docs/reference/robots.md) · [Roadmap](docs/roadmap/index.md)
 
 **Have one of these robots? [Tell us on Discord](https://discord.gg/3paXT2bVyB).** A bring-up on real hardware is the most useful contribution you can make.
 
