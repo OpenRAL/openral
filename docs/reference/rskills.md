@@ -118,7 +118,7 @@ All entries are published under `OpenRAL/rskill-*` on HuggingFace Hub and exerci
 |---|---|---|---|
 | [`smolvla-libero`](https://github.com/OpenRAL/openral/tree/master/rskills/smolvla-libero/) | SmolVLA fine-tuned | `franka_panda` | Apache-2.0 |
 | [`smolvla-metaworld`](https://github.com/OpenRAL/openral/tree/master/rskills/smolvla-metaworld/) | SmolVLA fine-tuned | `sawyer` | Apache-2.0 |
-| [`smolvla-maniskill-franka`](https://github.com/OpenRAL/openral/tree/master/rskills/smolvla-maniskill-franka/) | SmolVLA × ManiSkill3 `PickCube-v1` | `franka_panda` | unknown (no upstream license) |
+| [`smolvla-maniskill-franka`](https://github.com/OpenRAL/openral/tree/master/rskills/smolvla-maniskill-franka/) | SmolVLA trained on ManiSkill LiftCube (no in-tree scene for it) | `franka_panda` | unknown (no upstream license) |
 | [`xvla-libero`](https://github.com/OpenRAL/openral/tree/master/rskills/xvla-libero/) | xVLA (Florence-2) | `franka_panda` | Apache-2.0 |
 | [`act-libero`](https://github.com/OpenRAL/openral/tree/master/rskills/act-libero/) | ACT | `franka_panda` | Apache-2.0 |
 | [`molmoact2-libero-nf4`](https://github.com/OpenRAL/openral/tree/master/rskills/molmoact2-libero-nf4/) | MolmoAct2 (Molmo2-ER VLM + flow-matching, ~5.5 B); bf16 default, NF4 `int4` variant | `franka_panda` | Apache-2.0 |

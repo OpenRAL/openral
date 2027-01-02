@@ -187,7 +187,7 @@ The [`Justfile`](https://github.com/OpenRAL/openral/blob/master/Justfile) `sim-*
 | `just sim-act-libero` | `sim run` | ACT on LIBERO, a per-policy comparison |
 | `just sim-eval <config> [flags]` | `sim run` | Any scene YAML; for RoboCasa use `scenes/sim/xr1_robocasa_pnp.yaml --rskill rskills/xr1-robocasa` |
 | `just sim-metaworld` | `benchmark scene --no-write-eval --n-episodes 1` | SmolVLA on MetaWorld push (fixed config; it takes no `--task`) |
-| `just sim-maniskill3`, `just sim-simpler-widowx` | `benchmark scene ...` | ManiSkill3 PickCube; RLDX-1 on WidowX carrot-on-plate |
+| `just sim-maniskill3`, `just sim-simpler-widowx` | `benchmark scene ...` | ManiSkill3 PickCube with the `--rskill` you pass (none in-tree is trained on it); RLDX-1 on WidowX carrot-on-plate |
 | `just sim-act-aloha`, `just sim-custom` | `benchmark scene ...` | ACT on gym-aloha transfer-cube; ACT on gym-aloha insertion |
 | `just sim-diffusion-pusht` | `benchmark scene ...` | Diffusion Policy on gym-pusht (CPU) |
 | `just sim-audit [stems]` | `tools/audit_sim_configs.py` | One real rollout per scene and rSkill row, with a JSON and Markdown report |

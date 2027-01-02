@@ -139,12 +139,6 @@ CATALOGUE: Final[tuple[ConfigSpec, ...]] = (
         "benchmark",
     ),
     ConfigSpec(
-        "scenes/benchmark/maniskill_pick_cube.yaml",
-        "rskills/smolvla-maniskill-franka",
-        "maniskill3",
-        "benchmark",
-    ),
-    ConfigSpec(
         "scenes/benchmark/widowx_carrot_on_plate.yaml",
         "rskills/rldx1-ft-simpler-widowx-nf4",
         "simpler-env",

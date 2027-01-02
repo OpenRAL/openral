@@ -620,12 +620,12 @@ sim-act-aloha *args:
 sim-diffusion-pusht *args:
     uv run --all-packages --group sim openral benchmark scene --config scenes/benchmark/pusht.yaml --rskill rskills/diffusion-pusht --no-write-eval --n-episodes 1 --save-dir example_videos {{args}}
 
-# ManiSkill3 PickCube-v1 — 1-episode plumbing rollout against the adapter
-# (no MS3-specific rSkill ships in-tree yet; pass --rskill rskills/<id>
-# via {{args}} to swap in your own). Uses the BenchmarkScene tier so the
+# ManiSkill3 PickCube-v1 — 1-episode plumbing rollout against the adapter.
+# No in-tree rSkill is trained on PickCube, so pass your own:
+# just sim-maniskill3 --rskill rskills/<id>. Uses the BenchmarkScene tier so the
 # scene/task/seed plumbing matches what tests/sim covers end-to-end.
 sim-maniskill3 *args:
-    uv run --all-packages --group maniskill3 openral benchmark scene --config scenes/benchmark/maniskill_pick_cube.yaml --rskill rskills/smolvla-maniskill-franka --no-write-eval --n-episodes 1 --save-dir example_videos {{args}}
+    uv run --all-packages --group maniskill3 openral benchmark scene --config scenes/benchmark/maniskill_pick_cube.yaml --no-write-eval --n-episodes 1 --save-dir example_videos {{args}}
 
 # SimplerEnv WidowX carrot-on-plate — BenchmarkScene tier demo (1 episode).
 # Pairs with the rldx1-ft-simpler-widowx-nf4 rSkill (heavy out-of-process
