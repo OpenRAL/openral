@@ -197,7 +197,7 @@ docker-build-l4t:
 # so101_bench.yaml --dry-run` resolves the launch. This is what CI
 # (`docker-build.yml`) runs on the built image. Exits non-zero on failure.
 docker-smoke-x86-deploy: docker-build-x86
-    docker run --rm --entrypoint /entrypoint.sh openral:x86 \
+    docker run --rm -e OPENRAL_UNIT_SERIAL=smoke --entrypoint /entrypoint.sh openral:x86 \
         bash -lc 'set -e; \
           python -c "import cv2, msgpack, scservo_sdk, onnxruntime, websockets.sync.client; from transformers import AutoModelForZeroShotObjectDetection; \
               import importlib.util as u; assert u.find_spec(\"gi\") is None, \"gi present — expected gstreamer-free\"; \
@@ -522,7 +522,7 @@ install-isaac-ros:
     @echo '    Then bring up the visual backend on a has_vision_slam robot:'
     @echo '      openral deploy sim --config <scene> --enable-slam   # slam_backend resolves to visual'
     @echo '    For mono-only robots also start the depth sidecar:'
-    @echo '      python tools/depth_estimator_sidecar.py --port 5771 --manifest rskills/rskill-da3_small-any-depth-bf16/rskill.yaml'
+    @echo '      python tools/depth_estimator_sidecar.py --port 5771 --manifest rskills/rskill-da3_small-any-depth/rskill.yaml'
 
 # ROS 2 test — scope must match `ros2-build`'s `--packages-select` set,
 # otherwise colcon discovers (and tries to test) packages it never built

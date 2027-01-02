@@ -5370,11 +5370,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         output="screen",
     )
     # Pendant bridge. ``hardware_estop_device`` is empty by default; the node
-    # then refuses to configure and stays UNCONFIGURED (see
-    # HardwareEstopNode._resolve_read_source). It is still spawned so the
-    # refusal is visible on every deploy and ``ros2 lifecycle get`` tells the
-    # truth. This repo ships no pendant driver, so a declared device also needs
-    # a vendor subclass.
+    # is then spawned but never configured (see the autostart block below), so
+    # ``ros2 lifecycle get`` shows it UNCONFIGURED. This repo ships no pendant
+    # driver, so a declared device also needs a vendor subclass.
     hardware_estop = LifecycleNode(
         package="openral_safety_watchdog",
         executable="hardware_estop_node.py",
@@ -8090,9 +8088,9 @@ def generate_launch_description() -> LaunchDescription:
                 "configure; the argument exists for a vendor overlay. "
                 "(``/dev/input/by-id/...``). Empty (the default) declares "
                 "that there is NO hardware E-stop here: the node is still "
-                "spawned, refuses to configure, and logs that fact, so the "
-                "absence is visible instead of assumed. Declaring a path that "
-                "is not present on the host fails the same way. Note that a "
+                "spawned but never configured, so it stays UNCONFIGURED. "
+                "Declaring a path that is not present on the host fails "
+                "configure and ends the deploy. Note that a "
                 "present path is still not enough on its own -- the base "
                 "``HardwareEstopNode`` is not a driver, so a vendor subclass "
                 "must supply the device read."
