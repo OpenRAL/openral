@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from openral_cli.deploy_sim import _ros2_argv_head
 
 from tests.integration._ros2_control_stack import (
     driver_node,
@@ -28,6 +29,7 @@ from tests.integration._ros2_control_stack import (
     write_controller_config,
     write_generic_system_urdf,
 )
+from tests.integration._ros_pkg import with_openral_venv
 
 _SKIP = unavailable()
 pytestmark = [
@@ -108,7 +110,7 @@ def _deploy(folder: Path, vendor: Path) -> Iterator[tuple[subprocess.Popen[bytes
         "enable_foxglove": "false",
     }
     env = {
-        **os.environ,
+        **with_openral_venv(os.environ),
         "AMENT_PREFIX_PATH": f"{vendor}:{os.environ['AMENT_PREFIX_PATH']}",
         "OPENRAL_UNIT_SERIAL": "A1",
         "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST",
@@ -119,7 +121,7 @@ def _deploy(folder: Path, vendor: Path) -> Iterator[tuple[subprocess.Popen[bytes
     with log.open("wb") as out:
         deploy = subprocess.Popen(
             [
-                "ros2",
+                *_ros2_argv_head(),
                 "launch",
                 str(_REPO / "packages/openral_rskill_ros/launch/deploy_e2e.launch.py"),
                 *(f"{name}:={value}" for name, value in args.items()),
@@ -183,9 +185,13 @@ def test_no_arm_is_powered_before_the_reset_and_one_reset_frees_the_robot(tmp_pa
 
         # The first start of this robot here: its kernel comes up stopped.
         assert wait_until(spin, lambda: said("WAITING: the robot's driver"), 120.0), log.read_text()
+        since = time.monotonic()
         assert "openral estop reset --robot openarm" in log.read_text()
+        # On a busy computer the HAL still loads its Python here.
+        assert wait_until(spin, lambda: hal_is() != "", 60.0), log.read_text()[-6000:]
         spin(8.0)
         assert statuses[-1].latched
+        assert statuses[-1].detail.startswith("latched at start")  # `openral estop reset` reads it
         assert hal_is() == "unconfigured"
         assert not re.search(r"ros2_control_node|spawner", log.read_text()), "the arms have power"
         assert deploy.poll() is None
@@ -199,6 +205,7 @@ def test_no_arm_is_powered_before_the_reset_and_one_reset_frees_the_robot(tmp_pa
             env={**os.environ, "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"},
         )
         assert reset.returncode == 0, reset.stdout + reset.stderr
+        most = 2 + int((time.monotonic() - since) / 30.0)
         _, _, after = reset.stdout.partition("the arms can get power")
         assert after, reset.stdout
         assert "driver was held back for this reset: it starts now" in after
@@ -216,7 +223,7 @@ def test_no_arm_is_powered_before_the_reset_and_one_reset_frees_the_robot(tmp_pa
         spin(1.5)
         assert not statuses[-1].latched, statuses[-1].detail
         assert "openral_hal.estop" not in log.read_text(), "the HAL never saw the old stop"
-        assert log.read_text().count("WAITING: the robot's driver") <= 2, "said every 30 s"
+        assert log.read_text().count("WAITING: the robot's driver") <= most, "said every 30 s"
 
 
 def test_ctrl_c_while_the_driver_waits_is_a_planned_end(tmp_path: Path) -> None:

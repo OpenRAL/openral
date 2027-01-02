@@ -22,6 +22,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from openral_core.dds_loopback import bind_launch_graph
 
 _NODE_NAME = "openral_pycuvslam"
 _PACKAGE = "openral_slam_bringup"
@@ -39,6 +40,7 @@ def _default_params_path() -> str:
 
 def generate_launch_description() -> LaunchDescription:
     """Stand-alone bring-up for the PyCuVSLAM stereo node."""
+    bind_launch_graph(os.environ, launch="pycuvslam")
     args = [
         DeclareLaunchArgument(
             "params_file",

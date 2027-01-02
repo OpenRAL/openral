@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  Fast DDS participant profile of a ROS graph that stays on this host, set by
+  openral_core.dds_loopback.bind_host_only_graph as FASTRTPS_DEFAULT_PROFILES_FILE.
+
+  It is python/cli/src/openral_cli/fastdds_large_data.xml (read the reasons for every
+  value there) plus one thing: the UDP transport's interfaceWhiteList, so its sockets
+  bind to 127.0.0.1 and no other host can reach this graph.
+  tests/unit/test_dds_loopback.py fails when the two files drift.
+-->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>openral_shm_large</transport_id>
+      <type>SHM</type>
+      <segment_size>16777216</segment_size>
+    </transport_descriptor>
+    <transport_descriptor>
+      <transport_id>openral_udpv4</transport_id>
+      <type>UDPv4</type>
+      <maxInitialPeersRange>120</maxInitialPeersRange>
+      <interfaceWhiteList>
+        <address>127.0.0.1</address>
+      </interfaceWhiteList>
+    </transport_descriptor>
+  </transport_descriptors>
+  <data_writer profile_name="rr/behavior_server/change_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/behavior_server/get_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/bt_navigator/change_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/bt_navigator/get_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/collision_monitor/change_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/collision_monitor/get_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/controller_server/change_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/controller_server/get_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/docking_server/change_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/docking_server/get_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/planner_server/change_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/planner_server/get_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/route_server/change_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/route_server/get_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/smoother_server/change_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/smoother_server/get_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/velocity_smoother/change_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/velocity_smoother/get_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/waypoint_follower/change_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <data_writer profile_name="rr/waypoint_follower/get_stateReply">
+    <qos><reliability><max_blocking_time><sec>5</sec><nanosec>0</nanosec></max_blocking_time></reliability></qos>
+  </data_writer>
+  <participant profile_name="openral_large_data" is_default_profile="true">
+    <rtps>
+      <userTransports>
+        <transport_id>openral_shm_large</transport_id>
+        <transport_id>openral_udpv4</transport_id>
+      </userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+    </rtps>
+  </participant>
+</profiles>

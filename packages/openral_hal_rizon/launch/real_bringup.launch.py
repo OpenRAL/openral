@@ -43,6 +43,7 @@ _CONTROLLERS = ("joint_state_broadcaster", "left_arm_controller", "right_arm_con
 def _require_host_confined_graph(context: LaunchContext) -> list[LaunchDescriptionEntity]:
     """Refuse a networked ROS graph before anything is started (issue #556)."""
     try:
+        from openral_core.dds_loopback import bind_launch_graph, require_closed_launch_graph
         from openral_core.ros_graph_scope import require_host_confined_real_bringup
     except ImportError as exc:  # fail closed: the scope cannot be checked
         raise ImportError(
@@ -55,6 +56,8 @@ def _require_host_confined_graph(context: LaunchContext) -> list[LaunchDescripti
         os.environ,
         included_by_deploy="hal_mode" in context.launch_configurations,
     )
+    bind_launch_graph(os.environ, launch="openral_hal_rizon")
+    require_closed_launch_graph(os.environ)  # ros2_control opens the motors itself
     return []
 
 

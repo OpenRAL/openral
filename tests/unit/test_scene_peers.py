@@ -190,7 +190,7 @@ def test_no_peers_no_check() -> None:
     require_peer_domains([], None)
 
 
-@pytest.mark.parametrize("own", [None, "", "34"])
+@pytest.mark.parametrize("own", [None, "", "  ", "34", "+34"])
 def test_bad_own_domain(own: str | None) -> None:
     with pytest.raises(ROSConfigError, match="ROS_DOMAIN_ID"):
         require_peer_domains(P, own)
@@ -241,7 +241,7 @@ def test_launch_refuses_peers_without_a_world_pose(monkeypatch: pytest.MonkeyPat
     assert mod._scene_peers(None, "sim") == []
 
 
-@pytest.mark.parametrize("own", ["034", " 34 "])
+@pytest.mark.parametrize("own", ["042", "0x22", " 34 "])
 def test_own_domain_is_compared_as_ros_reads_it(own: str) -> None:
     with pytest.raises(ROSConfigError, match="34"):
         require_peer_domains(P, own)

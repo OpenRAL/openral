@@ -16,6 +16,7 @@ Lives in ``openral_core`` because the launch file cannot import ``openral_cli``.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
@@ -28,10 +29,13 @@ from openral_core.ros_security import require_secure_ros_graph, ros_security_ena
 __all__ = [
     "ALLOW_NETWORK_ROS_ENV",
     "RESERVED_DOMAINS",
+    "ROS_SCOPE_VARS",
     "discovery_range_is_ros_default",
     "networked_ros_scope",
     "require_host_confined_real_bringup",
     "require_host_confined_ros_scope",
+    "ros_domain",
+    "vendor_config_text",
 ]
 
 #: Opt-in for a real robot's ROS graph to reach beyond this host. Only the exact
@@ -55,6 +59,19 @@ ALLOW_NETWORK_ROS_ENV: Final[str] = "OPENRAL_ALLOW_NETWORK_ROS"
 #: Exporting ``ROS_DOMAIN_ID`` still wins over all of this.
 RESERVED_DOMAINS: Final[frozenset[int]] = frozenset({0, 42, 77}) | frozenset(range(50, 231))
 
+#: The variables that decide which ROS graph a process joins, in print order.
+ROS_SCOPE_VARS: Final[tuple[str, ...]] = (
+    "ROS_DOMAIN_ID",
+    "ROS_LOCALHOST_ONLY",
+    "ROS_AUTOMATIC_DISCOVERY_RANGE",
+    "ROS_STATIC_PEERS",
+    "ROS_DISCOVERY_SERVER",
+    "ROS_SECURITY_ENABLE",
+    "ROS_SECURITY_STRATEGY",
+    "ROS_SECURITY_KEYSTORE",
+    "RMW_IMPLEMENTATION",
+)
+
 #: rcl's default range. ``source /opt/ros/jazzy/setup.bash`` also *exports* it
 #: whenever it is unset (``ros_environment``'s ``1.ros_discovery.dsv``:
 #: ``set-if-unset;ROS_AUTOMATIC_DISCOVERY_RANGE;SUBNET``), so in any sourced shell
@@ -68,6 +85,12 @@ _ZENOH_RMW: Final[str] = "rmw_zenoh_cpp"
 #: markers): Cyclone's ``<Peers>`` / ``<Peer>``, Fast DDS's ``initialPeersList``
 #: or ``discoveryServersList`` (a discovery server, as ``ROS_DISCOVERY_SERVER``).
 _FASTDDS_PEER_MARKERS: Final[tuple[str, ...]] = ("initialpeerslist", "discoveryserverslist")
+#: One part of ``CYCLONEDDS_URI``, as Cyclone splits it: a comment, a declaration, an inline text,
+#: which ends with its first element (one that never ends is taken to the end), or a path.
+_CONFIG_PART: Final[re.Pattern[str]] = re.compile(
+    r"<!--.*?-->|<\?.*?\?>|<\w+[^<>]*/>|<(\w+)[^>]*>.*?</\1\s*>|<.*|[^,<]+",
+    re.DOTALL | re.IGNORECASE,
+)
 _VENDOR_PEER_MARKERS: Final[dict[str, tuple[str, ...]]] = {
     "CYCLONEDDS_URI": ("<peer",),
     "FASTRTPS_DEFAULT_PROFILES_FILE": _FASTDDS_PEER_MARKERS,
@@ -75,28 +98,62 @@ _VENDOR_PEER_MARKERS: Final[dict[str, tuple[str, ...]]] = {
 }
 
 
+def vendor_config_text(value: str) -> str:
+    """The DDS configuration a vendor variable names, joined.
+
+    ``CYCLONEDDS_URI`` mixes inline XML documents and (``file://``) paths, separated by
+    commas; the Fast DDS variables name one profiles file.
+
+    Raises:
+        OSError: A named file cannot be read.
+
+    Example:
+        >>> vendor_config_text("<CycloneDDS>a,b</CycloneDDS>,<CycloneDDS>c</CycloneDDS>")
+        '<CycloneDDS>a,b</CycloneDDS><CycloneDDS>c</CycloneDDS>'
+    """
+    texts: list[str] = []
+    # A byte that is not UTF-8 is a comment's, or DDS refuses the file: it must not end a stop.
+    for match in _CONFIG_PART.finditer(value):
+        if part := match.group().strip():
+            path = None if part.startswith("<") else Path(part.removeprefix("file://"))
+            texts.append(part if path is None else path.read_text("utf-8", errors="replace"))
+    return "".join(texts)
+
+
 def _vendor_peers(env: Mapping[str, str]) -> str | None:
     """Describe a DDS vendor config in ``env`` that lists peers (or can't be read), else ``None``.
 
-    ``CYCLONEDDS_URI`` is inline XML or a comma-separated list of (``file://``)
-    paths; the Fast DDS variables name one profiles file. An unreadable file is
-    reported too: what it adds is unknown, so it is not called host-confined.
+    An unreadable file is reported too: what it adds is unknown, so it is not called
+    host-confined.
     """
     for var, markers in _VENDOR_PEER_MARKERS.items():
         value = env.get(var, "").strip()
         if not value:
             continue
-        inline = value.startswith("<")
-        for source in [value] if inline else value.split(","):
-            try:
-                text = (
-                    source if inline else Path(source.strip().removeprefix("file://")).read_text()
-                )
-            except OSError:
-                return f"{var}={value} (unreadable, so the peers it adds are unknown)"
-            if any(m in text.lower() for m in markers):
-                return f"{var}={value} (its XML lists remote peers)"
+        try:
+            text = vendor_config_text(value).lower()
+        except OSError:
+            return f"{var}={value} (unreadable, so the peers it adds are unknown)"
+        if any(m in text for m in markers):
+            return f"{var}={value} (its XML lists remote peers)"
     return None
+
+
+def ros_domain(env: Mapping[str, str]) -> str:
+    """The ROS domain ``env`` names, as rcl reads it (C's ``strtoul``, any base).
+
+    Anything but a whole number in one of C's spellings stays as it is, so it is not taken
+    for a domain (rcl reads the ``4`` of ``4_3``, and ``08`` as 0).
+
+    Example:
+        >>> [ros_domain({"ROS_DOMAIN_ID": text}) for text in ("", "+31", "0156", "0x9c", "4_3")]
+        ['0', '31', '110', '156', '4_3']
+    """
+    text = (env.get("ROS_DOMAIN_ID") or "").strip() or "0"
+    digits = text.removeprefix("+")
+    if not re.fullmatch(r"0[0-7]*|[1-9][0-9]*|0[xX][0-9a-fA-F]+", digits):
+        return text
+    return str(int(digits, 8 if digits.isdigit() and digits[0] == "0" else 0))
 
 
 def discovery_range_is_ros_default(env: Mapping[str, str]) -> bool:

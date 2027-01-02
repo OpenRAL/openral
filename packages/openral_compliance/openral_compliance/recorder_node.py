@@ -59,6 +59,7 @@ from openral_core import (
     SessionRecord,
     SoftwareInventoryRecord,
 )
+from openral_core.dds_loopback import bind_robot_graph
 from openral_core.ros_log_dir import writable_ros_log_dir
 from openral_core.ros_signals import (
     hangup_as_terminate,
@@ -745,6 +746,7 @@ def main(args: list[str] | None = None) -> int:
     never_block_on_output()  # nor may a log line that nobody reads hold up its stop
     configure_observability(service_name="openral.compliance")
     hangup_as_terminate()  # a closed terminal: finish the stop, as after SIGTERM
+    bind_robot_graph(os.environ)
     # A signal must not cut off the callback that sends a stop, nor a second one the finisher.
     with let_callbacks_finish() as rclpy_handles_signals:
         rclpy.init(args=args)

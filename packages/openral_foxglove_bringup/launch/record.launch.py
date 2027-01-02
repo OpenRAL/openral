@@ -7,9 +7,9 @@ recorded session can be replayed offline in Foxglove (File > Open Local File
 
 Usage::
 
-    ros2 launch openral_foxglove_bringup record.launch.py
-    ros2 launch openral_foxglove_bringup record.launch.py output_dir:=my_session
-    ros2 launch openral_foxglove_bringup record.launch.py use_sim_time:=true
+    uv run python "$(which ros2)" launch openral_foxglove_bringup record.launch.py
+    ... record.launch.py output_dir:=my_session
+    ... record.launch.py use_sim_time:=true
 
 Read-only — publishes/commands nothing. Scope mirrors the Bucket-1 allowlist:
 safety/e-stop/action topics (``/openral/estop``, ``/openral/safe_action``,
@@ -26,17 +26,20 @@ prefixes.
 
 from __future__ import annotations
 
+import os
 import time
 
 from launch import Condition, LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess
 from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
+from openral_core.dds_loopback import bind_launch_graph
 from openral_foxglove_bringup.topics import BUCKET1_TOPIC_WHITELIST
 
 
 def generate_launch_description() -> LaunchDescription:
     """Opt-in MCAP recorder for the Bucket-1 allowlist."""
+    bind_launch_graph(os.environ, launch="record")
     args = [
         DeclareLaunchArgument(
             "output_dir",

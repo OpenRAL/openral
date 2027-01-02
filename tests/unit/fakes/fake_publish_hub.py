@@ -23,6 +23,7 @@ class PublishHub:
     files: dict[str, bytes] = field(default_factory=dict)
     gating_ignored: bool = False  # answer 200 to the settings call and change nothing
     refused_file: str = ""  # a commit that has this file answers 403
+    kind: str = "models"  # or "datasets"
     url: str = ""
     asked: list[str] = field(default_factory=list)  # "<METHOD> <last path part>", in order
     created: dict[str, Any] = field(default_factory=dict)
@@ -74,7 +75,7 @@ def fake_publish_hub(repo: str, hub: PublishHub) -> Iterator[PublishHub]:
 
         def _serve(self) -> None:
             path, body = urlparse(self.path).path, self._body()
-            model = f"/api/models/{repo}"
+            model = f"/api/{hub.kind}/{repo}"
             tail = path.removeprefix(model).strip("/").partition("/")[0] or "info"
             hub.asked.append(f"{self.command} {tail if path.startswith(model) else path}")
             if path == "/api/repos/create":

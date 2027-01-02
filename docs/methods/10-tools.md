@@ -244,16 +244,16 @@ _Runs a batch of `deploy sim` episodes on one Isaac sidecar (`--mode persistent`
 - `GradeSettle.feed(grade, sim_time_s) -> None` (L162) — One grade change from `grade_events`.
 - `GradeSettle.due(now_sim_s) -> bool` (L166) — Whether `complete` has held `settle_s` by sim time `now_sim_s`.
 - `episode_scene(scene, *, seed, keep_alive, port) -> dict` (L61) — The scene dict one episode launches (seed, sidecar port, keep-alive).
-- `sidecar_pids(port) -> list[int]` (L270) — Pids of this user's sidecars serving `port`.
-- `sidecar_call(port, endpoint, timeout_ms=4000) -> dict | None` (L286) — One request to the sidecar, after a ping that says its `instance`; the reply without its `identity`, `None` when it does not answer.
-- `graph_leaks(domain) -> list[str]` (L328) — Deploy-graph processes of this user still alive on the ROS domain.
-- `domain_nodes(env) -> list[str]` (L344) — ROS node names on the domain (`ros2 node list --no-daemon`).
-- `batch_env(environ) -> tuple[dict[str, str], str]` (L415) — The episodes' environment and ROS domain, the domain (default `"0"`) written into it so `graph_leaks`, which matches `ROS_DOMAIN_ID=<d>` in each child's environ, sees the children (#421 review). It also carries the deploy graph's Fast DDS profile (`apply_fastdds_large_data_profile`), so `--record`'s recorder and parameter dump see the graph as its own nodes do.
-- `run_batch(args) -> int` (L437) — The episode loop; refuses (exit 2) a port a sidecar already serves before its cleanup scope, so the refusal never ends that foreign sidecar.
-- `compare(a, b) -> int` (L591) — Side-by-side per-episode report of two batches; an episode with no `ground_truth.json` (it never booted) prints `n/a`.
-- `main(argv=None) -> int` (L621) — `run` (default) or `compare A B`.
-- `restore_sigint() -> bool` (L641) — Catches SIGINT again when the harness inherited it ignored (a background job of a non-interactive shell), so every child, the launch and `ros2 bag record`, gets its SIGINT back and `_stop_group` finalizes rather than SIGKILLs it.
-- `parser() -> argparse.ArgumentParser` (L656) — The `run` command line (`--expect-preload` / `--no-expect-preload`, `--record`).
+- `sidecar_pids(port) -> list[int]` (L281) — Pids of this user's sidecars serving `port`.
+- `sidecar_call(port, endpoint, timeout_ms=4000) -> dict | None` (L297) — One request to the sidecar, after a ping that says its `instance`; the reply without its `identity`, `None` when it does not answer.
+- `graph_leaks(domain) -> list[str]` (L339) — Deploy-graph processes of this user still alive on the ROS domain.
+- `domain_nodes(env) -> list[str]` (L355) — ROS node names on the domain (`ros2 node list --no-daemon`).
+- `batch_env(environ) -> tuple[dict[str, str], str]` (L426) — The episodes' environment and ROS domain, the domain (default `"0"`) written into it so `graph_leaks`, which matches `ROS_DOMAIN_ID=<d>` in each child's environ, sees the children (#421 review). It also carries the deploy graph's Fast DDS profile (`apply_fastdds_large_data_profile`), so `--record`'s recorder and parameter dump see the graph as its own nodes do.
+- `run_batch(args) -> int` (L453) — The episode loop; refuses (exit 2) a port a sidecar already serves before its cleanup scope, so the refusal never ends that foreign sidecar.
+- `compare(a, b) -> int` (L607) — Side-by-side per-episode report of two batches; an episode with no `ground_truth.json` (it never booted) prints `n/a`.
+- `main(argv=None) -> int` (L637) — `run` (default) or `compare A B`.
+- `restore_sigint() -> bool` (L657) — Catches SIGINT again when the harness inherited it ignored (a background job of a non-interactive shell), so every child, the launch and `ros2 bag record`, gets its SIGINT back and `_stop_group` finalizes rather than SIGKILLs it.
+- `parser() -> argparse.ArgumentParser` (L672) — The `run` command line (`--expect-preload` / `--no-expect-preload`, `--record`).
 - `const READY_MARKERS = ('HAL activated at',)` (L57) — Log lines that mean the HAL is up.
 - `const PRELOAD_MARKER = 'rskill_runner.preload_done'` (L58) — Added to the ready markers when the scene preloads a skill.
 - `const REPO` (L56) — Repo root (the checkout the script runs from).
@@ -534,26 +534,26 @@ _Query-time joiner for rosbag2 (mcap) ↔ OTel spans. Backs `openral replay` + `
 ### `tools/rskill_publisher.py`
 _Package and publish a local rSkill directory to the HF Hub._
 
-- `_REPO_ROOT: Path` (L70) — Repo root, derived from `__file__`.
-- `_REQUIRED_FILES: list[str]` (L99) — `["rskill.yaml"]`, the minimum a directory must contain to be a candidate rSkill.
-- `_resolve_token(token_arg) -> str` — Prefer CLI arg, fall back to env. (L122)
-- `_validate_manifest(skill_dir) -> RSkillManifest` (L141)
+- `_REPO_ROOT: Path` (L73) — Repo root, derived from `__file__`.
+- `_REQUIRED_FILES: list[str]` (L103) — `["rskill.yaml"]`, the minimum a directory must contain to be a candidate rSkill.
+- `_resolve_token(token_arg) -> str` — Prefer CLI arg, fall back to env. (L126)
+- `_validate_manifest(skill_dir) -> RSkillManifest` (L145)
 - `_validate_docs(skill_dir, manifest) -> DocValidationReport` — Print + return the README / manifest documentation report via `_rskill_doc_validator.validate_rskill_docs`. Runs in both dry-run and `--publish` paths; the caller decides whether to exit on errors.
 - `_rewrite_manifest_name(manifest_path, old_name, new_name) -> None` — Rewrite the top-level `name:` value of `rskill.yaml` in place (column-0 line only, so nested `name:` keys are untouched; preserves quotes + trailing comment). Exits 1 if the line isn't found exactly once. Backs `--fix-name`.
 - `_enforce_repo_name(skill_dir, manifest, *, fix_name) -> RSkillManifest` — Enforces the ratified rSkill naming grammar; no kind is exempt. `fix_name=True` rewrites to the expected name and reloads, `fix_name=False` hard-fails printing the suggested name. A canonical id that still ends in a dtype segment passes with a `rskill_publisher.name_has_dtype` warning (ADR-0139). `main` then refuses a skill folder holding a TensorRT engine (`refuse_device_bound_artifacts`).
-- `_bump_revision(manifest_path, weights_uri_base, token) -> str` — Resolve latest weights commit, patch `rskill.yaml`. (L343)
-- `_ensure_private(api, repo_id) -> None` — Abort if the repo is public. (L394)
+- `_bump_revision(manifest_path, weights_uri_base, token) -> str` — Resolve latest weights commit, patch `rskill.yaml`. (L347)
+- `_ensure_private(api, repo_id) -> None` — Abort if the repo is public. (L398)
 - `_ensure_public(api, repo_id) -> None` — The `--public` counterpart: abort if the (reused) repo is private, so a `--public` publish never lands in a private repo.
 - `_ensure_gated(api, repo_id) -> None` — The `--gated` gate: sets `gated="manual"` via `update_repo_settings` before any upload and re-verifies via `model_info` (manual + not private); refuses a reused repo that is private or ungated with files in it.
 - `_publish(skill_dir, manifest, token, *, public=False, gated=False) -> str` — Create the HF repo (private unless `public`/`gated`) and upload; runs the matching visibility gate (`_ensure_gated` / `_ensure_public` / `_ensure_private`) after `create_repo`. The files, the card and the license files go up in one commit, so a failed publish leaves the published package as it was. If someone else pushed since the notice was read, the license files are chosen again (`commit_on_head`).
-- `main() -> None` (L608) — Entry point: validate manifest → enforce repo name → validate task space → validate docs → license-visibility gates → optional `--bump-revision` → `--publish` (private unless `--public` or `--gated`, mutually exclusive).
+- `main() -> None` (L613) — Entry point: validate manifest → enforce repo name → validate task space → validate docs → license-visibility gates → optional `--bump-revision` → `--publish` (private unless `--public` or `--gated`, mutually exclusive).
 
 ### `tools/cloud_transport_probe.py`
 
-- `run_pub(args) -> dict[str, Any]` (L101) — publisher role: `--count` xyz-float32 `PointCloud2` of `--points` at `--hz` under the sim bridge's depth-cloud QoS (BEST_EFFORT, KEEP_LAST 5; `--reliable` flips it); reports `publish()` call cost, the RMW and the Fast DDS profile.
-- `run_joints(args) -> None` (L84) — joints role: streams the `--joint` names at ~100 Hz until ended, for a chain node such as `robot_self_filter`; prints one `matched` line. In its own process, because the thread that publishes a megabyte cloud can be held up and the self-filter refuses a cloud with a gap in the joint samples.
-- `run_sub(args) -> dict[str, Any]` (L144) — subscriber role: counts distinct clouds by capture stamp (`--depth` KEEP_LAST), prints a `matched` line once a publisher is found (what is sent before is lost), then reports delivery ratio and publish→receive latency.
-- `main() -> None` (L185) — CLI: `python tools/cloud_transport_probe.py pub|sub|joints [...]`, one JSON line each; run the roles as separate processes. Needs a sourced ROS 2 overlay.
+- `run_pub(args) -> dict[str, Any]` (L128) — publisher role: after `--warmup-s` of uncounted clouds (one point fewer; their slowest `publish()` is reported apart), `--count` xyz-float32 `PointCloud2` of `--points` at `--hz` under the sim bridge's depth-cloud QoS (BEST_EFFORT, KEEP_LAST 5; `--reliable` flips it); reports `publish()` call cost, the RMW and the Fast DDS profile.
+- `run_joints(args) -> None` (L90) — joints role: streams the `--joint` names at ~100 Hz until ended, for a chain node such as `robot_self_filter`; prints one `matched` line. In its own process, because the thread that publishes a megabyte cloud can be held up and the self-filter refuses a cloud with a gap in the joint samples.
+- `run_sub(args) -> dict[str, Any]` (L161) — subscriber role: counts distinct clouds by capture stamp, of `--points` points only when given (`--depth` KEEP_LAST), prints a `matched` line once a publisher is found (what is sent before is lost), then reports delivery ratio and publish→receive latency.
+- `main() -> None` (L204) — CLI: `python tools/cloud_transport_probe.py pub|sub|joints [...]`, one JSON line each; run the roles as separate processes. Needs a sourced ROS 2 overlay.
 
 Measures whether megabyte best-effort clouds arrive; the evidence behind the deploy's Fast DDS large-data profile ([`docs/reference/dds-large-messages.md`](../reference/dds-large-messages.md)). `tests/integration/test_large_cloud_transport_live.py` drives it through the real self-filter.
 
@@ -920,7 +920,7 @@ _Refreshes the `(LNN)` line citations in the `docs/methods/` inventory; `--check
 ### `tools/build_robometer_nf4_checkpoint.py`
 _Builds the publishable pre-quantized Robometer-4B NF4 checkpoint: loads the upstream bf16 model, quantizes in place, and saves a self-contained directory the scorer can meta-load directly as 4-bit. Uploads to `OpenRAL/rskill-robometer_4b-any-general`._
 
-- `main() -> int` — CLI entry; `--out <dir>` writes the quantized checkpoint directory. (L46)
+- `main() -> int` — CLI entry; `--out <dir>` writes the quantized checkpoint directory. (L48)
 
 ### `tools/export_act_onnx.py`
 _Exports a LeRobot ACT policy to a single whole-model ONNX graph (`ACTPolicy.model`, called as `predict_action_chunk` does). Normalization stays external (checkpoint's `policy_preprocessor.json`/`policy_postprocessor.json` MEAN_STD sidecars); inputs ordered by `config.image_features` plus the checkpoint's declared state dim. Parity checked in `tests/integration/test_act_onnx.py`._
@@ -958,7 +958,7 @@ _Pre-quantizes LingBot-VLA 2.0's Qwen3-VL backbone to an NF4 pack ahead of time 
 ### `tools/quantize_rskill.py`
 _Quantize a lerobot policy and upload the result to the HuggingFace Hub. Policy-agnostic counterpart to the in-process fast-path in `openral_sim._quantization`. Loads any lerobot policy via `from_pretrained`, quantizes in place, saves `model.safetensors` + `quantization_metadata.json`, and uploads to a target rSkill repo — the adapter's `load_prequantized_state_for_rskill` detects the metadata sentinel and skips the on-line nf4 conversion on every subsequent launch. Not part of CI — a one-shot Hub-mutating tool gated on `HF_TOKEN`._
 
-- `main() -> int` (L625) — CLI entry; `--repo-id`/`--out-repo-id`/`--quantization`/`--trust-remote-code`; loads, quantizes in place, uploads. The source-config copy refuses a file it would copy that symlinks outside the checkpoint snapshot (or its HF-cache `blobs` dir), so a planted link cannot ride into the upload; skipped weight shards may link to other storage.
+- `main() -> int` (L696) — CLI entry; `--repo-id`/`--out-repo-id`/`--quantization`/`--trust-remote-code`; loads, quantizes in place, uploads. The source-config copy refuses a file it would copy that symlinks outside the checkpoint snapshot (or its HF-cache `blobs` dir), so a planted link cannot ride into the upload; skipped weight shards may link to other storage.
 
 ### `tools/verify_test_envs.py`
 _Verifies selected optional test environments locally: syncs the matching dependency group declared in `tools/test_selection.toml`, runs its selected targets, and fails if any test skips. Hardware and externally-provisioned sidecars are opt-in since this script cannot create physical devices or proprietary simulator installs._

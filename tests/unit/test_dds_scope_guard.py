@@ -139,7 +139,8 @@ class TestConfineRealScope:
     def test_an_explicit_host_confined_scope_wins(self) -> None:
         env = {"ROS_DOMAIN_ID": "42", "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"}
         _dds_scope.confine_real_scope(env, robot_id="openarm")
-        assert env == {"ROS_DOMAIN_ID": "42", "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"}
+        assert env["ROS_DOMAIN_ID"] == "42"
+        assert env["ROS_AUTOMATIC_DISCOVERY_RANGE"] == "LOCALHOST"
 
     @pytest.mark.parametrize("subnet", ["SUBNET", "subnet", " SUBNET "])
     def test_a_sourced_shells_subnet_is_confined_not_refused(self, subnet: str) -> None:
@@ -317,10 +318,8 @@ class TestConfineRealScope:
         """The sim keeps its fixed domain; only real robots hash."""
         env: dict[str, str] = {}
         _dds_scope.confine_sim_scope(env)
-        assert env == {
-            "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST",
-            "ROS_DOMAIN_ID": _dds_scope.SIM_DOMAIN_ID,
-        }
+        assert env["ROS_AUTOMATIC_DISCOVERY_RANGE"] == "LOCALHOST"
+        assert env["ROS_DOMAIN_ID"] == _dds_scope.SIM_DOMAIN_ID
 
 
 class TestDeployRunAppliesTheRealScope:
@@ -349,6 +348,19 @@ class TestDeployRunAppliesTheRealScope:
         out = capsys.readouterr().out
         assert "SUBNET" not in out
         assert "export ROS_DOMAIN_ID=43 ROS_LOCALHOST_ONLY=1 ROS_STATIC_PEERS=10.0.0.2" in out
+
+    def test_the_exports_for_a_networked_graph_carry_the_opt_in(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Without it an `openral` command in that terminal confines itself to loopback."""
+        from openral_cli import deploy_sim
+
+        env = {"ROS_AUTOMATIC_DISCOVERY_RANGE": "SUBNET", "ROS_DOMAIN_ID": "77"}
+        deploy_sim._print_ros_scope({**env, "OPENRAL_ALLOW_NETWORK_ROS": "1"})
+        (line,) = (x for x in capsys.readouterr().out.splitlines() if "other terminals" in x)
+        assert "OPENRAL_ALLOW_NETWORK_ROS=1" in line
+        deploy_sim._print_ros_scope({**env, "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"})
+        assert "OPENRAL_ALLOW_NETWORK_ROS" not in capsys.readouterr().out
 
     def test_the_printed_scope_carries_the_sros2_variables(
         self, capsys: pytest.CaptureFixture[str]
@@ -468,6 +480,27 @@ class TestGraphOccupancyGuard:
         with pytest.raises(ROSConfigError) as excinfo:
             _dds_scope.assert_graph_unoccupied({}, hal_mode="sim")
         assert "could not read the ROS graph" in str(excinfo.value)
+
+    @pytest.mark.parametrize("failed", [None, _dds_scope._NO_ROS])
+    @pytest.mark.parametrize("bound_failed", [True, False])
+    def test_a_robot_that_one_look_found_counts_when_the_other_failed(
+        self, monkeypatch: pytest.MonkeyPatch, failed: str | None, bound_failed: bool
+    ) -> None:
+        """No variable waives an occupied graph, also not the one for an unreadable graph."""
+        env = {"RMW_IMPLEMENTATION": "rmw_cyclonedds_cpp"}
+        _dds_scope.confine_sim_scope(env)
+        monkeypatch.setenv(_dds_scope.ALLOW_UNVERIFIED_GRAPH_ENV, "1")
+        looks: list[str] = []
+
+        def look(seen: dict[str, str]) -> dict[str, list[object]] | str | None:
+            looks.append(seen.get("CYCLONEDDS_URI", ""))
+            bound = "127.0.0.1" in looks[-1]
+            return failed if bound is bound_failed else self._ROBOT_GRAPH
+
+        monkeypatch.setattr(_dds_scope, "_scan_graph", look)
+        with pytest.raises(ROSConfigError, match="/joint_states already has 1 publisher"):
+            _dds_scope.assert_graph_unoccupied(env, hal_mode="sim")
+        assert len(set(looks)) == 2, "one look with the binding, one without"
 
     def test_a_host_without_ros_is_not_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """No ``rclpy`` means no graph to collide with — do not block the launch.

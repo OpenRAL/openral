@@ -37,7 +37,9 @@ services:
       # in the container (never 0, never empty), so `openral deploy` picks a
       # confined domain (docs/reference/ros-graph-security.md). network_mode:
       # host shares the host's loopback, so LOCALHOST discovery still reaches
-      # host-side nodes.
+      # host-side nodes. A plain `ros2` in this container needs
+      # `eval "$(openral deploy env --robot <id>)"` here, not the host's values: the
+      # Fast DDS profile it names is a path in this container.
       - ROS_DOMAIN_ID
       - ROS_LOCALHOST_ONLY
       - ROS_AUTOMATIC_DISCOVERY_RANGE

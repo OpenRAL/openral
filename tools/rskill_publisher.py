@@ -53,8 +53,11 @@ before any network call, then
 (§6.4: missing/short README, missing sections, template sentinels
 ``TEMPLATE_ORG``/``TODO:``, or template placeholders in
 ``description``/``paper_url``/``weights_uri``/``source_repo``) — reported in
-dry-run too. Uploads in one ``HfApi.create_commit``, with ``_IGNORE_PATTERNS``
-excluding non-distributable files.
+dry-run too. Uploads in one ``HfApi.create_commit`` the files that
+``openral_cli._hf_publish.publishable_files`` returns. Secrets, environments and caches are
+left out and listed; a link that leads out of the package and a file that may hold a secret
+are refused, in a dry run too.
+It only adds and replaces: a file you deleted locally stays in the Hub repo.
 """
 
 from __future__ import annotations
@@ -75,11 +78,12 @@ import structlog  # noqa: E402 — after sys.path fixup
 
 # De-duped per CLAUDE.md §1.13 — the dataset-bridge work (PR5) lifted these helpers into
 # the openral_cli._hf_publish module so `openral dataset push` and this
-# tool share one canonical token/scope/ignore-patterns surface.
-from openral_cli._hf_publish import IGNORE_PATTERNS as _IGNORE_PATTERNS  # noqa: E402
+# tool share one canonical token/scope/what-is-uploaded surface.
 from openral_cli._hf_publish import (  # noqa: E402
     commit_on_head,
+    left_out_note,
     license_files,
+    publishable_files,
     published_file,
     refuse_device_bound_artifacts,
 )
@@ -490,7 +494,7 @@ def _publish(
     2. Re-fetch repo metadata and abort if the visibility does not match the
        requested mode (safety gate — catches a reused repo of the wrong kind);
        for ``gated``, set and verify manual gating here, before any upload.
-    3. Upload all files from ``skill_dir`` (excluding ``_IGNORE_PATTERNS``), the model card
+    3. Upload the files of ``skill_dir`` (``publishable_files``), the model card
        and the terms and notice the weights' license requires (``license_files``), in one
        commit. A notice only the Hub repo has stays as it is.
 
@@ -560,9 +564,10 @@ def _publish(
     # discoverable card, regardless of whatever front-matter the in-tree README has.
     log.info("rskill_publisher.uploading", skill_dir=str(skill_dir), repo_id=repo_id)
     try:
+        # First: the card and the license files below read files of the package too.
+        paths, _, _ = publishable_files(skill_dir)
         readme_path = skill_dir / "README.md"
         body = readme_path.read_text(encoding="utf-8") if readme_path.exists() else ""
-        paths = [p.relative_to(skill_dir).as_posix() for p in skill_dir.rglob("*") if p.is_file()]
 
         def commit(parent: str | None) -> None:
             """One commit, on the one the notice is read at.
@@ -578,7 +583,7 @@ def _publish(
                 ),
                 "README.md": build_rskill_readme(manifest, body).encode("utf-8"),
             }
-            ignored = [*_IGNORE_PATTERNS, *DEFAULT_IGNORE_PATTERNS, *generated]
+            ignored = [*DEFAULT_IGNORE_PATTERNS, *generated]
             content: dict[str, bytes | Path] = {
                 path: skill_dir / path
                 for path in filter_repo_objects(paths, ignore_patterns=ignored)
@@ -692,6 +697,16 @@ def main() -> None:
         log.error("rskill_publisher.device_bound_artifact", error=str(exc))
         print(f"\n{exc}")
         sys.exit(1)
+
+    # ── What goes to the Hub: no secrets, no link out of the package ───────────
+    try:
+        _, left_out, unsearched = publishable_files(skill_dir)
+    except ROSConfigError as exc:
+        log.error("rskill_publisher.file_refused", error=str(exc))
+        print(f"\n{exc}")
+        sys.exit(1)
+    if note := left_out_note(left_out, unsearched):
+        print(f"\n{note}")
 
     # ── Cross-layer task-space check (TaskSpace-contract Phase 2, warn-only) ────
     _validate_task_space(manifest, skill_dir)

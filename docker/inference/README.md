@@ -98,14 +98,16 @@ the `-cudnn-runtime` variant). CUDA 13 needs **host NVIDIA driver 580.65 or newe
 
 The image uses `rmw_cyclonedds_cpp`. A host shell with `RMW_IMPLEMENTATION` unset
 gets Fast DDS on Jazzy, so host-side `ros2` tools cannot see the container's nodes
-even with `--network host`, and `ros2 action send_goal` hangs. Either run the
-command inside the container:
+even with `--network host`, and `ros2 action send_goal` hangs. Run the command inside the
+container, on the deploy's graph:
 
 ```bash
-docker exec <name> bash -lc 'source /workspace/install/setup.bash && ros2 action send_goal ...'
+docker exec <name> bash -lc 'source /workspace/install/setup.bash &&
+    eval "$(openral deploy env --robot <robot_id>)" && ros2 action send_goal ...'
 ```
 
-or match the middleware on the host: `export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`.
+or, with `--network host` and the same OpenRAL version on the host, run
+`eval "$(RMW_IMPLEMENTATION=rmw_cyclonedds_cpp openral deploy env --robot <robot_id>)"` there first.
 
 The `ros-jazzy-*` apt packages are not version-pinned. Each build records what it
 resolved in `/opt/openral/ros-jazzy-versions.txt` (runtime) and

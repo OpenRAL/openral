@@ -168,6 +168,17 @@ class GradeSettle:
         return self._since is not None and now_sim_s - self._since >= self.settle_s
 
 
+#: What ``batch_env`` sets for the deploys (``openral_core.dds_loopback``) and this harness's own
+#: participant needs too: on Cyclone DDS it finds nobody without it.
+_GRAPH_VARS: tuple[str, ...] = (
+    "ROS_AUTOMATIC_DISCOVERY_RANGE",
+    "RMW_IMPLEMENTATION",
+    "CYCLONEDDS_URI",
+    "FASTRTPS_DEFAULT_PROFILES_FILE",
+    "SKIP_DEFAULT_XML_FILE",
+)
+
+
 class _SimGraph:
     """The harness's own ROS participant: the sim clock, and the goal's ``complete`` service."""
 
@@ -180,9 +191,9 @@ class _SimGraph:
             Trigger,  # type: ignore[import-not-found,unused-ignore]  # reason: ROS 2 overlay
         )
 
-        for key in ("FASTRTPS_DEFAULT_PROFILES_FILE", "RMW_IMPLEMENTATION"):
+        for key in _GRAPH_VARS:  # the deploy's binding, read once, at the first participant
             if env.get(key):
-                os.environ.setdefault(key, env[key])  # read once, at the first participant
+                os.environ[key] = env[key]
         self._ctx = rclpy.Context()
         rclpy.init(context=self._ctx, domain_id=int(env.get("ROS_DOMAIN_ID", "0")))
         self._node = rclpy.create_node("deploy_sim_batch_grade", context=self._ctx)
@@ -422,12 +433,17 @@ def batch_env(environ: Mapping[str, str]) -> tuple[dict[str, str], str]:
 
     Example:
         >>> env, domain = batch_env({"PATH": "/bin"})
-        >>> domain, env["ROS_DOMAIN_ID"], env["FASTRTPS_DEFAULT_PROFILES_FILE"][-22:]
-        ('0', '0', 'fastdds_large_data.xml')
+        >>> domain, env["ROS_DOMAIN_ID"], env["FASTRTPS_DEFAULT_PROFILES_FILE"][-21:]
+        ('0', '0', 'fastdds_host_only.xml')
     """
     env = dict(environ)
     domain = env.setdefault("ROS_DOMAIN_ID", "0")
+    from openral_cli._dds_scope import confine_sim_scope
     from openral_cli.deploy_sim import apply_fastdds_large_data_profile
+
+    # Each episode's deploy confines itself like this; on Cyclone DDS an observer that does
+    # not is blind to its graph.
+    confine_sim_scope(env)
 
     # The graph's own transport profile, so the recorder and the param dump see it as it is.
     apply_fastdds_large_data_profile(env)

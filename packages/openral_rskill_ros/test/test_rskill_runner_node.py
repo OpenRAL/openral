@@ -1246,7 +1246,6 @@ def test_a_clock_stopped_by_refused_slots_names_the_refusal(grouped: bool) -> No
 
         runner = runtime.skill_runner_node
         safety.trigger_deactivate()
-        safety.trigger_cleanup()  # deactivated only, it still forwards every tick
         cell = rclpy.create_node("openral_test_sim_and_kernel")
         executor.add_node(cell)
         clock_pub = cell.create_publisher(Clock, "/clock", 10)
@@ -1590,8 +1589,7 @@ def _drop_the_safety_publisher(executor: Any, safety: Any, *, settle_s: float) -
     The real hazard behind ADR-0096's liveness rule (hazard log HZ-0096-1): the node that
     decides whether a chunk may actuate stops proving it is alive while a goal is in flight.
     Driven through the supervisor's OWN lifecycle transition — a real ``deactivate``, which
-    tears down its ``/openral/estop`` and ``/openral/safety_status`` publishers exactly as a
-    crashed or deliberately-stopped supervisor does.
+    stops its ``/openral/safety_status`` refresh and its forwarding.
 
     Nothing republishes ``/openral/safe_action`` afterwards, so every chunk the policy emits
     is silently unactuated from here on. Note: no ``/openral/estop`` is ever published, so the

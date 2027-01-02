@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from openral_core.dds_loopback import bind_host_only_graph
 
 from tests.integration._ros_pkg import ros_pkg_available
 
@@ -143,7 +144,9 @@ def _source_command(source: str, before_main: str = "", set_up: str | None = Non
 
 def _env(rmw: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ROS_SECURITY_", "ROS_STATIC"))}
-    return {**env, "RMW_IMPLEMENTATION": rmw}
+    env["RMW_IMPLEMENTATION"] = rmw
+    bind_host_only_graph(env)  # as a deploy does
+    return env
 
 
 #: Drives one case and prints what it saw as JSON.
@@ -853,3 +856,72 @@ def test_a_second_signal_right_behind_the_first_does_not_lose_the_stop(
             if "safety.stop_abandoned" not in rest:
                 lost[gap_s] = f"after {gap_s} s, exit code {child.poll()}:\n{rest}"
     assert not lost, "\n".join(lost.values())
+
+
+#: ``openral estop`` hangs right after a stop that the kernel took; meanwhile a person resets it.
+_HELD_UP = """
+import json, subprocess, sys, time, rclpy
+from lifecycle_msgs.srv import ChangeState
+from openral_cli.estop import _stop_until_confirmed
+from openral_msgs.msg import SafetyStatus
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from std_srvs.srv import Trigger
+kernel = subprocess.Popen(json.loads(sys.argv[1]), stdout=subprocess.DEVNULL)
+try:
+    rclpy.init()
+    person = rclpy.create_node("openral_estop_test_person")
+    executor = SingleThreadedExecutor(); executor.add_node(person)
+    latched = []
+    person.create_subscription(SafetyStatus, "/openral/safety_status",
+        lambda m: latched.append(bool(m.latched)),
+        QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    change = person.create_client(ChangeState, "/openral_safety_kernel/change_state")
+    reset = person.create_client(Trigger, "/openral/estop_reset")
+    spin_once = SingleThreadedExecutor.spin_once
+    def until(ready, seconds):
+        end = time.monotonic() + seconds
+        while not ready() and time.monotonic() < end:
+            spin_once(executor, timeout_sec=0.05)
+        return ready()
+    def call(client, request):
+        assert client.wait_for_service(20.0)
+        future = client.call_async(request)
+        assert until(future.done, 10.0)
+        return future.result()
+    for transition in (1, 3):
+        request = ChangeState.Request(); request.transition.id = transition
+        assert call(change, request).success
+    assert until(lambda: latched and not latched[-1], 10.0)
+    answers = []
+    def held_up(self, timeout_sec=None):
+        # Each time: a command that hears the kernel only after its stop rightly goes on.
+        if timeout_sec and until(lambda: latched[-1], 1.0):
+            until(lambda: False, 0.8)  # the kernel's cooldown
+            answers.append(call(reset, Trigger.Request()).message)
+            assert until(lambda: not latched[-1], 5.0)
+            until(lambda: False, 0.5)
+        spin_once(self, timeout_sec=timeout_sec)
+    SingleThreadedExecutor.spin_once = held_up
+    _used, why = _stop_until_confirmed(rclpy.create_node("openral_cli_estop"), 60.0)
+    since = len(latched)
+    until(lambda: False, 3.0)
+    print("HELD_UP_RESULT " + json.dumps([answers, why, any(latched[since - 1:])]), flush=True)
+finally:
+    kernel.kill(); kernel.wait()
+"""
+
+
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+def test_openral_estop_held_up_after_its_stop_does_not_undo_a_reset(rmw: str) -> None:
+    _skip_without(rmw)
+    done = subprocess.run(
+        [sys.executable, "-c", _HELD_UP, json.dumps(_kernel_command())],
+        env=_env(rmw), capture_output=True, text=True, timeout=110, check=False,
+    )  # fmt: skip
+    said = [line for line in done.stdout.splitlines() if "HELD_UP_RESULT" in line]
+    assert said, done.stdout + done.stderr
+    answers, why, stopped_again = json.loads(said[0].partition("HELD_UP_RESULT ")[2])
+    assert answers and set(answers) == {"estop cleared"}
+    assert "a reset has released it since" in why  # not "stopped": it can move
+    assert not stopped_again

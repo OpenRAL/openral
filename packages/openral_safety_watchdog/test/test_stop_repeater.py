@@ -23,6 +23,7 @@ from openral_msgs.msg import EstopCleared, FailureTrigger, SafetyStatus
 from openral_safety_watchdog import stop_repeater
 from openral_safety_watchdog._qos import estop_qos, failure_qos, status_qos
 from openral_safety_watchdog.stop_repeater import (
+    KERNEL_SILENT_S,
     REPEAT_PERIOD_S,
     LastPress,
     StopRepeater,
@@ -109,6 +110,26 @@ def test_it_repeats_until_a_latched_status_with_a_newer_epoch(rig: _Rig) -> None
     sent = len(rig.stops)
     rig.spin(lambda: False, 5 * REPEAT_PERIOD_S)
     assert len(rig.stops) == sent
+
+
+def test_a_source_that_hears_no_kernel_says_so_before_it_is_needed(
+    rig: _Rig, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """It may run on another ROS graph than the robot: it must not look armed."""
+
+    def said(text: str) -> bool:
+        heard.append("".join(capfd.readouterr()))
+        return text in "".join(heard)
+
+    heard: list[str] = []
+    rig.known(100)
+    assert not rig.spin(lambda: said("safety.no_kernel_heard"), 0.8 * KERNEL_SILENT_S)
+    assert rig.spin(lambda: said("safety.no_kernel_heard"), KERNEL_SILENT_S)
+    assert said("OPENRAL_ALLOW_NETWORK_ROS: 1 for a robot you opened to the network")
+    assert "openral deploy env" in "".join(heard)
+    rig.status(latched=False, epoch=100)
+    assert rig.spin(lambda: said("safety.kernel_heard"), 3.0)
+    assert not rig.stops  # it says so; it stops nothing
 
 
 def test_a_restarted_kernel_has_not_counted_the_stop(rig: _Rig) -> None:

@@ -34,10 +34,9 @@ from pathlib import Path
 import pytest
 from openral_cli import _dds_scope
 from openral_cli.deploy_sim import (
-    FASTDDS_LARGE_DATA_PROFILE,
-    FASTDDS_PROFILES_ENV,
     apply_fastdds_large_data_profile,
 )
+from openral_core.dds_loopback import FASTDDS_HOST_ONLY_PROFILE, FASTDDS_PROFILES_ENV
 
 from tests.integration._ros_pkg import ros_pkg_available
 
@@ -161,7 +160,7 @@ def test_shipped_profile_keeps_adjacent_domains_apart(tmp_path: Path) -> None:
     # The rig can see a leak: the range the profile shipped with before #664.
     wide = tmp_path / "wide.xml"
     text, replaced = re.subn(
-        r"(<maxInitialPeersRange>)\d+", r"\g<1>128", FASTDDS_LARGE_DATA_PROFILE.read_text()
+        r"(<maxInitialPeersRange>)\d+", r"\g<1>128", FASTDDS_HOST_ONLY_PROFILE.read_text()
     )
     assert replaced == 1
     wide.write_text(text)

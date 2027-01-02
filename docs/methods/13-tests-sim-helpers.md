@@ -31,7 +31,8 @@ _A C++ harness, not a Python helper: the vendor `openarm_hardware` plugin and `o
 ### `tests/integration/_ros_pkg.py`
 _The skip probe for pure-ament packages (an RMW, a vendor launch package) that have no Python module to `importorskip`. Shared by the integration `conftest.py` (MoveIt demo), `test_cumotion_moveit_franka.py`, `test_large_cloud_transport_live.py` and `test_sros2_enclaves_live.py`._
 
-- `ros_pkg_available(name: str) -> bool` — Whether `ros2 pkg prefix name` resolves (10 s timeout); False without a `ros2` CLI on PATH. (L14)
+- `ros_pkg_available(name: str) -> bool` — Whether `ros2 pkg prefix name` resolves (10 s timeout); False without a `ros2` CLI on PATH. (L19)
+- `with_openral_venv(env: Mapping[str, str]) -> dict[str, str]` — `env` with the workspace venv first (`OPENRAL_VENV_SITE`, `PYTHONPATH`, `PATH`), as `openral deploy` gives a launch. Used by the live tests that start `deploy_e2e.launch.py` themselves. (L34)
 
 ### `packages/openral_rskill_ros/test/_launch_test_common.py`
 _The `deploy_e2e.launch.py` loader and launch walker for launch tests, plus the ROS scope those tests compose under. `tests/integration/test_real_bringup_graph_gate_live.py` loads it by path._

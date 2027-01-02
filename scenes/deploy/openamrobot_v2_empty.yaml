@@ -9,6 +9,7 @@
 #
 # Drive the base (differential: vx and wz only; a vy is refused) and move the lift:
 #
+#   eval "$(openral deploy env)"      # once in that terminal: the sim's ROS graph
 #   ros2 topic pub -r 20 /cmd_vel geometry_msgs/msg/Twist "{linear: {x: 0.2}, angular: {z: 0.3}}"
 #
 # Every perception and nav leg is off: there is nothing to see or map here.

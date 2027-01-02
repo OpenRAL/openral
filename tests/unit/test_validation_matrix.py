@@ -30,6 +30,7 @@ from pathlib import Path
 import pytest
 from openral_cli._cyclone import CYCLONE_CONFIG, CYCLONEDDS_URI_ENV
 from openral_core import ValidationRoundVerdicts, ValidationSceneVerdict, ValidationStopEvidence
+from openral_core.dds_loopback import own_cyclone_uri
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).parent / "fixtures" / "validation_matrix"
@@ -1874,4 +1875,6 @@ def test_the_monitor_gets_the_cyclone_settings_of_the_deploy(
     """Without them the monitor finds no place beside a deploy of more than 32 programs."""
     monkeypatch.setenv("RMW_IMPLEMENTATION", "rmw_cyclonedds_cpp")
     monkeypatch.delenv(CYCLONEDDS_URI_ENV, raising=False)
-    assert validation_matrix._launch_env(tmp_path, "run")[CYCLONEDDS_URI_ENV] == CYCLONE_CONFIG
+    uri = validation_matrix._launch_env(tmp_path, "run")[CYCLONEDDS_URI_ENV]
+    assert own_cyclone_uri(uri) == CYCLONE_CONFIG
+    assert uri != CYCLONE_CONFIG, "not bound to loopback: it sees nothing of a deploy that is"

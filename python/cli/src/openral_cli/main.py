@@ -50,7 +50,13 @@ from urllib.parse import urlparse
 
 import click
 import typer
+from openral_core.dds_loopback import (
+    CYCLONEDDS_URI_ENV,
+    FASTDDS_PROFILES_ENV,
+    FASTDDS_SKIP_DEFAULT_ENV,
+)
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
+from openral_core.ros_graph_scope import ALLOW_NETWORK_ROS_ENV, ros_domain
 from openral_core.schemas import RSkillLicensePosture
 from openral_observability import (
     cli_command_span,
@@ -294,6 +300,9 @@ def _dispatch_repl_line(line: str) -> None:
     if head in {"help", "?"}:
         # Re-enter with --help so Typer prints the full surface.
         tokens = ["--help"]
+    # A command joins its robot's graph in this process: the next line must not take that domain
+    # for one the operator exported, or `estop --robot` would stop another graph.
+    before = _ros_env()
     try:
         app(args=tokens, prog_name="openral", standalone_mode=False)
     except click.exceptions.UsageError as exc:
@@ -305,6 +314,21 @@ def _dispatch_repl_line(line: str) -> None:
         pass
     except Exception as exc:  # reason: keep REPL alive on subcommand crashes
         console.print(f"[red]error:[/red] {exc}")
+    finally:
+        for name in _ros_env():
+            del os.environ[name]
+        os.environ.update(before)
+
+
+def _ros_env() -> dict[str, str]:
+    """This process's variables that decide which ROS graph it joins, and with which keys."""
+    names = (
+        CYCLONEDDS_URI_ENV,
+        FASTDDS_PROFILES_ENV,
+        FASTDDS_SKIP_DEFAULT_ENV,
+        ALLOW_NETWORK_ROS_ENV,
+    )
+    return {k: v for k, v in os.environ.items() if k in names or k.startswith(("ROS_", "RMW_"))}
 
 
 def _path_completer(text: str, state: int) -> str | None:
@@ -1769,6 +1793,14 @@ def calibrate_camera(
         "--dry-run",
         help="Print the command instead of executing it.",
     ),
+    robot: str | None = typer.Option(
+        None,
+        "--robot",
+        help=(
+            "Use the cameras of this running deploy (`openral deploy run --robot ID`). Without "
+            "it, this terminal's own ROS graph."
+        ),
+    ),
 ) -> None:
     r"""Calibrate a camera sensor using the ROS 2 camera_calibration package.
 
@@ -1828,6 +1860,17 @@ def calibrate_camera(
         )
         raise typer.Exit(code=1)
 
+    if robot is not None:
+        from openral_cli._dds_scope import join_robot_scope_or_exit
+
+        join_robot_scope_or_exit("openral calibrate camera", robot_id=robot)
+    else:  # a camera driver started by hand is on this terminal's graph, not a deploy's
+        typer.echo(
+            "openral calibrate camera: looking on this terminal's own ROS graph. A camera of a "
+            "running deploy is not on it: pass --robot <id>, or for a simulation first run "
+            '`eval "$(openral deploy env)"`.',
+            err=True,
+        )
     console.print(f"[bold]openral calibrate camera[/bold] — sensor: [cyan]{sensor}[/cyan]")
     console.print(f"  image topic : [dim]{image_topic}[/dim]")
     console.print(f"  camera info : [dim]{info_topic}[/dim]")
@@ -3999,8 +4042,8 @@ app.command(
     ),
 )(prompt_command)
 
-# `openral estop reset` clears the kernel latch; the kernel then releases every
-# HAL/runner latch on /openral/estop_cleared (ADR-0140) — the dashboard's reset.
+# `openral estop` stops the robot; `openral estop reset` clears the kernel latch; the kernel then
+# releases every HAL/runner latch on /openral/estop_cleared (ADR-0140) — the dashboard's reset.
 app.add_typer(estop_app, name="estop")
 app.add_typer(jog_app, name="jog")
 app.add_typer(security_app, name="security")
@@ -4098,7 +4141,9 @@ def dashboard(
             "OTEL_EXPORTER_OTLP_ENDPOINT pointed at this dashboard. Pass the "
             "whole command as one string (shlex-tokenised), e.g. "
             "`--inprocess 'openral sim run --config scenes/sim/pusht.yaml"
-            " --rskill diffusion-pusht'`."
+            " --rskill diffusion-pusht'`. It gets this terminal's environment, not the "
+            "dashboard's ROS domain. `openral deploy run` there, also inside a script, needs "
+            "--robot too, or this dashboard's E-STOP does not reach the robot."
         ),
     ),
 ) -> None:
@@ -4107,8 +4152,43 @@ def dashboard(
 
     from openral_cli._dds_scope import hal_node_name, join_robot_scope_or_exit
 
+    cmd = "openral dashboard"
+    inprocess_cmd = shlex.split(inprocess) if inprocess else None
+    # From before this dashboard joins a graph: a deploy in there, also one inside a script, would
+    # take the dashboard's domain for an exported one.
+    inprocess_env = os.environ.copy()
+    if (
+        "deploy run" in " ".join(inprocess_cmd or ())
+        and robot is None
+        and not os.environ.get("ROS_DOMAIN_ID", "").strip()
+    ):
+        typer.echo(
+            f"{cmd}: --inprocess starts a real robot, so add --robot <robot_id>: without it "
+            "this dashboard is on the simulation's ROS domain and its E-STOP does not reach "
+            "the robot.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if inprocess_cmd and robot is None and not os.environ.get("ROS_DOMAIN_ID", "").strip():
+        typer.echo(
+            f"{cmd}: WARNING: this dashboard is on the simulation's ROS domain. If a script in "
+            "--inprocess starts a real robot, the E-STOP here does not reach it: add "
+            "--robot <robot_id>.",
+            err=True,
+        )
     # Before any rclpy.init(), and printed: on another domain its E-STOP reaches nothing.
-    join_robot_scope_or_exit("openral dashboard", robot_id=robot)
+    ros_off: str | None = None
+    try:
+        join_robot_scope_or_exit(cmd, robot_id=robot)
+    except typer.Exit as refused:
+        if robot is not None:
+            raise
+        ros_off = " ".join(str(refused.__cause__).split())
+        typer.echo(
+            f"{cmd}: WARNING: telemetry only. E-STOP, reset, prompt, jog and skills are NOT "
+            "AVAILABLE on this dashboard: use the robot's hardware E-stop.",
+            err=True,
+        )
 
     from openral_core.ros_security import default_operator_enclave
     from openral_observability.dashboard import run_dashboard
@@ -4121,7 +4201,6 @@ def dashboard(
 
     apply_account_settings(echo=typer.echo, names=CONTROL_SETTINGS)
 
-    inprocess_cmd = shlex.split(inprocess) if inprocess else None
     pose: tuple[float, float, float] | None = None
     if world_pose is not None:
         parts = world_pose.split(",")
@@ -4142,9 +4221,11 @@ def dashboard(
             bridge_port=bridge_port,
             manifest_path=manifest,
             inprocess_cmd=inprocess_cmd,
+            inprocess_env=inprocess_env,
             log_level=log_level,
             world_pose=pose,
             robot_hal=hal_node_name(robot) if robot else None,
+            ros_off=ros_off,
         )
     except ValueError as exc:
         typer.echo(f"openral dashboard: {exc}", err=True)
@@ -4202,6 +4283,44 @@ def deploy_list() -> None:
         return
     for cfg in configs:
         print(cfg.relative_to(repo_root))
+
+
+@deploy_app.command("env")
+def deploy_env(
+    robot: str | None = typer.Option(
+        None,
+        "--robot",
+        help=(
+            "The robot id the deploy runs (`openral deploy run --robot ID`). Without it, the "
+            "graph of `openral deploy sim`. An exported ROS_DOMAIN_ID wins either way."
+        ),
+    ),
+) -> None:
+    """Print the exports that let this shell's `ros2` commands reach a running deploy.
+
+    Use it as `eval "$(openral deploy env --robot openarm)"`. A deploy that stays on this
+    host binds DDS to loopback, and on Cyclone DDS a shell without the same binding reaches
+    nobody. Run it again after a reboot. The `openral` commands that take `--robot` need none
+    of it: stop the robot with `openral estop --robot openarm`, never with a `ros2` command.
+    `openral detect` does need it to see a running deploy.
+    """
+    from openral_core.exceptions import ROSConfigError
+
+    from openral_cli._dds_scope import SIM_DOMAIN_ID, join_robot_scope, real_domain_id
+    from openral_cli.deploy_sim import scope_exports
+
+    env = os.environ.copy()
+    try:
+        scope = join_robot_scope(env, robot_id=robot)
+    except ROSConfigError as exc:
+        typer.echo(f"openral deploy env: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if ros_domain(env) != (real_domain_id(robot) if robot else SIM_DOMAIN_ID):
+        # An earlier `deploy env` for another robot leaves its domain exported.
+        if not robot:
+            scope += f". This is NOT the simulation's {SIM_DOMAIN_ID}: it may be a real robot's"
+        typer.echo(f"openral deploy env: {scope}. To drop it: unset ROS_DOMAIN_ID", err=True)
+    typer.echo(scope_exports(env, os.environ))
 
 
 @deploy_app.command("run")
@@ -4702,13 +4821,25 @@ def record(
         "--dry-run",
         help="Print the composed argv instead of executing.",
     ),
+    robot: str | None = typer.Option(
+        None,
+        "--robot",
+        help=(
+            "The robot id the deploy runs (`openral deploy run --robot ID`). Without it, the "
+            "graph of `openral deploy sim`. An exported ROS_DOMAIN_ID wins either way."
+        ),
+    ),
 ) -> None:
     """Wrap `ros2 bag record` with slim/full topic presets."""
     from openral_observability.replay.cli import run_record
 
+    from openral_cli._dds_scope import join_robot_scope_or_exit
+
     if profile not in {"slim", "full"}:
         console.print(f"[red]openral record:[/red] unknown profile {profile!r}; expected slim|full")
         raise typer.Exit(code=2)
+    if not dry_run:  # a recorder on another graph writes an empty bag
+        join_robot_scope_or_exit("openral record", robot_id=robot)
     try:
         argv, completed = run_record(
             profile=profile,  # type: ignore[arg-type] # reason: validated above against the literal set

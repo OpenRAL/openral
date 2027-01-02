@@ -34,11 +34,13 @@ from launch_ros.actions import LifecycleNode  # noqa: E402
 def _launch_setup(context: LaunchContext, *_args: object, **_kwargs: object) -> list[LifecycleNode]:
     """Resolve args, synthesise envelope params, spawn the kernel node."""
     from openral_core import RobotDescription  # noqa: PLC0415
+    from openral_core.dds_loopback import bind_launch_graph  # noqa: PLC0415
     from openral_safety.envelope_loader import (  # noqa: PLC0415
         compute_intersection,
         kernel_params_from_envelope,
     )
 
+    bind_launch_graph(os.environ, launch="kernel_only")
     robot_yaml = LaunchConfiguration("robot_yaml").perform(context)
     estop_reset_cooldown_s = LaunchConfiguration("estop_reset_cooldown_s").perform(context)
     node_name = LaunchConfiguration("node_name").perform(context)

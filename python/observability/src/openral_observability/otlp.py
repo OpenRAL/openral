@@ -180,15 +180,17 @@ def on_own_network(endpoint: str) -> bool:
     return any(address in network for network in _OWN_NETWORKS)
 
 
-def credential_variables() -> list[str]:
-    """The variables of this environment that hold a collector's token, or name its provider.
+def credential_variables(env: Mapping[str, str] | None = None) -> list[str]:
+    """The variables that hold a collector's token, or name its provider.
+
+    Of ``env``, or of this process's environment.
 
     They belong to the collector of ``OTEL_EXPORTER_OTLP_ENDPOINT``: whoever points a process
     at another one takes them out.
     """
     return [
         name
-        for name, value in os.environ.items()
+        for name, value in (os.environ if env is None else env).items()
         if value
         and name.startswith("OTEL_")
         and "_OTLP_" in name

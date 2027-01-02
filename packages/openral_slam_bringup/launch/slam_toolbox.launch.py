@@ -22,6 +22,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import LifecycleNode
+from openral_core.dds_loopback import bind_launch_graph
 
 _SLAM_NODE_NAME = "openral_slam_toolbox"
 # `/openral/slam_toolbox` is the canonical full path the Reasoner
@@ -39,6 +40,7 @@ def _default_params_path() -> str:
 
 def generate_launch_description() -> LaunchDescription:
     """Stand-alone bring-up for the upstream slam_toolbox node."""
+    bind_launch_graph(os.environ, launch="slam_toolbox")
     args = [
         DeclareLaunchArgument(
             "params_file",

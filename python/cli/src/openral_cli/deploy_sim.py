@@ -55,7 +55,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
@@ -69,6 +69,11 @@ from openral_core import (
     commercial_deployment_from_env,
 )
 from openral_core.code_refs import import_code_ref
+from openral_core.dds_loopback import (
+    FASTDDS_PROFILES_ENV,
+    FASTDDS_SKIP_DEFAULT_ENV,
+    own_dds_configuration,
+)
 from openral_core.exceptions import (
     ROSCapabilityMismatch,
     ROSConfigError,
@@ -76,11 +81,16 @@ from openral_core.exceptions import (
     ROSSafetyViolation,
 )
 from openral_core.gpu import detect_gpu_vram_gb
+from openral_core.ros_graph_scope import (
+    ALLOW_NETWORK_ROS_ENV,
+    ROS_SCOPE_VARS,
+    networked_ros_scope,
+    ros_domain,
+)
 from rich.console import Console
 from rich.markup import escape
 
 from openral_cli._cyclone import (
-    CYCLONE_CONFIG,
     CYCLONEDDS_URI_ENV,
     apply_cyclone_config,
     missing_cyclone_settings,
@@ -2797,18 +2807,29 @@ def _confine_launch_scope(env: dict[str, str], *, hal_mode: str, robot_id: str) 
         env[ENCLAVE_OVERRIDE_ENV] = LAUNCH_ENCLAVE
 
 
-#: The variables that decide which ROS graph a process joins, in print order. Across two
-#: middlewares topics mostly work and services do not: `estop reset` gets no answer.
-_ROS_SCOPE_VARS: Final[tuple[str, ...]] = (
-    "ROS_DOMAIN_ID",
-    "ROS_LOCALHOST_ONLY",
-    "ROS_AUTOMATIC_DISCOVERY_RANGE",
-    "ROS_STATIC_PEERS",
-    "ROS_SECURITY_ENABLE",
-    "ROS_SECURITY_STRATEGY",
-    "ROS_SECURITY_KEYSTORE",
-    "RMW_IMPLEMENTATION",
-)
+def scope_exports(env: Mapping[str, str], shell: Collection[str] = ()) -> str:
+    """The line that puts another shell on ``env``'s ROS graph (``openral deploy env``).
+
+    The scope, the RMW and, for a graph that stays on this host, the DDS binding: a shell
+    without the binding cannot reach the robot on Cyclone DDS. For a graph that reaches other
+    hosts also the opt-in, without which an ``openral`` command there confines itself. Of these
+    variables, one that ``shell`` names and ``env`` has not is unset: an old binding.
+
+    Example:
+        >>> scope_exports({"ROS_DOMAIN_ID": "77", "ROS_LOCALHOST_ONLY": "1", "HOME": "/root"})
+        'export ROS_DOMAIN_ID=77 ROS_LOCALHOST_ONLY=1'
+    """
+    keys = (
+        *ROS_SCOPE_VARS,
+        CYCLONEDDS_URI_ENV,
+        FASTDDS_PROFILES_ENV,
+        FASTDDS_SKIP_DEFAULT_ENV,
+    )
+    pairs = [f"{k}={shlex.quote(env[k].strip())}" for k in keys if env.get(k, "").strip()]
+    if networked_ros_scope(env) is not None:
+        pairs.append(f"{ALLOW_NETWORK_ROS_ENV}=1")
+    stale = " ".join(k for k in keys if k in shell and k not in env)
+    return (f"unset {stale}; " if stale else "") + "export " + " ".join(pairs)
 
 
 def _print_ros_scope(env: Mapping[str, str], *, hal_mode: str = "sim", robot_id: str = "") -> None:
@@ -2816,25 +2837,65 @@ def _print_ros_scope(env: Mapping[str, str], *, hal_mode: str = "sim", robot_id:
 
     ``openral prompt`` / ``openral estop reset`` run ``rclpy`` on their own shell's
     environment, so on a confined graph they reach the robot only with the same
-    ``ROS_DOMAIN_ID`` and discovery range. A real robot on its derived domain can
+    ``ROS_DOMAIN_ID`` and discovery range; plain ``ros2`` also needs the DDS binding
+    (``openral deploy env``). A real robot on its derived domain can
     be reached with ``--robot <robot_id>`` instead (#557); that hint is printed
     only then, since from a fresh shell ``--robot`` lands on the derived domain.
     """
-    from openral_cli._dds_scope import real_domain_id  # reason: deferred
+    from openral_core.ros_security import ros_security_enabled  # reason: deferred
 
-    scope = {k: env[k].strip() for k in _ROS_SCOPE_VARS if env.get(k, "").strip()}
-    if (own := env.get(CYCLONEDDS_URI_ENV, "").strip()) not in ("", CYCLONE_CONFIG):
-        scope[CYCLONEDDS_URI_ENV] = own  # OpenRAL's own is set by every ``openral`` command
+    from openral_cli._dds_scope import SIM_DOMAIN_ID, real_domain_id  # reason: deferred
+
+    scope = {k: env[k].strip() for k in ROS_SCOPE_VARS if env.get(k, "").strip()}
+    scope |= own_dds_configuration(env)
     shown = {"ROS_DOMAIN_ID": "0 (unset)", **scope}
     if scope.get("ROS_LOCALHOST_ONLY") != "1":  # it overrides the range, as in rcl
         shown.setdefault("ROS_AUTOMATIC_DISCOVERY_RANGE", "SUBNET (unset)")
-    _console.print("  ros scope: " + " ".join(f"{k}={v}" for k, v in shown.items()))
+    _console.print(
+        "  ros scope: " + " ".join(f"{k}={v}" for k, v in shown.items()), markup=False, emoji=False
+    )
+    networked = networked_ros_scope(env) is not None
+    if networked:
+        scope[ALLOW_NETWORK_ROS_ENV] = "1"  # without it a command there would confine itself
     if scope:
         exports = " ".join(f"{k}={shlex.quote(v)}" for k, v in scope.items())
         _console.print(
             f"  other terminals (openral prompt / estop reset): export {exports}",
             soft_wrap=True,
             markup=False,
+            emoji=False,
+        )
+    real = hal_mode != "sim" and bool(robot_id)
+    derived = real_domain_id(robot_id) if real else SIM_DOMAIN_ID
+    # What `openral estop` cannot work out from a fresh terminal by itself.
+    needed = {
+        k: v
+        for k, v in scope.items()
+        if (k, v)
+        not in (("ROS_DOMAIN_ID", derived), ("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST"))
+    }
+    if networked and not ros_security_enabled(env):
+        # Simulations only: a real robot is refused before this.
+        _console.print(
+            "  [yellow]this simulation is open to the network without encryption: every host on "
+            "it can drive the simulated robot. A real robot does not start like this.[/yellow]"
+        )
+    prefix = "".join(f"{k}={shlex.quote(v)} " for k, v in needed.items())
+    stop = f"{prefix}openral estop"
+    _console.print(
+        f"  to stop the robot from a terminal: {stop}" + (f" --robot {robot_id}" if real else ""),
+        soft_wrap=True,
+        markup=False,
+        emoji=False,  # a keystore path or DDS configuration may have [brackets]
+    )
+    if not networked:
+        # Bound to loopback: on Cyclone DDS a shell without the binding reaches nobody.
+        command = f"{prefix}openral deploy env" + (f" --robot {robot_id}" if real else "")
+        _console.print(
+            f'  before any `ros2` command there: eval "$({command})"',
+            soft_wrap=True,
+            markup=False,
+            emoji=False,
         )
     if (
         hal_mode == "real"
@@ -3350,18 +3411,6 @@ def _ros2_pkg_prefix(pkg: str) -> str | None:
     return out or None
 
 
-def _ros_domain(env: Mapping[str, str]) -> str:
-    """The ROS domain ``env`` names, as rcl reads it (C's ``strtoul``, any base).
-
-    ``0156`` is octal, so domain 110, and ``0x9c`` is 156. What rcl refuses stays as it is.
-    """
-    text = (env.get("ROS_DOMAIN_ID") or "").strip() or "0"
-    try:
-        return str(int(text, 8 if text.startswith("0") and text.isdigit() else 0))
-    except ValueError:
-        return text
-
-
 #: Whoever ends a graph ends its driver, which then lets go of the robot.
 _SUPPORT_FIRST: Final = "support the arm and its load first (they may drop)"
 
@@ -3401,7 +3450,7 @@ def _hold_ros_domain(env: Mapping[str, str]) -> socket.socket | None:
     """
     if sys.platform != "linux":
         return None
-    domain = _ros_domain(env)
+    domain = ros_domain(env)
     address = f"\0openral-deploy-domain-{domain}"
     hold = socket.socket(socket.AF_UNIX)
     try:
@@ -3675,7 +3724,7 @@ DEPLOY_ROBOT_ENV: Final[str] = "OPENRAL_DEPLOY_ROBOT"
 def _graph_identity(env: Mapping[str, str]) -> tuple[str, str]:
     """``(ROS_DOMAIN_ID, checkout)`` a graph launched with ``env`` runs under."""
     root = env.get(GRAPH_ROOT_ENV) or str(repo_root_from(Path(__file__)))
-    return _ros_domain(env), root
+    return ros_domain(env), root
 
 
 def _read_environ(entry: Path) -> dict[str, str] | None:
@@ -3699,7 +3748,7 @@ def _read_environ(entry: Path) -> dict[str, str] | None:
 def _proc_identity(entry: Path) -> tuple[str, str | None] | None:
     """``(ROS_DOMAIN_ID, checkout tag)`` of ``/proc/<pid>``; ``None`` if unreadable."""
     env = _read_environ(entry)
-    return None if env is None else (_ros_domain(env), env.get(GRAPH_ROOT_ENV))
+    return None if env is None else (ros_domain(env), env.get(GRAPH_ROOT_ENV))
 
 
 def _is_stop_source(argv: Sequence[str]) -> bool:
@@ -4572,7 +4621,7 @@ def _running_graphs() -> tuple[list[_RunningGraph], list[_GraphProcess]]:
                     processes=tuple(of_it),
                     robot=robot,
                     serial=serial,
-                    domain=_printable(_ros_domain(envs[0])) if envs else "",
+                    domain=_printable(ros_domain(envs[0])) if envs else "",
                     owner=next(filter(None, owners), ""),
                     alone=one and not mixed and not any(p.hal and not p.whose[0] for p in members),
                 )
@@ -5070,8 +5119,6 @@ def _apply_rmw_default(env: dict[str, str]) -> None:
 #: Set to ``0`` to skip the Fast-DDS shm clean on any RMW (never unlink anything).
 FASTDDS_SHM_CLEAN_ENV: Final[str] = "OPENRAL_FASTDDS_SHM_CLEAN"
 
-#: The env var Fast DDS 2.x (Jazzy) reads its default XML profile from, once per process.
-FASTDDS_PROFILES_ENV: Final[str] = "FASTRTPS_DEFAULT_PROFILES_FILE"
 #: The deploy graph's Fast DDS profile: the builtin transports with a 16 MiB shared-memory
 #: segment instead of 512 KiB (``docs/reference/dds-large-messages.md``).
 FASTDDS_LARGE_DATA_PROFILE: Final[Path] = Path(__file__).with_name("fastdds_large_data.xml")
@@ -5089,7 +5136,9 @@ def apply_fastdds_large_data_profile(env: dict[str, str]) -> str:
     ``drivers:`` block included — through the launch environment. A driver started
     outside the deploy needs ``FASTRTPS_DEFAULT_PROFILES_FILE`` set itself.
 
-    An operator's own (non-empty) ``FASTRTPS_DEFAULT_PROFILES_FILE`` wins; an empty one
+    On a graph that stays on this host the profile is already set, to the same one bound to
+    loopback (``openral_core.dds_loopback.bind_host_only_graph``). An operator's own
+    (non-empty) ``FASTRTPS_DEFAULT_PROFILES_FILE`` wins; an empty one
     is replaced, since Fast DDS logs an ``XMLPARSER Error`` for it. Fast DDS 3's
     ``FASTDDS_DEFAULT_PROFILES_FILE`` is not consulted: Jazzy ships Fast DDS 2.14, which
     reads only the former.

@@ -16,6 +16,7 @@ from openral_cli.autodetect import (
     scan_dds_topics,
     unitree_candidates_from_topics,
 )
+from openral_core.ros_graph_scope import ros_domain
 
 from openral_detect.report import DdsTopicRecord, Ros2TopologyResult
 
@@ -89,12 +90,15 @@ def probe_dds(
 
     rmw = os.environ.get("RMW_IMPLEMENTATION", "")
     try:
-        domain_id = int(os.environ.get("ROS_DOMAIN_ID", "0"))
+        domain_id = int(ros_domain(os.environ))
     except ValueError:
         domain_id = 0
 
     if not topics and warnings is not None:
-        warnings.append("dds: no topics discovered (ros2 not sourced or no nodes running).")
+        warnings.append(
+            "dds: no topics discovered (ros2 not sourced, no nodes running, or only an OpenRAL "
+            'deploy, which other processes see after `eval "$(openral deploy env --robot <id>)"`).'
+        )
 
     return Ros2TopologyResult(
         topics=topic_records,

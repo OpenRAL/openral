@@ -97,7 +97,8 @@ shared-memory segment. `apply_fastdds_large_data_profile` exports it as
 `FASTRTPS_DEFAULT_PROFILES_FILE` into the launch environment unless the operator
 set a non-empty one, and the `dds_transport_ready:` line names whichever profile the
 graph loads (`fastdds_profile=…`, `n/a` on Cyclone/Zenoh). No sudo, no sysctl, no QoS
-change: producers stay best-effort and never block.
+change: producers stay best-effort, and a cloud does not block them
+([first contact](#first-contact) with another process can).
 
 Through the real `robot_self_filter` (both lossy hops: producer → self-filter →
 HAL-style KEEP_LAST 1 reader, 2.8 MB kept whole), on the laptop:
@@ -108,7 +109,25 @@ HAL-style KEEP_LAST 1 reader, 2.8 MB kept whole), on the laptop:
 | with the profile | 40/40, p50 17 ms | 100/100, p50 14 ms |
 
 `tests/integration/test_large_cloud_transport_live.py` asserts ≥ 95 % and a
-non-blocking `publish()` on every live-ROS run.
+non-blocking `publish()` on every live-ROS run, once the processes have met.
+
+### First contact
+
+Under Fast DDS a process can hold **all** its sends for about 333 ms, small messages
+included, the first time it opens another process's shared-memory port. It happens when a
+process joins the graph, not in steady state.
+
+Fast DDS 2.14 checks that a port's reader is alive when it opens the port
+(`SharedMemGlobal::Port::healthy_check`). The reader shows that at most every 333 ms (a third
+of `healthy_check_timeout_ms`, default 1000). If the reader has not done so since the port
+was last checked, the opener sleeps 333 ms and looks again. The sleep happens on
+the sending path with the participant's send lock held, so every other `publish()` of that
+process waits. Measured on 2026-12-31: a 100 Hz joint-state publisher stalled 320 ms and a cloud
+publisher 295 ms, once each.
+
+The profile leaves the timeout at its default. A shorter one shortens the stall, but it is
+also how long a reader may go without a CPU before Fast DDS declares its port dead.
+Cyclone, which the images use, has no such check.
 
 ### Cost and limits
 
@@ -120,7 +139,11 @@ non-blocking `publish()` on every live-ROS run.
 - Only the publisher's segment matters, so the profile must reach the **publishing**
   process. Everything the deploy launch spawns inherits it, scene `drivers:`
   included; a driver started in another shell, or a bare `ros2 launch` of
-  `deploy_e2e.launch.py`, needs `FASTRTPS_DEFAULT_PROFILES_FILE` exported by hand.
+  `deploy_e2e.launch.py` on a networked graph, needs `FASTRTPS_DEFAULT_PROFILES_FILE`
+  exported by hand. On a graph that stays on this host,
+  `eval "$(openral deploy env --robot <robot_id>)"` sets it, bound to loopback
+  (`fastdds_host_only.xml`, the same profile plus an `interfaceWhiteList`;
+  [ROS graph security](ros-graph-security.md#the-loopback-binding)).
 - Shared memory is same-host only. Across hosts the fragments ride UDP, whose
   receive buffer the profile cannot raise past `net.core.rmem_max` (212992 on Spark)
   without sudo. Not measured here; keep large best-effort producers on the host of

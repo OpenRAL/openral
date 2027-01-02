@@ -3779,6 +3779,30 @@ def _hand_off_enclaves(context: LaunchContext) -> Callable[[str], dict[str, str]
     return lambda enclave: {ENCLAVE_OVERRIDE_ENV: enclave}
 
 
+def _warn_open_base_twist(robot_yaml: str, env: Mapping[str, str]) -> None:
+    """Say at start-up that the keystore is older than the rule for the base's command topic."""
+    from pathlib import Path
+
+    from openral_core import RobotDescription
+    from openral_core.ros_security import (
+        base_command_topics,
+        ros_security_enabled,
+        unprotected_command_topics,
+    )
+
+    if not ros_security_enabled(env):
+        return
+    topics = base_command_topics(RobotDescription.from_yaml(robot_yaml))
+    if open_topics := unprotected_command_topics(env, topics):
+        print(
+            f"[deploy_e2e] WARNING: this robot's SROS2 keystore was made before OpenRAL "
+            f"protected {', '.join(open_topics)}, on which its base drives. Make a new one: "
+            f"`openral security init {Path(robot_yaml).parent.name} --force`, and copy it to "
+            f"every host of this robot.",
+            flush=True,
+        )
+
+
 def _build_real_bringup_include(real_bringup: str | None) -> IncludeLaunchDescription | None:
     """Include the robot's vendor ros2_control bringup, if its manifest declares one.
 
@@ -4414,7 +4438,13 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
 
     refuse_peers_under_sros2(_env_scene_peers(), os.environ)
     _require_host_confined_real_graph(hal_mode, os.environ)
+    from openral_core.dds_loopback import bind_launch_graph, require_closed_launch_graph
+
+    # Before any node: a hand run is not bound yet (`openral deploy` binds its launch env).
+    bind_launch_graph(os.environ, launch="deploy_e2e")
+    require_closed_launch_graph(os.environ)
     enclave_env = _hand_off_enclaves(context)
+    _warn_open_base_twist(LaunchConfiguration("robot_yaml").perform(context), os.environ)
     hardware_estop_device = LaunchConfiguration("hardware_estop_device").perform(context)
     enable_slam = LaunchConfiguration("enable_slam").perform(context).lower() in (
         "1",
@@ -5262,8 +5292,12 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         name="openral_dashboard",
         output="screen",
         # Off is said: unset, `openral dashboard` takes the keys of a secured robot that has the
-        # same domain, and then does not reach this one.
-        additional_env=enclave_env(OPERATOR_ENCLAVE) or {"ROS_SECURITY_ENABLE": "false"},
+        # same domain, and then does not reach this one. So is the domain: unset is 0 to these
+        # nodes and the simulation's to an `openral` command, whose E-STOP would reach nobody.
+        additional_env={
+            **(enclave_env(OPERATOR_ENCLAVE) or {"ROS_SECURITY_ENABLE": "false"}),
+            "ROS_DOMAIN_ID": os.environ.get("ROS_DOMAIN_ID", "").strip() or "0",
+        },
     )
 
     safety_kernel = LifecycleNode(

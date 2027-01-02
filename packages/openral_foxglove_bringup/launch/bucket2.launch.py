@@ -13,19 +13,23 @@ compose them with ``IncludeLaunchDescription`` or run them together
 with ``ros2 launch`` as separate processes.
 
 Run:
-    ros2 launch openral_foxglove_bringup bucket2.launch.py
+    uv run python "$(which ros2)" launch openral_foxglove_bringup bucket2.launch.py
 """
 
 from __future__ import annotations
+
+import os
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from openral_core.dds_loopback import bind_launch_graph
 
 
 def generate_launch_description() -> LaunchDescription:
     """Bucket-2 converter node launch."""
+    bind_launch_graph(os.environ, launch="bucket2")
     args = [
         DeclareLaunchArgument(
             "use_sim_time",

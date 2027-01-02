@@ -17,6 +17,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from openral_cli.deploy_sim import _ros2_argv_head
+
+from tests.integration._ros_pkg import with_openral_venv
 
 pytestmark = [
     pytest.mark.skipif(
@@ -67,12 +70,13 @@ class _Deploy:
             f"    port: {folder / 'no-such-tty'}\n"
         )
         args = [f"{name}:={value}" for name, value in _ARGS.items()]
-        env = {**os.environ, "XDG_STATE_HOME": str(folder), "ROS_LOG_DIR": str(folder / "ros")}
+        env = with_openral_venv(os.environ)
+        env |= {"XDG_STATE_HOME": str(folder), "ROS_LOG_DIR": str(folder / "ros")}
         env["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
         self._log = log
         with log.open("wb") as out:
             self.process = subprocess.Popen(
-                ["ros2", "launch", str(_LAUNCH), *args, f"hal_params_file:={params}"],
+                [*_ros2_argv_head(), "launch", str(_LAUNCH), *args, f"hal_params_file:={params}"],
                 env=env, stdout=out, stderr=out, start_new_session=True,
             )  # fmt: skip
         import rclpy

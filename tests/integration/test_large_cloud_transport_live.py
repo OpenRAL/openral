@@ -17,6 +17,11 @@ cloud lies clear of the arms, so the filter keeps it whole and its output is as 
 its input. Asserted: ≥ 95 % of the clouds come out of the filter, and ``publish()`` never
 blocks the producer.
 
+Both are measured once the processes have met. The first time a Fast DDS process opens another's
+shared-memory port it can hold every send of its own for 333 ms, whatever the message's size
+("First contact" in ``docs/reference/dds-large-messages.md``). That fell among the counted
+clouds in four image builds (92-326 ms, 3.5-3.65 s after the filter started).
+
 Gates: ``OPENRAL_TEST_ROS_LIVE=1`` + ROS_DISTRO + rclpy + a sourced overlay with
 ``openral_octomap_bridge`` built. ``scripts/ros_live_tests.sh`` is the runner.
 """
@@ -65,6 +70,9 @@ _MIN_DELIVERY = 0.95
 #: A producer thread must never stall on a cloud; measured p99 ~4 ms on the laptop. The probe
 #: leaves out the time the thread waited for a CPU: up to 84 of 86 ms on a busy machine.
 _MAX_PUBLISH_MS = 50.0
+#: Clouds sent before the counted ones, so that every process has opened the others' ports: it
+#: happens at the first cloud or at a participant's first periodic announcement (3.5 s).
+_WARMUP_S = 6.0
 #: Three participants map the profile's segment each (resident in /dev/shm), plus slack.
 _SHM_NEEDED_BYTES = 4 * 16 * 1024 * 1024
 
@@ -95,6 +103,7 @@ def _json_line(text: str, role: str) -> dict[str, Any]:
     raise AssertionError(f"no {role} result in probe output:\n{text}")
 
 
+@pytest.mark.wall_clock  # a 50 ms bound on one cloud: the quiet lane, after the shards
 @pytest.mark.parametrize("hz", [4.0, 10.0])
 def test_megabyte_clouds_cross_the_real_self_filter(hz: float, tmp_path: pathlib.Path) -> None:
     if shutil.which("ros2") is None:
@@ -138,7 +147,8 @@ def test_megabyte_clouds_cross_the_real_self_filter(hz: float, tmp_path: pathlib
     sub = subprocess.Popen(
         [
             sys.executable, str(_PROBE), "sub", "--topic", "/probe/kept",
-            "--count", str(count), "--timeout-s", str(count / hz + 30.0),
+            "--count", str(count), "--points", str(_POINTS),
+            "--timeout-s", str(_WARMUP_S + count / hz + 30.0),
         ],
         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         start_new_session=True,
@@ -168,9 +178,10 @@ def test_megabyte_clouds_cross_the_real_self_filter(hz: float, tmp_path: pathlib
             [
                 sys.executable, str(_PROBE), "pub", "--topic", "/probe/cloud",
                 "--count", str(count), "--hz", str(hz), "--points", str(_POINTS),
-                "--frame", root,
+                "--warmup-s", str(_WARMUP_S), "--frame", root,
             ],
-            env=env, capture_output=True, text=True, timeout=count / hz + 60.0, check=False,
+            env=env, capture_output=True, text=True, timeout=_WARMUP_S + count / hz + 60.0,
+            check=False,
         )  # fmt: skip
         sub_out, _ = sub.communicate(timeout=60.0)
     finally:

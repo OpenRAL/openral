@@ -22,11 +22,16 @@ such a signal, see ``openral_core.ros_signals.hangup_as_terminate``. The finishe
 it sends at once and does not wait to hear that the kernel had counted the stop. A reset granted
 while no repeat arrived, which takes longer than the cooldown, is therefore undone. That is the
 safe side: what the ended node knew cannot tell its own stop from another source's.
+
+**A source that hears no kernel says so before it is needed.** The kernel reports its status
+every second. Without one for ``KERNEL_SILENT_S`` the source logs an ERROR, and again every
+``LOG_PERIOD_S``: it is on another ROS graph than the robot, or no kernel runs.
 """
 
 from __future__ import annotations
 
 import contextlib
+import os
 import time
 from collections.abc import Callable
 from typing import Any, Final, NamedTuple
@@ -38,6 +43,7 @@ __all__ = [
     "FINISH_BY_S",
     "FINISH_S",
     "FIRST_LOG_S",
+    "KERNEL_SILENT_S",
     "LOG_PERIOD_S",
     "REPEAT_PERIOD_S",
     "LastPress",
@@ -51,6 +57,8 @@ REPEAT_PERIOD_S: Final[float] = 0.2
 #: An already latched kernel answers with its next 1 Hz status, so not sooner than that.
 FIRST_LOG_S: Final[float] = 2.0
 LOG_PERIOD_S: Final[float] = 10.0
+#: Five of the kernel's 1 Hz statuses; Fast DDS also takes up to 4.7 s to find it.
+KERNEL_SILENT_S: Final[float] = 6.0
 #: A last look and the stop after it end this long after the node's spin: before ``ros2 launch``
 #: and ``docker stop`` send SIGKILL (10 s after the signal; a callback still running then, and the
 #: exit itself, take up to 2 s of those). The SIGTERM of ``ros2 launch`` at 5 s is ignored here.
@@ -115,7 +123,10 @@ class StopRepeater:
         self._untold: LastPress | None = None
         self._sent = 0
         self._skipped = False
-        self._since = self._last_tick = self._next_log = 0.0
+        self._since = self._next_log = 0.0
+        self._last_tick = self._heard = time.monotonic()
+        self._next_silent_log = self._heard + KERNEL_SILENT_S
+        self._silent = False
         #: Readers of the evidence by endpoint id, noted while no stop is pending: a signal closes
         #: the node's context, and then they cannot be asked for.
         self._evidence_readers: dict[bytes, str] = {}
@@ -160,6 +171,7 @@ class StopRepeater:
         now = time.monotonic()
         if self._pending is None:
             self._since, self._sent, self._next_log = now, 0, now + FIRST_LOG_S
+            self._skipped = False
         self._last_tick = now
         self._pending = StopAcknowledgement(self._status)
         self._publish()
@@ -200,7 +212,6 @@ class StopRepeater:
         if self._pending is None:
             with contextlib.suppress(Exception):  # reason: a stop source must not die of this look
                 self._evidence_readers = _evidence_readers(self._node)
-            return
         now = time.monotonic()
         late = now - self._last_tick > 2 * REPEAT_PERIOD_S
         self._last_tick = now
@@ -209,6 +220,23 @@ class StopRepeater:
             # This node was held up and rclpy runs timers first: hear what the kernel said
             # meanwhile before repeating. The next tick sends, however late it is itself.
             return
+        if self._pending is not None:
+            self._repeat(now)
+        if now >= self._next_silent_log:
+            self._next_silent_log = now + LOG_PERIOD_S
+            self._silent = True
+            self._node.get_logger().error(
+                f"safety.no_kernel_heard for_s={now - self._heard:.0f} "
+                f"ROS_DOMAIN_ID={os.environ.get('ROS_DOMAIN_ID', '').strip() or '0'}: a stop "
+                "from this node reaches no safety kernel. Is the robot running, and on this ROS "
+                "graph? Start this node in a terminal where you first ran "
+                '`eval "$(openral deploy env --robot <robot_id>)"`. The robot and this terminal '
+                "need the same OPENRAL_ALLOW_NETWORK_ROS: 1 for a robot you opened to the network, "
+                "unset for one on this host only. Still listening. Until the kernel is heard, use "
+                "the hardware E-stop."
+            )
+
+    def _repeat(self, now: float) -> None:
         self._publish()
         if now >= self._next_log:
             self._next_log = now + LOG_PERIOD_S
@@ -220,6 +248,11 @@ class StopRepeater:
             )
 
     def _on_status(self, msg: Any) -> None:
+        self._heard = time.monotonic()
+        self._next_silent_log = self._heard + KERNEL_SILENT_S
+        if self._silent:
+            self._silent = False
+            self._node.get_logger().info("safety.kernel_heard: stops reach the safety kernel")
         self._status = KernelStatus(
             self._status.received + 1, bool(msg.latched), int(msg.stop_epoch)
         )

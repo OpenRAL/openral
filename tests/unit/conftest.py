@@ -9,6 +9,7 @@ don't exercise those paths pay nothing at collection time.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import time
@@ -120,10 +121,18 @@ def ros_init() -> Iterator[None]:
     """Module-scoped rclpy init/shutdown for tests gated behind ``importorskip("rclpy")``."""
     # A fixture runs before the test body's own importorskip, so it must skip here too.
     rclpy = pytest.importorskip("rclpy")
+    from openral_core.dds_loopback import bind_host_only_graph
 
-    rclpy.init()
-    yield
-    rclpy.shutdown()
+    # As a deploy's graph: an `openral` command run as a subprocess binds itself, and on
+    # Cyclone DDS it does not see a graph that is not bound.
+    with pytest.MonkeyPatch.context() as patch:
+        bound = dict(os.environ)
+        bind_host_only_graph(bound)
+        for name in bound.keys() - os.environ.keys():
+            patch.setenv(name, bound[name])
+        rclpy.init()
+        yield
+        rclpy.shutdown()
 
 
 @pytest.fixture(scope="module")

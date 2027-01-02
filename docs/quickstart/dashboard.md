@@ -16,7 +16,7 @@ You should see `OpenRAL dashboard: http://localhost:4318/ ...`.
 
 `openral deploy sim|run` starts it for you (opt out with `--no-dashboard`), plus the read-only `foxglove_bridge` for the 3D view (opt out with `--no-foxglove`).
 
-**Started on its own beside a deploy, it must join the robot's ROS graph**, or its E-STOP, reset and prompts reach nothing: a deploy runs on a per-robot `ROS_DOMAIN_ID`, while telemetry arrives over HTTP on any domain, so the page looks live either way. Pass the deploy's robot id (for `deploy sim`, export `ROS_DOMAIN_ID=77` instead) and check the `ros scope:` line it prints:
+**Started on its own beside a deploy, it must join the robot's ROS graph**, or its E-STOP, reset and prompts reach nothing: a deploy runs on a per-robot `ROS_DOMAIN_ID`, while telemetry arrives over HTTP on any domain, so the page looks live either way. Pass the deploy's robot id (for `deploy sim`, export `ROS_DOMAIN_ID=77 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` instead) and check the `ros scope:` line it prints:
 
 ```bash
 uv run openral dashboard --robot so101_follower
@@ -32,7 +32,9 @@ OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
   uv run openral sim run --config scenes/sim/libero_spatial.yaml --rskill smolvla-libero
 ```
 
-Or let one side spawn the other: `openral dashboard --inprocess "openral sim run ..."`, or pass `--dashboard` to `sim run`, `deploy run` and `benchmark run` (the child dashboard exits with the workload).
+Or let one side spawn the other: `openral dashboard --inprocess "openral sim run ..."`, or pass `--dashboard` to `sim run`, `deploy run` and `benchmark run` (the child dashboard exits with the workload). For a real robot name it on both sides, or the command refuses: `openral dashboard --robot <id> --inprocess "openral deploy run ..."`. Without it the dashboard is on the simulation's domain and its E-STOP does not reach the robot; for a script that starts the robot it can only warn. The spawned command gets this terminal's environment, not the dashboard's ROS domain: give an `openral prompt` or `openral estop` there its own `--robot <id>`.
+
+**Telemetry only.** With a DDS configuration of your own that OpenRAL must not use on this computer (for example a `CYCLONEDDS_URI` that names a network interface), a dashboard without `--robot` still shows telemetry, but joins no ROS graph. It warns at start, `/api/config` says why (`ros_off`), and every action answers 503; E-STOP answers "E-STOP NOT AVAILABLE ... use the robot's hardware E-stop" and is never shown as pressed. With `--robot` the command refuses to start.
 
 ## The page
 
@@ -54,7 +56,7 @@ Cameras are polled JPEG snapshots, never video.
 | Another host, with `--host <LAN address>` | `lan` | viewer | read and press E-STOP; export OTLP to `/v1/*` only with `OPENRAL_DASHBOARD_LAN_INGEST=1` |
 | openral.com through the tunnel (`127.0.0.1:4319`) | `remote` | the user's role | viewer: read and E-STOP. operator/admin: also reset, prompt and run skills, only with `OPENRAL_DASHBOARD_REMOTE_CONTROL=1` |
 
-E-STOP is allowed from every role and listener. **Remote E-STOP is best-effort, not a safety function: the physical e-stop stays authoritative.** The dashboard sends a stop at once and repeats it until the safety kernel itself reports the stop on `/openral/safety_status`; only then does it report a stop (`acknowledged: true`). A kernel that was already stopped answers within about a second. A dashboard without that status feed can only tell that the kernel received the stop, and says so (`acknowledged: false`). Otherwise it answers 503 "E-STOP NOT CONFIRMED" with the ROS domain it used, who received the stop and who did not: assume the robot is still moving and use its hardware E-stop. If only the HAL received it, the HAL stopped but the kernel never counted that stop, so a later reset does not release the HAL: restart the deploy. Every action is announced on `/openral/operator_action` and recorded by the compliance recorder as an intervention ([compliance log](../reference/compliance-log.md)).
+E-STOP is allowed from every role and listener. **Remote E-STOP is best-effort, not a safety function: the physical e-stop stays authoritative.** The dashboard sends a stop at once and repeats it until the safety kernel itself reports the stop on `/openral/safety_status`; only then does it report a stop (`acknowledged: true`). A kernel that was already stopped answers within about a second. A dashboard that has just started may not see the robot yet: it warns "NOT CONFIRMED" as usual, and keeps sending the stop until it is 8 seconds old, so the robot may still stop after the warning. A dashboard without that status feed can only tell that the kernel received the stop, and says so (`acknowledged: false`). Otherwise it answers 503 "E-STOP NOT CONFIRMED" with the ROS domain it used, who received the stop and who did not: assume the robot is still moving and use its hardware E-stop. If only the HAL received it, the HAL stopped but the kernel never counted that stop, so a later reset does not release the HAL: restart the deploy. Every action is announced on `/openral/operator_action` and recorded by the compliance recorder as an intervention ([compliance log](../reference/compliance-log.md)).
 
 Commands the dashboard runs through `ros2` or `openral` (reset, jog, prompt, skill, the
 operator record) end with it: when it stops or crashes, none of them acts later (Linux). A

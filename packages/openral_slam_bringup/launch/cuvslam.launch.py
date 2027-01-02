@@ -32,6 +32,7 @@ from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import ComposableNodeContainer
 from launch_ros.descriptions import ComposableNode
+from openral_core.dds_loopback import bind_launch_graph
 
 _VSLAM_NODE_NAME = "openral_visual_slam"
 _VSLAM_CONTAINER_NAME = "openral_visual_slam_container"
@@ -52,6 +53,7 @@ def _default_params_path() -> str:
 
 def generate_launch_description() -> LaunchDescription:
     """Stand-alone bring-up for the upstream cuVSLAM composable node."""
+    bind_launch_graph(os.environ, launch="cuvslam")
     args = [
         DeclareLaunchArgument(
             "params_file",

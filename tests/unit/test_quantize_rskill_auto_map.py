@@ -9,13 +9,22 @@ time in a production deploy ("<repo> does not appear to have a file named
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
+import torch
+from huggingface_hub import close_session
+from huggingface_hub.errors import HfHubHTTPError
+from openral_core.exceptions import ROSConfigError
+
+from tests.unit.fakes.fake_hub import use_hub
+from tests.unit.fakes.fake_publish_hub import PublishHub, fake_publish_hub
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -212,3 +221,44 @@ def test_a_quantized_openvla_model_is_llama2_whatever_its_card_says(
     quantize_rskill._add_license_files(tmp_path)
     assert [e["license"] for e in events] == ["llama2"]
     assert ("WARNING" in capsys.readouterr().out) is (license_id == "mit")
+
+
+def test_a_doubtful_source_is_refused(tmp_path: Path) -> None:
+    _write(tmp_path, "config.json", {})
+    _write(tmp_path, "api_key.json", {})
+    with pytest.raises(ROSConfigError, match=re.escape("'api_key.json'")):
+        quantize_rskill._check_source_files(str(tmp_path), loader="lerobot")
+
+
+def test_a_failed_upload_keeps_the_pack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The pack was deleted, which cost the hours it took to quantize it."""
+    source, repo = tmp_path / "source", "test/pack"
+    source.mkdir()
+    _write(source, "config.json", {})
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    args = argparse.Namespace(
+        **{"source": str(source), "target": repo, "loader": "lerobot", "scheme": "nf4"},
+        **{"policy_class": "torch.nn.Linear", "min_params": 1, "transformers_auto_class": ""},
+        **{"metadata_source_repo": None, "metadata_source_revision": None},
+        **{"keep_temp": False, "skip_upload": False},
+    )
+
+    def publish() -> object:
+        return quantize_rskill._save_and_upload(
+            torch.nn.Linear(2, 2), "main", args, token="hf_test"
+        )
+
+    with fake_publish_hub(repo, PublishHub(private=False, refused_file="config.json")) as hub:
+        use_hub(hub.url, tmp_path / "hub", monkeypatch)
+        with pytest.raises(HfHubHTTPError):
+            publish()
+        (pack,) = tmp_path.glob("openral-rskill-quant-*")
+        assert (pack / "model.safetensors").is_file()
+        assert f"staging dir kept: {pack}" in capsys.readouterr().out
+        hub.refused_file = ""
+        assert publish() == 0
+        assert "model.safetensors" in hub.commits[0]
+    close_session()
+    assert list(tmp_path.glob("openral-rskill-quant-*")) == [pack]

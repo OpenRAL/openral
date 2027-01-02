@@ -35,8 +35,8 @@ sidecar venv::
         --quantization-config "$(sed -n 2p <<<"$PRO")" \
         --pro-quant-module "$(sed -n 4p <<<"$PRO")"
 
-Upload to the Hub (``hf upload``) is a separate step; this only writes the
-local pack.
+This only writes the local pack. To upload it, put it in its rSkill package and run
+``tools/rskill_publisher.py``, which keeps secrets off the Hub.
 """
 
 from __future__ import annotations

@@ -171,6 +171,9 @@ For a policy whose modeling class is not the default, add
 your class). Other flags: `--scheme {nf4,int8}` (default `nf4`; `int8` is
 upload-only, with no runtime fast path), `--min-params`, `--skip-upload` (run
 the quantization with no token or upload), `--loader`, `--trust-remote-code`.
+The upload checks for secrets and clutter as the
+[rSkill publisher](write-and-publish-an-rskill.md#6-publish-to-the-hub) does; the source's files
+are checked before the work starts. If the upload fails, the tool keeps the pack and prints where.
 The tool is Hub-mutating and is not part of CI.
 
 Then declare the pack as a variant: set `quantization.variants.int4.weights_uri` to

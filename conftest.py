@@ -27,12 +27,14 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import importlib.util
 import logging
 import os
 import pathlib
 import re
 import signal
 import socket
+import subprocess
 import sys
 import warnings
 from collections.abc import Iterator, Sequence
@@ -202,6 +204,20 @@ def _release_ros_nodes() -> list[str]:
 
 
 @pytest.fixture(autouse=True, scope="module")
+def _no_dead_program_keeps_shared_memory() -> Iterator[None]:
+    """Free what killed Fast DDS programs left in ``/dev/shm``, where docker-build asks for it.
+
+    That is 17 MB each with OpenRAL's profile: the files of one shard left 1.3 GB in its 1 GB,
+    and the next program failed with "Failed to create segment: No such file or directory"
+    (no space left, in Boost's words). Fast DDS's cleaner takes only what nobody has locked.
+    Off elsewhere: a program that starts at that moment has made its lock file but not locked it.
+    """
+    yield
+    if os.environ.get("OPENRAL_TEST_CLEAN_SHM") == "1":
+        subprocess.run(["fastdds", "shm", "clean"], check=True, stdout=subprocess.DEVNULL)
+
+
+@pytest.fixture(autouse=True, scope="module")
 def _no_ros_node_outlives_its_file(request: pytest.FixtureRequest) -> Iterator[None]:
     """Release the nodes that a test file has shut down, and fail for one that still runs.
 
@@ -297,6 +313,7 @@ def _join_run_graph(config: pytest.Config) -> None:
         os.environ.pop(name, None)
     if os.environ.get("RMW_IMPLEMENTATION", "").strip() == _NETWORK_ONLY_RMW:
         del os.environ["RMW_IMPLEMENTATION"]
+    _bind_ros_tests()
 
 
 def pytest_report_header(config: pytest.Config) -> str:
@@ -329,7 +346,31 @@ def pytest_configure(config: pytest.Config) -> None:
         os.environ[_SHELL_DOMAINS_ENV] = " ".join(sorted(known))
         config.stash[_RUN_DOMAIN_KEY] = _claim_run_domain(config)
         _join_run_graph(config)
+    else:
+        _bind_ros_tests()
     _hear_signals()
+
+
+def _bind_ros_tests() -> None:
+    """Bind the tests to loopback as a deploy is, before any rclpy context, where there is ROS.
+
+    The commands and safety nodes that they start bind themselves, and on Cyclone DDS a bound
+    process and an unbound one do not see each other. With ``--hil`` a graph that the shell
+    opened to the network is left alone. Both vendors are bound, whatever RMW the shell has: some
+    tests start their nodes on the other one.
+    """
+    if importlib.util.find_spec("rclpy") is None:
+        return
+    from openral_core.dds_loopback import (  # noqa: PLC0415  # reason: after the path setup
+        bind_robot_graph,
+    )
+
+    rmw = os.environ.pop("RMW_IMPLEMENTATION", None)
+    try:
+        bind_robot_graph(os.environ)
+    finally:
+        if rmw is not None:
+            os.environ["RMW_IMPLEMENTATION"] = rmw
 
 
 def _hear_signals() -> None:
@@ -366,3 +407,20 @@ def pytest_unconfigure(config: pytest.Config) -> None:
             f"conftest: DDS threads still alive at session end {sorted(leftover)}; "
             "a test leaks an rclpy node or context (#381)\n"
         )
+
+
+@pytest.fixture(autouse=True)
+def _undo_dds_binding() -> Iterator[None]:
+    """Take back the loopback binding a CLI command or launch set in this process.
+
+    ``openral_core.dds_loopback`` binds ``os.environ`` for the rest of the process, which is
+    right for a command and wrong for the next test.
+    """
+    names = ("CYCLONEDDS_URI", "FASTRTPS_DEFAULT_PROFILES_FILE", "SKIP_DEFAULT_XML_FILE")
+    before = {name: os.environ.get(name) for name in names}
+    yield
+    for name, value in before.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value

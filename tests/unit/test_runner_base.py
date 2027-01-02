@@ -16,6 +16,7 @@ simulates per-tick latency via ``time.sleep`` and a real
 
 from __future__ import annotations
 
+import gc
 import time
 
 import pytest
@@ -100,6 +101,9 @@ def test_run_honors_30_hz_cadence() -> None:
     close to 10 × 33.33 ms = 333.3 ms.
     """
     runner = FixedLatencyRunner(fake_inference_s=1e-3, rate_hz=30.0)
+    # The garbage of a thousand tests before this one takes over 100 ms to collect; a full
+    # collection in the timed run is not the runner's delay.
+    gc.collect()
     t0 = time.perf_counter()
     result = runner.run(max_ticks=10)
     elapsed_ms = (time.perf_counter() - t0) * 1e3

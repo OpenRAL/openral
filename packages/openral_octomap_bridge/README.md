@@ -55,6 +55,11 @@ ros2 launch openral_octomap_bridge octomap_voxel_bridge.launch.py \
     coverage_radius_m:=<robot reach + margin>   # required: 0 publishes nothing
 ```
 
+Beside a running deploy, first run `eval "$(openral deploy env --robot <robot_id>)"` in that
+terminal (without `--robot` for `deploy sim`). A deploy binds DDS to this computer and this launch
+does not do so itself: without that line it stays open to the network and, on Cyclone DDS, finds
+nothing.
+
 The standalone launch exposes `base_frame`, `octomap_topic`, `output_topic`, `resolution`,
 `coverage_radius_m`, `coverage_center_z`, `publish_rate_hz` and `max_octree_age_s`; set other
 parameters on the node directly. Launch the kernel with `world_voxel_enabled:=true` and
