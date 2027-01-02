@@ -17,7 +17,7 @@ kernel stops moves the real arm would make (#864). The fingers and the base keep
 | --- | --- |
 | Command (`end_effectors[panda_gripper].command_convention`) | `normalized_close_symmetric`: `+1` closed, `-1` open (robosuite's gripper action) |
 | Measured position (`joints[panda_gripper]`, `position_limits: [0, 1]`), Isaac | fraction of the fingers' 0.04 m travel: `0` closed, `1` open (8 cm between the fingers) |
-| Measured position, RoboCasa (MuJoCo) | `gripper0_right_finger_joint1`'s raw qpos, 0–0.04 m |
+| Measured position, RoboCasa (MuJoCo) | `gripper0_right_finger_joint1`'s qpos / 0.04: fraction, `0` closed, `1` open |
 
 The `panda_gripper` column of a `JOINT_POSITION` row is the jaw position everywhere
 (`[0 closed, 1 open]`, `position_limits`, what the safety kernel envelopes). A command in

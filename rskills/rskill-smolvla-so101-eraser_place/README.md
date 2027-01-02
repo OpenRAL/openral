@@ -99,8 +99,13 @@ uv run openral rskill check rskills/rskill-smolvla-so101-eraser_place \
 # from the in-tree palette by embodiment match; the reasoner picks it from the
 # `eraser` / `place` vocabulary in the manifest. Prompt VERBATIM — the startup
 # goal and the live prompt are the same string, typo included.
+export OPENRAL_UNIT_SERIAL=<serial>   # or `serial:` in the robot's unit file
 uv run openral deploy run --config scenes/deploy/so101_bench.yaml \
     --initial-task "place the erase on the blue square"
+
+# The first start on a machine, and a start after a crash, waits for a reset. Check the
+# robot and the work cell first (a reset lets the arm move), then in a second terminal:
+uv run openral estop reset --robot so101_follower
 
 # Or send the goal to an already-running graph:
 uv run openral prompt "place the erase on the blue square"
@@ -112,7 +117,7 @@ SmolVLA (~0.45 B: a 16-layer SmolVLM2-500M vision-language backbone with a
 frozen vision encoder, plus a flow-matching action expert at
 `expert_width_multiplier 0.75`, 10 denoising steps). Two 640×480 RGB views and
 the 6-D joint-position state go in; one 50-step chunk of absolute 6-D joint
-targets comes out, replayed synchronously before the next inference.
+targets comes out; the next chunk is prefetched in the background and blended in by RTC.
 
 ### Observation → action contract
 
@@ -273,8 +278,8 @@ with a hazard-log entry (CLAUDE.md §3 "Safety"), not a packaging change.
 
 ### Why the weights are mirrored
 
-`weights_uri` points at this repo, not upstream, per the catalog standard
-(`rskills/README.md`, *"One rSkill ⇄ one HF repo"*). `model.safetensors` is
+`weights_uri` points at this repo, not upstream, so the weights stay
+available if the upstream repo is deleted. `model.safetensors` is
 byte-identical to upstream (sha256
 `58d656e494a3143c00b19261a14f2b312656751cedd98253ab8a5f3fbcc73609`, checked
 against the upstream LFS digest before upload) and the URI is pinned to a

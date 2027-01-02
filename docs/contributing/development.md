@@ -108,7 +108,7 @@ The SO-101 bench arm gate is non-motion serial. On the host the arm is plugged i
     Device paths in `so101_bench.yaml` are host-specific; `deploy validate` flags a stale one as a warning. Fix the scene.
 
 !!! warning "Keep a hand near the power switch"
-    The lane sends no commands, but `connect()` cycles servo torque off and on, and re-enabling torque makes a servo hold its last `Goal_Position`. A stale one can twitch the arm. Whoever runs the gate stays within reach of the power switch. A motion test belongs behind an explicit attended-bench gate (see `tests/hil/test_openarm_slot_group_motion.py`, which needs two opt-in env vars), never unattended.
+    The lane sends no commands, but `connect()` cycles servo torque off and on. The HAL writes each servo's present position as its goal, and reads it back, before it re-enables torque, so the arm should hold still. Whoever runs the gate stays within reach of the power switch. A motion test belongs behind an explicit attended-bench gate (see `tests/hil/test_openarm_slot_group_motion.py`, which needs two opt-in env vars), never unattended.
 
 ### OpenArm
 

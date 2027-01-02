@@ -100,10 +100,11 @@ print(m.playbook.trigger)
 
 ## Reproduction
 
-Packaging-only: `tests/unit/test_playbook_rskill_manifest.py` validates the
-manifest + SOP. No benchmark number to reproduce;
-`tests/unit/test_reasoner_playbooks.py` covers the reasoner's `## PLAYBOOKS`
-system-prompt injection.
+Packaging-only: `tests/unit/test_rskill_manifest_kinds.py` loads every in-tree
+manifest, this one included; the `kind: playbook` rules and the reasoner's
+playbook injection are tested against `rskills/find-object`
+(`tests/unit/test_playbook_rskill_manifest.py`,
+`tests/unit/test_reasoner_playbooks.py`). No benchmark number to reproduce.
 
 ## Evaluation
 

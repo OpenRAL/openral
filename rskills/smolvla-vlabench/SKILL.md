@@ -1,7 +1,7 @@
 ---
 name: smolvla-vlabench
 description: >-
-  S1 Vision-Language-Action policy. Capabilities: pick, place, grasp on fruit, object. SmolVLA (~0.5 B) finetuned on VLABench (lerobot/vlabench_unified), lerobot-native, runs in-process on lerobot 0.6.0 (bf16, fits 8 GB). VALIDATED INTEGRATION BASELINE, not a passing policy: 0/3 on six diverse primitives (identical to lerobot's own lerobot-eval reference — the 0% is the policy, not the wiring). The only >50% VLABench policy (pi0-fast-ft 51.2% primitive avg) is openpi/JAX needing conversion. See README + project memory. Use this to exercise the VLABench backend. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
+  S1 Vision-Language-Action policy. Capabilities: pick, place, grasp on fruit, object. SmolVLA (~0.5 B) finetuned on VLABench (lerobot/vlabench_unified), lerobot-native, runs in-process on lerobot 0.7.0 (bf16, fits 8 GB). VALIDATED INTEGRATION BASELINE, not a passing policy: 0/3 on six diverse primitives (identical to lerobot's own lerobot-eval reference — the 0% is the policy, not the wiring). The only >50% VLABench policy (pi0-fast-ft 51.2% primitive avg) is openpi/JAX needing conversion. See README + project memory. Use this to exercise the VLABench backend. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
@@ -41,7 +41,7 @@ metadata:
 
 ## What it is
 
-An OpenRAL **Vision-Language-Action policy** (`role: s1`, `kind: vla`). SmolVLA (~0.5 B) finetuned on VLABench (lerobot/vlabench_unified), lerobot-native, runs in-process on lerobot 0.6.0 (bf16, fits 8 GB). VALIDATED INTEGRATION BASELINE, not a passing policy: 0/3 on six diverse primitives (identical to lerobot's own lerobot-eval reference — the 0% is the policy, not the wiring). The only >50% VLABench policy (pi0-fast-ft 51.2% primitive avg) is openpi/JAX needing conversion. See README + project memory. Use this to exercise the VLABench backend.
+An OpenRAL **Vision-Language-Action policy** (`role: s1`, `kind: vla`). SmolVLA (~0.5 B) finetuned on VLABench (lerobot/vlabench_unified), lerobot-native, runs in-process on lerobot 0.7.0 (bf16, fits 8 GB). VALIDATED INTEGRATION BASELINE, not a passing policy: 0/3 on six diverse primitives (identical to lerobot's own lerobot-eval reference — the 0% is the policy, not the wiring). The only >50% VLABench policy (pi0-fast-ft 51.2% primitive avg) is openpi/JAX needing conversion. See README + project memory. Use this to exercise the VLABench backend.
 
 ## Capabilities
 

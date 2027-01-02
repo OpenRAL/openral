@@ -49,8 +49,9 @@ repo id interchangeably; a Hub skill needs no local manifest.
 | --- | --- | --- |
 | `hf://<owner>/<repo>[@<revision>]` | Hugging Face Hub, fetched and cached on first load. The owner is the upstream publisher (`lerobot`, `robbyant`, `makermods`, ...), not always `OpenRAL`. | most VLA, VLM and reward skills |
 | `local://rskills/...` | An ONNX file inside the rSkill directory, **gitignored** and rebuilt by a `tools/export_*.py` script | `rtdetr-coco-r18`, `rtdetr-v2-r50vd` |
+| `local://checkpoints/...` | A checkpoint the operator downloads into the working tree | `gr00t-n17-b1k-turning-on-radio` |
 
-The two RT-DETR detectors are the deliberate `local://` exceptions: the GStreamer
+The two RT-DETR detectors are the deliberate `local://rskills/` exceptions: the GStreamer
 perception path is ONNX-file-based, and `openral deploy sim` uses
 `rskills/rtdetr-coco-r18/model.onnx` as its offline detector fallback. With
 OpenRAL Pro installed, the NVMM aggregator tier builds a TensorRT engine from the

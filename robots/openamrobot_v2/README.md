@@ -339,7 +339,7 @@ Open before the first real run (agreed with the OpenAMRobot project in openral#4
     policy was trained on that sag), and the elbows settle 0.064-0.065 rad short of the
     stocking starting pose. The runner's `starting_pose_tolerance` param admits 0.10 rad
     for the Isaac deploys only; the manifest keeps the OpenArm cell's 0.05 rad. The
-    0.08 also widens every other revolute joint's arrival check in that sim.
+    0.10 also widens every other revolute joint's arrival check in that sim.
   - The shelf aisle scene carries the tote on the lift carriage as a rigid Isaac
     link attachment (no fixture, no slip); the real robot's tote mount is unspecified.
   - The head ZED pose is a design pose (`static_transform_calibrated: false`), moved

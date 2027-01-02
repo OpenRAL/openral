@@ -21,10 +21,16 @@ Scenes that target the open image must bind cameras with `backend: opencv_thread
 ```bash
 just docker-build-x86                       # build openral:x86 (or pull it from GHCR)
 docker run --rm --gpus all openral:x86 doctor
-docker run --rm --gpus all \
+docker run --rm -it --gpus all \
+    -e OPENRAL_UNIT_SERIAL=<serial> \
+    --device /dev/ttyACM0 \
     -v ~/.cache/huggingface:/opt/openral/hf-cache \
+    -v openral-state:/root/.local/state \
     openral:x86 deploy run --config scenes/deploy/so101_bench.yaml
 ```
+
+Add a `--device` for each camera the scene binds. The `openral-state` volume keeps the
+safety kernel's stop record and the compliance log; without it every start needs a reset.
 
 The image's `ENTRYPOINT` is the bare `openral` CLI, so the arguments after the
 image name are `openral` subcommands (`doctor`, `detect`, `deploy run --config ...`).
@@ -73,10 +79,12 @@ the `-cudnn-runtime` variant). CUDA 13 needs **host NVIDIA driver 580.65 or newe
   (OpenRAL Pro).
 - **A colcon `install/` overlay** at `/workspace/install/`, mirroring `just ros2-build`:
   `openral_msgs`, `opentelemetry_cpp_vendor`, the C++ `openral_safety_kernel`,
-  `openral_hal_node` and `openral_hal_openarm`, `openral_world_state`,
+  `openral_hal_node`, `openral_hal_openarm`, `openral_hal_unitree` and
+  `openral_hal_rizon`, `openral_world_state`,
   `openral_reasoner_ros`, `openral_prompt_router`, `openral_safety` and
   `openral_safety_watchdog`, `openral_human_estop`, `openral_compliance`,
-  `openral_foxglove_bringup`, `openral_rskill_ros`, `openral_octomap_bridge`, and
+  `openral_foxglove_bringup`, `openral_rskill_ros`, `openral_octomap_bridge`,
+  `openral_nav2_bringup`, `openral_slam_bringup`, and
   `openral_perception_ros` (the GStreamer-free detector and reward-monitor nodes).
   `tools/`, `rskills/`, `scenes/` and `.venv` are copied to `/workspace` and
   symlinked under `install/`, so `deploy run --config scenes/deploy/<workcell>.yaml`
@@ -129,7 +137,8 @@ installed in this image.
 `.github/workflows/docker-build.yml` builds `openral:x86` **on merge to `master`
 only**, and only when its inputs change (`docker/inference/**` except this README,
 `.dockerignore`, `pyproject.toml`, `uv.lock`, `python/**`, `packages/**`,
-`cpp/**`, the live-ROS tests it hosts, or the workflow itself). It runs the smoke
+`cpp/**`, `robots/**`, `rskills/**`, `benchmarks/**`, `scenes/**`, `tools/**`,
+`tests/**` except `tests/hil/**`, or the workflow itself). It runs the smoke
 tests, then the live-ROS suite, then pushes to GHCR. It does not run on pull
 requests; if your PR touches the image, dispatch it against your branch with
 `gh workflow run docker-build.yml --ref <branch>` (a dispatch run builds and tests

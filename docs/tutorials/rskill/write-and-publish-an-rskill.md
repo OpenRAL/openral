@@ -45,7 +45,8 @@ uv run openral rskill new pi05-pick-cube
   permissive_research | nvidia_non_commercial | nvidia_open_model |
   rlwrld_non_commercial | cc-by-nc-sa-4.0 | flux_non_commercial | apple-amlr |
   lfm1.0 | openmdw-1.1 | llama2 | gemma | proprietary | unknown`. Scaffolding with a
-  non-commercial one needs nothing else; loading the skill afterwards needs
+  non-commercial one needs nothing else. `openral rskill install` of it, and loading it
+  in a commercial deployment (`OPENRAL_COMMERCIAL_DEPLOYMENT=1`), need
   `OPENRAL_ALLOW_NONCOMMERCIAL=1`.
 - The id is `<model>-<task>` (`<model>-<robot>-<task>` works too) and must name a
   task: `pi05` alone is refused, because the Hub name is built from it. The command
@@ -53,7 +54,7 @@ uv run openral rskill new pi05-pick-cube
 - `--embodiment-tag` must be a tag some `robots/*/robot.yaml` declares, or `any`
   / `custom` / `multi` (for example `so100_follower`, `franka_panda`, `aloha`).
 
-You should see `rskills/pi05-pick-cube/{rskill.yaml,README.md,eval/}`.
+You should see `rskills/pi05-pick-cube/{rskill.yaml,README.md,SKILL.md,eval/}`.
 
 ## 2. Fill in the manifest
 
@@ -134,7 +135,7 @@ from the precision. Otherwise the load is refused: another checkpoint's normalis
 the robot wrongly without an error. Publish such weights as an rSkill of their own.
 
 A run picks a variant with `OPENRAL_QUANTIZATION_DTYPE` or the scene's `dtype`;
-asking for a dtype the rSkill does not declare is an error. Variants of 8 bits or
+when the manifest declares `variants`, asking for any other dtype is an error. Variants of 8 bits or
 fewer need OpenRAL Pro to load (ADR-0123). Publish safetensors (including
 bitsandbytes packs), ONNX or GGUF: the publisher refuses TensorRT engines
 (`*.engine`, `*.plan`, `*.trt`), which are compiled for one GPU and are built on
@@ -321,7 +322,7 @@ unknown.
 | Symptom | Fix |
 | --- | --- |
 | Publisher rejects the name | Run it with `--fix-name`, then refine the `<task>` slug. |
-| Publisher rejects the README | Remove every `<TODO>`, `TEMPLATE_ID` and `TEMPLATE_ORG` marker. |
+| Publisher rejects the README | Remove every `<TODO>`, `TODO:`, `FIXME:`, `<fill-in>`, `TEMPLATE_ID` and `TEMPLATE_ORG` marker, and replace the template text in the manifest's `description`. |
 | `rskill new` rejects `--embodiment-tag` | Use a tag some `robots/*/robot.yaml` declares, or `any` / `custom` / `multi`. |
 | `rskill search` does not list your repo | The repo is private or lacks the `rskill` tag; republish with `--public`. |
 | `rskill install` says the id is not found | Use the full `owner/name` from the manifest, not the local directory name. |

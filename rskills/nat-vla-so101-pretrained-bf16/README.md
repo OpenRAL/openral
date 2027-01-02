@@ -149,8 +149,13 @@ Real SO-101 (the committed bench scene; pin the reasoner's palette to this skill
 the reward monitor off on an 8 GB card):
 
 ```bash
+export OPENRAL_UNIT_SERIAL=<serial>   # or `serial:` in the robot's unit file
 OPENRAL_RSKILLS=OpenRAL/rskill-nat_vla-so101-pretrained \
   openral deploy run -c scenes/deploy/so101_bench.yaml --no-enable-reward-monitor
+
+# In a second terminal. The first start on a machine, and a start after a crash, waits
+# for a reset. Check the robot and the work cell first: a reset lets the arm move.
+openral estop reset --robot so101_follower
 openral prompt --new-goal "pick up the yellow lego block and place it on top of the red lego block"
 ```
 

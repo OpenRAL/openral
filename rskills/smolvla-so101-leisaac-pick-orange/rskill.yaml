@@ -95,8 +95,9 @@ state_contract:
 
 # ── Execution semantics ────────────────────────────────────────────────────
 # SmolVLA chunk_size=50; LeIsaac's evaluation replays the whole chunk
-# synchronously (policy_action_horizon 50) before the next inference, so no
-# prefetch / RTC here.
+# synchronously (policy_action_horizon 50) before the next inference, and so do
+# `sim run` and `benchmark run`. A deploy prefetches the next chunk (the runner's
+# default). No RTC.
 chunk_size: 50
 n_action_steps: 50
 latency_budget:

@@ -197,7 +197,7 @@ docker-build-l4t:
 # so101_bench.yaml --dry-run` resolves the launch. This is what CI
 # (`docker-build.yml`) runs on the built image. Exits non-zero on failure.
 docker-smoke-x86-deploy: docker-build-x86
-    docker run --rm --entrypoint /entrypoint.sh openral:x86 \
+    docker run --rm -e OPENRAL_UNIT_SERIAL=smoke --entrypoint /entrypoint.sh openral:x86 \
         bash -lc 'set -e; \
           python -c "import cv2, msgpack, scservo_sdk, onnxruntime, websockets.sync.client; from transformers import AutoModelForZeroShotObjectDetection; \
               import importlib.util as u; assert u.find_spec(\"gi\") is None, \"gi present — expected gstreamer-free\"; \
@@ -522,7 +522,7 @@ install-isaac-ros:
     @echo '    Then bring up the visual backend on a has_vision_slam robot:'
     @echo '      openral deploy sim --config <scene> --enable-slam   # slam_backend resolves to visual'
     @echo '    For mono-only robots also start the depth sidecar:'
-    @echo '      python tools/depth_estimator_sidecar.py --port 5771 --manifest rskills/rskill-da3_small-any-depth-bf16/rskill.yaml'
+    @echo '      python tools/depth_estimator_sidecar.py --port 5771 --manifest rskills/rskill-da3_small-any-depth/rskill.yaml'
 
 # ROS 2 test — scope must match `ros2-build`'s `--packages-select` set,
 # otherwise colcon discovers (and tries to test) packages it never built
@@ -620,12 +620,12 @@ sim-act-aloha *args:
 sim-diffusion-pusht *args:
     uv run --all-packages --group sim openral benchmark scene --config scenes/benchmark/pusht.yaml --rskill rskills/diffusion-pusht --no-write-eval --n-episodes 1 --save-dir example_videos {{args}}
 
-# ManiSkill3 PickCube-v1 — 1-episode plumbing rollout against the adapter
-# (no MS3-specific rSkill ships in-tree yet; pass --rskill rskills/<id>
-# via {{args}} to swap in your own). Uses the BenchmarkScene tier so the
+# ManiSkill3 PickCube-v1 — 1-episode plumbing rollout against the adapter.
+# No in-tree rSkill is trained on PickCube, so pass your own:
+# just sim-maniskill3 --rskill rskills/<id>. Uses the BenchmarkScene tier so the
 # scene/task/seed plumbing matches what tests/sim covers end-to-end.
 sim-maniskill3 *args:
-    uv run --all-packages --group maniskill3 openral benchmark scene --config scenes/benchmark/maniskill_pick_cube.yaml --rskill rskills/smolvla-maniskill-franka --no-write-eval --n-episodes 1 --save-dir example_videos {{args}}
+    uv run --all-packages --group maniskill3 openral benchmark scene --config scenes/benchmark/maniskill_pick_cube.yaml --no-write-eval --n-episodes 1 --save-dir example_videos {{args}}
 
 # SimplerEnv WidowX carrot-on-plate — BenchmarkScene tier demo (1 episode).
 # Pairs with the rldx1-ft-simpler-widowx-nf4 rSkill (heavy out-of-process

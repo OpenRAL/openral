@@ -37,8 +37,9 @@ A scene can exist at several tiers, such as `scenes/benchmark/libero_spatial.yam
 # DeployScene: env-only playground; the reasoner picks the rSkill.
 uv run openral deploy sim --config scenes/deploy/openarm_tabletop.yaml
 
-# The same robot on real hardware. Bringup MOVES BOTH ARMS (openarm_bringup
-# returns to zero on activate): read the scene's header and stay attended.
+# The same robot on real hardware. Bringup ENERGISES BOTH ARMS. OpenRAL's
+# vendor patch holds the present pose but is untried on a real arm, so treat it as
+# motion: read the scene's header and stay attended.
 uv run openral deploy run --config scenes/deploy/openarm_bench.yaml
 
 # BEHAVIOR-1K R1 Pro through the OmniGibson evaluator.
@@ -80,7 +81,7 @@ A lowered `--n-episodes` is for iteration, not paper numbers. Recipes: `just sim
 
 | Tier | Fields |
 | --- | --- |
-| `DeployScene` | `scene` plus optional `robot_id` or `robots` (two or more named robots in a shared scene frame), `robot_unit`, `base_pose`, `hal`, `sensors`, `drivers`, `runtime`, `safety`, `composition`, `extra_allowed_collision_pairs`, `grasp_declaration`, `place_declaration`, `place_zones`, `nav_goals`, `success_conditions`, `object_catalog`, `memory_dir`, `seed` |
+| `DeployScene` | `scene` plus optional `robot_id`, `robot_unit`, `base_pose`, `hal`, `sensors`, `drivers`, `runtime`, `safety`, `composition`, `extra_allowed_collision_pairs`, `grasp_declaration`, `place_declaration`, `place_zones`, `nav_goals`, `success_conditions`, `object_catalog`, `memory_dir`, `reasoner_notes`, `seed`. It starts one robot: a `robots:` list is refused (several robots: `openral deploy fleet`, OpenRAL Pro) |
 | `SimScene` | A `DeployScene` with a required `task:` and optional `n_episodes`, `record_video`, `save_dir`, `metadata`. It runs one robot: `robots:` is refused. |
 | `BenchmarkScene` | A `SimScene` with `metadata: BenchmarkMetadata` (`paper`, `honest_scope`), `seed` and `n_episodes` required |
 

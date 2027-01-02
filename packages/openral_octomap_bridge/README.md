@@ -102,7 +102,7 @@ ros2 run octomap_server octomap_server_node \
 | `payload_sweep_clear_period_s` | `0.2` | Period of those clear requests. |
 | `released_clear_timeout_s` | `3.0` | Release window; must equal the tracker's and the kernel's `tracked_release_timeout_s` (the launch passes one value). |
 | `carrier_contents_links`, `carrier_contents_boxes`, `carrier_contents_above_m`, `carrier_strand_clear_service`, `carrier_strand_history_s` | `[]`, `[]`, `[]`, `""` (off), `2.0` | With `self_clear_enabled` and a sim scene carrier (#844): the self-filter's contents boxes, posed through the self model, and how far each reaches over its carrier's rim. Each new octree, the occupied cells a contents box held over the last `carrier_strand_history_s` and no longer holds are cleared from the octree via `~/clear_bbox` and from the grid being published (`stranded_contents_cell`): under the rim, the carrier's own volume, any such cell; over the rim, only one inside an object the tracker had in the carrier, so world geometry reaching over the rim stays. Never a held payload's, a tracked object's or declared static geometry's cell; at most 64 boxes per octree. Any carrier motion counts, the base or a lift. A pass that cannot finish (service down, truncated, no octree inside the window) keeps the old boxes until one does. Sim only; removes occupancy: Safety-WG review + hazard-log row owed. |
-| `self_clear_enabled` | `false` | Drop the robot's own body from every grid (see "The robot's own body is never world"). Read once. The deploy launch sets it whenever the robot has a collision model. |
+| `self_clear_enabled` | `false` | Drop the robot's own body from every grid (see "The robot's own body is never world"). Read once. The deploy launch sets it only in sim, where the self-filter runs, for a robot with a collision model; never on real hardware. |
 | `self_clear_margin_m` | `0.0` | The kernel's `world_voxel_margin_m` (the launch passes it): a cell is cleared when its cube is within this of a primitive by the kernel's own distance (see below). In [0, 0.10]; otherwise nothing is cleared. |
 | `self_clear_unchecked_links` | `[]` | The kernel's `collision_carrier_links` (the launch passes them): links it never checks against the world, which clear nothing. A name that is not a collision link clears nothing at all (ERROR). |
 | `self_clear_max_joint_state_age_s` | `0.1` | The oldest and newest required joint sample must both be within this of now (either way); otherwise nothing is cleared. In (0, 1]. |
@@ -410,8 +410,9 @@ C++ gtests under `test/`: `test_octree_to_grid`, `test_bridge_staleness`,
 `test_bridge_attach_link_tf`, `test_bridge_self_body_clearing`, `test_self_filter`, `test_robot_self_filter_node`,
 `test_peer_grid`.
 
-- `test_occupancy_persistence` pins the occupancy semantics the deploy launch tunes for
-  (`occupancy_thres 0.8`, `sensor_model.max 0.85`, `hit 0.7`, `miss 0.4`): one hit is not a
+- `test_occupancy_persistence` pins the occupancy semantics the deploy launch tunes for in sim
+  (`occupancy_thres 0.8`, `sensor_model.max 0.85`, `hit 0.7`, `miss 0.4`; a real deploy uses
+  `occupancy_thres 0.6`, `sensor_model.max 0.97`): one hit is not a
   safety voxel and two are; a confirmed voxel survives when no ray crosses it; one clearing
   ray retires it and never marks; a cleared cell returns after about four 10 Hz frames.
 - The removal boundary: `BridgePayloadSweep.*` (region, segmentation, unknown, pinch-fallback

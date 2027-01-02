@@ -71,12 +71,11 @@ rollout).
 Loaded in-process by OpenRAL's `openvla` policy adapter
 (`python/sim/src/openral_sim/policies/openvla.py`) as a transformers
 *custom-code* model (`AutoModelForVision2Seq` + `trust_remote_code`, gated by
-`OPENRAL_ALLOW_REMOTE_CODE=1`). NF4 (4-bit) quantization plus the CUDA
+`OPENRAL_ALLOW_REMOTE_CODE=1`). With OpenRAL Pro, NF4 (4-bit) quantization plus the CUDA
 expandable-segments allocator bring the 7.5 B backbone within an 8 GB GPU.
-The RLinf checkpoint currently needs a 4.40-era transformers runtime; the
-default OpenRAL workspace pins transformers 5.3 for lerobot families, so keep
-OpenVLA validation in a dedicated environment rather than syncing it together
-with the default VLA groups.
+The adapter's compat loader runs the RLinf checkpoint on the workspace's
+transformers 5.22, so no separate environment is needed. The recorded 2/5 was
+measured on transformers 5.5.4.
 
 ### Observation → action contract
 
@@ -115,7 +114,7 @@ See [`rskill.yaml`](./rskill.yaml). Key fields: `model_family: openvla`,
 `license: llama2`, `quantization.dtype: bf16` with an
 `int4` variant (the default with OpenRAL Pro), `chunk_size: 8`,
 `evaluated_tasks` = `simpler_env/widowx_carrot_on_plate`,
-`benchmarks.simpler_env_widowx: 0.4`, `policy_extras` = the RLinf generation
+`quantization.variants.int4.benchmarks.simpler_env_widowx: 0.4`, `policy_extras` = the RLinf generation
 and action-transform knobs, `action_contract` = `delta_ee_6d_plus_gripper`
 (dim 7).
 

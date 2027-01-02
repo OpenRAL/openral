@@ -88,7 +88,9 @@ This is lerobot 0.6.0 ACT:
 
 Three 480 × 640 RGB views and the 14-D state go in. A 100-step chunk of absolute joint
 positions comes out, and it is replayed in full before the next inference
-(`n_action_steps` 100, no temporal ensembling). Normalisation is MEAN_STD on state,
+(`n_action_steps` 100, `policy_extras.temporal_ensemble_coeff: null`). The result in `eval/`
+was recorded before that setting, with the ACT adapter's default temporal ensembling
+(coeff 0.01). Normalisation is MEAN_STD on state,
 images and action, done by the checkpoint's own `policy_preprocessor` /
 `policy_postprocessor` (`processors` in the manifest).
 

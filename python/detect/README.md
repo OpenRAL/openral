@@ -105,8 +105,10 @@ only way to tell two identical cameras apart on one rig.
    V4L2 (`/dev/video*`) devices; RealSense entries key on model +
    serial (no `device_path`) and get no thumbnail:
    - a canonical sensor name (e.g. `top`, `wrist`) reuses that manifest
-     `SensorSpec` verbatim (frame, intrinsics, `vla_feature_key`) plus the
-     real device binding, with a warning that the intrinsics are still the
+     `SensorSpec` verbatim (frame, intrinsics, `vla_feature_key`) plus, for
+     an RGB sensor, the real device binding (a depth, stereo, IR or point-cloud sensor stays
+     unbound: bind it to its driver's topic, backend `ros2_image`, in
+     `robots/<id>/units/<unit>.yaml`), with a warning that the intrinsics are still the
      canonical rig's — best to supply your own calibrated fx/fy/cx/cy;
    - a new name creates a new robot sensor (prompts for `parent_frame`;
      generic intrinsics + the same calibration warning);

@@ -149,14 +149,8 @@ matches.
 
 ## Reproduction
 
-```bash
-just bootstrap && just sync --group sim --group maniskill3
-
-# Refused by the task gate today (see above); runs once a LiftCube scene exists
-# or the checkpoint is replaced by a PickCube-trained one.
-openral benchmark scene --config scenes/benchmark/maniskill_pick_cube.yaml \
-    --rskill rskills/smolvla-maniskill-franka
-```
+No in-tree scene matches this checkpoint, so there is no command to run today. It needs
+a LiftCube scene, or a PickCube-trained checkpoint (see above).
 
 ## Evaluation
 

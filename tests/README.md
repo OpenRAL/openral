@@ -33,15 +33,16 @@ change), §1.11 (real components, no mocks) and §2 ("Tests").
 | `heavy-lanes.yml` | `merge_group`; PR to `master` (gate only, defers to the queue); `workflow_dispatch` | The opt-in dependency lanes (`sim`, `libero`, `robocasa`, …), one matrix job per selected lane, plus the ledger attest. | `heavy-lanes` (required; a commit status on a dispatched run) |
 | `quality.yml` | PR to `master`, `merge_group`, `workflow_dispatch` | `uv lock --check`, ruff, `tools/run_mypy.sh`, schema / ROS-topic-graph / rSkill `SKILL.md` drift, `openral check`, `mkdocs build --strict`. No tests. | `quality` (required) |
 | `dco.yml` | PR (`opened` / `synchronize` / `reopened`), `merge_group` (passes through) | `Signed-off-by:` on every commit. | `Verify Signed-off-by` (required) |
-| `test-ros2.yml` | PR to `master`, `workflow_dispatch` | `colcon build` + `colcon test` in `ros:jazzy-ros-base`; `packages` defaults to `openral_safety_kernel openral_octomap_bridge`. | `colcon build + ctest — Jazzy` |
+| `test-ros2.yml` | PR to `master`, `merge_group`, push to `master` (path-filtered), `workflow_dispatch` | `colcon build` + `colcon test` in `ros:jazzy-ros-base`; `packages` defaults to `openral_safety_kernel openral_octomap_bridge`. | `colcon build + ctest — Jazzy` |
 | `docker-build.yml` | push to `master` (path-filtered), `workflow_dispatch` | Builds `openral:x86`, its smoke tests and the live-ROS suite (the only CI surface with ROS 2 and the colcon overlay for pytest). | none |
 
 `pages.yml`, `release-please.yml` and `release-pypi.yml` run no tests.
 
 ### Markers and skips
 
-`pyproject.toml` declares two markers under `--strict-markers`: `sim` (real
-weights and/or a simulated robot) and `slow` (>5 s on the reference host).
+`pyproject.toml` declares three markers under `--strict-markers`: `sim` (real
+weights and/or a simulated robot), `slow` (>5 s on the reference host) and `wall_clock`
+(asserts a wall-clock bound; the live-ROS lane runs these alone).
 `tests/sim/conftest.py` applies `sim` to every test collected under `tests/sim/`,
 so a file there never needs its own `pytestmark` to be selected by `-m sim`.
 `asyncio_mode = "strict"`.
@@ -118,8 +119,9 @@ There is no SO-100, G1 or RealSense HIL file.
    tests on disk (CLAUDE.md §4.3).
 4. A live-ROS test goes in `tests/integration/`, in `scripts/ros_live_tests.sh`
    `TARGETS` (a test asserting a tight wall-clock bound also gets
-   `@pytest.mark.wall_clock`, which the live lane runs alone) and in
-   `docker-build.yml`'s `paths:`; a RoboCasa-gated sim test goes
+   `@pytest.mark.wall_clock`, which the live lane runs alone;
+   `docker-build.yml`'s `paths:` already covers `tests/**`, a target outside it needs its
+   own entry there); a RoboCasa-gated sim test goes
    in `scripts/robocasa_sim_tests.sh`. `test_ros_live_targets.py` and
    `test_robocasa_sim_targets.py` fail the unit suite otherwise.
 5. A test needing a different optional stack from its file's neighbours gets its

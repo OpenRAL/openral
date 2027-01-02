@@ -138,7 +138,8 @@ Nothing is trained — this rSkill wraps the upstream Nav2 stack.
 Mobile-base HALs that accept `BODY_TWIST` ship in-tree (for example
 [`PandaMobileHAL`](../../python/hal/src/openral_hal/panda_mobile.py)); any
 manifest-driven HAL whose `robot.yaml` declares `base_joints` gets the
-`/cmd_vel` bridge. No real wheeled-base HAL ships in-tree.
+`/cmd_vel` bridge. The only real wheeled-base HAL in-tree,
+`PlatformBaseHAL` (`openamrobot_v2`), is odometry-only as shipped and refuses motion.
 
 ## Sensors required / Observation contract
 

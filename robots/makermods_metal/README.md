@@ -115,7 +115,7 @@ wrist cameras identical to this one.
 
 [`scenes/sim/makermods_metal_pick_place.yaml`](../../scenes/sim/makermods_metal_pick_place.yaml)
 is a sim twin of the dataset's rig: the calibrated cameras, a dark wood desk
-against a grey wall, the white cart, the desk grommet, a 3 cm orange cube and the
+against a grey wall, the white cart, the desk grommet, a 25 mm orange cube and the
 real marker sticker in the dataset's layouts A–D, and a visual-only leader arm.
 The cube is 25 mm: at 30 mm it renders 1.23x too large in the wrist view. The
 upstream finger STL is thicker than the fingers on the dataset's arm: with the

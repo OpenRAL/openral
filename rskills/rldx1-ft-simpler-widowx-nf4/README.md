@@ -53,8 +53,8 @@ Differences from the canonical sibling:
   Bridge / WidowX evaluation protocol).
 - Same sidecar NF4 quantization recipe (backbone and MSAT head; see the
   canonical README); same sidecar boot path; same non-commercial license posture
-  (`OPENRAL_ALLOW_NONCOMMERCIAL=1` required for any activation, plus a
-  vendor agreement with RLWRLD for commercial deployment).
+  (a commercial deployment needs `OPENRAL_ALLOW_NONCOMMERCIAL=1` and a
+  vendor agreement with RLWRLD).
 
 Upstream: <https://huggingface.co/RLWRLD/RLDX-1-FT-SIMPLER-WIDOWX>
 

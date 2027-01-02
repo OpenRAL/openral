@@ -187,7 +187,7 @@ The [`Justfile`](https://github.com/OpenRAL/openral/blob/master/Justfile) `sim-*
 | `just sim-act-libero` | `sim run` | ACT on LIBERO, a per-policy comparison |
 | `just sim-eval <config> [flags]` | `sim run` | Any scene YAML; for RoboCasa use `scenes/sim/xr1_robocasa_pnp.yaml --rskill rskills/xr1-robocasa` |
 | `just sim-metaworld` | `benchmark scene --no-write-eval --n-episodes 1` | SmolVLA on MetaWorld push (fixed config; it takes no `--task`) |
-| `just sim-maniskill3`, `just sim-simpler-widowx` | `benchmark scene ...` | ManiSkill3 PickCube; RLDX-1 on WidowX carrot-on-plate |
+| `just sim-maniskill3`, `just sim-simpler-widowx` | `benchmark scene ...` | ManiSkill3 PickCube with the `--rskill` you pass (none in-tree is trained on it); RLDX-1 on WidowX carrot-on-plate |
 | `just sim-act-aloha`, `just sim-custom` | `benchmark scene ...` | ACT on gym-aloha transfer-cube; ACT on gym-aloha insertion |
 | `just sim-diffusion-pusht` | `benchmark scene ...` | Diffusion Policy on gym-pusht (CPU) |
 | `just sim-audit [stems]` | `tools/audit_sim_configs.py` | One real rollout per scene and rSkill row, with a JSON and Markdown report |
@@ -260,7 +260,7 @@ The arms' `gravity_compensation` feed-forward can be switched per skill while th
 
 ## Deploy scene fields
 
-Beyond `scene`, a `DeployScene` accepts `robot_id` or `robots`, `robot_unit`, `base_pose`, `hal`, `sensors`, `drivers`, `runtime`, `safety`, `composition`, `extra_allowed_collision_pairs`, `grasp_declaration`, `place_declaration`, `place_zones`, `nav_goals`, `success_conditions`, `object_catalog`, `memory_dir` and `seed`.
+Beyond `scene`, a `DeployScene` accepts `robot_id`, `robot_unit`, `base_pose`, `hal`, `sensors`, `drivers`, `runtime`, `safety`, `composition`, `extra_allowed_collision_pairs`, `grasp_declaration`, `place_declaration`, `place_zones`, `nav_goals`, `success_conditions`, `object_catalog`, `memory_dir`, `reasoner_notes` and `seed`.
 
 - **`success_conditions`** says what success means for a prompt (`SuccessCondition`): at least `min_count` objects labelled `object_label` rest, released, inside `region` for `settle_s`. The rSkill runner judges a matching goal over the object tracker's tracks and reports a `TaskOutcome` (`succeeded`, `failed` or `unknown`); `end_on_success: true` also ends the run. The region is a box in the robot base frame; with `object_tracking: off` every verdict is `unknown`. Advisory only. Example: `scenes/deploy/isaac_leisaac_pick_orange.yaml`.
 - **`place_zones`** declares named place zones on fixed furniture (`PlaceZone`), in the base frame (fixed-base manipulators only) or the map frame. The odom frame is refused. Under `object_tracking: tracking`, a goal whose prompt names a zone gets that box as its place region. Paste-in lists: `scenes/deploy/place_zones/`.

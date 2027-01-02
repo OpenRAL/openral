@@ -175,7 +175,7 @@ these.
 
 ## Tests
 
-- Sim: `tests/sim/test_g1_hal_mujoco.py` (32 tests) runs `G1MujocoHAL`
+- Sim: `tests/sim/test_g1_hal_mujoco.py` (33 tests) runs `G1MujocoHAL`
   against real MuJoCo physics on the Menagerie MJCF: lifecycle, schema-drift
   guard, per-section convergence on legs, waist, left arm and right arm, the
   head camera, and the `body_twist` glide and walking paths.

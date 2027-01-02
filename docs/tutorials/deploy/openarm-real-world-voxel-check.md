@@ -6,8 +6,9 @@ and measure what it does.
 The ZED Mini cloud goes through `octomap_server` and `openral_octomap_bridge` to
 `/openral/world_voxels`, and from there to the kernel's `world_voxel_enabled`
 phase. This is the attended evaluation behind the "One kernel world
-representation" decision in the private decision log. No other shipped
-real-hardware scene enables the check: `scenes/deploy/openarm_zed_octomap.yaml`
+representation" decision in the private decision log. Among the shipped
+OpenArm scenes, only this one and its autonomous sibling
+(`scenes/deploy/openarm_real_autonomous.yaml`) run the check on real hardware: `scenes/deploy/openarm_zed_octomap.yaml`
 feeds the real ZED into the map but drives a MuJoCo twin with the kernel check
 off.
 

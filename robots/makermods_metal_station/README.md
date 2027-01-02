@@ -154,8 +154,8 @@ The arm spacing is measured to ±0.02 m (see [Measured geometry](#measured-geome
 At 0.612 m the two 0.6125 m reach spheres overlap by 0.613 m, so the arms share
 most of the plate. Re-lower after any change to `STATION_ARM_SPACING_M`.
 
-**Still owed**: Safety-WG
-review, a hazard-log entry and a C++ kernel run are owed as for the single arm.
+**Still owed**: the Safety-WG sign-off, as for the single arm. The C++ kernel run is
+done (`tests/integration/test_safety_kernel_makermods_metal.py`).
 
 ## Real hardware
 

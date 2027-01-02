@@ -12,8 +12,7 @@ scene:
   observation_width: 256
   cameras: ["top", "wrist"]
   backend_options:
-    control_mode: "pd_joint_pos"   # 8-D (7 arm joints + 1 gripper) — matches
-                                   # smolvla-maniskill-franka action_contract.dim
+    control_mode: "pd_joint_pos"   # 8-D (7 arm joints + 1 gripper)
     robot_uids: "panda_wristcam"   # adds hand_camera → camera2 / wrist stream
 
 task:

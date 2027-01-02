@@ -119,7 +119,7 @@ OPENRAL_ALLOW_REMOTE_CODE=1 openral sim run \
 
 ## Reproduction
 
-The scene is a 20-step wiring check matching Xiaomi's documented smoke task,
+The scene is a 150-step rollout, longer than Xiaomi's documented 20-step smoke check,
 not a score reproduction. Xiaomi's exact RoboCasa365 dependency revision is
 not published.
 

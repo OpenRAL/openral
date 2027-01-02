@@ -59,8 +59,6 @@ Full clip: [behavior-radio_fail.mp4](https://huggingface.co/datasets/OpenRAL/web
 
 The official task demonstration is available in the
 [BEHAVIOR challenge gallery](https://behavior.stanford.edu/challenge/tasks/).
-No local rollout image is shipped until the checkpoint has been reproduced on
-this host.
 
 ## What this skill does
 
@@ -79,8 +77,8 @@ to turn it on. It is task-specific to `turning_on_radio`.
 The adapter runs the pinned `wensi-ai/Isaac-GR00T` `behavior` branch in an
 isolated Python 3.10 sidecar. The sidecar uses the upstream `Gr00tPolicy` and
 `B1KPolicyWrapper` unchanged, including temporal ensembling and the official
-R1Pro modality split. Two 8 GB-host memory measures are applied at load time:
-whole-model NF4 quantization of large linears, and replacing the Qwen3-VL
+R1Pro modality split. Two 8 GB-host memory measures exist:
+whole-model NF4 quantization of large linears (the `int4` variant, OpenRAL Pro only), and replacing the Qwen3-VL
 `lm_head` with `Identity` (the wrapper consumes only hidden states, so the
 full-vocab logits projection is dead weight).
 

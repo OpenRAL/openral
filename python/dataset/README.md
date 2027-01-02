@@ -2,7 +2,7 @@
 
 rosbag2 ↔ LeRobotDataset v3 bridge. Every skill execution (sim or hardware)
 becomes a row in a LeRobotDataset v3.0 (`codebase_version="3.0"`,
-`lerobot[dataset]>=0.6.0`). Successful and failed episodes are both persisted;
+`lerobot[dataset]>=0.7.0`). Successful and failed episodes are both persisted;
 consumers filter on the per-row `next.success` flag and the per-dataset
 `meta/info.json["metadata"]["dataset_success_rate"]`.
 
@@ -31,7 +31,7 @@ with RolloutRecorder(
     # for each tick:
     rec.record_frame(
         observation_state=state_vec,    # (state_dim,) float32
-        images={"camera1": rgb_frame},  # camera_key → (H, W, 3) uint8
+        images={"camera1": rgb_1, "camera2": rgb_2},  # every manifest camera → (H, W, 3) uint8
         action=action_vec,              # (action_dim,) float32
         reward=0.0,
         terminated=False,
@@ -80,7 +80,7 @@ Dataset-bridge PR series status:
   `openral dataset push` owns publishing.
 - `--dataset-license SPDX` — defaults to `CC-BY-4.0` (the LeRobot
   convention). PII-bearing datasets must set a more restrictive license; the
-  `openral dataset push` consent prompt enforces this.
+  `openral dataset push` consent prompt reminds you of this but does not check it.
 
 **Hardware / rosbag path** — record on a live ROS 2 graph, then convert
 offline:
@@ -126,7 +126,7 @@ uv run pytest python/dataset/tests/test_sink_lerobot.py -v
 Per CLAUDE.md §1.11 (no mocks), every test loads the real SO-100
 `RobotDescription` (`robots/so100_follower/robot.yaml`) and the real
 `lerobot.datasets.LeRobotDataset` writer, and `pytest.skip`s with a typed reason
-on hosts without `lerobot[dataset]>=0.6.0` (installed by
+on hosts without `lerobot[dataset]>=0.7.0` (installed by
 `just sync --group dataset`).
 
 ### Coverage scope

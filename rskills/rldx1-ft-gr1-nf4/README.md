@@ -71,7 +71,7 @@ openral sim run \
     --view
 ```
 
-Manual boot (debug / shared host): set `OPENRAL_RLDX_AUTO_SPAWN=0` and run `python tools/rldx_sidecar.py --model RLWRLD/RLDX-1-FT-GR1 --port 5555 --quantization nf4 --embodiment-tag GENERAL_EMBODIMENT` yourself.
+Manual boot (debug / shared host): set `OPENRAL_RLDX_AUTO_SPAWN=0` and run `python tools/rldx_sidecar.py --model RLWRLD/RLDX-1-FT-GR1 --port 5555 --quantization none --embodiment-tag GENERAL_EMBODIMENT` yourself (bf16, 18 GB; with OpenRAL Pro use `--quantization nf4`).
 
 ### Sidecar runtime knobs
 
@@ -91,7 +91,7 @@ RLDX-1-FT-GR1 is native to the Fourier GR-1 — the model card is explicit: *"RL
 | `state.left_hand` | 6 | `left_gripper_qpos[0:6]` (first 6 of the 11-D Fourier qpos) |
 | **total** | **29** | matches Fourier BASIC composite |
 
-The action chunk is the same 5-key layout; the openral adapter concatenates the per-group columns back into the 29-D BASIC vector (`[right_arm | left_arm | waist | right_hand | left_hand]`) for `openral sim run`. Camera key: `video.ego_view`. Language key: `annotation.human.coarse_action`.
+The action chunk is the same 5-key layout; the openral adapter concatenates the per-group columns back into the 29-D BASIC vector (`[waist | right_arm | left_arm | right_hand | left_hand]`) for `openral sim run`. Camera key: `video.ego_view`. Language key: `annotation.human.coarse_action`.
 
 (Note: the FT-GR1 processor also carries `humanoid_everyday_g1` / `humanoid_everyday_h1` modality configs as cross-embodiment slots used during pretraining — those refer to NVIDIA's Unitree-G1/H1 "Humanoid Everyday" dataset and are **not** the deployment target.)
 

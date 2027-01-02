@@ -21,7 +21,7 @@ yet (`hal.real: null`); a wrapper around `flexiv_rdk` is planned.
 | Supported VLA embodiments | `rizon4` |
 | Supported control modes | `joint_position` |
 | `sdk_kind` | `open` (menagerie MJCF, Apache-2.0) |
-| `hal.sim` | `openral_hal.flexiv_rizon4:Rizon4MujocoHAL` (`deploy sim`) |
+| `hal.sim` | `null`: `build_hal` derives `MujocoArmHAL.from_description` from the `sim:` block (`deploy sim`) |
 | `hal.real` | _null_ — sim-only until a `flexiv_rdk` HAL lands (`deploy run` raises `ROSCapabilityMismatch`) |
 
 ## Pair with

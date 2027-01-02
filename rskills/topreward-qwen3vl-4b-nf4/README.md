@@ -23,7 +23,7 @@ tags:
 - bitsandbytes
 inference: false
 openral:
-  description: 'TOPReward (arXiv 2602.19313) as a reward rSkill on lerobot 0.6.0 (bf16
+  description: 'TOPReward (arXiv 2602.19313) as a reward rSkill on lerobot 0.7.0 (bf16
     by default, plus an NF4 int4 variant under OpenRAL Pro). A ZERO-SHOT reward: asks
     an off-the-shelf Qwen3-VL-4B VLM how likely the task instruction is given the
     rollout video, reading log P("True") as the signal. Per-frame progress (0-1) comes
@@ -44,8 +44,8 @@ base_model_relation: quantized
 > **Runs open at bf16; the `int4` (NF4) variant needs OpenRAL Pro.** The default loads the pinned upstream checkpoint (`weights_uri`) at bf16. With the OpenRAL Pro quantization package installed, the `int4` variant (`pro_default`, ADR-0139) loads its pre-quantized NF4 pack from `quantization.variants.int4.weights_uri`. Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need OpenRAL Pro.
 
 > **OpenRAL rSkill** — [TOPReward](https://arxiv.org/abs/2602.19313) (*Token
-> Probabilities as Hidden Zero-Shot Rewards for Robotics*) packaged as an NF4
-> `reward` rSkill on top of **lerobot 0.6.0**'s first-party TOPReward. It is a
+> Probabilities as Hidden Zero-Shot Rewards for Robotics*) packaged as a
+> `reward` rSkill (bf16; NF4 with OpenRAL Pro) on top of **lerobot 0.7**'s first-party TOPReward. It is a
 > **zero-shot** reward: it asks an off-the-shelf **Qwen3-VL-4B** VLM how likely
 > the task instruction is, conditioned on the rollout video, and reads
 > `log P("True")` back as the signal. Per-frame **progress (0–1)** comes from a
@@ -183,7 +183,7 @@ supplied by the Reasoner from the active task.
 | `role` | `s2` |
 | `weights_uri` | `hf://Qwen/Qwen3-VL-4B-Instruct@ebb281e` (upstream, bf16); `int4` variant: `hf://OpenRAL/rskill-topreward_qwen3vl_4b-any-general@5374659` (pre-quantized NF4) |
 | `source_repo` | `hf://Qwen/Qwen3-VL-4B-Instruct` (zero-shot backbone) |
-| `quantization` | NF4 / bitsandbytes (`int4`, bf16 compute) |
+| `quantization` | `bf16`; variant `int4` (OpenRAL Pro, `pro_default`): NF4 / bitsandbytes, bf16 compute |
 | `min_vram_gb.int4` | 3.2 (measured 3.13 peak) |
 | `reward.progress_range` | `[0.0, 1.0]` |
 | `reward.success_threshold` / `check_floor` | `0.8` / `0.5` (advisory; uncalibrated) |
