@@ -54,13 +54,13 @@ class PinnedAsset(NamedTuple):
 
 
 ROBOT_UI: PinnedAsset | None = PinnedAsset(
-    url="https://github.com/OpenRAL/openral/releases/download/robot-ui-2105713/openral-robot-ui-robot-ui-2105713.tar.gz",
-    sha256="c61b30f8d634924752ca86514c1f6a5c5e39996f8a2cbcaaf20ddfbe706cd040",
-    size=469723,
+    url="https://github.com/OpenRAL/openral/releases/download/robot-ui-aa25212/openral-robot-ui-robot-ui-aa25212.tar.gz",
+    sha256="657f11e5b1826b79ded691fa2c7db09bdc2410769834dc93e68b79dfd5331dc0",
+    size=469254,
 )
 """The prebuilt robot console this dashboard serves, or ``None`` to serve the built-in
 fallback page. The console's release workflow publishes each build and opens the pin
-bump here (``tools/pin_robot_ui.py``): ``robot-ui-2105713`` until the next pin."""
+bump here (``tools/pin_robot_ui.py``): ``robot-ui-aa25212`` until the next pin."""
 
 
 def _cache_root() -> Path:
