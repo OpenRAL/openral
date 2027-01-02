@@ -90,8 +90,10 @@ state_contract:
 
 # ── Execution semantics ────────────────────────────────────────────────────
 # The checkpoint's own chunk_size / n_action_steps: 100 steps (3.3 s at 30 Hz),
-# replayed in full only with policy_extras.temporal_ensemble_coeff: null; by default the
-# ACT adapter ensembles (coeff 0.01) and re-infers every step.
+# replayed in full before the next inference. The null turns off the ACT adapter's default
+# temporal ensembling (coeff 0.01), which would re-infer every step.
+policy_extras:
+  temporal_ensemble_coeff: null
 chunk_size: 100
 n_action_steps: 100
 latency_budget:

@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from openral_core import (
@@ -153,3 +154,46 @@ def test_options_round_trip_through_json(
     back = MetalPenHolderOptions.model_validate_json(o.model_dump_json())
     assert back == o
     assert "holder_start" in MetalPenHolderOptions.model_json_schema()["properties"]
+
+
+def test_act_pen_holder_replays_each_chunk_in_full() -> None:
+    """The manifest turns off the ACT adapter's temporal ensembling: one inference per chunk."""
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("lerobot", reason="lerobot is in the sim group")
+    from lerobot.configs.types import FeatureType, PolicyFeature
+    from lerobot.policies.act.configuration_act import ACTConfig
+    from lerobot.policies.act.modeling_act import ACTPolicy
+    from openral_rskill._vla_core import apply_chunk_replay
+    from openral_sim.policies.act import _apply_temporal_ensemble
+
+    manifest = load_rskill_manifest(str(_ROOT / "rskills" / "act-pen-holder-bi" / "rskill.yaml"))
+    extra = dict(manifest.policy_extras)
+    # Randomly initialised, no camera: only the replay schedule is under test.
+    policy = ACTPolicy(
+        ACTConfig(
+            input_features={
+                "observation.state": PolicyFeature(type=FeatureType.STATE, shape=(14,)),
+                "observation.environment_state": PolicyFeature(type=FeatureType.ENV, shape=(4,)),
+            },
+            output_features={"action": PolicyFeature(type=FeatureType.ACTION, shape=(14,))},
+            chunk_size=manifest.chunk_size,
+            n_action_steps=manifest.n_action_steps,
+            dim_model=32,
+            n_heads=2,
+            dim_feedforward=32,
+            n_encoder_layers=1,
+            device="cpu",
+        )
+    )
+    apply_chunk_replay(policy, extra, manifest=manifest, default_n_action_steps=1)
+    assert _apply_temporal_ensemble(policy, extra) is None
+
+    inferences: list[None] = []
+    policy.model.register_forward_hook(lambda *_: inferences.append(None))
+    batch = {
+        "observation.state": torch.zeros(1, 14),
+        "observation.environment_state": torch.zeros(1, 4),
+    }
+    for _ in range(200):
+        policy.select_action(batch)
+    assert len(inferences) == 2
